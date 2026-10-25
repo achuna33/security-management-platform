@@ -110,56 +110,36 @@ public final class VerifyNoCallersTool implements AgentTool {
             }
         }
 
-        int excludedInDeclaring = 0;
-        Set<String> declaringFiles = new LinkedHashSet<>();
+        CallSiteClassifier.Stats stats = CallSiteClassifier.classify(hits, ref, excludeDeclaring);
+        int callSites = stats.callSites;
+        int ambiguousMentions = stats.ambiguousMentions;
+        int excludedInDeclaring = stats.excludedInDeclaringFiles;
+
         JSONArray hitArray = new JSONArray();
-        int callSites = 0;
-        int ambiguousMentions = 0;
-        Pattern callPattern = Pattern.compile(
-                "\\.\\s*" + Pattern.quote(ref.methodName) + "\\s*\\(");
         for (ProjectArchiveSession.GrepHit hit : hits) {
-            String base = hit.getEntryPath();
-            int slash = Math.max(base.lastIndexOf('/'), base.lastIndexOf('\\'));
-            String fileName = slash >= 0 ? base.substring(slash + 1) : base;
-            boolean inDeclaringFile = excludeDeclaring && ref.classSimpleName != null
-                    && fileName.startsWith(ref.classSimpleName + ".");
-            if (inDeclaringFile) {
-                excludedInDeclaring++;
-                declaringFiles.add(hit.getEntryPath());
+            if (hitArray.size() >= MAX_DETAIL_HITS) {
+                break;
+            }
+            if (stats.declaringFiles.contains(hit.getEntryPath())) {
                 continue;
             }
-            // `.name(` 点调用形态本身即调用充分特征（定义行没有点前缀；同类互调已在声明文件排除）
-            boolean looksLikeCall = callPattern.matcher(hit.getLine()).find();
-            if (looksLikeCall) {
-                callSites++;
-                if (hitArray.size() < MAX_DETAIL_HITS) {
-                    JSONObject item = new JSONObject();
-                    item.put("file", hit.getEntryPath());
-                    item.put("lineNo", hit.getLineNo());
-                    item.put("line", hit.getLine());
-                    item.put("kind", "call");
-                    hitArray.add(item);
-                }
-            } else {
-                ambiguousMentions++;
-                if (hitArray.size() < MAX_DETAIL_HITS) {
-                    JSONObject item = new JSONObject();
-                    item.put("file", hit.getEntryPath());
-                    item.put("lineNo", hit.getLineNo());
-                    item.put("line", hit.getLine());
-                    item.put("kind", "mention");
-                    hitArray.add(item);
-                }
-            }
+            JSONObject item = new JSONObject();
+            item.put("file", hit.getEntryPath());
+            item.put("lineNo", hit.getLineNo());
+            item.put("line", hit.getLine());
+            item.put("kind", Pattern.compile(
+                    "\\.\\s*" + Pattern.quote(ref.methodName) + "\\s*\\(")
+                    .matcher(hit.getLine()).find() ? "call" : "mention");
+            hitArray.add(item);
         }
 
-        boolean zeroHit = callSites == 0 && ambiguousMentions == 0;
+        boolean zeroHit = stats.isZeroHit();
         JSONObject result = new JSONObject(new java.util.LinkedHashMap<String, Object>());
         result.put("method", methodRef.trim());
         result.put("methodName", ref.methodName);
         result.put("scannedFiles", scannedFiles);
         result.put("modules", new JSONArray(new ArrayList<>(modules)));
-        result.put("declaringFilesExcluded", new JSONArray(new ArrayList<>(declaringFiles)));
+        result.put("declaringFilesExcluded", new JSONArray(new ArrayList<>(stats.declaringFiles)));
         result.put("excludedLinesInDeclaringFiles", excludedInDeclaring);
         result.put("callSites", callSites);
         result.put("ambiguousMentions", ambiguousMentions);
@@ -180,7 +160,7 @@ public final class VerifyNoCallersTool implements AgentTool {
     }
 
     /** 解析方法引用：签名（含括号描述符）/ 类FQN.方法名 → 方法名 + 类 simple name（可空）。 */
-    static MethodRef parseMethodRef(String ref) {
+    public static MethodRef parseMethodRef(String ref) {
         if (ref == null) {
             return null;
         }
@@ -212,11 +192,12 @@ public final class VerifyNoCallersTool implements AgentTool {
         return new MethodRef(methodName, classSimpleName);
     }
 
-    static final class MethodRef {
-        final String methodName;
-        final String classSimpleName;
+    /** 方法引用（方法名 + 声明类 simple name；供断点前沿预扫描共享解析）。 */
+    public static final class MethodRef {
+        public final String methodName;
+        public final String classSimpleName;
 
-        MethodRef(String methodName, String classSimpleName) {
+        public MethodRef(String methodName, String classSimpleName) {
             this.methodName = methodName;
             this.classSimpleName = classSimpleName;
         }

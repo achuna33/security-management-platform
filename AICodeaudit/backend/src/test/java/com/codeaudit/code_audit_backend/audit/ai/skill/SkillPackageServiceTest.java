@@ -134,6 +134,59 @@ class SkillPackageServiceTest {
                 new MockMultipartFile("file", "bad-md.zip", "application/zip", zip), false));
     }
 
+    /** dependency-vuln-scan 实包 description（截取触发场景段），转换器提取的验收样例。 */
+    private static final String DEP_VULN_DESCRIPTION = "扫描项目依赖中的已知漏洞（SCA/软件成分分析），"
+            + "支持 npm/pnpm/yarn、Maven 等多语言生态。当用户要求扫描依赖漏洞、第三方库安全漏洞，"
+            + "跑 npm audit/pip-audit、查依赖的 CVE/GHSA/OSV 编号、做依赖安全审计、"
+            + "评估依赖是否需要升级时使用——即使用户只说\"依赖安全吗\"也要触发。";
+
+    @Test
+    void importZipConvertsSkillMdWithTriggersAndScripts() throws Exception {
+        String skillMd = String.join("\n",
+                "---",
+                "name: dependency-vuln-scan",
+                "description: " + DEP_VULN_DESCRIPTION,
+                "---",
+                "",
+                "# 依赖漏洞扫描",
+                "",
+                "扫描工作流正文。");
+        byte[] zip = zipOf(
+                "dependency-vuln-scan/SKILL.md", skillMd,
+                "dependency-vuln-scan/scripts/osv_scan.py", "print('report')");
+        SkillManifest manifest = service.importZip(new MockMultipartFile(
+                "file", "dep-vuln.zip", "application/zip", zip), false);
+        // 对话触发词已生成：能命中"审计项目依赖"这类短消息
+        assertTrue(manifest.getTriggers() != null
+                        && !manifest.getTriggers().getDefectTypes().isEmpty(),
+                "triggers.defectTypes 应自动生成");
+        assertTrue(manifest.getTriggers().getDefectTypes().contains("依赖"),
+                "触发词应含短词「依赖」，实际: " + manifest.getTriggers().getDefectTypes());
+        assertTrue(manifest.getTriggers().chatMatchedKeywords("审计项目依赖").contains("依赖"));
+        // scripts 已注册：首个挂 chat 钩子，cli 形态 + projectSourcePath 占位
+        assertTrue(manifest.hasScripts());
+        SkillScriptDecl chatScript = manifest.getScripts().get(0);
+        assertEquals("osv_scan", chatScript.getName());
+        assertTrue(chatScript.isChatHook());
+        assertTrue(chatScript.isCliMode());
+        assertFalse(chatScript.isJsonOutput());
+        assertEquals(java.util.Collections.singletonList("{projectSourcePath}"), chatScript.getArgs());
+    }
+
+    @Test
+    void extractChatKeywordsFiltersFrameworkAndKeepsShortTerms() {
+        List<String> keywords = SkillPackageService.extractChatKeywords(DEP_VULN_DESCRIPTION);
+        // 场景段短语 + 中文长短语的前 2 字短词（消息包含即命中，短词负责召回）
+        assertTrue(keywords.contains("依赖漏洞"), "应含完整短语，实际: " + keywords);
+        assertTrue(keywords.contains("依赖"), "应含前 2 字短词，实际: " + keywords);
+        assertTrue(keywords.contains("npm audit"), "应保留英文工具名，实际: " + keywords);
+        assertFalse(keywords.contains("当用户"));
+        assertFalse(keywords.contains("扫描"));
+        // 无场景段的描述同样产出关键词
+        assertFalse(SkillPackageService.extractChatKeywords("描述").isEmpty());
+        assertTrue(SkillPackageService.extractChatKeywords("").isEmpty());
+    }
+
     @Test
     void importZipRejectsMissingScriptEntry() throws Exception {
         String manifestWithoutScript = String.join("\n",

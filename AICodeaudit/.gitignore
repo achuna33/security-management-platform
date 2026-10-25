@@ -190,3 +190,4 @@ task_plan.md
 
 # Go worker 本地构建产物
 go-analysis-worker/bin/
+config/llm-benchmark.key

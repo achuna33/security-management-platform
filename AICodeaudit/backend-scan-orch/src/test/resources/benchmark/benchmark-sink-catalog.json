@@ -1,0 +1,29 @@
+{
+  "comment": "条目顺序纪律：首条命中生效且为包含匹配——printwriter.printf/println 文本包含短前缀 printwriter.print，必须排在 print 之前（曾因顺序错误被前缀遮蔽，printf/format 的 [1,2] 槽位从未生效）。基准专用 Sink 危险槽位目录（TODO-162 能力提升，2026-10-23）：与 backend/src/main/resources/taint/sink-catalog.json 的基准相关子集对齐。仅 BenchmarkTaintEngineRunner 经 audit.taint-tracking.sink-catalog 系统属性在 run() 期间挂载并还原——scan-orch 其余单测不受影响（默认 {0}）。",
+  "defaultArgs": [0],
+  "sinks": [
+    { "match": "processbuilder.start", "args": [-1], "note": "命令在 receiver 上" },
+    { "match": "java.sql.statement.", "args": [0], "note": "SQL 文本参数" },
+    { "match": "java.sql.preparedstatement.", "args": [0] },
+    { "match": "java.sql.connection.preparestatement", "args": [0] },
+    { "match": "runtime.exec", "args": [0] },
+    { "match": "processbuilder.<init>", "args": [0] },
+    { "match": "fileinputstream", "args": [0] },
+    { "match": "fileoutputstream", "args": [0] },
+    { "match": "filewriter", "args": [0] },
+    { "match": "filereader", "args": [0] },
+    { "match": "java.io.file.<init>", "args": [0] },
+    { "match": "paths.get", "args": [0] },
+    { "match": "files.read", "args": [0] },
+    { "match": "files.write", "args": [0] },
+    { "match": "printwriter.format", "args": [1, 2], "note": "格式串与可变参均为输出内容（无 Locale 的 2 参形态落在 args=1）" },
+    { "match": "printwriter.printf", "args": [1, 2], "note": "同 format" },
+    { "match": "printwriter.println", "args": [0] },
+    { "match": "printwriter.write", "args": [0] },
+    { "match": "printwriter.print", "args": [0] },
+    { "match": "writer.write", "args": [0] },
+    { "match": "initialcontext.lookup", "args": [0] },
+    { "match": "dircontext.search", "args": [0, 1], "note": "base 与 filter 均为注入位" },
+    { "match": "initialdircontext.search", "args": [0, 1], "note": "同 DirContext.search" }
+  ]
+}

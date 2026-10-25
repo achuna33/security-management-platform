@@ -61,6 +61,67 @@ public class ProjectArtifactLocator {
         return null;
     }
 
+    /**
+     * 物化为目录形态：dir 直接返回；zip 解压到 {@code <制品名>-extracted/} 幂等缓存
+     * （已存在即复用，并发解压后到者复用先到者结果）。供技能脚本等"只认目录"的消费方
+     * 使用；定位/解压失败返回 null（失败开放，由调用方决定回退）。
+     */
+    public Path materializeDirectory(String fileUuid) {
+        LocatedArtifact artifact = locate(fileUuid);
+        if (artifact == null) {
+            return null;
+        }
+        if ("dir".equals(artifact.getKind())) {
+            return artifact.getPath();
+        }
+        Path zipPath = artifact.getPath();
+        String zipName = zipPath.getFileName().toString();
+        String baseName = zipName.contains(".") ? zipName.substring(0, zipName.lastIndexOf('.')) : zipName;
+        Path target = zipPath.getParent().resolve(baseName + "-extracted");
+        if (Files.isDirectory(target)) {
+            return target;
+        }
+        Path staging = null;
+        try {
+            staging = zipPath.getParent().resolve(baseName + "-extracting-" + System.nanoTime());
+            com.codeaudit.code_audit_backend.utils.SafeZipExtractor.extract(zipPath, staging);
+            // 唯一压缩包根目录（zip 常见布局）上提一层，脚本扫描免多包一层
+            Path lifted = singleChildLift(staging);
+            try {
+                Files.move(lifted, target);
+            } catch (Exception raced) {
+                // 并发解压先到者已落位：复用其结果
+                if (!Files.isDirectory(target)) {
+                    throw raced;
+                }
+            }
+            return target;
+        } catch (Exception e) {
+            log.warn("项目制品解压物化失败 fileUuid={} zip={}: {}", fileUuid, zipPath, e.getMessage());
+            return null;
+        } finally {
+            if (staging != null) {
+                com.codeaudit.code_audit_backend.utils.SafeZipExtractor.deleteRecursively(staging);
+            }
+        }
+    }
+
+    /** staging 下仅一个子目录且无散文件时上提该子目录，否则原样返回。 */
+    private static Path singleChildLift(Path staging) {
+        try (DirectoryStream<Path> stream = Files.newDirectoryStream(staging)) {
+            Path only = null;
+            for (Path p : stream) {
+                if (only != null) {
+                    return staging;
+                }
+                only = p;
+            }
+            return only != null && Files.isDirectory(only) ? only : staging;
+        } catch (Exception e) {
+            return staging;
+        }
+    }
+
     private Path scanByPrefix(String fileUuid) {
         Path root = Paths.get(uploadFilePath);
         if (!Files.isDirectory(root)) {

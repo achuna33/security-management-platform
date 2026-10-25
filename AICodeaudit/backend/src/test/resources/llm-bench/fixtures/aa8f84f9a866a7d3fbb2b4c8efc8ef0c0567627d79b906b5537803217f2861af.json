@@ -1,0 +1,20 @@
+{
+  "messageCount" : 1,
+  "modelId" : "glm-4.5",
+  "protocol" : "OPENAI_COMPATIBLE",
+  "requestHash" : "aa8f84f9a866a7d3fbb2b4c8efc8ef0c0567627d79b906b5537803217f2861af",
+  "result" : {
+    "fullAnswer" : "{\"is_vulnerable\": false, \"reason\": \"输入经 @id 占位符参数化传入，未拼入SQL文本，参数化有效阻断注入，属safe对照样例，引擎误报。\", \"propagation_path\": \"\", \"fix_suggestions\": []}",
+    "fullThinking" : "The candidate defect is labeled as \"参数化查询（safe 对照）\" — a safe comparison/control case. The code uses parameterized queries with SqlCommand.Parameters.AddWithValue, so the taint doesn't enter the SQL text. This is a false positive — the code is not vulnerable to SQL injection.\n\nNote: the code mixes C# with a Go comment marker `//`, but the key point is that it's a safe control case for parameterized queries. The taint from Request.Query[\"id\"] goes into a parameter, not the SQL string.\n\nOutput JSON only:\n{\"is_vulnerable\": false, \"reason\": \"...\", \"propagation_path\": \"\", \"fix_suggestions\": []}\n\nReason within 60 chars: 用户输入通过 @id 参数占位符传入，未拼入SQL文本，参数化查询有效阻断注入，属安全对照样例。\n\nLet me keep it concise.",
+    "finishReason" : "stop",
+    "timedOut" : false,
+    "error" : null,
+    "errorCode" : null,
+    "model" : "glm-4.5",
+    "promptTokens" : 209,
+    "completionTokens" : 241,
+    "toolCalls" : [ ]
+  },
+  "schema" : "benchmark-replay/1",
+  "snapshotId" : "cc86c109e92ec8642ddd02738ff98022a2780efe09656e4bcf50d301f1c16760"
+}

@@ -1,0 +1,20 @@
+{
+  "messageCount" : 1,
+  "modelId" : "glm-4.5",
+  "protocol" : "OPENAI_COMPATIBLE",
+  "requestHash" : "f9c44e4d7aad10b7a7a7760b9cf8fb7d901175e60e963bc27977a364fb8496c3",
+  "result" : {
+    "fullAnswer" : "{\"is_vulnerable\": true, \"reason\": \"mt_rand为Mersenne Twister非密码学PRNG，可由约624次输出还原状态预测后续值，会话令牌可被猜中，属CWE-338。\", \"propagation_path\": \"mt_rand()（可预测随机源）→ strval() → bin2hex() → $_SESSION['token']（会话令牌对外暴露）\", \"fix_suggestions\": [\"改用 bin2hex(random_bytes(32)) 生成密码学安全令牌（PHP 7+）\", \"保证令牌至少128位熵，旧环境可用 openssl_random_pseudo_bytes 并校验 crypto_strong\", \"会话创建/登录后重新生成令牌并配合 session_regenerate_id(true) 防固定\"]}",
+    "fullThinking" : "Let me analyze this code audit task.\n\nThe code is PHP:\n```php\n<?php\n// 漏洞：弱随机——会话令牌用 mt_rand 生成（规则外 semantic-crypto）\nfunction createSession() {\n    $_SESSION['token'] = bin2hex(strval(mt_rand())); // 可预测，应使用 random_bytes(32)\n}\n```\n\nThis is a classic weak randomness vulnerability. `mt_rand()` is a Mersenne Twister PRNG which is:\n1. Not cryptographically secure\n2. Deterministic and predictable if seed is known\n3. Output can be predicted after observing a few outputs (Mersenne Twister state can be recovered from ~624 outputs)\n\nUsing it to generate session tokens is a well-known security vulnerability (CWE-338: Use of Cryptographically Weak Pseudo-Random Number Generator).\n\nThe fix is to use `random_bytes(32)` (PHP 7+) or `openssl_random_pseudo_bytes` with crypto_strong check.\n\nSo `is_vulnerable` should be `true`.\n\nThe taint propagation path:\n- Source: `mt_rand()` produces predictable value\n- Transformation: `strval()` converts to string, `bin2hex()` converts to hex\n- Sink: stored in `$_SESSION['token']` as session token\n\nFix suggestions:\n- Use `random_bytes(32)` and `bin2hex()` \n- Or use `bin2hex(random_bytes(32))`\n\nOutput must be JSON only, following the contract:\n```json\n{\"is_vulnerable\": true, \"reason\": \"...\", \"propagation_path\": \"...\", \"fix_suggestions\": [\"...\"]}\n```\n\nReason within 60 characters (Chinese characters). Let me write it concisely:\n\n\"mt_rand为非密码学安全PRNG，状态可由624次输出还原，生成的会话令牌可被预测，属CWE-338。\"\n\nThat's about 45 characters. Good.\n\nPropagation path: \"mt_rand() → strval() → bin2hex() → $_SESSION['token']（会话令牌）\"\n\nFix suggestions:\n- \"使用 bin2hex(random_bytes(32)) 生成密码学安全令牌（PHP 7+）\"\n- \"确保令牌长度≥128位熵，并在每次会话创建时重新生成\"\n\nLet me make the JSON clean and only output the JSON.",
+    "finishReason" : "stop",
+    "timedOut" : false,
+    "error" : null,
+    "errorCode" : null,
+    "model" : "glm-4.5",
+    "promptTokens" : 186,
+    "completionTokens" : 671,
+    "toolCalls" : [ ]
+  },
+  "schema" : "benchmark-replay/1",
+  "snapshotId" : "cc86c109e92ec8642ddd02738ff98022a2780efe09656e4bcf50d301f1c16760"
+}

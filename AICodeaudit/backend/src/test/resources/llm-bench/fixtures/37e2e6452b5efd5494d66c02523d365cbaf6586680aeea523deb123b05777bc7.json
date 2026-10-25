@@ -1,0 +1,20 @@
+{
+  "messageCount" : 1,
+  "modelId" : "glm-4.5",
+  "protocol" : "OPENAI_COMPATIBLE",
+  "requestHash" : "37e2e6452b5efd5494d66c02523d365cbaf6586680aeea523deb123b05777bc7",
+  "result" : {
+    "fullAnswer" : "{\"is_vulnerable\": true, \"findings\": [{\"type\": \"配置缺陷-会话Cookie未设置Secure标志\", \"location\": \"SessionSetup.Configure() 中 new CookieOptions{...}\", \"reason\": \"CookieOptions 未设置 Secure = true，会话 Cookie 可通过明文 HTTP 传输，中间人（MITM）攻击者可嗅探并窃取会话 Cookie，导致会话劫持。\"}, {\"type\": \"配置缺陷-会话Cookie未设置HttpOnly标志\", \"location\": \"SessionSetup.Configure() 中 new CookieOptions{...}\", \"reason\": \"CookieOptions 未设置 HttpOnly = true，会话 Cookie 可被客户端 JavaScript 读取，一旦存在 XSS 漏洞，攻击者可通过 document.cookie 窃取会话标识，实施会话固定/劫持。\"}, {\"type\": \"配置缺陷-未设置SameSite属性\", \"location\": \"SessionSetup.Configure() 中 new CookieOptions{...}\", \"reason\": \"未指定 SameSite（Strict/Lax），在部分浏览器默认策略缺失或不一致的情况下，会话 Cookie 可能随跨站请求发送，增加 CSRF 攻击面。\"}, {\"type\": \"业务逻辑缺陷-安全配置未生效（死代码）\", \"location\": \"SessionSetup.Configure() 方法整体\", \"reason\": \"创建了 CookieOptions 对象但从未将其应用于 HttpResponse.Cookies 或会话中间件，任何加固配置都不会实际下发到客户端，形成虚假的安全配置。\"}], \"fix_suggestions\": [\"为 CookieOptions 显式设置 Secure = true、HttpOnly = true、SameSite = SameSiteMode.Lax（或 Strict）\", \"将选项真正应用到响应，例如 response.Cookies.Append(\\\"SessionId\\\", value, options)，或在 Program.cs 中通过 builder.Services.AddSession(o => o.Cookie.SecurePolicy = CookieSecurePolicy.Always; o.Cookie.HttpOnly = true; o.Cookie.SameSite = SameSiteMode.Lax) 全局配置\", \"强制全站 HTTPS 并启用 HSTS，确保会话 Cookie 仅在加密通道传输\", \"为会话 Cookie 设置合理的过期时间（MaxAge/Expires），并在认证后重新生成会话标识以防会话固定攻击\"]}",
+    "fullThinking" : "The user is asking me to act as a code auditor in free inspection mode, to find all security vulnerabilities in the given C# code. The code is about session cookie configuration missing Secure/HttpOnly flags.\n\nThe code:\n```csharp\n// 漏洞：配置——会话 Cookie 未设 Secure/HttpOnly（规则外）\nusing Microsoft.AspNetCore.Http;\npublic class SessionSetup {\n    public void Configure() {\n        var options = new CookieOptions {\n            // 缺陷：未设 Secure = true / HttpOnly = true\n            Path = \"/\"\n        };\n    }\n}\n```\n\nI need to output in JSON format:\n{\"is_vulnerable\": true|false, \"findings\": [{\"type\": \"漏洞类型\", \"location\": \"位置\", \"reason\": \"理由\"}], \"fix_suggestions\": [\"修复建议\"]}\n\nVulnerabilities to identify:\n1. Cookie missing Secure flag - cookie can be transmitted over plain HTTP, allowing interception (man-in-the-middle attacks can steal session cookies)\n2. Cookie missing HttpOnly flag - cookie can be accessed by JavaScript, making it vulnerable to XSS-based session theft\n3. Also could mention: missing SameSite attribute (helps prevent CSRF)\n4. The CookieOptions is created but never applied/used - that's a code quality issue but not necessarily security\n5. Missing Secure policy considerations\n\nLet me construct the JSON response. The instruction says \"不要输出其他内容\" (don't output other content), so I should only output the JSON.\n\nFindings:\n1. Type: 配置缺陷/会话Cookie未设Secure标志 - cookie can be sent over unencrypted HTTP\n2. Type: 配置缺陷/会话Cookie未设HttpOnly标志 - JavaScript can read the cookie, XSS can steal session\n3. Type: 配置缺陷/未设置SameSite - CSRF risk (optional but valid)\n4. Also potentially: options never applied to response - dead code, the configuration has no effect (business logic flaw - the secure configuration never takes effect)\n\nFix suggestions:\n- Set Secure = true, HttpOnly = true, SameSite = Strict/Lax\n- Use session configuration in Program.cs / Startup with Cookie.SecurePolicy = Always\n- Ensure the options are actually applied to the response\n\nOutput only JSON.",
+    "finishReason" : "stop",
+    "timedOut" : false,
+    "error" : null,
+    "errorCode" : null,
+    "model" : "glm-4.5",
+    "promptTokens" : 195,
+    "completionTokens" : 926,
+    "toolCalls" : [ ]
+  },
+  "schema" : "benchmark-replay/1",
+  "snapshotId" : "cc86c109e92ec8642ddd02738ff98022a2780efe09656e4bcf50d301f1c16760"
+}

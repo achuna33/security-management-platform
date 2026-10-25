@@ -10,6 +10,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -139,11 +140,16 @@ public class ChatSkillPromptEnricher {
                     chatContextAggregator.aggregate(projectId, sessionId, contextKeys);
             com.codeaudit.code_audit_backend.audit.ai.skill.chatctx.ProjectArtifactLocator.LocatedArtifact artifact =
                     projectArtifactLocator.locate(config != null ? config.getFileUuid() : null);
+            // 技能脚本（cli 形态）只认目录：zip 制品物化为幂等解压缓存目录，失败回退原制品路径
+            Path sourceDir = projectArtifactLocator.materializeDirectory(config != null ? config.getFileUuid() : null);
+            if (sourceDir == null && artifact != null) {
+                sourceDir = artifact.getPath();
+            }
             Map<String, Object> scriptResult = null;
             Map<String, Object> exportData = null;
             Map<String, Object> ingestData = null;
             ChatScriptProducts products = runChatHookScripts(skills, projectId, sessionId,
-                    language, userMessage, bundle, artifact);
+                    language, userMessage, bundle, artifact, sourceDir);
             if (products != null) {
                 scriptResult = products.scriptResult;
                 exportData = products.exportData;
@@ -215,7 +221,8 @@ public class ChatSkillPromptEnricher {
     private ChatScriptProducts runChatHookScripts(List<ResolvedSkill> skills, Long projectId, Long sessionId,
                                                   String language, String userMessage,
                                                   com.codeaudit.code_audit_backend.audit.ai.skill.chatctx.ChatContextAggregator.ChatContextBundle bundle,
-                                                  com.codeaudit.code_audit_backend.audit.ai.skill.chatctx.ProjectArtifactLocator.LocatedArtifact artifact) {
+                                                  com.codeaudit.code_audit_backend.audit.ai.skill.chatctx.ProjectArtifactLocator.LocatedArtifact artifact,
+                                                  java.nio.file.Path sourceDir) {
         if (skillScriptRunner == null) {
             return null;
         }
@@ -249,9 +256,11 @@ public class ChatSkillPromptEnricher {
             if (bundle != null && !bundle.getContextData().isEmpty()) {
                 input.put("context", bundle.getContextData());
             }
+            if (sourceDir != null) {
+                input.put("projectSourcePath", sourceDir.toAbsolutePath().toString());
+                input.put("projectSourceKind", "dir");
+            }
             if (artifact != null) {
-                input.put("projectSourcePath", artifact.getPath().toAbsolutePath().toString());
-                input.put("projectSourceKind", artifact.getKind());
                 input.put("projectFileUuid", artifact.getFileName());
             }
             try {

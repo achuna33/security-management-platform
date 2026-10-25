@@ -1,0 +1,8 @@
+{
+  "sampleId": "xss-safe02",
+  "countsTowardMetrics": true,
+  "category": "xss",
+  "vulnerable": false,
+  "expectedFinding": "",
+  "generatedBy": "go-generate-datasets@v1"
+}

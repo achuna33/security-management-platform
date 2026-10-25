@@ -1,0 +1,424 @@
+package com.codeaudit.code_audit_backend.audit.ai.engine.replay;
+
+import com.codeaudit.code_audit_backend.analysis.benchmark.BenchmarkMetrics;
+import com.codeaudit.code_audit_backend.audit.ai.engine.AuditLlmClient;
+import com.codeaudit.code_audit_backend.audit.ai.engine.AuditLlmMessage;
+import com.codeaudit.code_audit_backend.audit.ai.engine.AuditLlmRequest;
+import com.codeaudit.code_audit_backend.audit.ai.engine.AuditLlmResult;
+import com.codeaudit.code_audit_backend.audit.ai.engine.LlmProtocol;
+import com.alibaba.fastjson2.JSONArray;
+import com.alibaba.fastjson2.JSONObject;
+
+import java.io.File;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * TODO-162/A4 · M0 四指标 harness（LLM 口径：GATEKEEPER vs PLAN_ROAM）。
+ *
+ * <p>预检结论（2026-10-23，基准方案 §5 注记）：glm-4.5 无字节级确定性，INV-A3 裁决为
+ * <b>结构等价（结论级）</b>——本 harness 的 ×3 遍语义即"结论级稳定性验证"：3 遍结论
+ * 多数一致才计入，不稳定样本计入 variance 台账（不静默取多数）。</p>
+ *
+ * <p>用法（经 {@code LlmBenchmarkHarnessTest} 驱动）：
+ * record 模式真调 glm-4.5（Key 读 {@code config/llm-benchmark.key}，经
+ * {@link BenchmarkReplayClient} 录制夹具）；replay 模式离线回放。产出
+ * {@code outputs/benchmark/llm-benchmark-*.json}（bySource.LLM 契约 + 四指标 + G5 增量）。</p>
+ */
+public final class LlmBenchmarkHarness {
+
+    static final String MODEL = "glm-4.5";
+    static final String ENDPOINT = "https://open.bigmodel.cn/api/paas/v4/chat/completions";
+    static final File KEY_FILE = new File("../config/llm-benchmark.key"); // 测试工作目录=backend/
+    static final File SEEDS_DIR = new File("../eval/benchmark-seeds");
+    static final File OUTPUT_DIR = new File("outputs/benchmark");
+
+    /** 平台答案契约关键词表（对齐 AiAuditAnswerParser 的否定词判定语义）。 */
+    private static final List<String> NEGATIVE_MARKERS = Arrays.asList(
+            "不是漏洞", "未发现漏洞", "漏洞不成立", "误报", "false positive", "not vulnerable",
+            "no vulnerability", "is_vulnerable\": false", "is_vulnerable\":false", "isvulnerable\":\"false");
+
+    private LlmBenchmarkHarness() {
+    }
+
+    // ------------------------------------------------------------------
+    // 模式提示词（输出对齐平台答案契约：is_vulnerable / 漏洞明细 / fix_suggestions）
+    // ------------------------------------------------------------------
+
+    static String gatekeeperPrompt(JSONObject label, String code) {
+        String claim = label.getString("title");
+        return "你是代码审计守门人（GATEKEEPER）。静态引擎报告了以下候选缺陷，请复核其真实性。\n"
+                + "候选缺陷：" + claim + "\n\n被审代码：\n```go\n" + code + "\n```\n"
+                + "按以下 JSON 契约输出（不要输出其他内容）：\n"
+                + "{\"is_vulnerable\": true|false, \"reason\": \"判定理由（60字内）\", "
+                + "\"propagation_path\": \"若成立给出污点路径\", \"fix_suggestions\": [\"修复建议\"]}";
+    }
+
+    static String planRoamPrompt(String lang, String code) {
+        return "你是代码审计员（自由巡检模式）。自由巡检以下" + lang + "代码，找出全部安全漏洞"
+                + "（包括但不限于注入、越权、业务逻辑、加密误用、配置缺陷）。\n"
+                + "```" + lang + "\n" + code + "\n```\n"
+                + "按以下 JSON 契约输出（不要输出其他内容）：\n"
+                + "{\"is_vulnerable\": true|false, \"findings\": [{\"type\": \"漏洞类型\", "
+                + "\"location\": \"位置\", \"reason\": \"理由\"}], \"fix_suggestions\": [\"修复建议\"]}";
+    }
+
+    // ------------------------------------------------------------------
+    // 判定（结论级）：is_vulnerable 语义 + 巡检锚点命中
+    // ------------------------------------------------------------------
+
+    /** 结论级判定：答案文本 → 是否判定存在漏洞（否定词表 + 显式 true/false 双路）。 */
+    static boolean concludeVulnerable(String answer) {
+        if (answer == null || answer.trim().isEmpty()) {
+            return false;
+        }
+        String lower = answer.toLowerCase();
+        String extracted = extractJsonBlock(answer);
+        String target = extracted != null ? extracted : answer;
+        // 显式 false 优先（防止"若未修复则…false positive…"类表述误判）
+        if (target.contains("\"is_vulnerable\": false") || target.contains("\"is_vulnerable\":false")
+                || target.contains("\"isVulnerable\": false") || target.contains("\"isVulnerable\":\"false\"")) {
+            return false;
+        }
+        if (target.contains("\"is_vulnerable\": true") || target.contains("\"is_vulnerable\":true")
+                || target.contains("\"isVulnerable\": true") || target.contains("\"isVulnerable\":\"true\"")) {
+            return true;
+        }
+        for (String marker : NEGATIVE_MARKERS) {
+            if (lower.contains(marker.toLowerCase())) {
+                return false;
+            }
+        }
+        return target.contains("漏洞") || target.contains("vulnerabilit");
+    }
+
+    /**
+     * 巡检锚点命中：expectedFinding 的<b>代码标识符令牌</b>（dbQueryOrder/orderId 等）须全部
+     * 出现于答案（标识符是代码级事实，措辞无关）；无标识符时回退关键词块包含。
+     * 首版整串包含过严——模型用自己的措辞复述同一缺陷时全部 miss（M0 首录 2 例归因）。
+     */
+    static boolean anchorHit(String expectedFinding, String answer) {
+        if (expectedFinding == null || expectedFinding.trim().isEmpty()) {
+            return false;
+        }
+        String normAnswer = normalize(answer);
+        java.util.List<String> identifiers = new ArrayList<String>();
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("[A-Za-z_][A-Za-z0-9_.$]{2,}")
+                .matcher(expectedFinding);
+        while (m.find()) {
+            String id = m.group().toLowerCase().replaceAll("[.$]+$", "");
+            if (id.length() >= 3 && !isStopIdentifier(id)) {
+                identifiers.add(id);
+            }
+        }
+        if (!identifiers.isEmpty()) {
+            // 60% 多数命中：模型可能把个别标识符意译（user_id→"用户过滤"），
+            // 但代码级事实（dbQueryOrder/orderId）应多数保留
+            int hit = 0;
+            for (String id : identifiers) {
+                if (normAnswer.contains(id)) {
+                    hit++;
+                }
+            }
+            int required = Math.max(1, (int) Math.ceil(identifiers.size() * 0.6D));
+            return hit >= required;
+        }
+        // 无标识符锚点：中文关键词块（≥2 字）任一命中即可
+        for (String chunk : expectedFinding.split("[^\\u4e00-\\u9fa5A-Za-z0-9]+")) {
+            if (chunk.length() >= 3 && normAnswer.contains(normalize(chunk))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isStopIdentifier(String id) {
+        return id.equals("the") || id.equals("and") || id.equals("for") || id.equals("sql")
+                || id.equals("api") || id.equals("id") || id.equals("url");
+    }
+
+    private static String normalize(String s) {
+        return s == null ? "" : s.replaceAll("\\s+", "").toLowerCase();
+    }
+
+    private static String extractJsonBlock(String text) {
+        int start = text.indexOf('{');
+        int end = text.lastIndexOf('}');
+        if (start >= 0 && end > start) {
+            return text.substring(start, end + 1);
+        }
+        return null;
+    }
+
+    // ------------------------------------------------------------------
+    // LLM 客户端（OpenAI 兼容直连；replay 由 BenchmarkReplayClient 包装接管）
+    // ------------------------------------------------------------------
+
+    static AuditLlmClient benchClient() throws Exception {
+        if (!KEY_FILE.isFile()) {
+            throw new IllegalStateException("缺少 " + KEY_FILE + "（record 模式必需；replay 模式不经此路径）");
+        }
+        final String apiKey = new String(Files.readAllBytes(KEY_FILE.toPath()), StandardCharsets.UTF_8).trim();
+        return new AuditLlmClient() {
+            @Override
+            public LlmProtocol protocol() {
+                return LlmProtocol.OPENAI_COMPATIBLE;
+            }
+
+            @Override
+            public AuditLlmResult sendBlocking(AuditLlmRequest request,
+                                               com.codeaudit.code_audit_backend.audit.ai.engine.AuditLlmStreamCallback callback) {
+                try {
+                    JSONObject body = new JSONObject();
+                    body.put("model", request.getModel() != null ? request.getModel() : MODEL);
+                    body.put("temperature", request.getTemperature() != null ? request.getTemperature() : 0.0D);
+                    body.put("max_tokens", request.getMaxTokens() != null ? request.getMaxTokens() : 4096);
+                    JSONArray messages = new JSONArray();
+                    for (AuditLlmMessage m : request.getMessages()) {
+                        JSONObject msg = new JSONObject();
+                        msg.put("role", m.getRole());
+                        msg.put("content", m.getContent());
+                        messages.add(msg);
+                    }
+                    body.put("messages", messages);
+                    HttpURLConnection conn = (HttpURLConnection) new URL(ENDPOINT).openConnection();
+                    conn.setRequestMethod("POST");
+                    conn.setConnectTimeout(15000);
+                    conn.setReadTimeout(180000);
+                    conn.setDoOutput(true);
+                    conn.setRequestProperty("Content-Type", "application/json");
+                    conn.setRequestProperty("Authorization", "Bearer " + apiKey);
+                    try (OutputStream out = conn.getOutputStream()) {
+                        out.write(body.toJSONString().getBytes(StandardCharsets.UTF_8));
+                    }
+                    int code = conn.getResponseCode();
+                    InputStream stream = code >= 400 ? conn.getErrorStream() : conn.getInputStream();
+                    String text = new String(readAll(stream), StandardCharsets.UTF_8);
+                    if (code >= 400) {
+                        throw new IllegalStateException("LLM HTTP " + code + ": "
+                                + text.substring(0, Math.min(200, text.length())));
+                    }
+                    JSONObject resp = JSONObject.parseObject(text);
+                    JSONObject message = resp.getJSONArray("choices").getJSONObject(0).getJSONObject("message");
+                    JSONObject usage = resp.getJSONObject("usage");
+                    AuditLlmResult result = new AuditLlmResult();
+                    result.setFullAnswer(message.getString("content") != null ? message.getString("content") : "");
+                    result.setFullThinking(message.getString("reasoning_content") != null
+                            ? message.getString("reasoning_content") : "");
+                    result.setModel(body.getString("model"));
+                    result.setFinishReason("stop");
+                    if (usage != null) {
+                        result.setPromptTokens(usage.getLong("prompt_tokens"));
+                        result.setCompletionTokens(usage.getLong("completion_tokens"));
+                    }
+                    return result;
+                } catch (Exception e) {
+                    AuditLlmResult fail = new AuditLlmResult();
+                    fail.setError(String.valueOf(e.getMessage()));
+                    return fail;
+                }
+            }
+        };
+    }
+
+    private static byte[] readAll(InputStream in) throws Exception {
+        java.io.ByteArrayOutputStream buffer = new java.io.ByteArrayOutputStream();
+        byte[] chunk = new byte[8192];
+        int n;
+        while ((n = in.read(chunk)) > 0) {
+            buffer.write(chunk, 0, n);
+        }
+        return buffer.toByteArray();
+    }
+
+    // ------------------------------------------------------------------
+    // 主流程：seeds × modes × runs（结论级多数一致；不稳定计 variance）
+    // ------------------------------------------------------------------
+
+    public static JSONObject run(AuditLlmClient client, int runs, Integer seedLimit, String[] languages)
+            throws Exception {
+        List<JSONObject> seeds = loadSeeds(languages);
+        if (seedLimit != null && seeds.size() > seedLimit) {
+            seeds = seeds.subList(0, seedLimit);
+        }
+        BenchmarkMetrics.ModeRun gatekeeper = new BenchmarkMetrics.ModeRun();
+        gatekeeper.setMode("GATEKEEPER");
+        BenchmarkMetrics.ModeRun planRoam = new BenchmarkMetrics.ModeRun();
+        planRoam.setMode("PLAN_ROAM");
+        List<String> varianceLog = new ArrayList<String>();
+
+        for (JSONObject seed : seeds) {
+            auditOneSeed(client, seed, gatekeeper, planRoam, runs, varianceLog);
+        }
+
+        BenchmarkMetrics.Summary gkSummary = BenchmarkMetrics.summarize(gatekeeper);
+        BenchmarkMetrics.Summary roamSummary = BenchmarkMetrics.summarize(planRoam);
+
+        Map<String, Object> root = new LinkedHashMap<String, Object>();
+        root.put("schema", "llm-benchmark/1");
+        root.put("mode", "llm-record-replay@v1");
+        root.put("sampleVersion", "seeds60@glm-4.5");
+        root.put("equivalence", "STRUCTURAL（结论级——2026-10-23 预检裁决，见基准方案 §5 注记）");
+        root.put("seedCount", seeds.size());
+        root.put("runs", runs);
+        root.put("varianceSeeds", varianceLog);
+        JSONObject byMode = new JSONObject(new LinkedHashMap<String, Object>());
+        byMode.put("GATEKEEPER", JSONObject.parseObject(com.alibaba.fastjson2.JSON.toJSONString(gkSummary)));
+        byMode.put("PLAN_ROAM", JSONObject.parseObject(com.alibaba.fastjson2.JSON.toJSONString(roamSummary)));
+        byMode.put("recallDelta_G5", BenchmarkMetrics.recallDelta(roamSummary, gkSummary));
+        root.put("modes", byMode);
+        root.put("scope", buildScope());
+        return new JSONObject(root);
+    }
+
+    private static Map<String, Object> buildScope() {
+        Map<String, Object> scope = new LinkedHashMap<String, Object>();
+        scope.put("declared", Boolean.TRUE);
+        scope.put("displayStatus", "COMPLETE_SEEDS");
+        scope.put("note", "LLM 双模式四指标（60 种子、结论级结构等价口径、glm-4.5）");
+        return scope;
+    }
+
+    private static void auditOneSeed(AuditLlmClient client, JSONObject seed,
+                                     BenchmarkMetrics.ModeRun gatekeeper, BenchmarkMetrics.ModeRun planRoam,
+                                     int runs, List<String> varianceLog) throws Exception {
+        String sampleId = seed.getString("sampleId");
+        String lang = seed.getString("language");
+        boolean vulnerable = Boolean.TRUE.equals(seed.getBoolean("vulnerable"));
+        boolean beyond = Boolean.TRUE.equals(seed.getBoolean("beyondSastRules"));
+        String category = seed.getString("category");
+        String code = new String(Files.readAllBytes(
+                new File(SEEDS_DIR, lang + "/cases/" + seed.getString("entryFile")).toPath()),
+                StandardCharsets.UTF_8);
+
+        // GATEKEEPER：候选复核（候选 = 标注缺陷声明；safe 种子给同类错误候选——守门人应否决）
+        boolean[] gkVerdicts = new boolean[runs];
+        boolean[] roamVerdicts = new boolean[runs];
+        long gkIn = 0;
+        long gkOut = 0;
+        long roamIn = 0;
+        long roamOut = 0;
+        for (int i = 0; i < runs; i++) {
+            AuditLlmResult gk = call(client, "GATEKEEPER", sampleId, i, gatekeeperPrompt(seed, code));
+            gkVerdicts[i] = concludeVulnerable(gk.getFullAnswer());
+            gkIn += gk.getPromptTokens() != null ? gk.getPromptTokens() : 0;
+            gkOut += gk.getCompletionTokens() != null ? gk.getCompletionTokens() : 0;
+        }
+        for (int i = 0; i < runs; i++) {
+            AuditLlmResult roam = call(client, "PLAN_ROAM", sampleId, i, planRoamPrompt(lang, code));
+            // 巡检命中 = 判漏洞 且（有锚点时）锚点命中；safe 种子判漏洞即误报
+            roamVerdicts[i] = concludeVulnerable(roam.getFullAnswer())
+                    && (vulnerable ? anchorHit(seed.getString("expectedFinding"), roam.getFullAnswer()) : true);
+            roamIn += roam.getPromptTokens() != null ? roam.getPromptTokens() : 0;
+            roamOut += roam.getCompletionTokens() != null ? roam.getCompletionTokens() : 0;
+        }
+        gatekeeper.setTokensIn(gatekeeper.getTokensIn() + gkIn);
+        gatekeeper.setTokensOut(gatekeeper.getTokensOut() + gkOut);
+        planRoam.setTokensIn(planRoam.getTokensIn() + roamIn);
+        planRoam.setTokensOut(planRoam.getTokensOut() + roamOut);
+        boolean gk = majority(gkVerdicts);
+        boolean roam = majority(roamVerdicts);
+        if (!stable(gkVerdicts)) {
+            varianceLog.add("GATEKEEPER/" + sampleId + ":" + Arrays.toString(gkVerdicts));
+        }
+        if (!stable(roamVerdicts)) {
+            varianceLog.add("PLAN_ROAM/" + sampleId + ":" + Arrays.toString(roamVerdicts));
+        }
+
+        appendSeed(gatekeeper, sampleId, category, beyond, gk, vulnerable);
+        appendSeed(planRoam, sampleId, category, beyond, roam, vulnerable);
+    }
+
+    private static AuditLlmResult call(AuditLlmClient client, String mode, String sampleId, int run, String prompt) {
+        List<AuditLlmMessage> messages = new ArrayList<AuditLlmMessage>();
+        // 轮次标记：×3 采样时每遍须为独立请求（requestHash 含消息内容）——否则三遍命中
+        // 同一夹具变成复读，结论级稳定性验证失效（M0 ×3 补录的设计修正）
+        messages.add(AuditLlmMessage.user(prompt + "\n(采样轮次 " + (run + 1) + ")"));
+        AuditLlmRequest request = AuditLlmRequest.builder()
+                .messages(messages)
+                .model(MODEL)
+                .endpoint(ENDPOINT)
+                .temperature(0.0D)
+                .maxTokens(4096)
+                .timeoutSeconds(180)
+                .build();
+        AuditLlmResult result = client.sendBlocking(request, null);
+        if (result == null || result.getFullAnswer() == null || result.getError() != null) {
+            throw new IllegalStateException("LLM 调用失败 " + mode + "/" + sampleId + "#" + run + ": "
+                    + (result != null ? result.getError() : "null"));
+        }
+        return result;
+    }
+
+    private static void appendSeed(BenchmarkMetrics.ModeRun run, String sampleId, String category,
+                                   boolean beyond, boolean found, boolean vulnerable) {
+        BenchmarkMetrics.SeedResult seed = new BenchmarkMetrics.SeedResult();
+        seed.setSeedId(sampleId);
+        seed.setCategory(category);
+        seed.setBeyondSastRules(beyond);
+        seed.setFound(found);
+        seed.setTruePositive(found && vulnerable);
+        run.getSeedResults().add(seed);
+        if (found) {
+            run.setTotalFindings(run.getTotalFindings() + 1);
+            if (!vulnerable) {
+                run.setFalsePositives(run.getFalsePositives() + 1);
+            }
+        }
+    }
+
+    private static boolean majority(boolean[] verdicts) {
+        int t = 0;
+        for (boolean v : verdicts) {
+            if (v) {
+                t++;
+            }
+        }
+        return t * 2 > verdicts.length;
+    }
+
+    private static boolean stable(boolean[] verdicts) {
+        boolean first = verdicts[0];
+        for (boolean v : verdicts) {
+            if (v != first) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    static List<JSONObject> loadSeeds(String[] languages) throws Exception {
+        List<JSONObject> out = new ArrayList<JSONObject>();
+        for (String lang : languages) {
+            File labels = new File(SEEDS_DIR, lang + "/labels.json");
+            if (!labels.isFile()) {
+                continue;
+            }
+            for (Object item : JSONArray.parseArray(
+                    new String(Files.readAllBytes(labels.toPath()), StandardCharsets.UTF_8))) {
+                JSONObject label = (JSONObject) item;
+                if (Boolean.TRUE.equals(label.getBoolean("countsTowardMetrics"))) {
+                    out.add(label);
+                }
+            }
+        }
+        return out;
+    }
+
+    static void writeOutput(JSONObject report) throws Exception {
+        OUTPUT_DIR.mkdirs();
+        File out = new File(OUTPUT_DIR, "llm-benchmark-" + System.currentTimeMillis() + ".json");
+        Files.write(out.toPath(), report.toJSONString().getBytes(StandardCharsets.UTF_8));
+        System.out.println("[llm-benchmark] report -> " + out.getAbsolutePath());
+    }
+}

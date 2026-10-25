@@ -40,6 +40,38 @@ public class SkillScriptDecl {
      */
     private String hook = HOOK_MANUAL;
 
+    /** 执行形态：stdio（缺省，平台 JSON 契约）/ cli（argv 命令行风格，SKILL.md 自动转换生成）。 */
+    public static final String RUN_MODE_STDIO = "stdio";
+    public static final String RUN_MODE_CLI = "cli";
+
+    private String runMode = RUN_MODE_STDIO;
+
+    /**
+     * cli 模式 argv 模板：{@code {key}} 占位引用 stdin 上下文键（如 {@code {projectSourcePath}}），
+     * 占位符无法解析时整个脚本拒绝执行（避免脚本扫描错误目录）。stdio 模式忽略。
+     */
+    private java.util.List<String> args = new java.util.ArrayList<>();
+
+    /**
+     * cli 模式 stdout 处理：text（缺省，整体包装为单条 hint）/ json（解析为 data 对象）。
+     * 两种模式均要求退出码 0，失败信息取自 stderr。
+     */
+    public static final String OUTPUT_TEXT = "text";
+    public static final String OUTPUT_JSON = "json";
+
+    private String output = OUTPUT_TEXT;
+
+    /** cli+text 模式单条 hint 截断字符数；缺省/非法时用运行时默认。 */
+    private int hintsMaxChars = 0;
+
+    public boolean isCliMode() {
+        return RUN_MODE_CLI.equalsIgnoreCase(runMode == null ? "" : runMode.trim());
+    }
+
+    public boolean isJsonOutput() {
+        return OUTPUT_JSON.equalsIgnoreCase(output == null ? "" : output.trim());
+    }
+
     public boolean isPreAuditHook() {
         return HOOK_PRE_AUDIT.equalsIgnoreCase(hook == null ? "" : hook.trim());
     }

@@ -1,0 +1,8 @@
+{
+  "sampleId": "sqli-v01-s0",
+  "countsTowardMetrics": true,
+  "category": "sqli",
+  "vulnerable": true,
+  "expectedFinding": "SQL 拼接（js-sql-injection）",
+  "generatedBy": "node-generate-datasets@v1"
+}

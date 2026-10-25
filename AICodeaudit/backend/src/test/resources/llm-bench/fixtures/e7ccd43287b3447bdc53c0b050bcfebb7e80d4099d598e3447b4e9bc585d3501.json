@@ -1,0 +1,20 @@
+{
+  "messageCount" : 1,
+  "modelId" : "glm-4.5",
+  "protocol" : "OPENAI_COMPATIBLE",
+  "requestHash" : "e7ccd43287b3447bdc53c0b050bcfebb7e80d4099d598e3447b4e9bc585d3501",
+  "result" : {
+    "fullAnswer" : "{\"is_vulnerable\": false, \"reason\": \"用户输入通过 ? 占位符作为绑定参数传入，未拼接进 SQL 字符串，参数化机制已阻断注入，属安全对照样例，不应判为 PROVEN。\", \"propagation_path\": \"不成立：req.query.name → 绑定参数 [?] → 数据库参数化执行，无污点拼接路径\", \"fix_suggestions\": [\"保持现有占位符参数化写法，勿改为字符串拼接或模板插值\", \"可选：对 name 增加长度/字符白名单校验以加固防御\"]}",
+    "fullThinking" : "The candidate defect is a SQL injection check. The code uses placeholder parameterized query (`pool.query('SELECT ... WHERE name = ?', [req.query.name])`) which is the safe pattern. The comment even says it's a safe control - should NOT be reported as PROVEN.\n\nThe code is in JavaScript (Node.js with mysql-style pool.query), despite the Go comment header \"// 安全对照：参数化查询（safe——不应报 PROVEN）\". The comment says Go but code is JS. Regardless, the analysis: the user input `req.query.name` is passed as a parameter value, not concatenated into the query string. So it's parameterized - safe against SQL injection.\n\nis_vulnerable: false\n\nReason: Uses placeholder `?` with parameter array, user input passed as bound parameter, not concatenated into SQL, so no injection.\n\npropagation_path: empty or \"不成立\" — since not vulnerable, propagation path should indicate none.\n\nfix_suggestions: could suggest keeping parameterization, maybe validating input type, etc. Since it's not vulnerable, suggestions like \"保持参数化查询\" and maybe \"可对输入做白名单校验\".\n\nOutput JSON only.",
+    "finishReason" : "stop",
+    "timedOut" : false,
+    "error" : null,
+    "errorCode" : null,
+    "model" : "glm-4.5",
+    "promptTokens" : 197,
+    "completionTokens" : 369,
+    "toolCalls" : [ ]
+  },
+  "schema" : "benchmark-replay/1",
+  "snapshotId" : "cc86c109e92ec8642ddd02738ff98022a2780efe09656e4bcf50d301f1c16760"
+}

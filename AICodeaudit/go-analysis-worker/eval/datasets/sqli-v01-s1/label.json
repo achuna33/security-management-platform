@@ -1,0 +1,8 @@
+{
+  "sampleId": "sqli-v01-s1",
+  "countsTowardMetrics": true,
+  "category": "sqli",
+  "vulnerable": true,
+  "expectedFinding": "db.Query/Exec 污点拼接（.query/.exec/.queryrow/.querycontext args[0]）",
+  "generatedBy": "go-generate-datasets@v1"
+}

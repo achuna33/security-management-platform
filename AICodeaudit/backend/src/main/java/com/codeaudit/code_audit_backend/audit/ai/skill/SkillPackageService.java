@@ -317,6 +317,13 @@ public class SkillPackageService {
      * 定位 skill.yml；缺失时兜底：若包内存在 Claude/DeepSeek harness 格式的 SKILL.md
      * （frontmatter + 正文），解析 frontmatter 并以正文为 promptSection 自动生成 skill.yml
      * （写在 SKILL.md 同目录，随包一并安装）。两种清单都缺失才报错。
+     * <p>
+     * 自动生成时同时补齐执行能力（对齐 ZCode 等 harness 侧"SKILL.md + scripts/"格式）：
+     * <ul>
+     * <li>triggers.defectTypes：从 description 提取对话触发词（无触发词的技能在对话链路恒不命中）；
+     * <li>scripts：scripts/ 下每个 .py 注册一条声明，首个脚本挂 chat 钩子（cli 形态，
+     * argv 取 stdin 上下文的 projectSourcePath，stdout 文本整体作为 hint 注入）。
+     * </ul>
      */
     private Path locateManifestOrConvert(Path staging, String singleRoot) throws IOException {
         Path manifestPath = locateManifest(staging, singleRoot);
@@ -330,7 +337,8 @@ public class SkillPackageService {
                             + "也无 SKILL.md 可自动转换）");
         }
         log.info("未找到 skill.yml，检测到 SKILL.md，自动转换: {}", skillMd);
-        String converted = convertSkillMd(new String(Files.readAllBytes(skillMd), StandardCharsets.UTF_8));
+        String converted = convertSkillMd(new String(Files.readAllBytes(skillMd), StandardCharsets.UTF_8),
+                skillMd.getParent());
         Path generated = skillMd.getParent().resolve(SkillPackagePaths.MANIFEST_FILE_NAME);
         Files.write(generated, converted.getBytes(StandardCharsets.UTF_8));
         return generated;
@@ -352,11 +360,12 @@ public class SkillPackageService {
     }
 
     /**
-     * SKILL.md → skill.yml 转换：解析 frontmatter（name/description 等），
-     * 正文整体作为 promptSection（PROMPT 级技能）。生成的清单仍走
-     * {@link SkillManifestParser#parse} 强校验，非法 id/空 frontmatter 在解析阶段拦截。
+     * SKILL.md → skill.yml 转换：解析 frontmatter（name/description 等），正文整体作为
+     * promptSection（PROMPT 级技能）；description 提取对话触发词（triggers.defectTypes），
+     * scripts/ 下 .py 自动注册为可执行声明（首个挂 chat 钩子，cli 形态）。
+     * 生成的清单仍走 {@link SkillManifestParser#parse} 强校验，非法 id/空 frontmatter 在解析阶段拦截。
      */
-    private String convertSkillMd(String skillMdText) {
+    private String convertSkillMd(String skillMdText, Path skillDir) {
         String text = skillMdText.replace("\r\n", "\n");
         if (!text.startsWith("---\n")) {
             throw new IllegalArgumentException("SKILL.md 缺少 YAML frontmatter（应以 --- 开头）");
@@ -391,7 +400,116 @@ public class SkillPackageService {
         manifest.put("author", "SKILL.md 自动转换导入");
         manifest.put("description", description != null ? description.toString() : "");
         manifest.put("promptSection", body);
+        // 对话触发词：缺省时技能在对话链路恒不命中（defectTypes 空被视为通配，通配不进对话）
+        java.util.List<String> keywords = extractChatKeywords(description != null ? description.toString() : "");
+        if (!keywords.isEmpty()) {
+            java.util.Map<String, Object> triggers = new java.util.LinkedHashMap<>();
+            triggers.put("defectTypes", keywords);
+            manifest.put("triggers", triggers);
+        }
+        // scripts/ 下 .py 自动注册；首个挂 chat 钩子（cli 形态，目标路径来自 stdin 上下文 projectSourcePath）
+        java.util.List<java.util.Map<String, Object>> scripts = buildAutoScriptDecls(skillDir);
+        if (!scripts.isEmpty()) {
+            manifest.put("scripts", scripts);
+        }
         return new org.yaml.snakeyaml.Yaml().dump(manifest);
+    }
+
+    /** 触发词提取黑名单：框架叙事词与高频泛化动词，命中即丢弃。 */
+    private static final java.util.Set<String> KEYWORD_DENYLIST = java.util.Collections.unmodifiableSet(
+            new java.util.HashSet<>(java.util.Arrays.asList(
+                    "当用户", "时使用", "即使用户", "也要触发", "用户", "使用", "触发", "支持",
+                    "扫描", "检查", "分析", "评估", "要求", "优先", "缺失", "回退", "输出", "等")));
+
+    /** 动词前缀：切分出的短语以此开头时去掉前缀再保留（"跑 npm audit" → "npm audit"）。 */
+    private static final String[] KEYWORD_VERB_PREFIXES = {"跑", "查", "做", "评估", "分析", "扫描", "检查", "要求"};
+
+    /**
+     * 从 SKILL.md description 提取对话触发词：截取"当用户要求…时使用"场景段（无则整段），
+     * 按中英文标点与斜杠切分，清洗后收集；中文短语超过 3 字时追加前 2 字候选
+     * （用户消息按"包含即命中"匹配，短词召回长尾表达）。最多 12 个。
+     */
+    static java.util.List<String> extractChatKeywords(String description) {
+        java.util.List<String> keywords = new java.util.ArrayList<>();
+        if (description == null || description.trim().isEmpty()) {
+            return keywords;
+        }
+        String text = description.trim();
+        // 场景段优先：当用户要求 X 时使用 → X
+        java.util.regex.Matcher scene = java.util.regex.Pattern
+                .compile("当用户要求(.+?)时使用", java.util.regex.Pattern.DOTALL).matcher(text);
+        String scope = scene.find() ? scene.group(1) : text;
+        for (String phrase : scope.split("[、，,。；;（）()\\n]")) {
+            for (String token : phrase.split("/")) {
+                String cleaned = token.trim();
+                for (String prefix : KEYWORD_VERB_PREFIXES) {
+                    if (cleaned.startsWith(prefix) && cleaned.length() > prefix.length()) {
+                        cleaned = cleaned.substring(prefix.length()).trim();
+                    }
+                }
+                if (!isKeywordCandidate(cleaned)) {
+                    continue;
+                }
+                addKeyword(keywords, cleaned);
+                // 中文长短语补短词候选（"依赖漏洞"→"依赖"），提升消息命中召回
+                if (cleaned.codePoints().count() > 3 && cleaned.chars().anyMatch(c -> c > 0x4E00)) {
+                    addKeyword(keywords, cleaned.substring(0, 2));
+                }
+            }
+        }
+        return keywords.size() > 12 ? new java.util.ArrayList<>(keywords.subList(0, 12)) : keywords;
+    }
+
+    private static boolean isKeywordCandidate(String token) {
+        if (token == null || token.length() < 2 || token.length() > 16) {
+            return false;
+        }
+        if (KEYWORD_DENYLIST.contains(token.toLowerCase())) {
+            return false;
+        }
+        // 至少含一个字母/汉字（排除纯数字与符号片段）
+        return token.chars().anyMatch(c -> Character.isLetter(c));
+    }
+
+    private static void addKeyword(java.util.List<String> keywords, String keyword) {
+        String normalized = keyword.trim();
+        if (isKeywordCandidate(normalized) && !keywords.contains(normalized)) {
+            keywords.add(normalized);
+        }
+    }
+
+    /** scripts/ 下 .py（字典序）→ 声明列表：首个 hook=chat（runMode=cli，目标路径占位），其余 manual。 */
+    private static java.util.List<java.util.Map<String, Object>> buildAutoScriptDecls(Path skillDir) {
+        java.util.List<java.util.Map<String, Object>> scripts = new java.util.ArrayList<>();
+        Path scriptsDir = skillDir.resolve("scripts");
+        if (!Files.isDirectory(scriptsDir)) {
+            return scripts;
+        }
+        java.util.List<Path> entries = new java.util.ArrayList<>();
+        try (DirectoryStream<Path> stream = Files.newDirectoryStream(scriptsDir, "*.py")) {
+            stream.forEach(entries::add);
+        } catch (IOException e) {
+            return scripts;
+        }
+        entries.sort(Comparator.comparing(Path::getFileName));
+        boolean first = true;
+        for (Path entry : entries) {
+            java.util.Map<String, Object> decl = new java.util.LinkedHashMap<>();
+            String fileName = entry.getFileName().toString();
+            decl.put("name", fileName.endsWith(".py") ? fileName.substring(0, fileName.length() - 3) : fileName);
+            decl.put("entry", "scripts/" + fileName);
+            decl.put("description", "SKILL.md 自动转换注册" + (first ? "（chat 钩子）" : ""));
+            decl.put("hook", first ? SkillScriptDecl.HOOK_CHAT : SkillScriptDecl.HOOK_MANUAL);
+            decl.put("runMode", SkillScriptDecl.RUN_MODE_CLI);
+            if (first) {
+                decl.put("args", java.util.Collections.singletonList("{projectSourcePath}"));
+                decl.put("output", SkillScriptDecl.OUTPUT_TEXT);
+                decl.put("timeoutSeconds", 120);
+            }
+            scripts.add(decl);
+            first = false;
+        }
+        return scripts;
     }
 
     private void validateScriptsExist(SkillManifest manifest, Path packageRoot) {

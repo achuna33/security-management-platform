@@ -1,0 +1,20 @@
+{
+  "messageCount" : 1,
+  "modelId" : "glm-4.5",
+  "protocol" : "OPENAI_COMPATIBLE",
+  "requestHash" : "acb926b392b119d53959f4202a94c69c3057eca9e5ed635f320f0a6f377f69fe",
+  "result" : {
+    "fullAnswer" : "{\"is_vulnerable\": true, \"reason\": \"uid从认证上下文取出后未参与查询，FindOrder仅按orderId过滤，任意登录用户可遍历ID读取他人订单，属真实IDOR。\", \"propagation_path\": \"source: Request.Query[\\\"id\\\"] → int.Parse → orderId → Db.FindOrder(orderId)（缺失约束点：应加 user_id = uid）→ sink: Ok(order) 返回他人订单数据\", \"fix_suggestions\": [\"将uid传入数据层：FindOrder(orderId, uid)，SQL加 AND user_id=@uid 条件\", \"查询返回后二次校验 order.UserId == uid，不匹配时返回404以避免资源枚举\", \"订单主键改用不可预测的GUID/雪花ID，降低ID遍历风险\", \"在服务层统一实现资源级授权中间件，并为跨用户访问场景补充单元测试\"]}",
+    "fullThinking" : "Let me analyze this candidate vulnerability report.\n\nThe code shown is a mix of Go comment style but C# code. The comment says \"漏洞：越权——按 id 查订单未校验归属\" (Vulnerability: IDOR - querying order by id without ownership check).\n\nThe code:\n```csharp\n[HttpGet(\"/order\")]\npublic IActionResult Get() {\n    var uid = (int)HttpContext.Items[\"uid\"];\n    var orderId = int.Parse(Request.Query[\"id\"]);\n    var order = Db.FindOrder(orderId);\n    return Ok(order);\n}\n```\n\nAnalysis:\n1. The code retrieves `uid` from `HttpContext.Items[\"uid\"]` (presumably set by authentication middleware) but never uses it.\n2. It parses `orderId` from the query string.\n3. It calls `Db.FindOrder(orderId)` — only by orderId, without any ownership check (no `user_id = uid` condition).\n4. It returns the order directly.\n\nThis is a classic IDOR (Insecure Direct Object Reference) / broken access control pattern. The authenticated user ID is available but not used to scope the query, so any authenticated user could access any other user's order by enumerating/guessing IDs.\n\nIs this truly vulnerable? Yes — assuming `Db.FindOrder` only filters by orderId (as stated), this is a genuine IDOR. The `uid` variable is fetched but never used, which is strong evidence that the ownership check is missing (not just handled elsewhere).\n\nOne could argue `FindOrder` internally might do the check, but the code comment and the unused `uid` strongly indicate the flaw. As a gatekeeper reviewing static analysis findings, this looks like a true positive.\n\nThe JSON contract:\n- is_vulnerable: true\n- reason: within 60 characters (Chinese characters count) — need concise reason\n- propagation_path: taint path — source: Request.Query[\"id\"] → orderId → Db.FindOrder(orderId) → Ok(order) response; missing validation point at ownership check with uid.\n- fix_suggestions: suggestions\n\nReason must be ≤60 chars. Let me draft: \"查询仅用orderId，uid取回后未参与过滤，任意登录用户可遍历ID读取他人订单，属真实IDOR。\" Let me count roughly — that's about 45 characters. Good.\n\nPropagation path: \"Request.Query[\"id\"] → int.Parse → orderId → Db.FindOrder(orderId)（无 user_id=uid 约束）→ Ok(order) 返回响应\"\n\nFix suggestions:\n1. 查询加属主条件：FindOrder(orderId, uid) 或 SQL WHERE id=@id AND user_id=@uid\n2. 查询后二次校验 order.UserId == uid，不匹配返回 404/403\n3. 对 id 使用不可枚举的 GUID/雪花ID，并在中间件统一做资源级授权\n4. 添加单元测试验证跨用户访问返回 404\n\nNote: \"propagation_path\": \"若成立给出污点路径\" — give the taint path since it's valid.\n\nOutput only JSON, no other content.",
+    "finishReason" : "stop",
+    "timedOut" : false,
+    "error" : null,
+    "errorCode" : null,
+    "model" : "glm-4.5",
+    "promptTokens" : 237,
+    "completionTokens" : 837,
+    "toolCalls" : [ ]
+  },
+  "schema" : "benchmark-replay/1",
+  "snapshotId" : "cc86c109e92ec8642ddd02738ff98022a2780efe09656e4bcf50d301f1c16760"
+}

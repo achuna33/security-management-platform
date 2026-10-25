@@ -1,0 +1,8 @@
+{
+  "sampleId": "pathtraver-v01-s1",
+  "countsTowardMetrics": true,
+  "category": "pathtraver",
+  "vulnerable": true,
+  "expectedFinding": "污点拼接文件路径（os.open/readfile/servefile args[0]）",
+  "generatedBy": "go-generate-datasets@v1"
+}

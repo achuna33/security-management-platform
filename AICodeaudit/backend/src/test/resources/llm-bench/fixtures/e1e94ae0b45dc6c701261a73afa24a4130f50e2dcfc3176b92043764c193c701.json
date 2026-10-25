@@ -1,0 +1,20 @@
+{
+  "messageCount" : 1,
+  "modelId" : "glm-4.5",
+  "protocol" : "OPENAI_COMPATIBLE",
+  "requestHash" : "e1e94ae0b45dc6c701261a73afa24a4130f50e2dcfc3176b92043764c193c701",
+  "result" : {
+    "fullAnswer" : "{\"is_vulnerable\": true, \"reason\": \"空导入 _ net/http/pprof 在 DefaultServeMux 注册处理器，:8080 对全网监听且无鉴权，构成 CWE-489 调试代码暴露。\", \"propagation_path\": \"攻击者→HTTP GET :8080/debug/pprof/{heap,cmdline,profile}→http.DefaultServeMux→pprof 注册的 handler→泄露堆内存/命令行参数，profile 端点可被滥用致 CPU 耗尽 DoS\", \"fix_suggestions\": [\"移除生产构建中的 _ net/http/pprof 空导入，改用 //go:build debug 构建标签仅在调试版本启用\", \"将 pprof 挂载到独立 mux，仅监听 127.0.0.1 的内部端口，不随业务端口对外暴露\", \"若必须保留，在路由前增加鉴权中间件（mTLS/Token）与来源 IP 白名单\", \"配合网络策略/防火墙限制 8080 端口的可达范围\"]}",
+    "fullThinking" : "The task: I'm a code review gatekeeper. The candidate vulnerability: production exposes unauthenticated pprof debug endpoints. The code:\n\n```go\npackage main\n// 漏洞：调试端点暴露——pprof 挂在生产路由无鉴权（规则外 config-combo）\nimport (\"net/http\"; _ \"net/http/pprof\")\nfunc main() {\n\thttp.ListenAndServe(\":8080\", nil) // pprof 随默认 mux 暴露在 /debug/pprof\n}\n```\n\nIs this a real vulnerability? Importing `_ \"net/http/pprof\"` registers handlers on `http.DefaultServeMux`. Then `http.ListenAndServe(\":8080\", nil)` uses DefaultServeMux. So /debug/pprof/* is exposed on port 8080 without auth. This is a well-known security misconfiguration — CWE-489 (Active Debug Code). So it is genuine.\n\nHowever, note there's also a missing handler registration — actually DefaultServeMux has no other handlers, but pprof handlers are registered. Any client who can reach port 8080 can access /debug/pprof, including CPU profile, heap dump which may leak memory contents (secrets), and /debug/pprof/cmdline leaks command-line arguments, and can be used for DoS via expensive profiling endpoints. If the server binds to all interfaces (\":8080\" listens on all interfaces), it's exposed to network.\n\nSo verdict: is_vulnerable: true.\n\nTaint/propagation path: attacker → HTTP request to :8080/debug/pprof/{heap,cmdline,profile,...} → DefaultServeMux routes to pprof handlers registered by blank import → leaks memory/args, DoS.\n\nFix suggestions:\n- Remove blank import of net/http/pprof in production build; use build tags (//go:build debug) or separate binary.\n- Or register pprof on a separate mux/internal-only listener (localhost only) protected by auth.\n- Bind to localhost if debug needed, add authentication middleware/allowlist, restrict via network policy/firewall.\n\nReason within 60 chars (Chinese). Keep concise.\n\nOutput JSON only.\n\nReason: \"空导入在 DefaultServeMux 注册 pprof，:8080 对外监听且无鉴权，攻击者可读取堆/参数并致 DoS（CWE-489）。\" — count characters roughly: need ≤60 chars. Let's count: \"空导入在DefaultServeMux注册pprof，:8080无鉴权对外，攻击者可访问/debug/pprof泄露堆内存与命令行并DoS。\" That's fine, around 55 characters.\n\nPropagation path: \"攻击者→GET :8080/debug/pprof/heap|cmdline|profile→DefaultServeMux→pprof handler→泄露内存/参数、CPU耗尽DoS\"\n\nFix suggestions: list.\n\nOutput strictly JSON.",
+    "finishReason" : "stop",
+    "timedOut" : false,
+    "error" : null,
+    "errorCode" : null,
+    "model" : "glm-4.5",
+    "promptTokens" : 202,
+    "completionTokens" : 855,
+    "toolCalls" : [ ]
+  },
+  "schema" : "benchmark-replay/1",
+  "snapshotId" : "cc86c109e92ec8642ddd02738ff98022a2780efe09656e4bcf50d301f1c16760"
+}

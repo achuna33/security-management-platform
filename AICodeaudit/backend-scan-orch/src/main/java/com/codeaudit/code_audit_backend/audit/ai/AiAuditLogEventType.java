@@ -98,6 +98,8 @@ public final class AiAuditLogEventType {
 
     /** S4/TODO-072 边提议守门结果（details 记 proposed/injected/corroborated/rejected 计数） */
     public static final String EDGE_INTAKE = "EDGE_INTAKE";
+    /** TODO-172：断点前沿调用点预扫描（details 记 zeroHit/命中分布/耗时/覆盖文件数；只标注计数不注入明细） */
+    public static final String FRONTIER_PRESCAN = "FRONTIER_PRESCAN";
     /** S6/TODO-074 INV-1 批末守门通过（mandatory 单元全部处置） */
     public static final String PLAN_GATE_PASSED = "PLAN_GATE_PASSED";
     /** S6 INV-1 批末守门未过（mandatory 单元缺处置，批不置完成；details 记 missing 计数） */

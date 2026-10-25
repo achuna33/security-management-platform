@@ -1,0 +1,8 @@
+{
+  "sampleId": "ssrf-v02-s3",
+  "countsTowardMetrics": true,
+  "category": "ssrf",
+  "vulnerable": true,
+  "expectedFinding": "用户控 URL（js-ssrf）",
+  "generatedBy": "node-generate-datasets@v1"
+}

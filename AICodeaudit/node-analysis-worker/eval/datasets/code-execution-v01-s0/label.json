@@ -1,0 +1,8 @@
+{
+  "sampleId": "code-execution-v01-s0",
+  "countsTowardMetrics": true,
+  "category": "code-execution",
+  "vulnerable": true,
+  "expectedFinding": "动态代码执行（js-code-execution）",
+  "generatedBy": "node-generate-datasets@v1"
+}

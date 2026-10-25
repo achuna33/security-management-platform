@@ -1,0 +1,20 @@
+{
+  "messageCount" : 1,
+  "modelId" : "glm-4.5",
+  "protocol" : "OPENAI_COMPATIBLE",
+  "requestHash" : "a214a73ddfca49cd37f5b733ff2faf08e96c84082fd59082841b7f880fccc6e5",
+  "result" : {
+    "fullAnswer" : "{\"is_vulnerable\": true, \"findings\": [{\"type\": \"加密误用/TLS证书校验关闭（中间人攻击）\", \"location\": \"InsecureClient 函数：tls.Config{InsecureSkipVerify: true}\", \"reason\": \"InsecureSkipVerify=true 使客户端跳过对服务端证书链及主机名（SAN/CN）的校验，接受任意证书（含自签名、伪造证书）。网络路径上的攻击者可实施中间人攻击，解密、窃听或篡改本应受 TLS 保护的流量（如凭据、Token、业务数据），TLS 的身份认证与机密性保障完全失效。\"}], \"fix_suggestions\": [\"删除 InsecureSkipVerify 或显式设置为 false，使用系统默认根证书对服务端证书进行完整校验\", \"若需连接使用私有 CA/自签名证书的内部服务，应通过 x509.CertPool 加载受信任的 CA 证书并配置 tls.Config{RootCAs: pool}，而非关闭校验\", \"禁止将 InsecureSkipVerify 通过配置项/环境变量在生产环境开启；若仅限本地调试，应在代码中强制限定（如构建标签、启动参数校验）并添加显著告警日志\", \"在 CI/CD 中引入静态扫描（如 gosec 规则 G402）阻断 InsecureSkipVerify=true 代码合入主干\"]}",
+    "fullThinking" : "The user wants me to audit this Go code for security vulnerabilities. The code creates an HTTP client with TLS certificate verification disabled (InsecureSkipVerify: true).\n\nThis is a clear vulnerability:\n1. TLS verification disabled - InsecureSkipVerify: true means the client accepts any certificate, making it vulnerable to man-in-the-middle attacks.\n\nLet me analyze:\n- `InsecureSkipVerify: true` - disables server certificate chain and hostname verification. This allows MITM attacks where an attacker can present any certificate (even self-signed) and the client will accept it, enabling eavesdropping and data tampering.\n\nThe user wants output in a specific JSON format:\n{\"is_vulnerable\": true|false, \"findings\": [{\"type\": \"漏洞类型\", \"location\": \"位置\", \"reason\": \"理由\"}], \"fix_suggestions\": [\"修复建议\"]}\n\nI should output only the JSON. Let me craft the findings:\n\nFinding 1:\n- type: \"TLS证书校验关闭/中间人攻击（加密误用）\"\n- location: \"InsecureClient 函数, tls.Config{InsecureSkipVerify: true}\"\n- reason: \"InsecureSkipVerify=true 跳过服务端证书链和主机名校验，客户端接受任意（包括自签名/伪造）证书，攻击者可在网络路径上实施中间人攻击，窃听或篡改传输数据（凭据、token 等），TLS 加密形同虚设。\"\n\nFix suggestions:\n- 移除 InsecureSkipVerify 或显式设为 false，使用系统默认根证书校验\n- 如需连接自签名服务的内部环境，使用自定义 CA 池：tls.Config{RootCAs: caCertPool}，而不是关闭校验\n- 如需跳过主机名校验（不推荐），至少保留证书链校验（VerifyPeerCertificate 自定义），并通过环境隔离/文档严格约束\n- 在 CI 中加入静态扫描（gosec G402）阻断该模式合入\n\nShould is_vulnerable be true? Yes.\n\nOutput only JSON, no other content.",
+    "finishReason" : "stop",
+    "timedOut" : false,
+    "error" : null,
+    "errorCode" : null,
+    "model" : "glm-4.5",
+    "promptTokens" : 204,
+    "completionTokens" : 730,
+    "toolCalls" : [ ]
+  },
+  "schema" : "benchmark-replay/1",
+  "snapshotId" : "cc86c109e92ec8642ddd02738ff98022a2780efe09656e4bcf50d301f1c16760"
+}

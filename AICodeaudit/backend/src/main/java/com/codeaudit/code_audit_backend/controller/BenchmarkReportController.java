@@ -44,6 +44,21 @@ public class BenchmarkReportController {
         try {
             Path dir = Paths.get(benchmarkDir);
             if (!Files.isDirectory(dir)) {
+                // M0（TODO-162/A4）：运行时目录无报告时回退到入库的 LLM 双模式基准
+                // （src/main/resources/benchmark/llm-latest.json，CI replay 口径产物）
+                try (java.io.InputStream fallback = getClass().getClassLoader()
+                        .getResourceAsStream("benchmark/llm-latest.json")) {
+                    if (fallback != null) {
+                        JsonNode report = objectMapper.readTree(fallback);
+                        body.put("available", Boolean.TRUE);
+                        body.put("fileName", "llm-latest.json (入库基准回退)");
+                        body.put("report", report);
+                        body.put("note", "运行时 harness 未跑——展示入库 M0 基准（LLM 双模式四指标）");
+                        return ResponseEntity.ok(body);
+                    }
+                } catch (Exception ignored) {
+                    // 回退失败走原空态
+                }
                 body.put("available", Boolean.FALSE);
                 body.put("message", "基准目录不存在（harness 未跑）——启动后自动生成");
                 return ResponseEntity.ok(body);
@@ -91,13 +106,28 @@ public class BenchmarkReportController {
             if (bySource != null && bySource.isObject()) {
                 body.put("bySource", bySource);
             } else {
+                // TODO-162 §10 语言矩阵：harness 产出前按引擎形态如实分语言声明口径
+                // （Java=OWASP 198 golden 门禁；Go=worker 真跑 golden；PHP=独立评测集已达标；
+                //  Node=进程内兜底冒烟；C#=worker 型未建）——不宣称未测能力
                 Map<String, Object> fallback = new LinkedHashMap<String, Object>();
-                Map<String, Object> sast = new LinkedHashMap<String, Object>();
-                sast.put("sampleScope", "全部样本（规则引擎检测口径）");
+                Map<String, Object> java = new LinkedHashMap<String, Object>();
+                java.put("sampleScope", "OWASP 198 例图引擎口径（CI golden 门禁，见 baseline.json）");
+                Map<String, Object> go = new LinkedHashMap<String, Object>();
+                go.put("sampleScope", "worker 真跑 91 例（CI multi-lang 轨道 golden）");
+                Map<String, Object> php = new LinkedHashMap<String, Object>();
+                php.put("sampleScope", "独立评测集 eval/php-sast 210 例（已达标，CI strict 回归）");
+                Map<String, Object> node = new LinkedHashMap<String, Object>();
+                node.put("sampleScope", "进程内兜底冒烟（exec/eval 2 规则能力上限口径）");
+                Map<String, Object> csharp = new LinkedHashMap<String, Object>();
+                csharp.put("sampleScope", "未测（worker 型，归 testcontainers 轨道）");
                 Map<String, Object> llm = new LinkedHashMap<String, Object>();
                 llm.put("sampleScope", "未测");
                 llm.put("note", "LLM 口径随 A4/TODO-162 record/replay 基线落地后由 harness 写入");
-                fallback.put("SAST", sast);
+                fallback.put("SAST-Java", java);
+                fallback.put("SAST-Go", go);
+                fallback.put("SAST-PHP", php);
+                fallback.put("SAST-Node", node);
+                fallback.put("SAST-C#", csharp);
                 fallback.put("LLM", llm);
                 body.put("bySource", fallback);
             }

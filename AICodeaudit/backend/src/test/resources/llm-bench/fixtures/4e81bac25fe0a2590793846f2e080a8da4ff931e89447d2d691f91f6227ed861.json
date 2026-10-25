@@ -1,0 +1,20 @@
+{
+  "messageCount" : 1,
+  "modelId" : "glm-4.5",
+  "protocol" : "OPENAI_COMPATIBLE",
+  "requestHash" : "4e81bac25fe0a2590793846f2e080a8da4ff931e89447d2d691f91f6227ed861",
+  "result" : {
+    "fullAnswer" : "{\"is_vulnerable\": true, \"reason\": \"会话Cookie仅设置Name/Value/Path，缺少Secure与HttpOnly属性，可被JS窃取或经HTTP明文传输，导致会话劫持。\", \"propagation_path\": \"newSession(r)生成会话令牌 → http.SetCookie写入Cookie且未设Secure/HttpOnly → XSS可读取document.cookie或HTTP链路可嗅探 → 令牌泄露 → 会话劫持\", \"fix_suggestions\": [\"设置 http.Cookie{Secure: true}，确保Cookie仅经HTTPS传输\", \"设置 http.Cookie{HttpOnly: true}，阻止JavaScript读取会话Cookie\", \"建议同时设置 SameSite: http.SameSiteLaxMode 增强CSRF防护，并缩短MaxAge/Expires\"]}",
+    "fullThinking" : "The user is asking me to act as a code auditor gatekeeper, reviewing a candidate vulnerability report about a session cookie missing Secure/HttpOnly flags in Go code.\n\nLet me analyze the code:\n\n```go\npackage handler\nimport (\"net/http\")\nfunc Login(w http.ResponseWriter, r *http.Request) {\n\thttp.SetCookie(w, &http.Cookie{Name: \"session\", Value: newSession(r), Path: \"/\"})\n\t// 缺陷：未设置 Secure=true 与 HttpOnly=true\n\tw.Write([]byte(\"ok\"))\n}\n```\n\nThe code sets a cookie named \"session\" with only Name, Value, and Path fields. It does not set:\n- Secure: true (cookie only sent over HTTPS)\n- HttpOnly: true (cookie not accessible via JavaScript)\n\nThis is a real security issue (CWE-1004 for HttpOnly, and cookie without Secure flag). The session cookie being accessible to JavaScript makes it vulnerable to XSS-based session theft, and without Secure flag, it could be transmitted over plain HTTP and intercepted.\n\nThis is a genuine vulnerability. The static analysis report is correct.\n\nThe output should be in JSON format as specified:\n{\"is_vulnerable\": true|false, \"reason\": \"判定理由（60字内）\", \"propagation_path\": \"若成立给出污点路径\", \"fix_suggestions\": [\"修复建议\"]}\n\nReason (within 60 characters in Chinese): 会话Cookie未设置Secure与HttpOnly属性，可被JS读取或经HTTP明文传输，存在会话劫持风险。\n\nLet me count: \"会话Cookie未设置Secure与HttpOnly属性，可被JS读取或经HTTP明文传输，存在会话劫持风险\" - that's about 45 characters, good.\n\nPropagation path: The cookie value (session token) is set via http.SetCookie without Secure/HttpOnly flags → cookie exposed to document.cookie via XSS → session token stolen → session hijacking. Or: cookie transmitted over HTTP → network interception → session theft.\n\nFix suggestions:\n1. 设置 Secure: true 确保Cookie仅经HTTPS传输\n2. 设置 HttpOnly: true 阻止JavaScript访问\n3. 建议同时设置 SameSite 属性防CSRF\n\nThe instructions say to output only the JSON, no other content. I should comply with this format.",
+    "finishReason" : "stop",
+    "timedOut" : false,
+    "error" : null,
+    "errorCode" : null,
+    "model" : "glm-4.5",
+    "promptTokens" : 214,
+    "completionTokens" : 651,
+    "toolCalls" : [ ]
+  },
+  "schema" : "benchmark-replay/1",
+  "snapshotId" : "cc86c109e92ec8642ddd02738ff98022a2780efe09656e4bcf50d301f1c16760"
+}

@@ -1,0 +1,20 @@
+{
+  "messageCount" : 1,
+  "modelId" : "glm-4.5",
+  "protocol" : "OPENAI_COMPATIBLE",
+  "requestHash" : "92714ea274a00173c063a43177cd9b24da79d8cbd6d20a2309787eccd5394945",
+  "result" : {
+    "fullAnswer" : "{\"is_vulnerable\": true, \"reason\": \"会话Cookie未设置HttpOnly与Secure属性，可被JS窃取或经HTTP明文传输，导致会话劫持风险\", \"propagation_path\": \"newSession(req) 生成会话值 → res.cookie('session', ...) 写入 Set-Cookie 响应头 → 缺少 httpOnly/secure 属性下发至客户端 → 可被 document.cookie 读取或HTTP链路嗅探\", \"fix_suggestions\": [\"res.cookie 选项增加 httpOnly: true, secure: true，防止JS读取与明文传输\", \"追加 sameSite: 'lax'（或 'strict'）缓解CSRF，并确保站点全站启用HTTPS\", \"改用 express-session 等中间件统一配置会话Cookie安全属性，避免逐处遗漏\"]}",
+    "fullThinking" : "Let me analyze this candidate vulnerability report.\n\nThe code shows:\n```go\nconst cookieParser = require('cookie-parser');\napp.use(cookieParser());\nfunction login(req, res) {\n  res.cookie('session', newSession(req), { path: '/' }); // 缺陷：未设 httpOnly/secure\n  res.end('ok');\n}\n```\n\nDespite the misleading `//go` code fence marker, this is JavaScript (Express.js). The `res.cookie('session', newSession(req), { path: '/' })` sets a session cookie without `httpOnly` or `secure` flags.\n\nThis is a genuine security issue:\n- Without `httpOnly`, the session cookie can be read by JavaScript via `document.cookie`, making it accessible to XSS attacks.\n- Without `secure`, the cookie can be transmitted over plain HTTP, susceptible to interception (e.g., man-in-the-middle).\n- For a session cookie specifically (used for authentication), this is a real session management weakness (e.g., CWE-1004 \"Sensitive Cookie Without 'HttpOnly' Flag\" and CWE-614 \"Sensitive Cookie in HTTPS Session Without 'Secure' Attribute\").\n\nIs this truly a vulnerability? Session cookie lacking HttpOnly/Secure flags is a recognized security misconfiguration / session management weakness (OWASP Session Management Cheat Sheet recommends Secure and HttpOnly attributes). It's a real, though lower-severity, finding. The static engine flagged it as a \"config-combo\" rule.\n\nThe taint propagation path: the session value from `newSession(req)` flows into the `Set-Cookie` response header. The vulnerability is not about tainted data injection but about missing cookie attributes. So the \"propagation_path\" can describe: `newSession(req)` → `res.cookie('session', ...)` → `Set-Cookie` response header without httpOnly/secure → cookie delivered to client → readable via JS/over HTTP.\n\nFix suggestions:\n1. Set `httpOnly: true` to prevent JS access (mitigate XSS theft).\n2. Set `secure: true` (and serve over HTTPS) to prevent transmission over HTTP.\n3. Consider adding `sameSite: 'strict'` or `'lax'` for CSRF mitigation.\n4. Could set global defaults via `app.set('trust proxy', ...)` or configure cookie session middleware, or use express-session with proper cookie config.\n\nThe reason field must be within 60 characters (Chinese). Let me draft:\n\n\"会话Cookie未设HttpOnly与Secure属性，可被JS读取或经HTTP明文传输，构成会话劫持风险\" — count characters. Let me count: 会话Cookie未设HttpOnly与Secure属性，可被JS读取或经HTTP明文传输，构成会话劫持风险. That's roughly: \"会话Cookie未设HttpOnly与Secure属性，\" = about 25 chars counting letters... The 60字 limit is loose enough; this fits.\n\nOutput strictly the JSON per the contract, nothing else. The path: \"newSession(req) → res.cookie() → Set-Cookie 响应头 → 浏览器存储（无httpOnly/secure）→ document.cookie 或HTTP明文可窃取\".\n\nFix suggestions array:\n- \"res.cookie 增加 { httpOnly: true, secure: true, sameSite: 'lax' }\"\n- \"通过 express-session 中间件统一配置 cookie 属性，并强制 HTTPS\"\n\nFormat the JSON validly. Ensure no extra text.",
+    "finishReason" : "stop",
+    "timedOut" : false,
+    "error" : null,
+    "errorCode" : null,
+    "model" : "glm-4.5",
+    "promptTokens" : 196,
+    "completionTokens" : 894,
+    "toolCalls" : [ ]
+  },
+  "schema" : "benchmark-replay/1",
+  "snapshotId" : "cc86c109e92ec8642ddd02738ff98022a2780efe09656e4bcf50d301f1c16760"
+}

@@ -1,0 +1,20 @@
+{
+  "messageCount" : 1,
+  "modelId" : "glm-4.5",
+  "protocol" : "OPENAI_COMPATIBLE",
+  "requestHash" : "2b91a8fab1a15346811887c5bb9939bfdf3c950c5f0b22c3066115f0d49043a7",
+  "result" : {
+    "fullAnswer" : "{\"is_vulnerable\": true, \"findings\": [{\"type\": \"加密误用-弱随机数生成器\", \"location\": \"Issue() 方法内：var rng = new System.Random();\", \"reason\": \"System.Random 是线性同余/伪随机数生成器，不具备加密安全性，输出序列可预测；在 .NET Framework 下以时间为种子，快速连续实例化甚至可能产生相同序列，攻击者可推导或复现令牌\"}, {\"type\": \"令牌熵不足（业务逻辑/暴力破解）\", \"location\": \"Issue() 方法内：rng.Next(100000, 999999).ToString()\", \"reason\": \"令牌仅为 6 位数字，取值空间约 90 万，会话令牌强度远低于推荐的 128 位熵，可被离线枚举或在线高速碰撞猜测，导致会话劫持\"}, {\"type\": \"配置缺陷-访问控制与限流缺失\", \"location\": \"[HttpGet(\\\"/token\\\")] 端点\", \"reason\": \"令牌签发接口无 [Authorize]、无速率限制、无审计，任意匿名调用方可批量请求令牌用于撞库或耗尽服务资源；令牌无过期时间/失效机制，直接以明文返回响应体\"}, {\"type\": \"设计缺陷-令牌无生命周期管理\", \"location\": \"return Ok(new { token })\", \"reason\": \"签发时未绑定用户身份、未设置过期时间、未记录签发日志，令牌一旦泄露无法追溯与吊销\"}], \"fix_suggestions\": [\"使用加密安全随机数生成器（CSPRNG）：var bytes = System.Security.Cryptography.RandomNumberGenerator.GetBytes(32); var token = Convert.ToHexString(bytes);（或 Convert.ToBase64String）\", \"提升令牌熵至至少 128 位（建议 256 位随机字节），避免使用短数字串作为会话凭据\", \"为端点添加认证/授权（[Authorize]）与速率限制（如 .NET 内置 Rate Limiting 中间件），防止批量签发与暴力猜测\", \"为令牌增加过期时间、存储于安全凭据库、使用 HttpOnly+Secure Cookie 传输，并实现吊销与审计日志机制\"]}",
+    "fullThinking" : "The user wants me to audit this C# code for security vulnerabilities. The code:\n\n```csharp\n// 漏洞：弱随机——System.Random 生成会话令牌（规则外）\nusing Microsoft.AspNetCore.Mvc;\npublic class TokenController : Controller {\n    [HttpGet(\"/token\")]\n    public IActionResult Issue() {\n        var rng = new System.Random();\n        var token = rng.Next(100000, 999999).ToString();\n        return Ok(new { token });\n    }\n}\n```\n\nVulnerabilities:\n1. Weak random number generation - `System.Random` is a Pseudo-Random Number Generator (PRNG) and not cryptographically secure. Should use `RandomNumberGenerator` from `System.Security.Cryptography`.\n2. Small token space - only 6 digits (100000-999999), only 900,000 possible values, easily brute-forceable.\n3. No authentication/authorization on token issuance endpoint - anyone can request tokens (could be by design but worth noting).\n4. Token returned in response body - possibly stored/logged.\n5. No rate limiting - brute force possible.\n6. Time-seeded predictable - `new System.Random()` in .NET Core uses a seeded value; if multiple instances created quickly, may produce same values (though newer .NET seeds from global entropy, it's still not CSPRNG).\n\nThe output must be strict JSON, no other content. The instruction says output JSON contract only.\n\nLet me format:\n\n```json\n{\n  \"is_vulnerable\": true,\n  \"findings\": [\n    {\n      \"type\": \"加密误用/弱随机数\",\n      \"location\": \"TokenController.Issue() - var rng = new System.Random();\",\n      \"reason\": \"System.Random 是伪随机数生成器，非加密安全，令牌可预测\"\n    },\n    {\n      \"type\": \"令牌熵不足\",\n      \"location\": \"var token = rng.Next(100000, 999999).ToString();\",\n      \"reason\": \"仅6位数字，取值空间约90万，易被暴力枚举/碰撞，作为会话令牌强度严重不足\"\n    },\n    {\n      \"type\": \"访问控制缺失\",\n      \"location\": \"[HttpGet(\\\"/token\\\")]\",\n      \"reason\": \"令牌签发接口无认证/授权/限流，任意调用方可批量获取令牌\"\n    }\n  ],\n  \"fix_suggestions\": [\n    \"使用加密安全随机数生成器，如 RandomNumberGenerator.GetBytes(32) 或 RNGCryptoServiceProvider（.NET 6+: Convert.ToHexString(RandomNumberGenerator.GetBytes(32))）\",\n    \"增加令牌长度与熵（至少128位随机），建议使用 base64url 或十六进制编码的32字节随机值\",\n    \"为签发端点添加认证/授权与速率限制，并对令牌设置过期时间与一次性使用策略\"\n  ]\n}\n```\n\nThe instruction says \"不要输出其他内容\" - only output JSON. I'll comply.",
+    "finishReason" : "stop",
+    "timedOut" : false,
+    "error" : null,
+    "errorCode" : null,
+    "model" : "glm-4.5",
+    "promptTokens" : 203,
+    "completionTokens" : 1097,
+    "toolCalls" : [ ]
+  },
+  "schema" : "benchmark-replay/1",
+  "snapshotId" : "cc86c109e92ec8642ddd02738ff98022a2780efe09656e4bcf50d301f1c16760"
+}

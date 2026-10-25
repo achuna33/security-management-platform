@@ -1,0 +1,8 @@
+{
+  "sampleId": "ssrf-safe02",
+  "countsTowardMetrics": true,
+  "category": "ssrf",
+  "vulnerable": false,
+  "expectedFinding": "",
+  "generatedBy": "go-generate-datasets@v1"
+}

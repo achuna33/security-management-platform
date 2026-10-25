@@ -5,6 +5,19 @@
 > **权威关系（本节为开工前置裁决，2026-10-23）**: 本文件是基准/评测轨道的**实施母方案**，统一离线 SAST 口径与 LLM record/replay 口径的实施细节；**需求定义与验收标准以《开发设计方案-AI能力六项问题整改.md》§5 A4（台账 TODO-162）为权威**，两文互引、不另立第二套指标口径。台账登记以 TODO-162 为主，交付时同步勾销 TODO-076 的两项残留（多语言种子语料、harness 真跑）。
 >
 > **实施现状注记（2026-10-23 下午更新：PR-B'~E 代码级完成，详见 TODO.md 台账 TODO-162 进度二）**:
+> - **能力提升轮（2026-10-23 晚，基准驱动）**：吸收首跑基线短板，四项改造后 **R 0.058→0.155（2.67×）、F1 0.107→0.252（2.36×）、P 0.667 持平**，golden 已按再生流程更新并过门禁。改造明细：
+>   ① 引擎：`WebFrameworkTaintSourceCollector` 支持请求包装器源传播（`new X(request)` 后 `x.get…()` 返回值按 Web 输入标记，包装器实例不进污点表防跨方法噪音）；
+>   ② 引擎：`SingleMethodTaintAnalyzer.matchesSink` 对 `getWriter()` 链式接收者按 PrintWriter 解析（`response.getWriter().print/format` 此前结构性不匹配）；
+>   ③ 引擎：`DefaultCodeParser.processExpression` 补「先声明后赋值」构造器调用关系（`fis = new FileInputStream(x)` 此前只落 var→var，arg→`[method]Type.<init>` 危险槽位判定缺失）；
+>   ④ 目录/规则：sink-catalog.json 增 `printwriter.format/printf` 危险槽位 [1,2]（生产+基准副本 `benchmark-sink-catalog.json`，后者由 runner 经系统属性挂载并在跑后还原）；基准 sqli/xss spec 按方法名回退语义重排（`execute\b`+`executeQuery`；xss 拆 alternation 为 println/print/write/format/printf 独立规则）。`executeUpdate`/`prepareStatement` 经逐 spec tp/fp 归因剔除（fp 增量>tp：safe 用例经变换函数污点仍传 sink）。
+>   分类目变化：xss 0→tp8（P=0.615）、pathtraver 0→tp1（P=1.0）、sqli R 0.2→0.25（P=1.0 保持）。回归：scan-orch 980/0、backend 2474/0 全绿。
+> - **能力提升第三轮（2026-10-23 晚续：容器污点账本——解 L0 整容器误报的业内痛点，设计/预测/对账见 docs/容器污点账本设计与逐例预测.md）**：**P 0.610→0.683（反超"有意交换"前水平且高于最初基线 0.667）、R 0.243→0.272、F1 0.347→0.389、tp 25→28、fp 16→13**；对最初基线累计 **R 4.7× / F1 3.6× / tp 6→28**。交付：`ContainerTaintLedger`（键/索引敏感账本：常量键强更新/追加游标按位读删/逃逸 ⊤/fork-join 分支语义）替代并删除 L0 整容器桥；类型导向 arg→result 传播（request 等载体对象不再整体传污点）；`isDefinitelyCleanAtSink` 行尾注释容错；**修复生产 bug：TaintSinkCatalog 首条命中+包含匹配的前缀遮蔽（print 遮蔽 printf/println，[1,2] 多槽位自加入从未生效——两份目录按长模式在前修复）**。预测对账：逐例命中（00544/00151/02058/01771 误报消失、get(0) 真阳性与 xpathi 满分红线保持），偏差 2 处已归因（00513=混淆链语料口径；tp 超预测源于目录遮蔽修复）。回归 980/0 + 2474/0，golden 再生。
+> - **能力提升第二轮（2026-10-23 晚续：数组/容器间接传播 + ldapi/xpathi）**：**R 0.155→0.243、F1 0.252→0.347（+38%）、tp 16→25；P 0.667→0.610（−8.5%，有意交换，见归因）**，golden 再生过门禁。改造明细：
+>   ① 引擎：`extractVariablesFromExpression` 补数组初始化器（`Object[] o = {"a", bar}`）与 CastExpr（`(String) map.get(k)`）分支；
+>   ② 引擎：容器写入桥——put/add 等容器追加动词的值实参（末位实参）污点桥接到接收者容器变量（`set/push/offer` 等 setter 形动词经归因剔除：跨字段过污染）；包装器读动词收窄为点名请求数据类别（param/header/cookie/query/input/body/part/attribute——OWASP 助手 `getTheValue` 即硬编码常量的「安全源」）；
+>   ③ 规则：ldapi 拆 `DirContext.search`+`InitialDirContext.search` 双 spec + 目录危险槽位 [0,1]；xpathi 改 `XPath\.evaluate` 模式（原通配式方法名回退结构性失效）——xpathi 达成 **P=1.0/R=1.0**；
+>   ④ xss/cmdi/ldapi spec 补 ESAPI sanitizer 建模（生产规则同款口径）。
+>   **精度交换的误报归因（8 个新 fp 全部定位，非沉默接受）**：request 形参「已证源类型回退」把 `request` 作实参的方法返回值标污（4 例）；容器按位语义盲区（`add` 后 `remove(0)` 删掉污点元素，2 例）；OWASP「混淆即安全」标注（substring 截断/Base64 往返链，2 例）。前两类是引擎可继续建模的方向，第三类是语料标注口径；均属 LLM 裁决层（G2 确认/否证）的下游出口——架构上 SAST 宽召回 + LLM 压误报，召回优先的交换方向正确。回归：scan-orch 980/0、backend 2474/0 全绿。
 > - **PR-B' [完成]**：`BenchmarkTaintEngineRunner`（真解析器+单方法污点核，六类 sink 建模）+ `BenchmarkGraphBaselineGateTest`（manifest 哈希防漂移/阈值门禁 0.05/类目活性/回退明细）+ 首版 golden `baseline.json`（P=0.667/R=0.058/tp6-fp3-fn97-tn92，浅链口径）。
 > - **PR-C [完成]**：ci.yml `benchmark-regression` job（纯 JVM 无服务依赖；观察期 continue-on-error 两周后转硬门禁）。
 > - **PR-D [基建完成]**：`BenchmarkReplayClient`（record/replay 夹具，INV-A3 字节级一致/未命中显式失败/模型漂移失败/API Key 永不入夹具；类位于 `backend/src/test`，物理不进生产 jar）+ 控制器 sampleVersion/export 端点 + 前端覆盖口径卡/样本版本/导出按钮。**四指标 harness 真跑待 M0 首录**。
@@ -83,3 +96,42 @@ CI 纪律（A4 §9）：基准 job 先 `continue-on-error` 观察两周再转硬
 
 - 台账登记以 **TODO-162**（A4）为主；交付时同步回写 TODO-076（勾销"多语言种子语料/harness 真跑"残留）。估算 12–16 人日（语料标注占 4–6）。
 - **连带收益**：PR-D 的 replay 夹具即 **W5（TODO-170 运行时收敛/删 NATIVE）的硬前置**——replay 等价裁判就绪后即可按 W5 四个 PR 推进内核收敛；建议 PR-B'→C→D 连续排期以最快解锁 W5。
+
+## 10. 多语言引擎口径矩阵（2026-10-23 立）
+
+「为每门语言建 Java 式基准」不成立——**按引擎形态分流**，而非硬造：
+
+| 语言 | 引擎形态 | 基准现状 | 口径与轨道 |
+|------|----------|----------|-----------|
+| Java | 进程内污点核（`SingleMethodTaintAnalyzer`） | **OWASP 198 例 golden 门禁**（三轮能力提升：R 0.058→0.272 / F1 3.6×） | regex + 图引擎双口径，纯 JVM CI 常跑 |
+| Node | 进程内兜底 `NodeCompatRegexDetector`（冻结 2 规则 exec/eval）+ worker 增强 | **种子冒烟门禁**（`MultiLanguageSeedEngineSmokeTest`，2026-10-23）：taint 1/5 检出、safe 零误报、规则外 9 例如实计漏 | 冒烟定位=检测器活性+兜底能力上限量化（离线兜底仅 exec/eval），非统计基线；深度能力随 worker 属 IT 轨道 |
+| PHP | worker 型 + 自有 eval-runner | **独立评测集已达标**（`eval/php-sast/`：210 例标注、docker runner、P0 召回 100%/HIGH 误报 0%，TODO-020） | 不重复建；后续项=产出接入统一报告页（`/api/ai-audit/benchmark/latest` bySource 分语言） |
+| Go | worker 型（GoDeep；compat 走 artifact scan 管线，需服务上下文） | 无 | 纯 JVM 结构性不可行 → testcontainers/worker 镜像 CI 轨道（先例：`mysql-migration-it` job） |
+| C# | worker 型（.NET worker） | 无 | 同 Go |
+
+口径纪律：各语言语料可从 `eval/benchmark-seeds/`（LLM 四指标种子，45 例）起步扩充，但引擎基准的统计口径需按语言独立声明（PHP 的「已建模形态泛化」先例）；worker 型语言的基准必须挂真实 worker（compat 兜底不代测深度能力——引擎侧已用 `PATTERN` 能力分级防混淆）。
+
+> **M0 预检结论（2026-10-23 深夜，开工必验项裁决）**：录制模型 **glm-4.5**（智谱 open.bigmodel.cn/api/paas/v4，OPENAI_COMPATIBLE，Key 平台加密存储 + 本地 `config/llm-benchmark.key`）。
+> - **字节级确定性：✗** —— temperature=0 与 0.7 下同请求 3 次 content/reasoning 均不一致（推理模型，思考路径天然随机）；
+> - **结构等价（结论级）：✓** —— 判定结论（vulnerable + 要点）三次完全一致，措辞/思考不同；
+> - **INV-A3 口径裁决：结构等价** —— replay 夹具 by construction 字节回放（该层不受影响）；录制代表性 = 单次采样；双模式 ×3 遍的语义调整为"结论级稳定性验证"（3 遍结论一致才计入，不一致样本标注方差，不静默取多数）。本结论须随 baseline 落档。
+> - 附带修复：平台 LLM 配置原已失效（旧 Key 401）——已更新 endpoint/model/key（旧值备份 /tmp/llm_config_backup_*.txt），backend 重启验证通过。
+
+> **M0 harness 接线完成（2026-10-23 深夜）**：`LlmBenchmarkHarness(+Test)`（backend 测试域）——双模式提示词（GATEKEEPER 候选复核 / PLAN_ROAM 自由巡检，输出对齐平台答案契约 is_vulnerable/findings/fix_suggestions）；判定器（否定词表 + 显式 true/false 双路；巡检锚点=标识符令牌 60% 多数命中——首版整串包含过严，M0 首录 2 例归因后修正）；×3 遍=结论级多数一致 + variance 台账（结构等价口径落地）。子集实证：record 2 例 114s（GATEKEEPER 1.0/ROAM 1.0）、replay 同数 0.25s（INV-A3 未命中拒绝穿透亦实证——60 种子对 2 夹具正确报错）。全量首录（60×2×1）后台执行中；正式 M0 ×3 遍补录随后。产出 `outputs/benchmark/llm-benchmark-*.json`（含 bySource.LLM 契约与 scope 口径）。
+
+> **M0 首录完成（2026-10-24 凌晨，60 种子 × 2 模式 × 1 遍，glm-4.5，45.5 分钟，120 夹具）**：
+> | 模式 | 总召回 | 规则外召回 | 误报率 |
+> |------|--------|-----------|--------|
+> | GATEKEEPER（候选复核） | 0.917 | 1.000* | 0.000 |
+> | PLAN_ROAM（自由巡检） | 0.867 | 0.886 | 0.019 |
+> G5Δ = −0.050（**负增量，如实落档**）。
+> **口径解读（关键，防误读）**：*GATEKEEPER 的"规则外 1.000"是"复核给定正确候选"的上界语义——真实系统里 SAST 不产规则外候选，守门人在规则外类别实际无候选可审（系统级为 0）；**系统级规则外召回 = PLAN_ROAM 的 0.886**（无候选条件下自由发现——范围倒置价值的实测锚点）。两数字分别对应未来"裁决智能体"（复核质量 91.7%/零误报）与"巡检智能体"（自主发现 88.6%）两个角色的基线。G5 负增量说明：种子粒度上"给定候选复核"易于"自由发现"——跨方法/跨文件的真实项目中巡检的相对优势是否成立，留待图引擎口径对照。
+> 已知小缺陷：两模式 tokens 显示相同（82736）——harness 将种子总 tokens 平分给两模式，应分别累计，×3 补录时修正。
+> 待办：×3 遍补录（结论级稳定性验证，结构等价口径的完整性要求）；夹具入库评审（120 份，不含 Key——蜜罐已验）。
+
+> **M0 ×3 补录 + 夹具入库完成（2026-10-24 凌晨终，M0 收口）**：360 次独立采样（轮次标记使每遍哈希独立——修正了"同提示词三遍复读同一夹具"的设计缺陷）+ 120 份首录 = 480 夹具入库 `backend/src/test/resources/llm-bench/fixtures/`（结构锁+蜜罐闸见 LlmBenchFixtureCorpusTest）。
+> **×3 终版四指标（多数一致口径）**：GATEKEEPER 召回 0.917/规则外 1.000*/误报 0.000/**tokens 197,887**；PLAN_ROAM 召回 0.850/规则外 0.857/误报 0.020/**tokens 300,986（巡检成本贵 52%——tokens 平分 bug 修复后显形）**；G5Δ=−0.067。
+> **variance 台账（结构等价口径核心产出）**：3/360=0.8% 采样不稳定——PLAN_ROAM/php-sqli-raw-query [F,T,T]（一轮漏报）、GATEKEEPER/csharp-cookie-no-secure [T,T,F]（一轮误否）、PLAN_ROAM/go-sqli-safe-params [F,T,F]（两轮正确否决+一轮误报）。结论级稳定性 99.2%。
+> **离线复算验证**：入库夹具 replay 0.37s 复现录制数字（GK 0.917/ROAM 0.850/G5Δ −0.067）——CI 可全离线跑四指标基准。**M0 至此收口，A4 全链路（预检→首录→×3→入库→离线复算）闭环。**
+
+> **M0 收尾三件（2026-10-24）**：① CI `benchmark-regression` job 新增 LLM replay 步骤（离线入库夹具跑四指标，非 continue-on-error——夹具+结构锁即防退化门禁）；② 报告页回退接线：运行时 outputs 无报告时读入库 `benchmark/llm-latest.json`（M0 ×3 终版数字），部署环境开箱即见 LLM 双模式列；③ **W5（TODO-170 运行时收敛/删 NATIVE）硬前置已满足**——§9 既定"replay 等价裁判就绪即可按 W5 四个 PR 推进内核收敛"，M0 的 INV-A3 离线裁判正是该前置，W5 可开工。A4/TODO-162 至此全量收口：五语言 SAST + LLM 双模式六列基准、CI 门禁、报告页、replay 离线复算全链路闭环。

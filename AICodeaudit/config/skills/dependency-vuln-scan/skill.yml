@@ -117,3 +117,15 @@ promptSection: |
   - 只扫描，不修改。用户决定升级时给出版本建议，并提示用 change-impact-analysis 评估升级影响面。
   - 要查漏洞利用细节/中文分析文章时，衔接 cn-security-forum-search。
   - 用户要求保存报告时，可将输出重定向到文件（如 `docs/dependency-vuln-report.md`），报告文件生成后以链接形式给出。
+triggers:
+  defectTypes: [依赖漏洞, 依赖, 第三方库安全漏洞, 第三, npm audit, pip-audit, govulncheck, 依赖的 CVE,
+    GHSA, OSV 编号, OS, 依赖安全审计]
+scripts:
+- name: osv_scan
+  entry: scripts/osv_scan.py
+  description: SKILL.md 自动转换注册（chat 钩子）
+  hook: chat
+  runMode: cli
+  args: ['{projectSourcePath}']
+  output: text
+  timeoutSeconds: 120

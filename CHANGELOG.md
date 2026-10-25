@@ -10,6 +10,20 @@
 
 ### AI 审计与对话
 
+- **断链断点预标注调用点计数**（TODO-172）：链融合 ENFORCE 注入的「待修前沿」断点行
+  现自带全制品源码调用点预扫描计数（多断点共享一次全库遍历）：`0 命中` 断点模型可
+  径直作为不可达证据引用（补上「图里没有 ≠ 全文没有」的认识论缺口，减少对
+  verify_no_callers 的漏调用），有命中的断点提示按需展开明细——只注计数不注明细，
+  避免同名/注释噪音锚定误判。预扫描留痕 `FRONTIER_PRESCAN` 事件（zeroHit/命中分布/
+  耗时/超预算标记），关闭开关 `ai.audit.chain-frontier-prescan-enabled` 一键回退。
+- **ZCode/Claude 格式技能包零适配导入**（TODO-171）：上传仅含 SKILL.md+scripts/
+  的技能 zip（无平台 skill.yml）现自动补齐全部执行能力——从 description 提取
+  对话触发词（此前此类技能在聊天中恒不触发）、scripts/ 下 Python 脚本自动注册
+  为 chat 钩子并以 CLI 形态执行（stdin 上下文的 projectSourcePath 作目标路径、
+  stdout 报告整体注入对话）、zip 源码制品自动幂等解压为目录供脚本扫描。实测
+  同一 dependency-vuln-scan zip 重新导入后，聊天「审计项目依赖」即产出 OSV.dev
+  实时精确报告（12 漏洞/CVSS/修复版本/CVE-GHSA 链接），与 ZCode 侧执行同一
+  skill 的结果逐条一致。
 - **对话扫描结果进入组件风险**（TODO-113）：AI 对话触发的依赖漏洞扫描结果
   （组件清单 + 漏洞明细）现自动落库为项目组件快照——对话结束后「组件风险」
   页默认视图直接显示最新扫描结果（含严重度/CVSS/BOM 解析溯源），对话气泡

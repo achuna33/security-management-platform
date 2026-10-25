@@ -95,6 +95,13 @@ internal static class SyntaxProvenFlow
             {
                 continue;
             }
+            // 净化器内联形态（非 SQL）："<p>" + HttpUtility.HtmlEncode(t) + "</p>" /
+            // "/x/" + Path.GetFileName(t) —— 污点标识符若全部位于净化调用实参内则判净
+            // （基准 xss/pathtraver safe 误报根因，2026-10-23 基准驱动修复）
+            if (sink.Type != "SQL_INJECTION" && AllTaintedInsideSanitizer(expr, tainted, spec))
+            {
+                continue;
+            }
             var sanitized = sink.Type == "SQL_INJECTION" && sanitizedSql;
             var line = expr.GetLocation().GetLineSpan().StartLinePosition.Line + 1;
             var typeName = method.Ancestors().OfType<TypeDeclarationSyntax>().FirstOrDefault()?.Identifier.Text ?? "Global";
@@ -166,5 +173,28 @@ internal static class SyntaxProvenFlow
     {
         return node.DescendantNodesAndSelf().OfType<IdentifierNameSyntax>()
             .Any(id => tainted.Contains(id.Identifier.Text));
+    }
+
+    /// <summary>
+    /// 污点标识符是否全部位于净化调用的实参/子表达式内（净化器内联拼接形态）。
+    /// 混合拼接 Html.Encode(a) + b(污) 中 b 不在任何净化节点内 → 返回 false（仍判污）。
+    /// </summary>
+    private static bool AllTaintedInsideSanitizer(ExpressionSyntax expr, HashSet<string> tainted, AnalysisSpec spec)
+    {
+        var sanitizerNodes = expr.DescendantNodesAndSelf()
+            .Where(n => n is InvocationExpressionSyntax && IsSanitizer(n, spec))
+            .ToList();
+        if (sanitizerNodes.Count == 0)
+        {
+            return false;
+        }
+        var taintedIds = expr.DescendantNodesAndSelf().OfType<IdentifierNameSyntax>()
+            .Where(id => tainted.Contains(id.Identifier.Text))
+            .ToList();
+        if (taintedIds.Count == 0)
+        {
+            return false;
+        }
+        return taintedIds.All(id => sanitizerNodes.Any(sn => id.Ancestors().Contains(sn)));
     }
 }

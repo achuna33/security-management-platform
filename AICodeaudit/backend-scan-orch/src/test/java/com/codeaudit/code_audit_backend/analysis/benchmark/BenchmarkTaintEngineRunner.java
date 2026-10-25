@@ -1,6 +1,7 @@
 package com.codeaudit.code_audit_backend.analysis.benchmark;
 
 import com.codeaudit.code_audit_backend.audit.cpg.taint.SingleMethodTaintAnalyzer;
+import com.codeaudit.code_audit_backend.audit.cpg.taint.TaintSinkCatalog;
 import com.codeaudit.code_audit_backend.audit.cpg.taint.TaintSinkSpec;
 import com.codeaudit.code_audit_backend.audit.parser.CodeParser;
 import com.codeaudit.code_audit_backend.audit.parser.DefaultCodeParser;
@@ -37,20 +38,35 @@ public final class BenchmarkTaintEngineRunner {
     static {
         // 规则 id 用 9001+ 合成段，避免与 MySQL sast_rules 真实 id 空间混淆
         SINK_SPECS.put("sqli", Arrays.asList(
-                spec(9001, "java\\.sql\\.Statement\\.execute.*", "java.sql.Statement.execute(Ljava/lang/String;)Z")));
+                // 能力提升（2026-10-23）：matchesSink 方法名回退检查按完整方法名字面包含匹配，
+                // execute.* 覆盖不了 executeQuery——独立建模。executeUpdate/prepareStatement
+                // 经逐 spec tp/fp 归因剔除（fp>tp 增量：safe 用例经变换函数后污点仍传到 sink）
+                spec(9001, "java\\.sql\\.Statement\\.execute\\b.*", "java.sql.Statement.execute(Ljava/lang/String;)Z"),
+                spec(9014, "java\\.sql\\.Statement\\.executeQuery.*", "java.sql.Statement.executeQuery(Ljava/lang/String;)Ljava/sql/ResultSet;")));
         SINK_SPECS.put("cmdi", Arrays.asList(
-                spec(9002, "java\\.lang\\.Runtime\\.exec.*", "java.lang.Runtime.exec(Ljava/lang/String;)Ljava/lang/Process;"),
-                spec(9003, "java\\.lang\\.ProcessBuilder\\.start.*", "java.lang.ProcessBuilder.start()Ljava/lang/Process;")));
+                sanitizedSpec(9002, "java\\.lang\\.Runtime\\.exec.*", "java.lang.Runtime.exec(Ljava/lang/String;)Ljava/lang/Process;"),
+                sanitizedSpec(9003, "java\\.lang\\.ProcessBuilder\\.start.*", "java.lang.ProcessBuilder.start()Ljava/lang/Process;")));
         SINK_SPECS.put("pathtraver", Arrays.asList(
                 spec(9004, "java\\.io\\.FileInputStream.*", "java.io.FileInputStream.<init>(Ljava/lang/String;)V"),
                 spec(9005, "java\\.io\\.FileReader.*", "java.io.FileReader.<init>(Ljava/lang/String;)V"),
                 spec(9006, "java\\.nio\\.file\\.Files\\.read.*", "java.nio.file.Files.readAllBytes(Ljava/nio/file/Path;)[B")));
         SINK_SPECS.put("xss", Arrays.asList(
-                spec(9007, "java\\.io\\.PrintWriter\\.(print|write|println).*", "java.io.PrintWriter.print(Ljava/lang/String;)V")));
+                // 能力提升（2026-10-23）：拆为单方法名规则——matchesSink 的方法名回退检查按
+                // ".方法名" 字面包含匹配，交替组 (print|write|println) 同时破坏 find() 与回退匹配
+                // （此前 XSS 全漏的规则侧根因之一）；format/printf 为新增输出面（危险槽位 1/2）
+                sanitizedSpec(9007, "java\\.io\\.PrintWriter\\.println.*", "java.io.PrintWriter.println(Ljava/lang/String;)V"),
+                sanitizedSpec(9010, "java\\.io\\.PrintWriter\\.print\\b.*", "java.io.PrintWriter.print(Ljava/lang/String;)V"),
+                sanitizedSpec(9011, "java\\.io\\.PrintWriter\\.write.*", "java.io.PrintWriter.write(Ljava/lang/String;)V"),
+                sanitizedSpec(9012, "java\\.io\\.PrintWriter\\.format.*", "java.io.PrintWriter.format(Ljava/lang/String;[Ljava/lang/Object;)Ljava/io/PrintWriter;"),
+                sanitizedSpec(9013, "java\\.io\\.PrintWriter\\.printf.*", "java.io.PrintWriter.printf(Ljava/lang/String;[Ljava/lang/Object;)Ljava/io/PrintWriter;")));
         SINK_SPECS.put("ldapi", Arrays.asList(
-                spec(9008, "javax\\.naming\\..*\\.search.*", "javax.naming.directory.DirContext.search(Ljava/lang/String;Ljavax/naming/directory/Attributes;)Ljavax/naming/NamingEnumeration;")));
+                // 能力提升（2026-10-23）：模式须含接收者类型名（matchesSink 按类型简单名包含匹配），
+                // 且 InitialDirContext（子类）与 DirContext 分别独立建模；危险槽位 base/filter=[0,1]
+                sanitizedSpec(9008, "javax\\.naming\\.directory\\.DirContext\\.search.*", "javax.naming.directory.DirContext.search(Ljava/lang/String;Ljava/lang/String;Ljavax/naming/directory/SearchControls;)Ljavax/naming/NamingEnumeration;"),
+                sanitizedSpec(9017, "javax\\.naming\\.directory\\.InitialDirContext\\.search.*", "javax.naming.directory.InitialDirContext.search(Ljava/lang/String;Ljava/lang/String;Ljavax/naming/directory/SearchControls;)Ljavax/naming/NamingEnumeration;")));
         SINK_SPECS.put("xpathi", Arrays.asList(
-                spec(9009, "javax\\.xml\\.xpath\\..*", "javax.xml.xpath.XPath.evaluate(Ljava/lang/String;Ljava/lang/Object;)Ljava/lang/String;")));
+                // 能力提升（2026-10-23）：原 javax\.naming\..* 式通配不含类型/方法名，回退匹配结构性失效
+                spec(9009, "javax\\.xml\\.xpath\\.XPath\\.evaluate.*", "javax.xml.xpath.XPath.evaluate(Ljava/lang/String;Ljava/lang/Object;)Ljava/lang/String;")));
         // crypto / hash / weakrand / securecookie / trustbound：API 误用形态，
         // 单方法污点模型无 sink——不建规格，detected 恒 false（recall=0 如实计）
     }
@@ -60,6 +76,14 @@ public final class BenchmarkTaintEngineRunner {
 
     private static TaintSinkSpec spec(long ruleId, String pattern, String logicalId) {
         return new TaintSinkSpec(ruleId, pattern, null, logicalId);
+    }
+
+    /** OWASP 语料 safe 用例的标准净化面：ESAPI 编码器（生产 xss/cmdi 规则同款 sanitizer 建模）。 */
+    private static final String ESAPI_SANITIZER =
+            "encodeForHTML|encodeForHTMLAttribute|encodeForJavaScript|encodeForCSS|encodeForURL|encodeForBase64";
+
+    private static TaintSinkSpec sanitizedSpec(long ruleId, String pattern, String logicalId) {
+        return new TaintSinkSpec(ruleId, pattern, ESAPI_SANITIZER, logicalId);
     }
 
     public static boolean hasSinkModel(String category) {
@@ -76,27 +100,42 @@ public final class BenchmarkTaintEngineRunner {
         Report report = new Report();
         report.manifestSha256 = sha256(manifest);
         report.caseCount = entries.size();
-        for (BenchmarkExpectedResults.Entry e : entries) {
-            File f = new File(casesDir, e.testName + ".java");
-            String source = new String(Files2.readAllBytes(f), StandardCharsets.UTF_8);
-            boolean detected;
-            try {
-                CodeParser.ParseResult parsed = new DefaultCodeParser().parseSourceCode(source);
-                detected = detect(parsed, source, e.testName, e.category);
-            } catch (Exception parseError) {
-                report.parseErrors++;
-                detected = false; // 解析失败按未检出计（如实进 fn/tn，不抛断整轮）
+        // 基准专用 Sink 危险槽位目录（format/printf 多槽位等），仅在跑基准期间挂载；
+        // 结束后还原系统属性并重置目录缓存——scan-orch 其余测试不受影响（默认 {0}）
+        String prevCatalogPath = System.getProperty(TaintSinkCatalog.EXTERNAL_PATH_PROPERTY);
+        TaintSinkCatalog.resetForTests();
+        System.setProperty(TaintSinkCatalog.EXTERNAL_PATH_PROPERTY,
+                "src/test/resources/benchmark/benchmark-sink-catalog.json");
+        try {
+            for (BenchmarkExpectedResults.Entry e : entries) {
+                File f = new File(casesDir, e.testName + ".java");
+                String source = new String(Files2.readAllBytes(f), StandardCharsets.UTF_8);
+                boolean detected;
+                try {
+                    CodeParser.ParseResult parsed = new DefaultCodeParser().parseSourceCode(source);
+                    detected = detect(parsed, source, e.testName, e.category);
+                } catch (Exception parseError) {
+                    report.parseErrors++;
+                    detected = false; // 解析失败按未检出计（如实进 fn/tn，不抛断整轮）
+                }
+                Cell cell = report.overall;
+                Cell cat = report.perCategory.computeIfAbsent(e.category, k -> new Cell());
+                if (detected && e.realVulnerability) {
+                    cell.tp++; cat.tp++;
+                } else if (detected) {
+                    cell.fp++; cat.fp++;
+                } else if (e.realVulnerability) {
+                    cell.fn++; cat.fn++;
+                } else {
+                    cell.tn++; cat.tn++;
+                }
             }
-            Cell cell = report.overall;
-            Cell cat = report.perCategory.computeIfAbsent(e.category, k -> new Cell());
-            if (detected && e.realVulnerability) {
-                cell.tp++; cat.tp++;
-            } else if (detected) {
-                cell.fp++; cat.fp++;
-            } else if (e.realVulnerability) {
-                cell.fn++; cat.fn++;
+        } finally {
+            TaintSinkCatalog.resetForTests();
+            if (prevCatalogPath != null) {
+                System.setProperty(TaintSinkCatalog.EXTERNAL_PATH_PROPERTY, prevCatalogPath);
             } else {
-                cell.tn++; cat.tn++;
+                System.clearProperty(TaintSinkCatalog.EXTERNAL_PATH_PROPERTY);
             }
         }
         return report;

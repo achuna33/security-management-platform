@@ -1,0 +1,8 @@
+{
+  "sampleId": "nosql-injection-v01-s0",
+  "countsTowardMetrics": true,
+  "category": "nosql-injection",
+  "vulnerable": true,
+  "expectedFinding": "NoSQL 对象注入（js-nosql-injection）",
+  "generatedBy": "node-generate-datasets@v1"
+}

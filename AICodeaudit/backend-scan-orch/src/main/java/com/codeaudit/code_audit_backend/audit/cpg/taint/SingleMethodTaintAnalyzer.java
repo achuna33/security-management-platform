@@ -126,6 +126,18 @@ public final class SingleMethodTaintAnalyzer {
                         frameworkSourceEntries);
             }
         }
+        // 容器污点账本（第三轮能力提升，docs/容器污点账本设计与逐例预测.md）：键/索引敏感的
+        // 容器读点判定，替代已移除的 L0 整容器桥——只把「读出污点」并入种子（带账本命中理由），
+        // 干净读在桥移除后天然干净。剪枝门（forceAllParamsTainted）不适用（口径是超集假设）。
+        if (!forceAllParamsTainted && fullCode != null && !tainted.isEmpty()) {
+            Map<String, String> containerReads = ContainerTaintLedger.scan(
+                    method, fullCode, new HashSet<String>(tainted.keySet()));
+            for (Map.Entry<String, String> containerRead : containerReads.entrySet()) {
+                if (!tainted.containsKey(containerRead.getKey())) {
+                    tainted.put(containerRead.getKey(), ContainerTaintLedger.TAINT_MARKER);
+                }
+            }
+        }
         if (forceAllParamsTainted && tainted.isEmpty()) {
             // 全参强制模式下不应到达（形参非空才进来）；防御性保守返回
             return Result.inconclusive("剪枝门：方法形参信息缺失");
@@ -521,6 +533,11 @@ public final class SingleMethodTaintAnalyzer {
             receiver = owner;
         }
         String declaredType = receiverTypes.get(receiver);
+        if (declaredType == null && owner.endsWith("getWriter()")) {
+            // Servlet 响应 writer 链式接收者（response.getWriter().print/format…）：
+            // producer 返回类型未建模时的最小 sink 类型解析——getWriter() 即 PrintWriter
+            declaredType = "java.io.PrintWriter";
+        }
         if (declaredType != null) {
             return containsType(pattern, declaredType);
         }
@@ -601,7 +618,14 @@ public final class SingleMethodTaintAnalyzer {
             if (sinkLine > 0 && absoluteLine >= sinkLine) {
                 break;
             }
-            Matcher matcher = assignment.matcher(lines[i].trim());
+            // 行尾注释容错：`bar = list.get(0); // get the param value` 因不以 ';' 结尾
+            // 曾匹配失败，回退到更早的字面量赋值 → 误判「确定干净」（第三轮对账定位）
+            String lineText = lines[i].trim();
+            int lineComment = lineText.indexOf("//");
+            if (lineComment >= 0) {
+                lineText = lineText.substring(0, lineComment).trim();
+            }
+            Matcher matcher = assignment.matcher(lineText);
             if (matcher.find()) {
                 latest = matcher.group(1).trim();
             }

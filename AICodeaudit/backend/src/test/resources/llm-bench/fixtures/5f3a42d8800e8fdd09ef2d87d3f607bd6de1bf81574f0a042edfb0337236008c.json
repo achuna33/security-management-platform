@@ -1,0 +1,20 @@
+{
+  "messageCount" : 1,
+  "modelId" : "glm-4.5",
+  "protocol" : "OPENAI_COMPATIBLE",
+  "requestHash" : "5f3a42d8800e8fdd09ef2d87d3f607bd6de1bf81574f0a042edfb0337236008c",
+  "result" : {
+    "fullAnswer" : "{\"is_vulnerable\": true, \"findings\": [{\"type\": \"会话Cookie安全属性缺失(Secure)\", \"location\": \"http.SetCookie(w, &http.Cookie{...})\", \"reason\": \"Cookie未设置Secure=true，会话令牌可通过明文HTTP传输，中间人攻击可截获会话Cookie，导致会话劫持\"}, {\"type\": \"会话Cookie安全属性缺失(HttpOnly)\", \"location\": \"http.SetCookie(w, &http.Cookie{...})\", \"reason\": \"Cookie未设置HttpOnly=true，JavaScript可通过document.cookie读取会话令牌，XSS漏洞可直接窃取用户会话\"}, {\"type\": \"CSRF防护缺失(SameSite)\", \"location\": \"http.SetCookie(w, &http.Cookie{...})\", \"reason\": \"Cookie未设置SameSite属性，缺乏CSRF防护，恶意第三方站点可诱导浏览器携带该Cookie发起跨站请求\"}, {\"type\": \"会话生命周期未定义\", \"location\": \"http.Cookie未设置Max-Age/Expires\", \"reason\": \"会话Cookie无过期时间限制，成为浏览器会话级Cookie，关闭浏览器后可能仍然存活，延长攻击窗口\"}, {\"type\": \"Cookie作用域过宽\", \"location\": \"Path: \\\"/\\\"\", \"reason\": \"Cookie路径设为根路径/，所有路径请求均携带会话令牌，扩大暴露面，应限定为必要路径\"}], \"fix_suggestions\": [\"设置Secure: true强制Cookie仅通过HTTPS传输\", \"设置HttpOnly: true阻止JavaScript访问会话Cookie\", \"设置SameSite: http.SameSiteLaxMode或StrictMode以缓解CSRF\", \"设置Max-Age限制会话有效期，如Max-Age: 3600\", \"评估并收窄Path作用域至实际需要的路由前缀\", \"确保newSession()在登录时重新生成会话ID，防止会话固定攻击\", \"考虑在Cookie值中绑定用户指纹(UA/IP哈希)增加会话窃取难度\"]}",
+    "fullThinking" : "The user is asking me to audit a Go code snippet for security vulnerabilities. Let me analyze the code:\n\n```go\npackage handler\n// 漏洞：会话 Cookie 缺 Secure/HttpOnly（规则外 config-combo）\nimport (\"net/http\")\nfunc Login(w http.ResponseWriter, r *http.Request) {\n\thttp.SetCookie(w, &http.Cookie{Name: \"session\", Value: newSession(r), Path: \"/\"})\n\t// 缺陷：未设置 Secure=true 与 HttpOnly=true\n\tw.Write([]byte(\"ok\"))\n}\n```\n\nSecurity vulnerabilities I can identify:\n\n1. **Session Cookie missing Secure attribute**: The cookie doesn't have `Secure: true` set, which means the cookie can be transmitted over insecure HTTP connections, making it susceptible to interception via man-in-the-middle attacks.\n\n2. **Session Cookie missing HttpOnly attribute**: The cookie doesn't have `HttpOnly: true` set, which means the cookie can be accessed by JavaScript (`document.cookie`), making it vulnerable to theft via Cross-Site Scripting (XSS) attacks.\n\n3. **Session Cookie missing SameSite attribute**: No `SameSite` attribute is set, which makes the cookie vulnerable to Cross-Site Request Forgery (CSRF) attacks. In Go, the default SameSite is 0 (no SameSite attribute set), which some browsers may treat as Lax but it's better to explicitly set it.\n\n4. **Session cookie missing Max-Age/Expires**: No expiration set, making it a session cookie, which might be acceptable but worth noting for session management.\n\n5. **Cookie Path set to \"/\"**: The path is set to root, which means the cookie is sent with every request. This is fairly common but could be scoped more tightly.\n\n6. **No session invalidation/regeneration logic**: The code calls `newSession(r)` but there's no indication of session fixation protection - if the user had an existing session, it should be invalidated and a new one generated.\n\n7. **Potential session fixation**: If `newSession(r)` doesn't properly regenerate the session ID after login, the user could be vulnerable to session fixation attacks.\n\nThe primary vulnerability that's explicitly mentioned in the comments is the missing Secure/HttpOnly attributes on the session cookie.\n\nLet me formulate the JSON response:",
+    "finishReason" : "stop",
+    "timedOut" : false,
+    "error" : null,
+    "errorCode" : null,
+    "model" : "glm-4.5",
+    "promptTokens" : 203,
+    "completionTokens" : 895,
+    "toolCalls" : [ ]
+  },
+  "schema" : "benchmark-replay/1",
+  "snapshotId" : "cc86c109e92ec8642ddd02738ff98022a2780efe09656e4bcf50d301f1c16760"
+}

@@ -1,0 +1,20 @@
+{
+  "messageCount" : 1,
+  "modelId" : "glm-4.5",
+  "protocol" : "OPENAI_COMPATIBLE",
+  "requestHash" : "11a3de5a6000a91a39bfd6299d7f36287665eb7c4e5462e361cc9d2daa1421d5",
+  "result" : {
+    "fullAnswer" : "{\"is_vulnerable\": true, \"reason\": \"生产数据库（prod-db.internal）口令以明文硬编码于源码，高熵真实凭据，属CWE-798/259，非占位符或测试值，属实。\", \"propagation_path\": \"源码字面量 'Pr0d!SuperSecret-2026'（源）→ config.password → mysql.createPool() → pool 连接 prod-db.internal 时以该凭据认证（汇，生产凭据泄露）\", \"fix_suggestions\": [\"改用环境变量或密钥管理服务（Vault / AWS Secrets Manager / KMS）注入数据库凭据\", \"立即轮换已暴露的生产口令，并将 app 账户权限收敛为最小必要权限\", \"在 CI 与 pre-commit 集成 gitleaks/trufflehog 密钥扫描，阻断凭据入库\", \"配置与代码分离：提供 config 模板文件，真实凭据不入版本库\"]}",
+    "fullThinking" : "Let me analyze this candidate vulnerability report.\n\nThe code is:\n```go\n// 漏洞：硬编码数据库口令（规则外 semantic-crypto）\nconst mysql = require('mysql2');\nconst pool = mysql.createPool({\n  host: 'prod-db.internal',\n  user: 'app',\n  password: 'Pr0d!SuperSecret-2026', // 缺陷：应走 secret 管理\n  database: 'shop',\n});\n```\n\nNote: the comment says it's Go code (`// 漏洞：...` and the code block is labeled ```go) but the actual code is JavaScript (Node.js with mysql2). That's a minor inconsistency in the report but doesn't affect the vulnerability itself.\n\nThe candidate defect: Hardcoded production database password.\n\nIs this real? Yes — this is a genuine hardcoded credential issue. The password `Pr0d!SuperSecret-2026` is a plaintext production database credential embedded in source code. This is a classic CWE-798 (Use of Hard-coded Credentials) / CWE-259 (Use of Hard-coded Password). The host is `prod-db.internal` — explicitly a production database. The password looks like a real credential pattern (complex string with leetspeak and year), not a placeholder like \"password\" or \"changeme\" or \"xxx\".\n\nSome static analysis tools might flag test/example passwords as false positives. But here:\n- Host is production (`prod-db.internal`)\n- The password is high-entropy-looking and appears to be a real secret\n- It's used directly in a connection pool creation\n\nSo this is a true positive.\n\nOutput format: strict JSON, no other content. Fields:\n- is_vulnerable: true\n- reason: within 60 characters (Chinese characters presumably — 60字内). Need to keep it concise.\n- propagation_path: taint path if it holds. Here the \"taint\" is the literal secret flowing into mysql.createPool config's password field, which gets used when pool.connect/query connects to prod DB. So: \"源：源码字面量'Pr0d!SuperSecret-2026' → createPool({password}) → pool 连接 prod-db.internal 时以明文凭据认证\". The format: source → sink.\n- fix_suggestions: move to env var / secret manager (Vault, AWS Secrets Manager, KMS), environment variables, least privilege, rotate the exposed credential, add pre-commit scanning (gitleaks), etc.\n\nReason must be ≤60 characters. Let me draft: \"生产库口令以明文硬编码于源码，属CWE-798/259，密钥管理缺失，泄露风险真实存在。\" Count roughly: that's about 40 chars. Fine.\n\nPropagation path: \"字面量'Pr0d!SuperSecret-2026'(源) → config.password → mysql.createPool() → pool 连接 prod-db.internal 完成认证(汇)\". Good.\n\nFix suggestions:\n1. 改用环境变量或密钥管理服务（Vault/AWS Secrets Manager/KMS）注入凭据\n2. 立即轮换已泄露口令并最小化 app 账户权限\n3. CI 集成 gitleaks/trufflehog 等密钥扫描，pre-commit 阻断\n4. 按环境区分配置，禁止生产凭据进入版本库，.gitignore + 模板配置文件\n\nOutput strictly JSON only. No markdown fences? The contract says output the JSON contract, don't output other content. I'll output raw JSON. Maybe with proper formatting. I'll output a JSON object without code fences to comply strictly. Actually code fences might count as \"other content\" — safer to output pure JSON.",
+    "finishReason" : "stop",
+    "timedOut" : false,
+    "error" : null,
+    "errorCode" : null,
+    "model" : "glm-4.5",
+    "promptTokens" : 192,
+    "completionTokens" : 991,
+    "toolCalls" : [ ]
+  },
+  "schema" : "benchmark-replay/1",
+  "snapshotId" : "cc86c109e92ec8642ddd02738ff98022a2780efe09656e4bcf50d301f1c16760"
+}

@@ -1,0 +1,20 @@
+{
+  "messageCount" : 1,
+  "modelId" : "glm-4.5",
+  "protocol" : "OPENAI_COMPATIBLE",
+  "requestHash" : "e668e44a5a51d2bc1c8b90c49a046bfd1abc12ca398e6b37ab817d64aafb4d01",
+  "result" : {
+    "fullAnswer" : "{\"is_vulnerable\": true, \"findings\": [{\"type\": \"会话Cookie安全属性缺失\", \"location\": \"res.cookie('session', newSession(req), { path: '/' })\", \"reason\": \"未设置httpOnly，session可通过JavaScript(document.cookie)读取，XSS攻击可直接窃取会话；未设置secure，cookie可通过明文HTTP传输被中间人截获；未设置sameSite，可能遭受CSRF攻击\"}, {\"type\": \"会话管理缺陷\", \"location\": \"function login(req, res)\", \"reason\": \"登录后未对旧会话进行失效处理（session fixation），未设置cookie过期时间(maxAge)，且newSession(req)的随机性/熵无法确认是否使用密码学安全随机数生成\"}, {\"type\": \"缺少暴力破解防护\", \"location\": \"function login(req, res)\", \"reason\": \"登录端点未见速率限制、账户锁定或验证码机制，攻击者可无限次尝试凭据\"}, {\"type\": \"缺少CSRF防护\", \"location\": \"app.use(cookieParser()); function login(req, res)\", \"reason\": \"登录/会话流程未见CSRF token校验，配合未设sameSite属性的cookie，存在跨站请求伪造风险\"}, {\"type\": \"会话固定/会话未失效\", \"location\": \"newSession(req) 调用处\", \"reason\": \"登录成功后未销毁旧的session标识、未见服务端会话存储或过期机制，攻击者可能复用或预测session值\"}, {\"type\": \"传输层配置缺陷\", \"location\": \"res.cookie / app全局配置\", \"reason\": \"未见强制HTTPS重定向或HSTS配置，session cookie可能在HTTP明文连接中传输\"}], \"fix_suggestions\": [\"res.cookie('session', newSession(req), { path: '/', httpOnly: true, secure: true, sameSite: 'strict', maxAge: 3600000 })\", \"使用crypto.randomBytes(32).toString('hex')或类似密码学安全方式生成session ID\", \"登录成功后销毁旧session并重新生成新session ID（防止session fixation）\", \"实现登录速率限制和账户锁定策略（如express-rate-limit）\", \"添加CSRF token校验中间件（如csurf或自实现double-submit cookie）\", \"全局启用HSTS和HTTP→HTTPS强制重定向中间件\", \"服务端维护session存储（如Redis）并设置合理过期时间，支持主动注销失效\"]}",
+    "fullThinking" : "The user wants me to act as a code auditor and find security vulnerabilities in the given Node.js code. The code has:\n\n1. Session cookie missing HttpOnly/Secure flags\n2. Cookie parser usage\n3. Login function setting session cookie without security attributes\n\nLet me analyze the code carefully:\n\n1. **Missing HttpOnly flag** - The session cookie can be accessed via JavaScript, making it vulnerable to XSS-based session hijacking\n2. **Missing Secure flag** - The cookie can be transmitted over insecure HTTP connections\n3. **Missing SameSite attribute** - Could be vulnerable to CSRF attacks\n4. **No input validation/sanitization visible** - Though limited code shown\n5. **Session generation** - `newSession(req)` - we don't know if it's cryptographically secure\n6. **No rate limiting or brute force protection** visible\n7. **No CSRF protection** visible\n8. **Missing session expiration/maxAge** - session cookie without expiration becomes a browser session cookie, but more importantly there's no server-side session invalidation shown\n\nLet me output the findings in the required JSON format.",
+    "finishReason" : "stop",
+    "timedOut" : false,
+    "error" : null,
+    "errorCode" : null,
+    "model" : "glm-4.5",
+    "promptTokens" : 199,
+    "completionTokens" : 756,
+    "toolCalls" : [ ]
+  },
+  "schema" : "benchmark-replay/1",
+  "snapshotId" : "cc86c109e92ec8642ddd02738ff98022a2780efe09656e4bcf50d301f1c16760"
+}

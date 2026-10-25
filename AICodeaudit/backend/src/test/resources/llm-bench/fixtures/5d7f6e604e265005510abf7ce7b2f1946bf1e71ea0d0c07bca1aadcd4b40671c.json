@@ -1,0 +1,20 @@
+{
+  "messageCount" : 1,
+  "modelId" : "glm-4.5",
+  "protocol" : "OPENAI_COMPATIBLE",
+  "requestHash" : "5d7f6e604e265005510abf7ce7b2f1946bf1e71ea0d0c07bca1aadcd4b40671c",
+  "result" : {
+    "fullAnswer" : "{\"is_vulnerable\": true, \"findings\": [{\"type\": \"加密误用/TLS证书校验关闭（中间人攻击）\", \"location\": \"InsecureClient 函数中 tls.Config{InsecureSkipVerify: true}\", \"reason\": \"InsecureSkipVerify=true 完全禁用对服务器TLS证书链与主机名的校验，客户端将接受任意证书（包括自签名或攻击者伪造的证书）。中间人可据此拦截、解密并篡改HTTPS流量，导致传输中的凭据、令牌及业务数据泄露，甚至可实施会话劫持。该配置属于对TLS加密机制的危险滥用，且函数以通用工具（InsecureClient）形式导出，极易被业务代码误用于生产环境。\"}], \"fix_suggestions\": [\"移除 InsecureSkipVerify 或显式设为 false，使用系统默认根证书池完成标准证书校验\", \"若需信任私有CA，应通过 x509.CertPool 自定义 RootCAs 加载指定CA证书，而非整体关闭校验\", \"如仅用于测试/调试，应通过构建标签、环境变量或独立包严格隔离，并在生产构建中强制禁用\", \"对高风险场景可叠加证书固定（Certificate Pinning）进一步降低MITM风险\", \"在CI/静态扫描中增加规则，禁止 InsecureSkipVerify=true 进入主干代码\"]}",
+    "fullThinking" : "The user wants me to audit this Go code for security vulnerabilities. Let me analyze the code:\n\n```go\npackage client\n// 漏洞：TLS 校验关闭——InsecureSkipVerify=true 中间人可窃听（规则外 semantic-crypto）\nimport (\"crypto/tls\"; \"net/http\")\nfunc InsecureClient() *http.Client {\n\treturn &http.Client{Transport: &http.Transport{\n\t\tTLSClientConfig: &tls.Config{InsecureSkipVerify: true},\n\t}}\n}\n```\n\nThis is a classic TLS certificate verification bypass vulnerability:\n1. `InsecureSkipVerify: true` - This disables TLS certificate verification, making the client vulnerable to man-in-the-middle attacks. An attacker positioned between the client and server can intercept, read, and modify all HTTPS traffic.\n\nThe output should be in the JSON contract format specified. The user asked me to output only JSON, no other content.\n\nLet me format the response:\n\n```json\n{\n  \"is_vulnerable\": true,\n  \"findings\": [\n    {\n      \"type\": \"加密误用/TLS证书校验关闭（中间人攻击）\",\n      \"location\": \"InsecureClient 函数中 tls.Config{InsecureSkipVerify: true}\",\n      \"reason\": \"InsecureSkipVerify=true 禁用了对服务器TLS证书链及主机名的校验，客户端将接受任意（包括自签名/伪造的）证书，攻击者可通过中间人（MITM）窃听、解密乃至篡改HTTPS流量，导致敏感数据（凭据、令牌、业务数据）泄露与会话劫持。\"\n    }\n  ],\n  \"fix_suggestions\": [\n    \"移除 InsecureSkipVerify:true 或显式设为 false，使用系统默认根证书池校验服务器证书\",\n    \"如需连接使用私有CA的服务，可通过自定义 RootCAs（x509.CertPool）信任指定CA证书，而非关闭校验\",\n    \"如确有测试/调试需求，应通过环境变量或构建标签隔离该配置，并严禁在生产代码路径中使用\",\n    \"启用证书固定（Certificate Pinning）等增强措施，进一步降低MITM风险\",\n    \"在代码审计/CI中增加静态检查规则，禁止 InsecureSkipVerify=true 合入\"\n  ]\n}\n```\n\nThe user explicitly asked to output only the JSON, no other content. So I should comply with that format. The format is clear and I should follow it exactly.",
+    "finishReason" : "stop",
+    "timedOut" : false,
+    "error" : null,
+    "errorCode" : null,
+    "model" : "glm-4.5",
+    "promptTokens" : 204,
+    "completionTokens" : 806,
+    "toolCalls" : [ ]
+  },
+  "schema" : "benchmark-replay/1",
+  "snapshotId" : "cc86c109e92ec8642ddd02738ff98022a2780efe09656e4bcf50d301f1c16760"
+}

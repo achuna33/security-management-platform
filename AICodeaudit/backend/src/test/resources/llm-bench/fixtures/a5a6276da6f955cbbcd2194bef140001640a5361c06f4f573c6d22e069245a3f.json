@@ -1,0 +1,20 @@
+{
+  "messageCount" : 1,
+  "modelId" : "glm-4.5",
+  "protocol" : "OPENAI_COMPATIBLE",
+  "requestHash" : "a5a6276da6f955cbbcd2194bef140001640a5361c06f4f573c6d22e069245a3f",
+  "result" : {
+    "fullAnswer" : "{\"is_vulnerable\": true, \"reason\": \"CURLOPT_SSL_VERIFYPEER=false且VERIFYHOST=0，完全禁用TLS证书校验，上游连接可被中间人劫持窃取或篡改数据，缺陷真实成立。\", \"propagation_path\": \"外部传入的url→curl_init→curl_setopt_array(VERIFYPEER=false, VERIFYHOST=0)→curl_exec发起未校验TLS的请求→响应经callUpstream返回调用方\", \"fix_suggestions\": [\"删除CURLOPT_SSL_VERIFYPEER=>false，保持默认true\", \"设置CURLOPT_SSL_VERIFYHOST=>2，校验主机名\", \"通过CURLOPT_CAINFO/CURLOPT_CAPATH配置受信任的CA证书包\", \"确保PHP环境cacert.pem为最新（如composer ca-bundle）\"]}",
+    "fullThinking" : "The code is PHP (despite the ```go tag). It disables CURLOPT_SSL_VERIFYPEER and CURLOPT_SSL_VERIFYHOST, disabling TLS certificate verification. This is a real vulnerability - MITM possible. Confirm as vulnerable.\n\nOutput JSON only.",
+    "finishReason" : "stop",
+    "timedOut" : false,
+    "error" : null,
+    "errorCode" : null,
+    "model" : "glm-4.5",
+    "promptTokens" : 219,
+    "completionTokens" : 224,
+    "toolCalls" : [ ]
+  },
+  "schema" : "benchmark-replay/1",
+  "snapshotId" : "cc86c109e92ec8642ddd02738ff98022a2780efe09656e4bcf50d301f1c16760"
+}

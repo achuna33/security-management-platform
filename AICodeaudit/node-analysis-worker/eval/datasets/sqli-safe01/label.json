@@ -1,0 +1,8 @@
+{
+  "sampleId": "sqli-safe01",
+  "countsTowardMetrics": true,
+  "category": "sqli",
+  "vulnerable": false,
+  "expectedFinding": "",
+  "generatedBy": "node-generate-datasets@v1"
+}

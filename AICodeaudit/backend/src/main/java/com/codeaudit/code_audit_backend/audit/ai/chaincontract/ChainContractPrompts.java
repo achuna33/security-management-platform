@@ -69,6 +69,16 @@ public final class ChainContractPrompts {
      * 即断链断点；给出三种合法动作（问图 / 带证据修边 / 存疑说明），不强迫修边。
      */
     public static String buildFrontierSection(List<AuditChain> chains, int maxFrontierNodes) {
+        return buildFrontierSection(chains, maxFrontierNodes, null);
+    }
+
+    /**
+     * TODO-172：带调用点预扫标注的前沿注入——每断点行尾附全文调用点计数（只注计数不注明细）：
+     * zeroHit 断点可径直作不可达证据（与 verify_no_callers 同口径同源统计）；非零断点
+     * 提示按需展开明细。prescan 为 null/空/断点未扫时降级为无标注（与既有行为一致）。
+     */
+    public static String buildFrontierSection(List<AuditChain> chains, int maxFrontierNodes,
+                                              FrontierCallSitePrescan.PrescanResult prescan) {
         if (chains == null || chains.isEmpty()) {
             return "";
         }
@@ -99,6 +109,11 @@ public final class ChainContractPrompts {
         sb.append("   - 只提交你在前文代码/工具输出中**亲眼看到**的调用关系，不得凭记忆或推测编造；")
                 .append("已核实的调用即使图上无边也应提交（由复验裁决）。\n");
         sb.append("3. 判定 `INCONCLUSIVE` 并说明缺少什么信息。\n");
+        if (prescan != null && !prescan.isEmpty()) {
+            sb.append("断点行尾的「预扫」为平台对该方法名的**全制品源码调用点检索计数**（与 verify_no_callers ")
+                    .append("同口径）：`0 命中` 即全文无任何调用/提及，可径直作为不可达证据引用；")
+                    .append("命中计数只说明存在同名提及，是否真调用由你判断——明细按需调 verify_no_callers 展开。\n");
+        }
         sb.append("<broken_frontiers count=\"").append(Math.min(frontiers.size(), limit)).append("\"");
         if (frontiers.size() > limit) {
             sb.append(" truncated=\"true\" total=\"").append(frontiers.size()).append("\"");
@@ -112,10 +127,40 @@ public final class ChainContractPrompts {
             sb.append(index++).append(". 断点节点=")
                     .append(chain.getEdges() != null && !chain.getEdges().isEmpty()
                             ? nodeText(chain.getEdges().get(0).getFrom()) : "(no-edges)")
-                    .append(" chainId=").append(chain.getChainId()).append('\n');
+                    .append(" chainId=").append(chain.getChainId())
+                    .append(prescanAnnotation(prescan, chain))
+                    .append('\n');
         }
         sb.append("</broken_frontiers>\n");
         return sb.toString();
+    }
+
+    /** TODO-172：断点行尾预扫标注——三态（zeroHit / 有命中 / 未扫不标），键与注入行同源 canonical key。 */
+    private static String prescanAnnotation(FrontierCallSitePrescan.PrescanResult prescan, AuditChain chain) {
+        if (prescan == null || prescan.isEmpty()
+                || chain.getEdges() == null || chain.getEdges().isEmpty()) {
+            return "";
+        }
+        String key;
+        try {
+            key = ChainNormalizer.canonicalMethodKey(chain.getEdges().get(0).getFrom());
+        } catch (Exception e) {
+            return "";
+        }
+        FrontierCallSitePrescan.NodePrescan node = prescan.byNode.get(key);
+        if (node == null || !node.parsed) {
+            return "";
+        }
+        if (node.isZeroHit()) {
+            return " ｜ 预扫：全文 0 命中（" + prescan.scannedFiles + " 文件，排除声明类）"
+                    + "→ 可径直作不可达证据引用";
+        }
+        String calls = node.saturated ? "≥" + node.callSites : String.valueOf(node.callSites);
+        if (node.callSites == 0) {
+            return " ｜ 预扫：无调用形态命中，" + node.ambiguousMentions + " 处非调用提及 → 逐条确认";
+        }
+        return " ｜ 预扫：命中调用点 " + calls + " 处（另有提及 " + node.ambiguousMentions
+                + " 处）→ 不可达不成立，明细按需 verify_no_callers 展开";
     }
 
     /** repair 轮提示：点名违规明细，要求补齐处置（一轮为限）。 */

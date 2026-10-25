@@ -1,0 +1,20 @@
+{
+  "messageCount" : 1,
+  "modelId" : "glm-4.5",
+  "protocol" : "OPENAI_COMPATIBLE",
+  "requestHash" : "60ceb94fad4566f9fc421eac4770827f885770505829f6b46106c944b26ce1a7",
+  "result" : {
+    "fullAnswer" : "{\"is_vulnerable\": true, \"findings\": [{\"type\": \"会话Cookie缺少HttpOnly属性\", \"location\": \"ini_set('session.cookie_httponly', '0');\", \"reason\": \"将HttpOnly显式设为'0'，允许客户端JavaScript读取会话Cookie，一旦存在XSS漏洞即可窃取会话ID实现会话劫持\"}, {\"type\": \"会话Cookie缺少Secure属性\", \"location\": \"ini_set('session.cookie_secure', '0');\", \"reason\": \"将Secure显式设为'0'，允许Cookie通过未加密HTTP明文传输，攻击者可通过网络嗅探或中间人攻击截获会话ID\"}, {\"type\": \"会话Cookie缺少SameSite属性\", \"location\": \"session_start();\", \"reason\": \"未配置session.cookie_samesite，浏览器可能以默认策略发送Cookie，缺乏对跨站请求伪造(CSRF)的浏览器层防护\"}, {\"type\": \"安全配置缺陷\", \"location\": \"全局ini_set配置\", \"reason\": \"使用ini_set动态覆盖安全的会话Cookie默认值，缺少session.use_strict_mode、session.use_only_cookies等加固配置，未设置session.cookie_path/domain限制\"}], \"fix_suggestions\": [\"设置session.cookie_httponly为1，阻止JavaScript访问会话Cookie\", \"设置session.cookie_secure为1，确保Cookie仅通过HTTPS传输\", \"设置session.cookie_samesite为'Strict'或'Lax'以缓解CSRF风险\", \"启用session.use_strict_mode=1防止未初始化会话ID接受\", \"启用session.use_only_cookies=1防止URL中传递会话ID\", \"定期调用session_regenerate_id(true)防范会话固定攻击\"]}",
+    "fullThinking" : "The user wants me to audit PHP code for security vulnerabilities and output findings in a specific JSON format.\n\nLet me analyze the code:\n\n```php\n<?php\n// 漏洞：会话 Cookie 缺 HttpOnly/Secure/SameSite（规则外 config-combo）\nini_set('session.cookie_httponly', '0');\nini_set('session.cookie_secure', '0');\nsession_start();\n```\n\nThe code explicitly sets session cookie security flags to insecure values:\n1. `session.cookie_httponly` is set to '0' - This means the session cookie can be accessed via JavaScript, making it vulnerable to XSS-based session hijacking\n2. `session.cookie_secure` is set to '0' - This means the cookie can be transmitted over unencrypted HTTP connections, making it vulnerable to network sniffing/MITM attacks\n3. `SameSite` attribute is not set - This makes the session vulnerable to CSRF attacks\n4. There's no `session.cookie_samesite` configuration\n\nThe JSON output should be:\n```json\n{\n  \"is_vulnerable\": true,\n  \"findings\": [\n    {\n      \"type\": \"会话Cookie缺少HttpOnly属性\",\n      \"location\": \"line 3: ini_set('session.cookie_httponly', '0')\",\n      \"reason\": \"...\"\n    },\n    {\n      \"type\": \"会话Cookie缺少Secure属性\",\n      \"location\": \"line 4: ini_set('session.cookie_secure', '0')\",\n      \"reason\": \"...\"\n    },\n    {\n      \"type\": \"会话Cookie缺少SameSite属性\",\n      \"location\": \"session_start()\",\n      \"reason\": \"...\"\n    }\n  ],\n  \"fix_suggestions\": [...]\n}\n```\n\nLet me format this properly.",
+    "finishReason" : "stop",
+    "timedOut" : false,
+    "error" : null,
+    "errorCode" : null,
+    "model" : "glm-4.5",
+    "promptTokens" : 169,
+    "completionTokens" : 740,
+    "toolCalls" : [ ]
+  },
+  "schema" : "benchmark-replay/1",
+  "snapshotId" : "cc86c109e92ec8642ddd02738ff98022a2780efe09656e4bcf50d301f1c16760"
+}

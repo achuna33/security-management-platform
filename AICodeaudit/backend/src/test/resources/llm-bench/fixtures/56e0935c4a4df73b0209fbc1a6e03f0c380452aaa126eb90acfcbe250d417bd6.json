@@ -1,0 +1,20 @@
+{
+  "messageCount" : 1,
+  "modelId" : "glm-4.5",
+  "protocol" : "OPENAI_COMPATIBLE",
+  "requestHash" : "56e0935c4a4df73b0209fbc1a6e03f0c380452aaa126eb90acfcbe250d417bd6",
+  "result" : {
+    "fullAnswer" : "{\"is_vulnerable\": true, \"reason\": \"System.Random非加密安全，种子可预测，且令牌仅6位数字（约20比特熵），易被预测或暴力破解，属真实缺陷。\", \"propagation_path\": \"System.Random实例 → rng.Next(100000,999999) → token字符串 → Ok(new{token}) → HTTP响应返回客户端 → 被用作会话令牌\", \"fix_suggestions\": [\"改用System.Security.Cryptography.RandomNumberGenerator生成令牌（如RandomNumberGenerator.GetBytes(32)后Base64编码）\", \"确保令牌熵不低于128比特\", \"复用ASP.NET Core Data Protection或Identity框架生成会话令牌，避免自研随机逻辑\"]}",
+    "fullThinking" : "The user wants me to act as a code audit gatekeeper. There's a candidate vulnerability: \"weak random token\" in a Go code block — but actually the code is C# (ASP.NET Core), despite being labeled as Go. Let me analyze.\n\nThe code:\n```csharp\nusing Microsoft.AspNetCore.Mvc;\npublic class TokenController : Controller {\n    [HttpGet(\"/token\")]\n    public IActionResult Issue() {\n        var rng = new System.Random();\n        var token = rng.Next(100000, 999999).ToString();\n        return Ok(new { token });\n    }\n}\n```\n\nThis generates a session token using System.Random, which is a pseudo-random number generator seeded by time (in older .NET Framework) — predictable. Also, the token space is only 900,000 possible values (6 digits), making brute force trivial. The correct fix is to use a cryptographically secure random number generator like `RandomNumberGenerator` from `System.Security.Cryptography`.\n\nThis is a genuine vulnerability: weak random token. System.Random is not cryptographically secure; it's seeded based on time (deterministic algorithm, Mersenne Twister-like or subtractive generator), and the token has only ~10^6 entropy (about 20 bits, actually less due to the deterministic seed).\n\nIs this a true positive? Yes. The vulnerability is real: a session token issued via an endpoint uses System.Random which is predictable and has limited entropy. An attacker could brute-force or predict tokens.\n\nPropagation path: System.Random instance → rng.Next(100000, 999999) → token string → Ok(new { token }) → HTTP response → used as session token by clients.\n\nFix suggestions:\n1. Use cryptographically secure RNG: `System.Security.Cryptography.RandomNumberGenerator` (e.g., `RandomNumberGenerator.GetBytes(32)` and convert to base64/hex).\n2. Increase token length/entropy (at least 128 bits).\n3. Consider ASP.NET Core's built-in Data Protection API to generate tokens.\n4. Don't roll your own token generation; use established frameworks (e.g., ASP.NET Core Identity).\n\nOutput must be JSON only, following the contract:\n{\"is_vulnerable\": true|false, \"reason\": \"...\", \"propagation_path\": \"...\", \"fix_suggestions\": [...]}\n\nReason within 60 characters (Chinese). Let me draft:\n\n\"System.Random非加密安全，种子可预测且仅6位数字（约20比特熵），令牌易被猜测或爆破。\" — count characters: roughly 50. Good.\n\nPropagation path: \"System.Random实例 → rng.Next(100000,999999) → token字符串 → Ok(token)响应 → 客户端会话令牌\"\n\nFix suggestions:\n- \"改用System.Security.Cryptography.RandomNumberGenerator生成令牌\"\n- \"令牌至少128比特熵（如32字节随机数经Base64编码）\"\n- \"使用ASP.NET Core Data Protection或Identity框架生成会话令牌\"\n\nOutput JSON only.",
+    "finishReason" : "stop",
+    "timedOut" : false,
+    "error" : null,
+    "errorCode" : null,
+    "model" : "glm-4.5",
+    "promptTokens" : 198,
+    "completionTokens" : 765,
+    "toolCalls" : [ ]
+  },
+  "schema" : "benchmark-replay/1",
+  "snapshotId" : "cc86c109e92ec8642ddd02738ff98022a2780efe09656e4bcf50d301f1c16760"
+}

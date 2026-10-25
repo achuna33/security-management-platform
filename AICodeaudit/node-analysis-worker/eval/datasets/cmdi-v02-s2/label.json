@@ -1,0 +1,8 @@
+{
+  "sampleId": "cmdi-v02-s2",
+  "countsTowardMetrics": true,
+  "category": "cmdi",
+  "vulnerable": true,
+  "expectedFinding": "命令拼接（js-command-injection）",
+  "generatedBy": "node-generate-datasets@v1"
+}

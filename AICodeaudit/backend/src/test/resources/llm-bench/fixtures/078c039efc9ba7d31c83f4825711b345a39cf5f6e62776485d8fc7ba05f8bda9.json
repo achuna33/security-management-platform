@@ -1,0 +1,20 @@
+{
+  "messageCount" : 1,
+  "modelId" : "glm-4.5",
+  "protocol" : "OPENAI_COMPATIBLE",
+  "requestHash" : "078c039efc9ba7d31c83f4825711b345a39cf5f6e62776485d8fc7ba05f8bda9",
+  "result" : {
+    "fullAnswer" : "{\"is_vulnerable\": true, \"reason\": \"源码硬编码sk_live_前缀生产支付密钥，属CWE-798硬编码凭据，随仓库或制品泄露即可被冒用发起真实交易。\", \"propagation_path\": \"常量PayGatewayAPIKey字面量(sk_live_...) → 提交版本库并编译进二进制 → 仓库/制品访问者提取密钥 → 携带密钥调用https://api.paygateway.example/v1/charge完成支付认证\", \"fix_suggestions\": [\"立即吊销并轮换该sk_live_密钥，视为已泄露\", \"改用环境变量或密钥管理服务（Vault/KMS/Secrets Manager）运行时注入\", \"使用git filter-repo/BFG清除历史提交中的密钥\", \"CI/CD中接入密钥扫描（如gitleaks）阻断硬编码提交\"]}",
+    "fullThinking" : "The user wants me to act as a code audit gatekeeper and review a candidate vulnerability: hardcoded payment gateway production keys.\n\nThe code:\n```go\npackage client\n// Vulnerability: hardcoded third-party payment key (rule-external semantic-crypto)\nconst PayGatewayAPIKey = \"sk_live_51H8xQz2eZvKYlo2C1234567890\"\nvar PayGatewayEndpoint = \"https://api.paygateway.example/v1/charge\"\n```\n\nThis is clearly a hardcoded secret — the key starts with `sk_live_` which is a Stripe-style live secret key prefix. This is a genuine vulnerability (CWE-798: Use of Hard-coded Credentials). The key is stored in source code, which means:\n- Anyone with repo access can extract it\n- It gets committed to version control history\n- It can't be rotated without code changes\n- It may leak through build artifacts\n\nThe verdict should be `is_vulnerable: true`.\n\nTaint path: source = hardcoded constant literal in source code → packaged into binary/artifact → extracted by anyone with repo/binary access → used to authenticate to payment gateway → financial operations possible.\n\nFix suggestions:\n- Move to environment variables or secret manager (Vault, KMS, AWS Secrets Manager)\n- Remove from source and rotate the key immediately (assume compromised since committed)\n- Scrub from git history (git filter-repo / BFG)\n- Inject at deploy time via CI/CD secret injection\n\nReason must be ≤60 Chinese characters. Let me draft:\n\n\"源码硬编码 sk_live_ 生产支付密钥，属CWE-798，密钥随代码泄露即可被任意持有者调用网关扣款。\" — count characters: roughly 45ish. Good.\n\nPropagation path: \"常量PayGatewayAPIKey字面量 → 提交至版本库/编译进二进制 → 仓库或制品访问者提取密钥 → 冒用身份调用支付网关 /v1/charge 发起交易\"\n\nThe user asks for JSON output only, no other content. Output must strictly follow the contract.\n\nFormat: JSON only. Keep reason within 60 chars.",
+    "finishReason" : "stop",
+    "timedOut" : false,
+    "error" : null,
+    "errorCode" : null,
+    "model" : "glm-4.5",
+    "promptTokens" : 193,
+    "completionTokens" : 642,
+    "toolCalls" : [ ]
+  },
+  "schema" : "benchmark-replay/1",
+  "snapshotId" : "cc86c109e92ec8642ddd02738ff98022a2780efe09656e4bcf50d301f1c16760"
+}

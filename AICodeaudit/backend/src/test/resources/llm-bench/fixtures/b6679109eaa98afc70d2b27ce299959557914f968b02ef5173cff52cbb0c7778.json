@@ -1,0 +1,20 @@
+{
+  "messageCount" : 1,
+  "modelId" : "glm-4.5",
+  "protocol" : "OPENAI_COMPATIBLE",
+  "requestHash" : "b6679109eaa98afc70d2b27ce299959557914f968b02ef5173cff52cbb0c7778",
+  "result" : {
+    "fullAnswer" : "{\"is_vulnerable\": true, \"reason\": \"orderId 直接取自请求参数查库，uid 取出后未参与任何过滤，缺失属主校验，可越权读取任意用户订单\", \"propagation_path\": \"Request.Query[\\\"id\\\"] → orderId → Db.FindOrder(orderId)（未加 user_id=uid 条件）→ Ok(order) 返回他人订单数据\", \"fix_suggestions\": [\"将查询改为按属主过滤，如 Db.FindOrder(orderId, uid)，SQL 加 AND user_id = @uid\", \"或查出订单后校验 order.UserId == uid，不匹配时返回 404/403\", \"返回 404 而非 403，避免订单 ID 枚举探测\", \"辅助措施：使用不可预测的订单标识（如 UUID）降低遍历风险\"]}",
+    "fullThinking" : "Let me analyze this code for an IDOR (Insecure Direct Object Reference) vulnerability.\n\nThe code is ASP.NET Core (C#), despite the Go comment marker. Let me review:\n\n```csharp\npublic class OrderController : Controller {\n    private readonly IDb Db;\n    [HttpGet(\"/order\")]\n    public IActionResult Get() {\n        var uid = (int)HttpContext.Items[\"uid\"];\n        var orderId = int.Parse(Request.Query[\"id\"]);\n        // 缺陷：只按 orderId 查询，未加 user_id = uid 条件\n        var order = Db.FindOrder(orderId);\n        return Ok(order);\n    }\n}\n```\n\nThe vulnerability:\n1. `uid` is retrieved from `HttpContext.Items[\"uid\"]` (presumably set by authentication middleware)\n2. `orderId` comes from user-controlled query parameter `Request.Query[\"id\"]`\n3. The query `Db.FindOrder(orderId)` only uses the orderId without checking `user_id == uid`\n4. The `uid` variable is fetched but never used — clear sign of missing authorization check\n\nThis is a classic IDOR: an authenticated user can pass any orderId and retrieve other users' orders.\n\nTaint propagation path:\n- Source: `Request.Query[\"id\"]` (user-controlled input)\n- → `orderId`\n- → `Db.FindOrder(orderId)` (database query without owner filter)\n- → `Ok(order)` (response leaks other users' order data)\n- The `uid` from `HttpContext.Items[\"uid\"]` is never used in the query, confirming missing ownership check.\n\nFix suggestions:\n1. Add ownership verification: `Db.FindOrder(orderId, uid)` or query with `WHERE id = @orderId AND user_id = @uid`\n2. Or fetch the order then check `order.UserId == uid`, return 403/404 if not\n3. Return 404 instead of 403 to avoid resource enumeration (optional)\n4. Use GUID/UUID for order IDs to reduce predictability (defense in depth)\n\nThe answer should be `is_vulnerable: true`.\n\nThe reason should be within 60 characters (Chinese). Let me draft: \"orderId 取自请求参数直接查库，uid 未参与过滤，可越权读取他人订单\" — that's about 35 chars, good.\n\nOutput must be pure JSON, no other content.",
+    "finishReason" : "stop",
+    "timedOut" : false,
+    "error" : null,
+    "errorCode" : null,
+    "model" : "glm-4.5",
+    "promptTokens" : 244,
+    "completionTokens" : 664,
+    "toolCalls" : [ ]
+  },
+  "schema" : "benchmark-replay/1",
+  "snapshotId" : "cc86c109e92ec8642ddd02738ff98022a2780efe09656e4bcf50d301f1c16760"
+}

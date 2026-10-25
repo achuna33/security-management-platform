@@ -1,0 +1,20 @@
+{
+  "messageCount" : 1,
+  "modelId" : "glm-4.5",
+  "protocol" : "OPENAI_COMPATIBLE",
+  "requestHash" : "e97708a8b8e00e32d195695dad4976bc3e1dc100ba3bf3963499fdf1f7b0ca8a",
+  "result" : {
+    "fullAnswer" : "{\"is_vulnerable\": true, \"findings\": [{\"type\": \"弱随机数/加密误用 (CWE-338)\", \"location\": \"createSession() 函数: $_SESSION['token'] = bin2hex(strval(mt_rand()))\", \"reason\": \"mt_rand() 基于梅森旋转算法，非加密安全 PRNG，其输出可被预测（已知种子或少量输出即可推导后续值），用于生成会话令牌可导致会话劫持/令牌伪造。此外 strval() 将整数转为十进制字符串后仅做 bin2hex 十六进制编码，不增加任何熵，令牌实际熵源仅为单次 mt_rand() 取值范围（约 2^31~2^62），空间过小且长度不固定，远低于会话令牌至少 128 位的安全要求。\"}, {\"type\": \"会话管理缺陷\", \"location\": \"createSession() 函数整体\", \"reason\": \"生成新会话令牌时未配合 session_regenerate_id(true)，存在会话固定风险；代码未体现对会话 Cookie 安全属性（HttpOnly、Secure、SameSite）的强制设置，令牌一旦被预测或泄露即可被重放。\"}], \"fix_suggestions\": [\"使用加密安全随机源生成会话令牌：$_SESSION['token'] = bin2hex(random_bytes(32));\", \"PHP < 7.0 环境使用 openssl_random_pseudo_bytes(32) 并校验 crypto_strong 标志，或引入 paragonie/random_compat 兼容库\", \"禁止对随机值做 strval 等损失熵的转换；确保令牌熵不低于 128 位（建议 256 位）且长度固定\", \"生成令牌后调用 session_regenerate_id(true) 防止会话固定，并将会话 Cookie 设置为 HttpOnly、Secure、SameSite=Lax/Strict\", \"建立令牌轮换与过期机制，登录态变更（登录/提权）时强制刷新会话标识\"]}",
+    "fullThinking" : "The user wants me to audit this PHP code for security vulnerabilities. Let me analyze the code:\n\n```php\n<?php\n// 漏洞：弱随机——会话令牌用 mt_rand 生成（规则外 semantic-crypto）\nfunction createSession() {\n    $_SESSION['token'] = bin2hex(strval(mt_rand())); // 可预测，应使用 random_bytes(32)\n}\n```\n\nThe vulnerability is clear:\n1. **Weak randomness for session tokens**: `mt_rand()` is the Mersenne Twister PRNG, which is not cryptographically secure. Its output can be predicted if an attacker can observe a few outputs or knows the seed. Session tokens generated with `mt_rand()` are predictable, allowing session hijacking/fixation.\n\n2. Additionally, `strval(mt_rand())` converts the integer to a string, then `bin2hex()` converts it to hex. This means:\n   - The entropy is limited to a single `mt_rand()` value (typically 32-bit on 32-bit systems, or 64-bit range)\n   - `bin2hex` on a numeric string just hex-encodes ASCII digits, which doesn't add entropy\n   - The token space is extremely small\n\n3. `bin2hex(strval(...))` is also a misuse — bin2hex expects binary data, and hex-encoding a decimal string provides no security benefit. The token length is variable and small.\n\nAlso potentially:\n- No session_regenerate_id or session configuration issues\n- The function doesn't check if session_start() was called (minor)\n- No CSRF considerations — but this is just token creation\n\nThe main finding is CWE-338 (Use of Cryptographically Weak Pseudo-Random Number Generator).\n\nOutput format: JSON only, no other content.\n\n```json\n{\n  \"is_vulnerable\": true,\n  \"findings\": [\n    {\n      \"type\": \"弱随机数/加密误用 (CWE-338)\",\n      \"location\": \"createSession() 函数: $_SESSION['token'] = bin2hex(strval(mt_rand()))\",\n      \"reason\": \"mt_rand() 是梅森旋转伪随机数生成器，非加密安全，输出可预测；攻击者若知晓种子或观测少量输出即可推断会话令牌，导致会话劫持。strval()+bin2hex 仅对十进制数字符串做十六进制编码，不增加任何熵，令牌空间仅限于单次 mt_rand() 的取值范围（约 2^31/2^62），远小于安全要求。\"\n    }\n  ],\n  \"fix_suggestions\": [\n    \"使用加密安全的随机源生成会话令牌：$_SESSION['token'] = bin2hex(random_bytes(32));\",\n    \"若需兼容旧版本 PHP(<7.0)，使用 openssl_random_pseudo_bytes(32) 并检查返回的强随机标志，或 paragonie/random_compat polyfill\",\n    \"不要对随机字节做 strval 之类会损失熵的转换；确保令牌长度至少 128 位（建议 256 位）\",\n    \"会话令牌生成后配合 session_regenerate_id(true) 防止会话固定，并设置 cookie 的 HttpOnly/Secure/SameSite 属性\"\n  ]\n}\n```\n\nThe user said to output only JSON. Let me keep it clean.",
+    "finishReason" : "stop",
+    "timedOut" : false,
+    "error" : null,
+    "errorCode" : null,
+    "model" : "glm-4.5",
+    "promptTokens" : 182,
+    "completionTokens" : 1138,
+    "toolCalls" : [ ]
+  },
+  "schema" : "benchmark-replay/1",
+  "snapshotId" : "cc86c109e92ec8642ddd02738ff98022a2780efe09656e4bcf50d301f1c16760"
+}

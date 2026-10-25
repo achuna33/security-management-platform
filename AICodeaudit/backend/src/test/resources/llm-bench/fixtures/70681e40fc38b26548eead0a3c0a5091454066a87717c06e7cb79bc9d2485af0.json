@@ -1,0 +1,20 @@
+{
+  "messageCount" : 1,
+  "modelId" : "glm-4.5",
+  "protocol" : "OPENAI_COMPATIBLE",
+  "requestHash" : "70681e40fc38b26548eead0a3c0a5091454066a87717c06e7cb79bc9d2485af0",
+  "result" : {
+    "fullAnswer" : "{\"is_vulnerable\": true, \"reason\": \"会话Cookie仅设Name/Value/Path，未设Secure与HttpOnly，可被明文链路嗅探及XSS脚本窃取，属真实缺陷。\", \"propagation_path\": \"newSession(r)生成会话令牌 → 写入无Secure/HttpOnly的Cookie下发客户端 → 明文HTTP传输被中间人截获，或XSS通过document.cookie读取 → 令牌泄露 → 会话劫持/账户接管\", \"fix_suggestions\": [\"设置 Secure:true，确保Cookie仅经HTTPS传输\", \"设置 HttpOnly:true，禁止JavaScript读取会话Cookie\", \"补充 SameSite=Lax/Strict 及合理 Max-Age/过期策略\"]}",
+    "fullThinking" : "Let me analyze this candidate defect carefully.\n\nThe code is a Go HTTP handler that sets a session cookie:\n\n```go\npackage handler\n// 漏洞：会话 Cookie 缺 Secure/HttpOnly（规则外 config-combo）\nimport (\"net/http\")\nfunc Login(w http.ResponseWriter, r *http.Request) {\n\thttp.SetCookie(w, &http.Cookie{Name: \"session\", Value: newSession(r), Path: \"/\"})\n\t// 缺陷：未设置 Secure=true 与 HttpOnly=true\n\tw.Write([]byte(\"ok\"))\n}\n```\n\nThe claim is that the session cookie lacks `Secure` and `HttpOnly` flags.\n\nLooking at the code:\n1. `http.Cookie{Name: \"session\", Value: newSession(r), Path: \"/\"}` - only Name, Value, and Path are set\n2. `Secure` field is not set (defaults to false)\n3. `HttpOnly` field is not set (defaults to false)\n\nThis is a real vulnerability. A session cookie without:\n- `Secure=true`: can be transmitted over insecure HTTP connections, making it vulnerable to interception via man-in-the-middle attacks\n- `HttpOnly=true`: can be accessed by JavaScript via `document.cookie`, making it vulnerable to theft via Cross-Site Scripting (XSS) attacks\n\nThis is a legitimate security configuration issue (CWE-1004 for HttpOnly, and generally session management misconfiguration).\n\nIs this a true positive? Yes:\n- The cookie is named \"session\" and contains a session token (`newSession(r)`)\n- Session cookies should definitely have both Secure and HttpOnly flags\n- The code clearly shows neither flag is set\n\nThe taint/propagation path:\n- The session value `newSession(r)` is placed into a cookie\n- The cookie is sent to the client without Secure flag → can be leaked over plaintext HTTP (MITM interception)\n- Without HttpOnly → any XSS can read `document.cookie` and exfiltrate the session token\n- Stolen session → session hijacking → account takeover\n\nFix suggestions:\n1. Set `Secure: true` to ensure cookie is only sent over HTTPS\n2. Set `HttpOnly: true` to prevent JavaScript access\n3. Additionally consider `SameSite: http.SameSiteLaxMode` or `StrictMode` for CSRF protection\n4. Consider setting `Max-Age` for session expiry\n\nThe response must be in JSON format only, following the contract:\n```json\n{\"is_vulnerable\": true|false, \"reason\": \"...\", \"propagation_path\": \"...\", \"fix_suggestions\": [...]}\n```\n\nReason should be within 60 characters (Chinese characters). Let me draft:\n\n\"会话Cookie未设置Secure与HttpOnly属性，存在被中间人窃听及XSS脚本窃取的风险\"\n\nThat's about 40 characters. Good.\n\nPropagation path: \"newSession(r)生成会话令牌 → 写入无Secure/HttpOnly的Cookie → 明文信道被嗅探或XSS读取document.cookie → 会话令牌泄露 → 会话劫持/账户接管\"\n\nFix suggestions:\n1. \"设置 Secure:true，确保Cookie仅经HTTPS传输\"\n2. \"设置 HttpOnly:true，禁止脚本读取会话Cookie\"\n3. \"补充 SameSite=Lax/Strict 及合理 Max-Age\"\n\nOutput must be only the JSON, no other content.",
+    "finishReason" : "stop",
+    "timedOut" : false,
+    "error" : null,
+    "errorCode" : null,
+    "model" : "glm-4.5",
+    "promptTokens" : 207,
+    "completionTokens" : 854,
+    "toolCalls" : [ ]
+  },
+  "schema" : "benchmark-replay/1",
+  "snapshotId" : "cc86c109e92ec8642ddd02738ff98022a2780efe09656e4bcf50d301f1c16760"
+}

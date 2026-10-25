@@ -1,0 +1,20 @@
+{
+  "messageCount" : 1,
+  "modelId" : "glm-4.5",
+  "protocol" : "OPENAI_COMPATIBLE",
+  "requestHash" : "8269e72169146a6b92ce169b1bafa408e825a0e25ef2f1ee42f00203617f522c",
+  "result" : {
+    "fullAnswer" : "{\"is_vulnerable\": true, \"reason\": \"$_POST['file']未经任何过滤直接拼接进system()，攻击者可用分号、管道等元字符注入任意命令\", \"propagation_path\": \"$_POST['file'] → $file → 拼接字符串 \\\"convert \\\" . $file . \\\" -resize 50x50 out.png\\\" → system() 执行\", \"fix_suggestions\": [\"使用 escapeshellarg($file) 对参数转义后再拼接\", \"优先改用 Imagick 扩展避免调用 shell\", \"对文件名做白名单校验（如仅允许 ^[\\\\w.-]+\\\\.(jpg|png|gif)$）\"]}",
+    "fullThinking" : "The user is asking me to review a candidate vulnerability in PHP code. The code clearly shows command injection: `$_POST['file']` is directly concatenated into a `system()` call.\n\nLet me analyze:\n- Source: `$_POST['file']` — user-controlled input\n- Sink: `system()` — executes shell commands\n- No sanitization/validation between source and sink\n\nThis is a genuine command injection vulnerability. The taint path is:\n`$_POST['file']` → `$file` → string concatenation into `\"convert \" . $file . \" -resize 50x50 out.png\"` → `system()`\n\nAn attacker could send `file=foo.jpg; rm -rf /` or `file=foo.jpg && cat /etc/passwd` etc.\n\nFix suggestions:\n1. Use `escapeshellarg()` to escape the argument\n2. Better: avoid shell entirely, use PHP's Imagick extension\n3. Whitelist validation of file names\n\nThe output must be JSON only, no other content. Format:\n```json\n{\"is_vulnerable\": true, \"reason\": \"...\", \"propagation_path\": \"...\", \"fix_suggestions\": [\"...\"]}\n```\n\nKeep reason within 60 characters (Chinese characters). Let me write concisely.",
+    "finishReason" : "stop",
+    "timedOut" : false,
+    "error" : null,
+    "errorCode" : null,
+    "model" : "glm-4.5",
+    "promptTokens" : 181,
+    "completionTokens" : 410,
+    "toolCalls" : [ ]
+  },
+  "schema" : "benchmark-replay/1",
+  "snapshotId" : "cc86c109e92ec8642ddd02738ff98022a2780efe09656e4bcf50d301f1c16760"
+}

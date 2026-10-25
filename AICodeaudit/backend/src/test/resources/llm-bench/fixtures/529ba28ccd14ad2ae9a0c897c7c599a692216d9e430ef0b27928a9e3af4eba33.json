@@ -1,0 +1,20 @@
+{
+  "messageCount" : 1,
+  "modelId" : "glm-4.5",
+  "protocol" : "OPENAI_COMPATIBLE",
+  "requestHash" : "529ba28ccd14ad2ae9a0c897c7c599a692216d9e430ef0b27928a9e3af4eba33",
+  "result" : {
+    "fullAnswer" : "{\"is_vulnerable\": true, \"findings\": [{\"type\": \"SQL注入\", \"location\": \"findUser() 函数中 $sql 变量拼接处\", \"reason\": \"$_GET['name'] 用户可控输入未经任何过滤或转义，直接通过字符串拼接嵌入 SQL 查询语句，攻击者可构造恶意输入（如 ' OR '1'='1）篡改查询逻辑，造成数据泄露、篡改或删除。\", \"severity\": \"高危\"}, {\"type\": \"缺乏输入验证\", \"location\": \"$name = $_GET['name']\", \"reason\": \"用户输入未做任何类型、长度、格式校验即直接使用，属于不安全的输入信任模式，是多种注入类漏洞的根源。\", \"severity\": \"中危\"}], \"fix_suggestions\": [\"使用 PDO 预处理语句（prepared statements）进行参数化查询，例如：$stmt = $pdo->prepare('SELECT * FROM users WHERE name = :name'); $stmt->execute([':name' => $name]);\", \"对用户输入实施白名单验证，如使用 filter_input(INPUT_GET, 'name', FILTER_SANITIZE_SPECIAL_CHARS) 进行初步过滤。\", \"设置 PDO::ATTR_EMULATE_PREPARES 为 false，确保使用真正的预处理语句。\", \"限制数据库账户权限，遵循最小权限原则，降低注入成功后的危害范围。\", \"对查询结果进行输出编码，防止二次注入及后续 XSS 风险。\"]}",
+    "fullThinking" : "The user wants me to audit the PHP code for security vulnerabilities. The code has a clear SQL injection vulnerability where `$_GET['name']` is directly concatenated into the SQL query.\n\nLet me analyze:\n\n1. **SQL Injection** - `$_GET['name']` is directly concatenated into the SQL string without any sanitization or parameterized query. This is a classic SQL injection vulnerability.\n\nThe output should be in JSON format as specified.",
+    "finishReason" : "stop",
+    "timedOut" : false,
+    "error" : null,
+    "errorCode" : null,
+    "model" : "glm-4.5",
+    "promptTokens" : 192,
+    "completionTokens" : 401,
+    "toolCalls" : [ ]
+  },
+  "schema" : "benchmark-replay/1",
+  "snapshotId" : "cc86c109e92ec8642ddd02738ff98022a2780efe09656e4bcf50d301f1c16760"
+}

@@ -1,0 +1,20 @@
+{
+  "messageCount" : 1,
+  "modelId" : "glm-4.5",
+  "protocol" : "OPENAI_COMPATIBLE",
+  "requestHash" : "4e266069faf92d7f8efb1e0e0004871c75fba61267c0440e627add2f252f70d0",
+  "result" : {
+    "fullAnswer" : "{\"is_vulnerable\": true, \"reason\": \"InsecureSkipVerify=true 跳过证书链与主机名校验，HTTPS 请求可被中间人劫持窃听或篡改。\", \"propagation_path\": \"tls.Config{InsecureSkipVerify:true} → http.Transport.TLSClientConfig → http.Client.Transport → InsecureClient() 发起的所有出站 HTTPS 请求均不校验服务端证书\", \"fix_suggestions\": [\"删除 InsecureSkipVerify 或设为 false，启用默认证书校验\", \"如需信任私有 CA，用 x509.CertPool 构建 RootCAs，保留证书链与主机名校验\", \"必要时显式设置 ServerName，并在测试环境用受控 CA 而非关闭校验\"]}",
+    "fullThinking" : "The user is asking me to review a static analysis finding. The code is Go code with `InsecureSkipVerify: true` in a TLS config. This is a well-known security vulnerability — it disables TLS certificate verification, allowing man-in-the-middle attacks.\n\nThe code:\n```go\npackage client\nfunc InsecureClient() *http.Client {\n\treturn &http.Client{Transport: &http.Transport{\n\t\tTLSClientConfig: &tls.Config{InsecureSkipVerify: true},\n\t}}\n}\n```\n\nThis is clearly a true positive. `InsecureSkipVerify: true` means the client accepts any certificate presented by the server, including invalid, expired, or self-signed certificates. This allows MITM attackers to intercept traffic.\n\nI need to output strictly in the JSON contract format:\n{\"is_vulnerable\": true|false, \"reason\": \"判定理由（60字内）\", \"propagation_path\": \"若成立给出污点路径\", \"fix_suggestions\": [\"修复建议\"]}\n\nThe reason must be within 60 characters (Chinese). Let me draft:\n\nReason: \"InsecureSkipVerify=true 跳过证书链与主机名校验，HTTPS 传输可被中间人劫持窃听或篡改。\" — let me count characters. Actually roughly: \"InsecureSkipVerify=true跳过服务端证书校验，中间人可劫持TLS连接窃听/篡改数据\" — need within 60 chars.\n\nLet me count: \"InsecureSkipVerify=true 跳过证书校验，中间人可劫持连接，窃听或篡改传输数据\" — approximately: \"InsecureSkipVerify=true\" is 23 chars, plus \" 跳过证书校验，中间人可劫持连接，窃听或篡改传输数据\" is about 25 chars. Total ~48. Good.\n\nPropagation path: the taint path — from config literal `tls.Config{InsecureSkipVerify: true}` → assigned to `http.Transport.TLSClientConfig` → used by `http.Client` transport → all outgoing HTTPS requests made via `InsecureClient()` bypass certificate verification.\n\nFix suggestions:\n1. Remove InsecureSkipVerify (default false) to enable certificate verification.\n2. If self-signed/internal CA needed, use custom root CA pool via tls.Config{RootCAs: pool}.\n3. Could also add ServerName if needed.\n\nOutput must be pure JSON, nothing else. Let me format properly with the exact keys.\n\nShould fix_suggestions be an array of strings. Yes.\n\nFinal JSON:\n\n{\"is_vulnerable\": true, \"reason\": \"InsecureSkipVerify=true 跳过证书链与主机名校验，HTTPS 请求可被中间人劫持窃听或篡改。\", \"propagation_path\": \"tls.Config{InsecureSkipVerify:true} → http.Transport.TLSClientConfig → http.Client.Transport → InsecureClient() 返回客户端发起的所有出站 HTTPS 请求\", \"fix_suggestions\": [\"删除 InsecureSkipVerify 或设为 false，启用默认证书校验\", \"如需信任私有 CA，用 x509.CertPool 构建 RootCAs 并保持证书链校验\", \"必要时显式设置 ServerName 以校验 SNI/主机名\"]}\n\nCheck reason length: \"InsecureSkipVerify=true 跳过证书链与主机名校验，HTTPS 请求可被中间人劫持窃听或篡改。\" Count: InsecureSkipVerify=true = 23, space=1, 跳过证书链与主机名校验=11, ，=1, HTTPS=5, space=1, 请求可被中间人劫持窃听或篡改=14, 。=1. Total ≈ 57. Within 60. OK.\n\nOutput only JSON, no markdown fences? The contract says \"不要输出其他内容\" — so I should output just the JSON. I'll output raw JSON without code fences to strictly comply.",
+    "finishReason" : "stop",
+    "timedOut" : false,
+    "error" : null,
+    "errorCode" : null,
+    "model" : "glm-4.5",
+    "promptTokens" : 200,
+    "completionTokens" : 983,
+    "toolCalls" : [ ]
+  },
+  "schema" : "benchmark-replay/1",
+  "snapshotId" : "cc86c109e92ec8642ddd02738ff98022a2780efe09656e4bcf50d301f1c16760"
+}

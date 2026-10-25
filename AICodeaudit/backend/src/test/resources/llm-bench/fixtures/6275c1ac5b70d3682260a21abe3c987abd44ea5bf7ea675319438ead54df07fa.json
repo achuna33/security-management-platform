@@ -1,0 +1,20 @@
+{
+  "messageCount" : 1,
+  "modelId" : "glm-4.5",
+  "protocol" : "OPENAI_COMPATIBLE",
+  "requestHash" : "6275c1ac5b70d3682260a21abe3c987abd44ea5bf7ea675319438ead54df07fa",
+  "result" : {
+    "fullAnswer" : "{\"is_vulnerable\": true, \"reason\": \"查询参数url未做任何校验直接传入http.Get，可探测内网与云元数据并回显响应体，属真实SSRF。\", \"propagation_path\": \"r.URL.Query().Get(\\\"url\\\") → target → http.Get(target) → resp.Body → io.Copy(w, resp.Body)\", \"fix_suggestions\": [\"仅允许http/https协议并实施域名白名单校验\", \"解析DNS后校验目标IP，拒绝私网、回环、链路本地及元数据地址（169.254.169.254），并逐跳校验重定向\", \"使用自定义Transport的DialContext实现网络层出网限制，禁止30x自动跳转至未校验目标\", \"对响应体做大小/类型限制，避免直接回显内部服务响应\"]}",
+    "fullThinking" : "The user wants me to act as a code audit gatekeeper reviewing a candidate vulnerability. The code is:\n\n```go\npackage handler\n// 漏洞：SSRF——用户可控 URL 服务端直接请求（规则内类目 taint）\nimport (\"io\"; \"net/http\")\nfunc FetchPreview(w http.ResponseWriter, r *http.Request) {\n\ttarget := r.URL.Query().Get(\"url\")\n\tresp, err := http.Get(target)\n\tif err != nil { http.Error(w, err.Error(), 502); return }\n\tdefer resp.Body.Close()\n\tio.Copy(w, resp.Body)\n}\n```\n\nThis is a classic SSRF vulnerability:\n1. `target := r.URL.Query().Get(\"url\")` - user-controlled input from query parameter\n2. `http.Get(target)` - server directly makes request to user-controlled URL\n3. No validation of the URL scheme, host, or IP\n4. The response body is copied back to the client (io.Copy), which is even worse - it's a full-read SSRF\n\nTaint path: `r.URL.Query().Get(\"url\")` → `target` → `http.Get(target)` → `resp.Body` → `io.Copy(w, resp.Body)`\n\nFix suggestions:\n1. Validate URL against allowlist (whitelist of domains)\n2. Resolve DNS and check against private IP ranges (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 127.0.0.0/8, 169.254.0.0/16, ::1, fd00::/8, etc.)\n3. Restrict scheme to http/https only\n4. Disable redirects or re-validate each redirect hop\n5. Use custom DialContext with network-level controls\n6. Don't return raw response body directly\n\nOutput should be pure JSON, no other content. Reason should be within 60 characters (Chinese characters).\n\nLet me craft the JSON:\n\n```json\n{\n  \"is_vulnerable\": true,\n  \"reason\": \"查询参数url未经验证直接传入http.Get，可访问内网/元数据服务并回显响应，构成完整SSRF。\",\n  \"propagation_path\": \"r.URL.Query().Get(\\\"url\\\") → target → http.Get(target) → resp.Body → io.Copy(w, resp.Body)\",\n  \"fix_suggestions\": [\n    \"实施URL白名单校验，仅允许http/https scheme\",\n    \"解析DNS后校验IP不属于私网/回环/链路本地段（含重定向每跳）\",\n    \"使用自定义Transport的DialContext做网络层出网管控，禁止跟随任意重定向\"\n  ]\n}\n```\n\nReason must be within 60 characters. Let me count: \"查询参数url未经验证直接传入http.Get，可访问内网/元数据服务并回显响应，构成完整SSRF。\" - that's roughly 45 characters. Fine.\n\nThe output format should be just JSON, no other content. Should I output in a code block? The instruction says \"按以下 JSON 契约输出（不要输出其他内容）\" - output according to the JSON contract, don't output other content. I'll output raw JSON.",
+    "finishReason" : "stop",
+    "timedOut" : false,
+    "error" : null,
+    "errorCode" : null,
+    "model" : "glm-4.5",
+    "promptTokens" : 215,
+    "completionTokens" : 866,
+    "toolCalls" : [ ]
+  },
+  "schema" : "benchmark-replay/1",
+  "snapshotId" : "cc86c109e92ec8642ddd02738ff98022a2780efe09656e4bcf50d301f1c16760"
+}

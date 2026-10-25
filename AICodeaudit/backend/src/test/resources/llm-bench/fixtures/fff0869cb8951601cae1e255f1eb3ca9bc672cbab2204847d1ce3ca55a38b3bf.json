@@ -1,0 +1,20 @@
+{
+  "messageCount" : 1,
+  "modelId" : "glm-4.5",
+  "protocol" : "OPENAI_COMPATIBLE",
+  "requestHash" : "fff0869cb8951601cae1e255f1eb3ca9bc672cbab2204847d1ce3ca55a38b3bf",
+  "result" : {
+    "fullAnswer" : "{\"is_vulnerable\": true, \"reason\": \"mt_rand为非密码学安全的Mersenne Twister PRNG，少量输出即可恢复内部状态，令牌可预测，可致会话劫持。\", \"propagation_path\": \"mt_rand() [可预测随机源] → strval() → bin2hex() → $_SESSION['token'] → 会话令牌/认证凭据 → 攻击者预测令牌实现会话劫持\", \"fix_suggestions\": [\"改用加密安全随机源：$_SESSION['token'] = bin2hex(random_bytes(32))\", \"PHP<7环境可用 openssl_random_pseudo_bytes(32) 并校验strong_result为true\", \"禁止用 mt_rand/rand 生成令牌、密钥、CSRF码等安全敏感值\", \"令牌泄露后需重建会话ID，配合 session_regenerate_id(true) 防会话固定\"]}",
+    "fullThinking" : "Let me analyze this candidate vulnerability.\n\nThe code is PHP:\n```php\n<?php\n// 漏洞：弱随机——会话令牌用 mt_rand 生成（规则外 semantic-crypto）\nfunction createSession() {\n    $_SESSION['token'] = bin2hex(strval(mt_rand())); // 可预测，应使用 random_bytes(32)\n}\n```\n\nThe candidate defect: Weak randomness — session token generated with mt_rand which is predictable.\n\nThis is a real vulnerability. `mt_rand()` uses the Mersenne Twister PRNG which is not cryptographically secure. Its state can be reconstructed from a few outputs (624 outputs suffice to recover state), and seeds are limited. Using it for session tokens makes tokens predictable/brute-forceable. The fix is to use `random_bytes(32)` (PHP 7+) or `openssl_random_pseudo_bytes` with strong check, or `random_int`.\n\nThe taint/propagation path: mt_rand() output → strval() → bin2hex() → $_SESSION['token'] → session token used for authentication/session identification → attacker can predict token → session hijacking.\n\nOutput must be JSON only, matching the contract:\n{\"is_vulnerable\": true|false, \"reason\": \"...\", \"propagation_path\": \"...\", \"fix_suggestions\": [...]}\n\nReason within 60 characters (Chinese chars). Let me draft:\n\n\"mt_rand为非密码学安全PRNG，状态可由输出反推，生成的会话令牌可预测，可致会话劫持\" — count roughly: that's about 40 chars. Good.\n\nPropagation path: \"mt_rand() → strval() → bin2hex() → $_SESSION['token'] → 会话令牌 → 认证凭据被预测/会话劫持\"\n\nFix suggestions:\n1. 使用 random_bytes(32) 生成密码学安全随机令牌：$_SESSION['token'] = bin2hex(random_bytes(32));\n2. PHP<7环境可用 openssl_random_pseudo_bytes 并校验 strong 结果\n3. 避免使用 mt_rand/rand/srand 等非CSPRNG生成安全凭据\n\nKeep it concise. Output only JSON.",
+    "finishReason" : "stop",
+    "timedOut" : false,
+    "error" : null,
+    "errorCode" : null,
+    "model" : "glm-4.5",
+    "promptTokens" : 179,
+    "completionTokens" : 656,
+    "toolCalls" : [ ]
+  },
+  "schema" : "benchmark-replay/1",
+  "snapshotId" : "cc86c109e92ec8642ddd02738ff98022a2780efe09656e4bcf50d301f1c16760"
+}

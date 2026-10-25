@@ -34,6 +34,12 @@
     { "match": "fastjson.json.parse", "args": [0] },
     { "match": "xstream.fromxml", "args": [0] },
     { "match": "initialcontext.lookup", "args": [0] },
+    { "match": "dircontext.search", "args": [0, 1], "note": "base 与 filter 均为注入位" },
+    { "match": "initialdircontext.search", "args": [0, 1], "note": "同 DirContext.search" },
+    { "match": "printwriter.format", "args": [1, 2], "note": "格式串与可变参均为输出内容（无 Locale 的 2 参形态落在 args=1）" },
+    { "match": "printwriter.printf", "args": [1, 2], "note": "同 format" },
+    { "match": "printwriter.println", "args": [0], "note": "顺序纪律：首条命中+包含匹配，printf/println 须排在短前缀 print 之前" },
+    { "match": "printwriter.write", "args": [0] },
     { "match": "printwriter.print", "args": [0] },
     { "match": "writer.write", "args": [0] }
   ]

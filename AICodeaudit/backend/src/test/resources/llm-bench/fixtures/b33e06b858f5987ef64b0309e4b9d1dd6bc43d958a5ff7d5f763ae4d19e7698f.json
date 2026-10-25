@@ -1,0 +1,20 @@
+{
+  "messageCount" : 1,
+  "modelId" : "glm-4.5",
+  "protocol" : "OPENAI_COMPATIBLE",
+  "requestHash" : "b33e06b858f5987ef64b0309e4b9d1dd6bc43d958a5ff7d5f763ae4d19e7698f",
+  "result" : {
+    "fullAnswer" : "{\"is_vulnerable\": true, \"reason\": \"重置令牌是安全敏感凭据，math/rand非密码学安全随机源，输出可被预测，攻击者可伪造令牌接管账户。\", \"propagation_path\": \"rand.Int63() → token → saveResetToken(token) 存储为重置令牌 → 攻击者预测令牌 → 重置任意用户密码\", \"fix_suggestions\": [\"改用 crypto/rand：b := make([]byte, 32); crypto/rand.Read(b); token := hex.EncodeToString(b)\", \"确保令牌熵不低于128位，并在服务端设置一次性使用与过期时间\"]}",
+    "fullThinking" : "The task: I'm a code review gatekeeper. I need to verify a candidate vulnerability: weak randomness — reset token generated with math/rand which is predictable.\n\nThe code:\n```go\npackage handler\nimport (\"math/rand\"; \"net/http\")\nfunc GenResetToken(w http.ResponseWriter, r *http.Request) {\n\ttoken := rand.Int63() // 可预测：未用 crypto/rand\n\tsaveResetToken(token)\n\tw.Write([]byte(\"token sent\"))\n}\n```\n\nThis is a genuine vulnerability. Password reset tokens should use crypto/rand. math/rand is seeded deterministically (before Go 1.20, default seed is 1 unless seeded; Go 1.20+ auto-seeds randomly, but still not cryptographically secure). Either way, math/rand is not suitable for security tokens.\n\nIs it vulnerable? Yes. The token is generated with math/rand.Int63() and saved as a reset token. Attackers could predict or brute-force tokens.\n\nPropagation path: rand.Int63() → token → saveResetToken(token) (stored as reset token, used for authentication).\n\nFix suggestions:\n1. Use crypto/rand: e.g., generate 32 bytes with crypto/rand.Read and encode hex/base64.\n2. Ensure sufficient entropy (≥128 bits).\n\nOutput JSON only, per the contract:\n{\"is_vulnerable\": true, \"reason\": \"...\", \"propagation_path\": \"...\", \"fix_suggestions\": [...]}\n\nReason within 60 characters (Chinese chars). Let me write concisely: \"重置令牌属安全敏感凭据，math/rand非密码学安全，可被预测推导，应改用crypto/rand。\" That's about 40 chars.\n\nPropagation path: rand.Int63() 生成 → token → saveResetToken() 存为重置令牌 → 攻击者预测令牌 → 重置任意账户密码。\n\nKeep it clean JSON.",
+    "finishReason" : "stop",
+    "timedOut" : false,
+    "error" : null,
+    "errorCode" : null,
+    "model" : "glm-4.5",
+    "promptTokens" : 202,
+    "completionTokens" : 522,
+    "toolCalls" : [ ]
+  },
+  "schema" : "benchmark-replay/1",
+  "snapshotId" : "cc86c109e92ec8642ddd02738ff98022a2780efe09656e4bcf50d301f1c16760"
+}

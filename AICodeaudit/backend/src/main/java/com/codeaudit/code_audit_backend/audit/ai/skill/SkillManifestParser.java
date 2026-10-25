@@ -172,6 +172,33 @@ public final class SkillManifestParser {
                 }
                 script.setHook(normalized);
             }
+            String runMode = readString(map, "runMode");
+            if (StringUtils.hasText(runMode)) {
+                String normalizedRunMode = runMode.trim().toLowerCase(java.util.Locale.ROOT);
+                if (!SkillScriptDecl.RUN_MODE_STDIO.equals(normalizedRunMode)
+                        && !SkillScriptDecl.RUN_MODE_CLI.equals(normalizedRunMode)) {
+                    throw new IllegalArgumentException(
+                            sourceLabel(source) + "技能 " + skillId + " 脚本 " + script.getName()
+                            + " runMode 非法（仅 stdio/cli）: " + runMode);
+                }
+                script.setRunMode(normalizedRunMode);
+            }
+            String output = readString(map, "output");
+            if (StringUtils.hasText(output)) {
+                String normalizedOutput = output.trim().toLowerCase(java.util.Locale.ROOT);
+                if (!SkillScriptDecl.OUTPUT_TEXT.equals(normalizedOutput)
+                        && !SkillScriptDecl.OUTPUT_JSON.equals(normalizedOutput)) {
+                    throw new IllegalArgumentException(
+                            sourceLabel(source) + "技能 " + skillId + " 脚本 " + script.getName()
+                            + " output 非法（仅 text/json）: " + output);
+                }
+                script.setOutput(normalizedOutput);
+            }
+            script.setArgs(readStringList(map.get("args")));
+            Object hintsMaxChars = map.get("hintsMaxChars");
+            if (hintsMaxChars instanceof Number) {
+                script.setHintsMaxChars(((Number) hintsMaxChars).intValue());
+            }
             scripts.add(script);
         }
         return scripts;

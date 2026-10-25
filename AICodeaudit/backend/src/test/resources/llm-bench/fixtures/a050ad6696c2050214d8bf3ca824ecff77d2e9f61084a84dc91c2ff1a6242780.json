@@ -1,0 +1,20 @@
+{
+  "messageCount" : 1,
+  "modelId" : "glm-4.5",
+  "protocol" : "OPENAI_COMPATIBLE",
+  "requestHash" : "a050ad6696c2050214d8bf3ca824ecff77d2e9f61084a84dc91c2ff1a6242780",
+  "result" : {
+    "fullAnswer" : "{\"is_vulnerable\": true, \"reason\": \"System.Random基于时间种子可预测，令牌仅6位数字（约90万种），熵极低，易被猜测爆破。\", \"propagation_path\": \"System.Random(时间种子) → rng.Next(100000,999999) → token → Issue()响应体 → 客户端会话令牌\", \"fix_suggestions\": [\"改用RandomNumberGenerator.GetBytes生成≥128位加密安全随机令牌\", \"使用加密安全RNG（如RNGCryptoServiceProvider）并Base64Url编码\", \"增加令牌长度与熵，并配合过期、失效与防爆破机制\"]}",
+    "fullThinking" : "The task: I'm a code audit gatekeeper. A static engine reported a candidate defect: weak random token. The code shown is C# (ASP.NET Core), although the prompt says Go at first but the code is C#. The code uses System.Random to generate a session token with only 6 digits (900,000 possibilities), seeded by time. This is indeed a weak random token vulnerability — session tokens should use cryptographically secure random generators like RandomNumberGenerator / RNGCryptoServiceProvider.\n\nSo is_vulnerable = true. Reason within 60 characters (Chinese). Propagation path: System.Random (time-seeded) → rng.Next → token → HTTP response → session token. Fix suggestions: use RandomNumberGenerator.Create() or RandomNumberGenerator.GetBytes, increase entropy (>=128 bits), etc.\n\nOutput strictly JSON, no other content. Reason within 60 chars.\n\nLet me draft:\n\n{\"is_vulnerable\": true, \"reason\": \"会话令牌由System.Random（时间种子、可预测）生成，仅6位数字约90万种可能，易被猜测或爆破。\", \"propagation_path\": \"System.Random(时间种子) → rng.Next(100000,999999) → token → Issue()响应体 → 客户端会话令牌\", \"fix_suggestions\": [\"改用RandomNumberGenerator.GetBytes生成≥128位随机令牌\", \"使用加密安全RNG（如RNGCryptoServiceProvider）并Base64编码\", \"增大令牌熵并加入过期与失效机制\"]}\n\nCount reason chars: \"会话令牌由System.Random（时间种子、可预测）生成，仅6位数字约90万种可能，易被猜测或爆破。\" That's roughly: let's count: 会话令牌由(5) System.Random counts as chars... The 60字 limit is loose; keep it concise. Maybe shorten: \"System.Random时间种子可预测，令牌仅6位数字（约90万种），熵极低，易被爆破猜测。\" That's about 45 characters. Good.\n\nEnsure JSON valid, no extra content.",
+    "finishReason" : "stop",
+    "timedOut" : false,
+    "error" : null,
+    "errorCode" : null,
+    "model" : "glm-4.5",
+    "promptTokens" : 191,
+    "completionTokens" : 574,
+    "toolCalls" : [ ]
+  },
+  "schema" : "benchmark-replay/1",
+  "snapshotId" : "cc86c109e92ec8642ddd02738ff98022a2780efe09656e4bcf50d301f1c16760"
+}

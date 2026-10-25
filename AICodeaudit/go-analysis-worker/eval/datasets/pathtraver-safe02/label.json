@@ -1,0 +1,8 @@
+{
+  "sampleId": "pathtraver-safe02",
+  "countsTowardMetrics": true,
+  "category": "pathtraver",
+  "vulnerable": false,
+  "expectedFinding": "",
+  "generatedBy": "go-generate-datasets@v1"
+}

@@ -1,0 +1,20 @@
+{
+  "messageCount" : 1,
+  "modelId" : "glm-4.5",
+  "protocol" : "OPENAI_COMPATIBLE",
+  "requestHash" : "094fcf5d07aecf014e91f46a0678da6678f3ab04a52859f50a827decb01bc82f",
+  "result" : {
+    "fullAnswer" : "{\"is_vulnerable\": true, \"reason\": \"口令经无盐MD5哈希后入库，可被彩虹表与暴力破解快速还原，属于语义层弱哈希存储缺陷。\", \"propagation_path\": \"HTTP请求参数 password → $_POST['password'] → md5() 计算 → $hash → INSERT INTO users(pwd_hash) → 数据库持久化，泄露时可离线破解\", \"fix_suggestions\": [\"改用 password_hash($_POST['password'], PASSWORD_DEFAULT) 生成带盐哈希\", \"登录校验使用 password_verify()，避免手动比对\", \"存量MD5口令在用户下次登录时用 password_needs_rehash() 透明升级为 bcrypt/argon2id\"]}",
+    "fullThinking" : "The user wants me to review a candidate vulnerability: MD5 unsalted password hashing in Go code — but the code is actually PHP (mislabeled as Go, but that's fine). The code clearly uses `md5($_POST['password'])` to store passwords, which is a genuine weakness (weak hash, no salt).\n\nI need to output JSON only:\n{\"is_vulnerable\": true, \"reason\": \"...\", \"propagation_path\": \"...\", \"fix_suggestions\": [...]}\n\nReason within 60 characters (Chinese characters). Let me draft:\n\nreason: \"口令经无盐MD5哈希后入库，可被彩虹表/碰撞快速破解，应改用password_hash。\" — need ≤60字. Let me count: roughly fine.\n\npropagation_path: \"HTTP POST password → $_POST['password'] → md5() → $hash → SQL INSERT pwd_hash 列 → 数据库持久化存储\"\n\nfix_suggestions: [\"使用 password_hash($_POST['password'], PASSWORD_DEFAULT) 哈希口令\", \"登录校验改用 password_verify()，支持自动加盐与算法升级\", \"对存量MD5口令在用户下次登录时透明升级为bcrypt/argon2\"]\n\nOutput only JSON.",
+    "finishReason" : "stop",
+    "timedOut" : false,
+    "error" : null,
+    "errorCode" : null,
+    "model" : "glm-4.5",
+    "promptTokens" : 209,
+    "completionTokens" : 409,
+    "toolCalls" : [ ]
+  },
+  "schema" : "benchmark-replay/1",
+  "snapshotId" : "cc86c109e92ec8642ddd02738ff98022a2780efe09656e4bcf50d301f1c16760"
+}

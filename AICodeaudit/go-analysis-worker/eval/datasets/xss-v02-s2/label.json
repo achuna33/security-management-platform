@@ -1,0 +1,8 @@
+{
+  "sampleId": "xss-v02-s2",
+  "countsTowardMetrics": true,
+  "category": "xss",
+  "vulnerable": true,
+  "expectedFinding": "未转义污点直出（fmt.fprintf/fprintln/fprint args[1,2]）",
+  "generatedBy": "go-generate-datasets@v1"
+}

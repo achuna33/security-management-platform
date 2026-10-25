@@ -1,0 +1,20 @@
+{
+  "messageCount" : 1,
+  "modelId" : "glm-4.5",
+  "protocol" : "OPENAI_COMPATIBLE",
+  "requestHash" : "1ce4449410efe9a5fd1c0098c9926f24b8f85e461d626af0252b576871761b34",
+  "result" : {
+    "fullAnswer" : "{\"is_vulnerable\": true, \"reason\": \"MD5为快速哈希且无盐无密钥拉伸，口令易遭彩虹表/暴力破解，应改用bcrypt/argon2等慢哈希\", \"propagation_path\": \"password(用户口令) → crypto.createHash('md5').update(password) → .digest('hex') → 返回值作为口令哈希写入存储\", \"fix_suggestions\": [\"改用 bcrypt.hash(password, 12) 并存储盐与哈希\", \"或使用 argon2id（argon2 库）/ crypto.scrypt(password, salt, 64)\", \"新增用户直接采用慢哈希；存量MD5口令在用户下次登录时透明升级重哈希\", \"校验时使用恒定时间比较（如 bcrypt.compare）防止时序侧信道\"]}",
+    "fullThinking" : "The user is asking me to act as a code audit gatekeeper to verify a candidate vulnerability: MD5 password hashing in JavaScript (Node.js crypto module).\n\nThe code:\n```js\nconst crypto = require('crypto');\nfunction hashPassword(password) {\n  return crypto.createHash('md5').update(password).digest('hex');\n}\n```\n\nThis is clearly a real vulnerability:\n1. MD5 is a weak hash algorithm, cryptographically broken\n2. Using fast hashes (MD5/SHA1/SHA256) for password storage is insecure - no salting, no key stretching\n3. Should use bcrypt, scrypt, or argon2\n\nThe data flow: password parameter → update() → MD5 digest → returned as stored hash. Taint path: `password` parameter → `crypto.createHash('md5').update(password)` → `.digest('hex')` → return value (storage).\n\nThe contract requires JSON output only:\n{\"is_vulnerable\": true|false, \"reason\": \"...\", \"propagation_path\": \"...\", \"fix_suggestions\": [...]}\n\nReason must be within 60 characters (Chinese characters). Let me craft:\n\n\"MD5为快哈希且无盐无慢函数，口令可被彩虹表/暴力破解，应改用bcrypt/argon2\" - let me count roughly: that's about 35 characters, fine.\n\nPropagation path: \"password → crypto.createHash('md5').update(password).digest('hex') → 返回值作为口令哈希存储于数据库\"\n\nFix suggestions:\n- 使用 bcrypt：`bcrypt.hash(password, 12)` 替代 MD5\n- 或使用 argon2id/scrypt，配合随机盐\n- 迁移已有MD5哈希：用户下次登录时重哈希\n- 使用内置 crypto.scrypt 作为过渡方案\n\nOutput only JSON as instructed.",
+    "finishReason" : "stop",
+    "timedOut" : false,
+    "error" : null,
+    "errorCode" : null,
+    "model" : "glm-4.5",
+    "promptTokens" : 185,
+    "completionTokens" : 564,
+    "toolCalls" : [ ]
+  },
+  "schema" : "benchmark-replay/1",
+  "snapshotId" : "cc86c109e92ec8642ddd02738ff98022a2780efe09656e4bcf50d301f1c16760"
+}

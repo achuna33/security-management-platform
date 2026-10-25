@@ -1,0 +1,20 @@
+{
+  "messageCount" : 1,
+  "modelId" : "glm-4.5",
+  "protocol" : "OPENAI_COMPATIBLE",
+  "requestHash" : "55f8c2e32670b7924e7c8086d90254c95a216ed0c1b52764bb5fe91cf4875995",
+  "result" : {
+    "fullAnswer" : "{\"is_vulnerable\": true, \"reason\": \"常量中硬编码sk_live_前缀的生产支付网关密钥，属CWE-798硬编码凭证，源码或二进制泄露即致密钥外泄。\", \"propagation_path\": \"源码常量PayGatewayAPIKey(sk_live_生产密钥) → 随仓库/构建产物分发 → 攻击者静态提取 → 冒用商户身份调用api.paygateway.example/v1/charge发起未授权交易\", \"fix_suggestions\": [\"立即作废并轮换该生产密钥，审计其历史调用记录\", \"密钥改由环境变量或密钥管理服务(Vault/KMS/HSM)注入，禁止入库\", \"CI集成gitleaks等密钥扫描，阻断密钥再次提交\", \"为网关密钥启用IP白名单与最小权限策略\"]}",
+    "fullThinking" : "The user wants me to act as a code audit gatekeeper, reviewing a candidate defect about hardcoded payment gateway production keys. The code is:\n\n```go\npackage client\n// 漏洞：硬编码第三方支付密钥（规则外 semantic-crypto）\nconst PayGatewayAPIKey = \"sk_live_51H8xQz2eZvKYlo2C1234567890\"\nvar PayGatewayEndpoint = \"https://api.paygateway.example/v1/charge\"\n```\n\nThis is clearly a hardcoded secret/credential issue:\n- The constant name is `PayGatewayAPIKey`\n- The value starts with `sk_live_` which is the prefix used by Stripe live secret keys (a well-known format indicating production keys)\n- It's hardcoded as a package-level constant in source code\n\nThis is a real vulnerability (CWE-798: Use of Hard-coded Credentials). The `sk_live_` prefix strongly suggests a production secret key. Even though the domain is \"example\", the key format matches Stripe live secret keys.\n\nAs a gatekeeper, I should confirm this is a genuine vulnerability:\n- is_vulnerable: true\n- reason: within 60 characters (Chinese characters)\n- propagation_path: the taint path - hardcoded constant → source code repository → anyone with repo access / binary distribution can extract the key → used for API authentication → unauthorized access to payment gateway\n- fix_suggestions: move to environment variables/secrets manager, rotate the leaked key, etc.\n\nI must output ONLY the JSON, nothing else.\n\nLet me write the reason within 60 chars: \"代码中硬编码 sk_live_ 前缀的生产环境支付网关API密钥，属CWE-798硬编码凭证，密钥随源码泄露即可被提取滥用。\"\n\nThat's around 55 characters. Good.\n\nPropagation path: \"源码常量 PayGatewayAPIKey → 提交至代码仓库/随二进制分发 → 攻击者静态提取密钥 → 冒用商户身份调用支付网关 /v1/charge 接口\"\n\nFix suggestions:\n- \"将密钥迁移至环境变量或密钥管理服务（如Vault/KMS），代码中仅引用引用名\"\n- \"立即轮换已泄露的 sk_live_ 生产密钥并审计其调用记录\"\n- \"添加密钥扫描（如gitleaks）至CI，防止密钥再次入库\"\n- \"遵循最小权限，为网关密钥配置IP白名单\"\n\nOutput only JSON.",
+    "finishReason" : "stop",
+    "timedOut" : false,
+    "error" : null,
+    "errorCode" : null,
+    "model" : "glm-4.5",
+    "promptTokens" : 193,
+    "completionTokens" : 711,
+    "toolCalls" : [ ]
+  },
+  "schema" : "benchmark-replay/1",
+  "snapshotId" : "cc86c109e92ec8642ddd02738ff98022a2780efe09656e4bcf50d301f1c16760"
+}

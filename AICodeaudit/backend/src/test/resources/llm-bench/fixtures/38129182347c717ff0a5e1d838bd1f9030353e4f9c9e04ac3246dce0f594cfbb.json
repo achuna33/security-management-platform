@@ -1,0 +1,20 @@
+{
+  "messageCount" : 1,
+  "modelId" : "glm-4.5",
+  "protocol" : "OPENAI_COMPATIBLE",
+  "requestHash" : "38129182347c717ff0a5e1d838bd1f9030353e4f9c9e04ac3246dce0f594cfbb",
+  "result" : {
+    "fullAnswer" : "{\"is_vulnerable\": true, \"reason\": \"MD5属密码学废弃算法且无盐，口令确定性哈希后入库，易遭彩虹表与暴力破解，应改用password_hash。\", \"propagation_path\": \"Source: $_POST['password'] → md5()（无盐弱哈希）→ $hash → prepare/execute → Sink: INSERT users.pwd_hash 持久化\", \"fix_suggestions\": [\"改用 $hash = password_hash($_POST['password'], PASSWORD_DEFAULT);\", \"登录验证使用 password_verify($input, $storedHash)\", \"对存量MD5口令制定迁移策略：用户下次成功登录时重哈希升级\", \"如需额外密钥加固，可用 password_hash 结合 PEPPER 环境变量，但仍勿用MD5\"]}",
+    "fullThinking" : "The user is asking me to act as a code audit gatekeeper and review a candidate vulnerability: \"Weak Hash: MD5 unsalted password storage\".\n\nThe code is:\n```php\n<?php\n// 漏洞：弱哈希口令存储——MD5 无盐（规则外 semantic-crypto）\nfunction register(PDO $pdo) {\n    $hash = md5($_POST['password']); // 应使用 password_hash()\n    $pdo->prepare(\"INSERT INTO users (email, pwd_hash) VALUES (?, ?)\")\n        ->execute([$_POST['email'], $hash]);\n}\n```\n\nThis is clearly a real vulnerability:\n1. MD5 is a weak hash algorithm for password storage\n2. No salt is used\n3. The password comes from user input ($_POST['password']) and is stored in the database\n\nThe taint propagation path:\n- Source: `$_POST['password']` (user-controlled input)\n- Sink: stored in `users.pwd_hash` via INSERT statement\n- The weakness: `md5()` transforms the password deterministically without salt, making it vulnerable to rainbow table attacks and brute force\n\nFix: Use `password_hash($password, PASSWORD_DEFAULT)` and verify with `password_verify()`.\n\nNote the SQL uses prepared statements, so no SQL injection — that's fine.\n\nThe JSON contract requires:\n```json\n{\"is_vulnerable\": true|false, \"reason\": \"判定理由（60字内）\", \"propagation_path\": \"若成立给出污点路径\", \"fix_suggestions\": [\"修复建议\"]}\n```\n\nThe reason must be within 60 characters (Chinese characters). Let me draft:\n\n\"MD5为弱哈希且无盐，口令经md5()后入库，易受彩虹表/碰撞攻击，应改用password_hash。\" — let me count: that's around 45 characters. Good.\n\nPropagation path: \"Source: $_POST['password'] → md5() 弱哈希无盐 → $hash → INSERT users.pwd_hash 落库\"\n\nFix suggestions:\n1. 使用 password_hash($_POST['password'], PASSWORD_DEFAULT) 生成哈希\n2. 登录验证改用 password_verify()\n3. 存量MD5口令在用户下次登录时升级迁移（加过渡字段或登录时重哈希）\n\nOutput only JSON, no other content.",
+    "finishReason" : "stop",
+    "timedOut" : false,
+    "error" : null,
+    "errorCode" : null,
+    "model" : "glm-4.5",
+    "promptTokens" : 209,
+    "completionTokens" : 661,
+    "toolCalls" : [ ]
+  },
+  "schema" : "benchmark-replay/1",
+  "snapshotId" : "cc86c109e92ec8642ddd02738ff98022a2780efe09656e4bcf50d301f1c16760"
+}

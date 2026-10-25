@@ -1,0 +1,8 @@
+{
+  "sampleId": "code-execution-safe01",
+  "countsTowardMetrics": true,
+  "category": "code-execution",
+  "vulnerable": false,
+  "expectedFinding": "",
+  "generatedBy": "node-generate-datasets@v1"
+}

@@ -1,0 +1,20 @@
+{
+  "messageCount" : 1,
+  "modelId" : "glm-4.5",
+  "protocol" : "OPENAI_COMPATIBLE",
+  "requestHash" : "638fe3dc6e15ac0f080c066476c263b72fdf5a088441ec0029a06868a484a489",
+  "result" : {
+    "fullAnswer" : "{\"is_vulnerable\": true, \"reason\": \"MD5快速无盐，用于口令存储易遭暴力破解与彩虹表攻击，应改用bcrypt/argon2等专用慢哈希\", \"propagation_path\": \"password(函数入参) → crypto.createHash('md5').update(password) → digest('hex') → 返回值作为口令哈希持久化存储\", \"fix_suggestions\": [\"改用 bcrypt（cost≥12）、argon2id 或 scrypt 等专用口令哈希算法\", \"使用库内置随机盐，禁止无盐哈希\", \"对存量MD5哈希制定迁移策略：用户下次登录时重哈希\"]}",
+    "fullThinking" : "The user wants me to act as a code audit gatekeeper and review a candidate vulnerability: weak hash - MD5 for password storage.\n\nThe code:\n```go\n// 漏洞：弱哈希——MD5 存口令（规则外 semantic-crypto）\nconst crypto = require('crypto');\nfunction hashPassword(password) {\n  return crypto.createHash('md5').update(password).digest('hex'); // 应 bcrypt/argon2\n}\n```\n\nThis is JavaScript (Node.js) despite the ```go tag. It uses MD5 to hash a password, which is a classic weak hash vulnerability. MD5 is fast, unsalted, and vulnerable to brute force/rainbow table attacks. Password storage should use bcrypt, scrypt, or argon2.\n\nThis is clearly a true vulnerability. The taint path: password parameter → createHash('md5').update(password) → digest → returned hash stored (presumably for password storage).\n\nOutput format is JSON only:\n{\"is_vulnerable\": true, \"reason\": \"...\", \"propagation_path\": \"...\", \"fix_suggestions\": [...]}\n\nReason within 60 characters (Chinese characters). Let me write concisely:\n\n\"MD5快速无盐，用于口令存储易被暴力破解/彩虹表攻击，应改用bcrypt/argon2等慢哈希\"\n\nThat's about 40 characters. Good.\n\nPropagation path: \"password(入参) → crypto.createHash('md5').update(password) → digest('hex') → 返回值作为口令哈希存库\"\n\nFix suggestions:\n- 使用 bcrypt（cost≥12）或 argon2id 替代 MD5\n- 加盐（内置算法自动处理）并迁移存量MD5哈希\n\nOutput only JSON as requested.",
+    "finishReason" : "stop",
+    "timedOut" : false,
+    "error" : null,
+    "errorCode" : null,
+    "model" : "glm-4.5",
+    "promptTokens" : 178,
+    "completionTokens" : 514,
+    "toolCalls" : [ ]
+  },
+  "schema" : "benchmark-replay/1",
+  "snapshotId" : "cc86c109e92ec8642ddd02738ff98022a2780efe09656e4bcf50d301f1c16760"
+}

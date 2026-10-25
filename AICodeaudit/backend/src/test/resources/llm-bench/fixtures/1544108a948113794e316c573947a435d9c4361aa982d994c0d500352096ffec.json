@@ -1,0 +1,20 @@
+{
+  "messageCount" : 1,
+  "modelId" : "glm-4.5",
+  "protocol" : "OPENAI_COMPATIBLE",
+  "requestHash" : "1544108a948113794e316c573947a435d9c4361aa982d994c0d500352096ffec",
+  "result" : {
+    "fullAnswer" : "{\"is_vulnerable\": true, \"reason\": \"重置令牌属安全敏感凭据，math/rand为确定性伪随机可被预测，攻击者可枚举或推算令牌接管任意账户。\", \"propagation_path\": \"rand.Int63()（污点源）→ token 变量 → saveResetToken(token) 持久化为重置令牌 → 下发用户用于密码重置\", \"fix_suggestions\": [\"改用 crypto/rand.Read 生成至少 32 字节（256位）随机数\", \"以 hex/base64 编码生成令牌字符串，避免整数截断\", \"配套设置令牌有效期、一次性使用及限速校验机制\"]}",
+    "fullThinking" : "The task: I'm a code audit gatekeeper. Review the candidate defect: weak randomness — reset token uses math/rand which is predictable. The Go code:\n\n```go\npackage handler\nimport (\"math/rand\"; \"net/http\")\nfunc GenResetToken(w http.ResponseWriter, r *http.Request) {\n\ttoken := rand.Int63() // predictable: not using crypto/rand\n\tsaveResetToken(token)\n\tw.Write([]byte(\"token sent\"))\n}\n```\n\nThis is indeed a genuine vulnerability. Password reset tokens generated with math/rand are predictable because math/rand uses a deterministic PRNG seeded deterministically (before Go 1.20, seeded with 1 by default; Go 1.20+ auto-seeds, but still not cryptographically secure). For security tokens, crypto/rand must be used.\n\nSo is_vulnerable: true. Reason within 60 characters (Chinese chars). Propagation path: rand.Int63() → token → saveResetToken (used as reset token). Fix suggestions: use crypto/rand to generate at least 128-bit random values (e.g., crypto/rand.Read 32 bytes, hex/base64 encoding); ensure sufficient entropy; consider token expiry and one-time use.\n\nOutput must be JSON only, per contract.\n\nReason within 60 characters: \"Password reset tokens require cryptographic randomness; math/rand is a deterministic pseudo-random, with predictable output, attacker could forge reset links.\" That's around 45 chars. Fine.\n\nPropagation path: \"rand.Int63() source → token variable → saveResetToken stored as reset token → issued to users for password reset\".\n\nKeep it concise.",
+    "finishReason" : "stop",
+    "timedOut" : false,
+    "error" : null,
+    "errorCode" : null,
+    "model" : "glm-4.5",
+    "promptTokens" : 209,
+    "completionTokens" : 471,
+    "toolCalls" : [ ]
+  },
+  "schema" : "benchmark-replay/1",
+  "snapshotId" : "cc86c109e92ec8642ddd02738ff98022a2780efe09656e4bcf50d301f1c16760"
+}

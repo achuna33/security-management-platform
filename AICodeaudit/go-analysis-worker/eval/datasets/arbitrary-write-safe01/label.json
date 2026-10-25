@@ -1,0 +1,8 @@
+{
+  "sampleId": "arbitrary-write-safe01",
+  "countsTowardMetrics": true,
+  "category": "arbitrary-write",
+  "vulnerable": false,
+  "expectedFinding": "",
+  "generatedBy": "go-generate-datasets@v1"
+}

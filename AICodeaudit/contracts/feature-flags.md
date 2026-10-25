@@ -108,6 +108,8 @@
 
 | 开关 | 类型 | 默认值 | 灰度范围 | 配置入口 | 引入 | 负责人 | 退役条件 | 最晚收敛 |
 |---|---|---|---|---|---|---|---|---|
+| `ai.audit.chain-frontier-prescan-enabled` | 行为开关（TODO-172 断点前沿调用点预扫描：ENFORCE 注入时对 frontier 断点多方法名共享一次全库遍历，行尾只注计数不注明细——zeroHit 可径直作不可达证据引用、命中计数按需 verify_no_callers 展开；关闭回退无预扫标注。仅在 chain-fusion-mode=ENFORCE 时实际生效） | `true` | 全局 | properties / `AI_AUDIT_CHAIN_FRONTIER_PRESCAN_ENABLED` | TODO-172 | ZCode | zeroHit 对拍数据积累后评估接入证据护栏免复核判定，护栏放行口径稳定后与护栏合并 | 护栏接入后 |
+| `ai.audit.chain-frontier-prescan-budget-ms` | 调参（预扫描耗时观测预算毫秒；超预算记 `FRONTIER_PRESCAN` 事件 overBudget=true，不硬中断单次遍历） | `5000` | 全局 | properties / `AI_AUDIT_CHAIN_FRONTIER_PRESCAN_BUDGET_MS` | TODO-172 | ZCode | 不适用 | — |
 | `ai.audit.chain-fusion-mode` | 行为开关（链融合模式 OFF/SHADOW/ENFORCE：SHADOW 只观测不注入——枚举+对拍照常执行并记 `CHAIN_FUSION_SHADOW_OBSERVED`，结论零影响；ENFORCE 注入+校验+repair+verdict；未配置时按旧开关推导） | `SHADOW` | 全局 | properties / `AI_AUDIT_CHAIN_FUSION_MODE` | TODO-153 PR-D | ZCode | ENFORCE 稳定一个观察期（shadow 对拍 missing 归零/诊断端点数据吻合）后收敛 | ENFORCE 稳定后 |
 | `ai.audit.chain-fusion.shadow-max-defects-per-batch` | 调参（SHADOW 批内观察上限，超限跳过不记事件） | `200` | 全局 | properties / `AI_AUDIT_CHAIN_FUSION_SHADOW_MAX_DEFECTS_PER_BATCH` | TODO-153 PR-D | ZCode | 不适用 | — |
 | `ai.audit.chain-fusion.shadow-sample-rate` | 调参（SHADOW 采样率 0~1） | `1.0` | 全局 | properties / `AI_AUDIT_CHAIN_FUSION_SHADOW_SAMPLE_RATE` | TODO-153 PR-D | ZCode | 不适用 | — |

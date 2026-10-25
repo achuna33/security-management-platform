@@ -275,6 +275,14 @@ public class HitDefectAuditOrchestrator {
     @org.springframework.beans.factory.annotation.Value("${ai.audit.chain-frontier-max:6}")
     private int chainFrontierMax;
 
+    /** TODO-172：断点前沿调用点预扫描（只注计数不注明细；关闭时前沿段回退无预扫标注）。 */
+    @org.springframework.beans.factory.annotation.Value("${ai.audit.chain-frontier-prescan-enabled:true}")
+    private boolean chainFrontierPrescanEnabled;
+
+    /** TODO-172：断点前沿预扫描组件（单测可空；空时按关闭处理）。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.codeaudit.code_audit_backend.audit.ai.chaincontract.FrontierCallSitePrescan frontierCallSitePrescan;
+
     /** S5/TODO-073：链枚举来源——INJECT（存量链清单保底）/ GRAPH（图枚举构造保证）。 */
     @org.springframework.beans.factory.annotation.Value("${ai.audit.chain-enum-source:INJECT}")
     private String chainEnumSource;
@@ -1543,7 +1551,7 @@ public class HitDefectAuditOrchestrator {
             String prompt = iteration == 0
                     ? auditPromptBuilder.buildPrompt(ctx)
                     : buildDeltaSupplementPrompt(iteration, pendingDeltaChunk);
-            prompt = appendChainContractSection(prompt, defectId);
+            prompt = appendChainContractSection(prompt, defectId, archiveSession);
             prompt = appendSiblingDigestSection(prompt, vuln, projectId);
             prompt = appendPriorVerdictSection(prompt, vuln);
             prompt = appendProjectGlobalContextSection(prompt, projectId);
@@ -1774,7 +1782,7 @@ public class HitDefectAuditOrchestrator {
                 addFrameSignatures(batches.get(0), supplementedSignatures);
                 syncSessionSupplementSeeds(supplementSession, supplementedSignatures);
                 prompt = auditPromptBuilder.buildSegmentedFirstPrompt(ctx, sendPlan);
-                prompt = appendChainContractSection(prompt, defectId);
+                prompt = appendChainContractSection(prompt, defectId, archiveSession);
                 prompt = appendSiblingDigestSection(prompt, vuln, projectId);
                 prompt = appendPriorVerdictSection(prompt, vuln);
                 prompt = appendProjectGlobalContextSection(prompt, projectId);
@@ -2739,7 +2747,8 @@ public class HitDefectAuditOrchestrator {
                 .buildPriorResultDigest(aiAuditResult);
     }
 
-    private String appendChainContractSection(String prompt, Long defectId) {
+    private String appendChainContractSection(String prompt, Long defectId,
+                                              ProjectArchiveSession archiveSession) {
         if (!chainFusionInjectionEnabled() || auditChainStoreService == null || !StringUtils.hasText(prompt)) {
             return prompt;
         }
@@ -2759,14 +2768,66 @@ public class HitDefectAuditOrchestrator {
                 recordChainFusionEvent(defectId, AiAuditLogEventType.CHAIN_CONTRACT_TRUNCATED,
                         AiAuditLogEventType.STATUS_SKIPPED, truncationDetails(resolved, dropped));
             }
+            // TODO-172：断点前沿调用点预扫描（失败开放：异常/关闭/降级均按无预扫标注继续）
+            com.codeaudit.code_audit_backend.audit.ai.chaincontract.FrontierCallSitePrescan.PrescanResult prescan =
+                    prescanFrontierNodes(defectId, chains, archiveSession);
             String section = com.codeaudit.code_audit_backend.audit.ai.chaincontract.ChainContractPrompts
                     .buildInjectionSection(chains, chainInjectMax)
                     + com.codeaudit.code_audit_backend.audit.ai.chaincontract.ChainContractPrompts
-                    .buildFrontierSection(chains, chainFrontierMax);
+                    .buildFrontierSection(chains, chainFrontierMax, prescan);
             return section.isEmpty() ? prompt : prompt + section;
         } catch (Exception e) {
             log.warn("链清单注入失败（跳过，不影响审计）defectId={}：{}", defectId, e.getMessage());
             return prompt;
+        }
+    }
+
+    /**
+     * TODO-172：frontier 断点预扫描 + FRONTIER_PRESCAN 事件留痕。无断点/关闭/会话未就绪时
+     * 返回空结果（注入段降级为无预扫标注，与既有行为一致）；仅当实际扫出断点计数才记事件。
+     */
+    private com.codeaudit.code_audit_backend.audit.ai.chaincontract.FrontierCallSitePrescan.PrescanResult prescanFrontierNodes(
+            Long defectId, java.util.List<com.codeaudit.code_audit_backend.analysis.chain.model.AuditChain> chains,
+            ProjectArchiveSession archiveSession) {
+        if (!chainFrontierPrescanEnabled || frontierCallSitePrescan == null) {
+            return null;
+        }
+        try {
+            com.codeaudit.code_audit_backend.audit.ai.chaincontract.FrontierCallSitePrescan.PrescanResult result =
+                    frontierCallSitePrescan.prescan(chains, chainFrontierMax, archiveSession);
+            if (result != null && !result.isEmpty()) {
+                int zeroHit = 0;
+                int withCalls = 0;
+                int mentionsOnly = 0;
+                int unparsed = 0;
+                for (com.codeaudit.code_audit_backend.audit.ai.chaincontract.FrontierCallSitePrescan.NodePrescan node
+                        : result.byNode.values()) {
+                    if (!node.parsed) {
+                        unparsed++;
+                    } else if (node.isZeroHit()) {
+                        zeroHit++;
+                    } else if (node.callSites > 0) {
+                        withCalls++;
+                    } else {
+                        mentionsOnly++;
+                    }
+                }
+                java.util.Map<String, Object> details = new java.util.LinkedHashMap<String, Object>();
+                details.put("nodes", result.byNode.size());
+                details.put("zeroHit", zeroHit);
+                details.put("withCalls", withCalls);
+                details.put("mentionsOnly", mentionsOnly);
+                details.put("unparsed", unparsed);
+                details.put("scannedFiles", result.scannedFiles);
+                details.put("elapsedMs", result.elapsedMs);
+                details.put("overBudget", result.elapsedMs > frontierCallSitePrescan.budgetMs());
+                recordChainFusionEvent(defectId, AiAuditLogEventType.FRONTIER_PRESCAN,
+                        AiAuditLogEventType.STATUS_SUCCESS, details);
+            }
+            return result;
+        } catch (Exception e) {
+            log.warn("断点前沿预扫描异常（降级为无标注）defectId={}：{}", defectId, e.getMessage());
+            return null;
         }
     }
 

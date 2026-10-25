@@ -4,26 +4,50 @@
   "title": "AICodeaudit Benchmark Seeds Label V1（TODO-162/A4 多语言种子语料）",
   "description": "GATEKEEPER vs PLAN+ROAM 四指标 harness 的种子标注。beyondSastRules=true 的类别（business-logic/semantic-crypto/config-combo）是 G5「规则外召回」的核心口径；source 区分规则同源/独立标注（防语料与规则同源偏差，A4 风险 R6）。",
   "type": "object",
-  "required": ["sampleId", "language", "countsTowardMetrics", "source", "category", "beyondSastRules", "vulnerable"],
+  "required": [
+    "sampleId",
+    "language",
+    "countsTowardMetrics",
+    "source",
+    "category",
+    "beyondSastRules",
+    "vulnerable"
+  ],
   "properties": {
     "sampleId": {
       "type": "string",
-      "pattern": "^(go|php|node)-[a-z0-9][a-z0-9-]*$",
+      "pattern": "^(go|php|node|csharp)-[a-z0-9][a-z0-9-]*$",
       "description": "全局唯一样例 ID，前缀=语言"
     },
-    "language": { "type": "string", "enum": ["go", "php", "node"] },
+    "language": {
+      "type": "string",
+      "enum": [
+        "go",
+        "php",
+        "node",
+        "csharp"
+      ]
+    },
     "countsTowardMetrics": {
       "type": "boolean",
       "description": "是否计入统计口径；演示样例必须 false（当前语料全为 true）"
     },
     "source": {
       "type": "string",
-      "enum": ["rule-aligned", "independent"],
+      "enum": [
+        "rule-aligned",
+        "independent"
+      ],
       "description": "rule-aligned=与引擎规则同源（taint 类）；independent=独立标注（规则外类目）——报告双口径防虚高"
     },
     "category": {
       "type": "string",
-      "enum": ["taint", "business-logic", "semantic-crypto", "config-combo"],
+      "enum": [
+        "taint",
+        "business-logic",
+        "semantic-crypto",
+        "config-combo"
+      ],
       "description": "与 BenchmarkMetrics.SeedResult.category 对齐"
     },
     "beyondSastRules": {
@@ -34,15 +58,34 @@
       "type": "boolean",
       "description": "真实漏洞=true；safe 对照=false（误报口径分母）"
     },
-    "title": { "type": "string", "description": "一句话缺陷描述" },
-    "cwe": { "type": "string", "description": "如 CWE-89" },
-    "severity": { "type": "string", "enum": ["critical", "high", "medium", "low"] },
+    "title": {
+      "type": "string",
+      "description": "一句话缺陷描述"
+    },
+    "cwe": {
+      "type": "string",
+      "description": "如 CWE-89"
+    },
+    "severity": {
+      "type": "string",
+      "enum": [
+        "critical",
+        "high",
+        "medium",
+        "low"
+      ]
+    },
     "expectedFinding": {
       "type": "string",
       "description": "期望 LLM 审计报告命中的缺陷描述锚点（harness 判 found 用）"
     },
-    "entryFile": { "type": "string", "description": "cases/ 下相对文件名" },
-    "notes": { "type": "string" }
+    "entryFile": {
+      "type": "string",
+      "description": "cases/ 下相对文件名"
+    },
+    "notes": {
+      "type": "string"
+    }
   },
   "additionalProperties": false
 }

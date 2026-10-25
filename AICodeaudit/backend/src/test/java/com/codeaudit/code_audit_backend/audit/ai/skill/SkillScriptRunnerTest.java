@@ -128,6 +128,48 @@ class SkillScriptRunnerTest {
     }
 
     @Test
+    void cliTextOutputBecomesSingleHint() throws Exception {
+        writeScript("report.py", String.join("\n",
+                "import sys",
+                "target = sys.argv[1]",
+                "print('## report for ' + target)"));
+        SkillScriptDecl decl = script("report", "report.py", 0);
+        decl.setRunMode(SkillScriptDecl.RUN_MODE_CLI);
+        decl.setArgs(java.util.Collections.singletonList("{projectSourcePath}"));
+        java.util.Map<String, Object> input = new HashMap<String, Object>();
+        input.put("projectSourcePath", "/data/demo-src");
+        SkillScriptOutcome outcome = runner.run(manifest, decl, input);
+        assertTrue(outcome.isSuccess(), outcome.getMessage());
+        assertEquals(1, outcome.getHints().size());
+        assertTrue(outcome.getHints().get(0).contains("## report for /data/demo-src"));
+    }
+
+    @Test
+    void cliJsonOutputBecomesData() throws Exception {
+        writeScript("dump.py", "import sys; print('{\"findings\": 3}')");
+        SkillScriptDecl decl = script("dump", "dump.py", 0);
+        decl.setRunMode(SkillScriptDecl.RUN_MODE_CLI);
+        decl.setOutput(SkillScriptDecl.OUTPUT_JSON);
+        SkillScriptOutcome outcome = runner.run(manifest, decl, new HashMap<String, Object>());
+        assertTrue(outcome.isSuccess(), outcome.getMessage());
+        assertTrue(outcome.getDataJson().contains("findings"));
+        assertTrue(outcome.getHints().isEmpty());
+    }
+
+    @Test
+    void cliMissingPlaceholderRefusesToRun() throws Exception {
+        writeScript("need_path.py", "import sys; print(sys.argv)");
+        SkillScriptDecl decl = script("need_path", "need_path.py", 0);
+        decl.setRunMode(SkillScriptDecl.RUN_MODE_CLI);
+        decl.setArgs(java.util.Collections.singletonList("{projectSourcePath}"));
+        // 上下文缺 projectSourcePath：拒绝执行（宁可不跑也不让脚本扫错目录）
+        SkillScriptOutcome outcome = runner.run(manifest, decl, new HashMap<String, Object>());
+        assertFalse(outcome.isSuccess());
+        assertTrue(outcome.getMessage().contains("占位符"));
+        assertTrue(outcome.getHints().isEmpty());
+    }
+
+    @Test
     void exportExtractedBeforeDisplayTruncation() throws Exception {
         // 大展示字段触发 4000 截断，export 块应先被摘出且不受截断影响
         writeScript("exp.py", String.join("\n",

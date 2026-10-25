@@ -1,0 +1,20 @@
+{
+  "messageCount" : 1,
+  "modelId" : "glm-4.5",
+  "protocol" : "OPENAI_COMPATIBLE",
+  "requestHash" : "66c8d53171092ce2f80774674b85f3b3fcbc393c3761af6ed185a627436d5a6f",
+  "result" : {
+    "fullAnswer" : "{\"is_vulnerable\": true, \"reason\": \"MD5非密码学安全的口令哈希算法，无盐且无慢速KDF，易被彩虹表/暴力破解，属CWE-327/916。\", \"propagation_path\": \"password(污点源) → crypto.createHash('md5').update(password) → digest('hex') → 返回哈希值存入数据库(污点汇)\", \"fix_suggestions\": [\"改用 argon2id 或 bcrypt（如 bcrypt.hash(password, 12)）\", \"若受限于标准库，使用 crypto.scrypt 或 pbkdf2，配每用户随机盐并设置足够迭代参数\", \"为存量MD5哈希增加迁移逻辑：用户下次登录时重哈希为新算法\"]}",
+    "fullThinking" : "The task: I'm a code audit gatekeeper. Review the candidate vulnerability: MD5 for password hashing in JavaScript (Node.js crypto). The code clearly uses MD5 to hash a password without salt and without a password-hashing algorithm (bcrypt/argon2/PBKDF2/scrypt). This is a genuine vulnerability (CWE-327, CWE-916).\n\nOutput JSON only:\n{\"is_vulnerable\": true, \"reason\": \"...\", \"propagation_path\": \"...\", \"fix_suggestions\": [...]}\n\nReason within 60 chars (Chinese characters). Propagation path: password → createHash('md5').update → digest → stored hash.\n\nFix suggestions: use bcrypt/argon2id with salt; or PBKDF2/scrypt with sufficient iterations and per-user salt.\n\nEnsure only JSON output.",
+    "finishReason" : "stop",
+    "timedOut" : false,
+    "error" : null,
+    "errorCode" : null,
+    "model" : "glm-4.5",
+    "promptTokens" : 185,
+    "completionTokens" : 335,
+    "toolCalls" : [ ]
+  },
+  "schema" : "benchmark-replay/1",
+  "snapshotId" : "cc86c109e92ec8642ddd02738ff98022a2780efe09656e4bcf50d301f1c16760"
+}

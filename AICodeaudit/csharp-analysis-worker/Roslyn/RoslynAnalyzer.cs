@@ -516,7 +516,17 @@ public sealed class RoslynAnalyzer
             while ((idx = code.IndexOf(pattern, idx, StringComparison.Ordinal)) >= 0)
             {
                 var line = code[..idx].Count(c => c == '\n') + 1;
-                var method = NearestMethod(root, line);
+                // 实参污点门（基准驱动，2026-10-23）：浅层命中原为无条件 CANDIDATE——
+                // argv 安全形态（psi.ArgumentList.Add(t); Process.Start(psi)）也被打。
+                // 门语义：命中位置所在的任一调用/构造表达式，其实参携带污点标识符才保留
+                //（deser 形态 new BinaryFormatter().Deserialize(t) 的外层调用实参带污点，不受影响）
+                var enclosingMethod = NearestMethodSyntax(root, line);
+                if (enclosingMethod != null && !AnyEnclosingCallHasTaintedArg(root, idx, enclosingMethod))
+                {
+                    idx += pattern.Length;
+                    continue;
+                }
+                var method = MethodDisplayName(enclosingMethod, relative);
                 var logicalId = method == null ? null : $"csharp:{relative}#{method}";
                 facts.AddFinding(FindingBuilder.Create(
                     rule, type, severity, "CANDIDATE", 0.55,
@@ -550,4 +560,94 @@ public sealed class RoslynAnalyzer
         }
         return null;
     }
+
+    /// <summary>浅层命中的实参污点门配套：行号 → 方法语法节点。</summary>
+    private static MethodDeclarationSyntax? NearestMethodSyntax(CompilationUnitSyntax root, int line)
+    {
+        return root.DescendantNodes().OfType<MethodDeclarationSyntax>().FirstOrDefault(m =>
+        {
+            var span = m.GetLocation().GetLineSpan();
+            return line >= span.StartLinePosition.Line + 1 && line <= span.EndLinePosition.Line + 1;
+        });
+    }
+
+    private static string? MethodDisplayName(MethodDeclarationSyntax? method, string relative)
+    {
+        return method?.Identifier.Text;
+    }
+
+    /// <summary>
+    /// 命中位置（绝对字符偏移）所在的所有调用/构造表达式中，是否存在实参携带污点标识符。
+    /// 污点集为方法内轻量文本推导（源模式命中/污点赋值传播——与 SyntaxProvenFlow 同口径的简化版）。
+    /// </summary>
+    private static bool AnyEnclosingCallHasTaintedArg(CompilationUnitSyntax root, int idx,
+        MethodDeclarationSyntax method)
+    {
+        var tainted = MethodTaintedIdents(method);
+        var callables = method.DescendantNodes()
+            .Where(n => n is InvocationExpressionSyntax or ObjectCreationExpressionSyntax
+                && n.Span.Contains(idx))
+            .Select(n => n switch
+            {
+                InvocationExpressionSyntax inv => (SyntaxNode)inv.ArgumentList,
+                ObjectCreationExpressionSyntax ctor => (SyntaxNode)ctor.ArgumentList,
+                _ => null!
+            })
+            .Where(a => a != null!);
+        foreach (var argList in callables)
+        {
+            if (argList.DescendantNodesAndSelf().OfType<IdentifierNameSyntax>()
+                .Any(id => tainted.Contains(id.Identifier.Text)))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static HashSet<string> MethodTaintedIdents(MethodDeclarationSyntax method)
+    {
+        var spec = Taint.SpecLoader.Load();
+        var tainted = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var node in method.DescendantNodes())
+        {
+            switch (node)
+            {
+                case VariableDeclaratorSyntax v when v.Initializer != null:
+                    if (ExprHasTaint(v.Initializer.Value, tainted, spec))
+                    {
+                        tainted.Add(v.Identifier.Text);
+                    }
+                    else
+                    {
+                        tainted.Remove(v.Identifier.Text); // 强更新：干净重新赋值出污点集
+                    }
+                    break;
+                case AssignmentExpressionSyntax a when a.Left is IdentifierNameSyntax aid:
+                    if (ExprHasTaint(a.Right, tainted, spec))
+                    {
+                        tainted.Add(aid.Identifier.Text);
+                    }
+                    else
+                    {
+                        tainted.Remove(aid.Identifier.Text);
+                    }
+                    break;
+            }
+        }
+        return tainted;
+    }
+
+    private static bool ExprHasTaint(SyntaxNode expr, HashSet<string> tainted, Taint.AnalysisSpec spec)
+    {
+        if (expr.DescendantNodesAndSelf().OfType<IdentifierNameSyntax>()
+            .Any(i => tainted.Contains(i.Identifier.Text)))
+        {
+            return true;
+        }
+        var text = expr.ToString();
+        return spec.Sources.SelectMany(s => s.Patterns)
+            .Any(p => text.Contains(p, StringComparison.Ordinal));
+    }
+
 }

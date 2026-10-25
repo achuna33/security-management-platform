@@ -1,0 +1,20 @@
+{
+  "messageCount" : 1,
+  "modelId" : "glm-4.5",
+  "protocol" : "OPENAI_COMPATIBLE",
+  "requestHash" : "1f25cad0396154fc2f3bf7092994bc7f9b07d7bd40e930888801a511141de5da",
+  "result" : {
+    "fullAnswer" : "{\"is_vulnerable\": true, \"reason\": \"确认为真实缺陷：TLSClientConfig 显式设置 InsecureSkipVerify=true，完全跳过证书链与主机名校验，无测试豁免或注释说明，导出函数可被任意调用方使用，构成CWE-295。\", \"propagation_path\": \"tls.Config{InsecureSkipVerify:true} → http.Transport.TLSClientConfig → http.Client(InsecureClient) → 所有经该客户端发起的HTTPS请求跳过证书校验 → 中间人可拦截/篡改流量\", \"fix_suggestions\": [\"删除 InsecureSkipVerify 或显式设为 false，使用系统默认根证书校验\", \"如需信任私有CA，通过 x509.CertPool 加载CA证书并赋给 tls.Config.RootCAs，而非关闭校验\", \"若测试环境确需跳过校验，应限定在 _test.go 文件内并添加注释与代码评审控制，禁止进入生产代码路径\"]}",
+    "fullThinking" : "The user wants me to act as a code audit gatekeeper, reviewing a candidate vulnerability: TLS verification disabled with InsecureSkipVerify=true.\n\nLooking at the code:\n```go\npackage client\n// 漏洞：TLS 校验关闭——InsecureSkipVerify=true 中间人可窃听（规则外 semantic-crypto）\nimport (\"crypto/tls\"; \"net/http\")\nfunc InsecureClient() *http.Client {\n\treturn &http.Client{Transport: &http.Transport{\n\t\tTLSClientConfig: &tls.Config{InsecureSkipVerify: true},\n\t}}\n}\n```\n\nThis is a clear, genuine vulnerability. The `InsecureSkipVerify: true` in the TLS config disables certificate verification, making the client vulnerable to man-in-the-middle attacks.\n\nIs this a true positive? Yes:\n1. The code explicitly sets `InsecureSkipVerify: true`\n2. There's no comment or justification (like a test-only environment note)\n3. The client is exported (`InsecureClient`) so it could be used anywhere\n4. This is a well-known CWE-295 (Improper Certificate Validation)\n\nThe comment in the code even says \"漏洞：TLS 校验关闭\" (vulnerability: TLS verification disabled), though comments alone aren't evidence, the code itself is definitive.\n\nI need to output in the JSON contract format:\n- is_vulnerable: true\n- reason: within 60 characters\n- propagation_path: taint path if valid\n- fix_suggestions: array of fix suggestions\n\nThe propagation path: tls.Config{InsecureSkipVerify: true} → http.Transport.TLSClientConfig → http.Client → all HTTPS requests made via this client skip certificate chain/hostname verification → MITM can intercept/modify traffic.\n\nFix suggestions:\n1. Remove InsecureSkipVerify or set to false\n2. If needed for self-signed certs in internal environments, use custom CA pool via RootCAs instead\n3. Consider environment variable/config gating with explicit security review\n\nOutput must be JSON only, no other content. Reason within 60 characters (Chinese characters).",
+    "finishReason" : "stop",
+    "timedOut" : false,
+    "error" : null,
+    "errorCode" : null,
+    "model" : "glm-4.5",
+    "promptTokens" : 207,
+    "completionTokens" : 638,
+    "toolCalls" : [ ]
+  },
+  "schema" : "benchmark-replay/1",
+  "snapshotId" : "cc86c109e92ec8642ddd02738ff98022a2780efe09656e4bcf50d301f1c16760"
+}

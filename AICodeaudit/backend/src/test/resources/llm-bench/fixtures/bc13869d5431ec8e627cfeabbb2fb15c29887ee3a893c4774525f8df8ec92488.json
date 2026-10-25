@@ -1,0 +1,20 @@
+{
+  "messageCount" : 1,
+  "modelId" : "glm-4.5",
+  "protocol" : "OPENAI_COMPATIBLE",
+  "requestHash" : "bc13869d5431ec8e627cfeabbb2fb15c29887ee3a893c4774525f8df8ec92488",
+  "result" : {
+    "fullAnswer" : "{\"is_vulnerable\": true, \"findings\": [{\"type\": \"硬编码支付密钥\", \"location\": \"client/PayGatewayAPIKey (package client)\", \"reason\": \"源码中硬编码第三方支付网关的线上密钥（sk_live_ 前缀表明为生产环境 live secret key），属于 CWE-798 硬编码凭据。密钥会随代码进入版本库、构建产物和镜像，任何能接触代码的人均可提取该密钥，进而冒用商户身份发起扣款、查询交易、转移资金，造成直接资损与合规违规（PCI-DSS）。\"}, {\"type\": \"敏感凭据可见性过宽\", \"location\": \"client.PayGatewayAPIKey (导出的包级常量)\", \"reason\": \"密钥以首字母大写的导出常量形式暴露，任何导入该包的代码均可直接读取该支付密钥，扩大了敏感凭据的传播面，且无法在不重编译的情况下轮换密钥。\"}, {\"type\": \"配置缺陷\", \"location\": \"client.PayGatewayEndpoint (导出的可变包级变量)\", \"reason\": \"支付网关地址声明为导出的可变全局变量，任何导入方可在运行时篡改端点，将支付请求（连同密钥）重定向到攻击者控制的地址，导致密钥泄露与支付劫持；支付凭据与端点均不应以可变全局变量形式管理。\"}], \"fix_suggestions\": [\"立即从源码中删除该密钥并在支付网关控制台吊销/轮换该 live key（视为已泄露）\", \"密钥改由环境变量、密钥管理服务（如 Vault、AWS KMS/Secrets Manager、云平台 Secret）注入，运行时加载，禁止进入代码仓库\", \"将密钥与端点封装为不可导出的结构体字段或通过接口注入，避免导出包级常量/变量；端点设为只读配置\", \"在 CI/CD 中接入密钥扫描（如 gitleaks、trufflehog）与 pre-commit 钩子，防止敏感凭据再次入库\", \"若密钥已提交过历史记录，需清理 Git 历史（git filter-repo/BFG）并审查该期间的异常交易流水\"]}",
+    "fullThinking" : "The user wants me to audit this Go code as a security auditor. The code contains a hardcoded third-party payment API key (\"sk_live_51H8xQz2eZvKYlo2C1234567890\") which is a live secret key (the \"sk_live_\" prefix indicates a live secret key, likely Stripe-style).\n\nVulnerabilities found:\n1. Hardcoded cryptographic credential / payment API key - hardcoded secret key in source code (CWE-798: Hard-coded Credentials). This is a live production key (\"sk_live_\"), which if leaked in source control, could be abused by anyone to make charges, withdraw funds, etc.\n2. The key is a package-level exported constant `PayGatewayAPIKey` - being exported (capital letter) makes it accessible to any importing package, increasing exposure.\n3. The endpoint is also a variable, mutable - could be a minor config issue, but the endpoint is example domain; less critical. Could mention that `PayGatewayEndpoint` being a mutable package-level var allows any importer to change it (supply-chain/SSRF-ish risk), but main finding is hardcoded secret.\n\nOutput in JSON contract format only.",
+    "finishReason" : "stop",
+    "timedOut" : false,
+    "error" : null,
+    "errorCode" : null,
+    "model" : "glm-4.5",
+    "promptTokens" : 192,
+    "completionTokens" : 731,
+    "toolCalls" : [ ]
+  },
+  "schema" : "benchmark-replay/1",
+  "snapshotId" : "cc86c109e92ec8642ddd02738ff98022a2780efe09656e4bcf50d301f1c16760"
+}

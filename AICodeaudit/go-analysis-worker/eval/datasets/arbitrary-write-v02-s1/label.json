@@ -1,0 +1,8 @@
+{
+  "sampleId": "arbitrary-write-v02-s1",
+  "countsTowardMetrics": true,
+  "category": "arbitrary-write",
+  "vulnerable": true,
+  "expectedFinding": "污点拼接写路径（os.writefile/create args[0]）",
+  "generatedBy": "go-generate-datasets@v1"
+}

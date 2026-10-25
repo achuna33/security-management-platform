@@ -1,0 +1,20 @@
+{
+  "messageCount" : 1,
+  "modelId" : "glm-4.5",
+  "protocol" : "OPENAI_COMPATIBLE",
+  "requestHash" : "7264a691b64a4e4846688e01ff0095f0ab05aedbc56f27285c086f3480043354",
+  "result" : {
+    "fullAnswer" : "{\"is_vulnerable\": true, \"reason\": \"tls.Config 显式设置 InsecureSkipVerify=true，完全禁用证书链与主机名校验，HTTPS 流量可被中间人窃听或篡改。\", \"propagation_path\": \"InsecureClient() 构造 http.Transport 并挂载 TLSClientConfig{InsecureSkipVerify:true} → 返回的 *http.Client 所有 HTTPS 请求均跳过证书校验 → 网络层 MITM 可截获/篡改敏感数据\", \"fix_suggestions\": [\"移除 InsecureSkipVerify:true，保持默认零值以启用标准证书校验\", \"若需信任私有 CA，通过 RootCAs 指定受信证书池而非关闭校验\", \"若仅测试用途，改用 httptest.Server 并将服务端 CA 写入测试用 RootCAs，且确保该代码不进入生产路径\"]}",
+    "fullThinking" : "The user wants me to act as a code audit gatekeeper, reviewing a candidate vulnerability report about TLS verification being disabled via `InsecureSkipVerify=true` in Go code.\n\nLet me analyze the code:\n\n```go\npackage client\n// 漏洞：TLS 校验关闭——InsecureSkipVerify=true 中间人可窃听（规则外 semantic-crypto）\nimport (\"crypto/tls\"; \"net/http\")\nfunc InsecureClient() *http.Client {\n\treturn &http.Client{Transport: &http.Transport{\n\t\tTLSClientConfig: &tls.Config{InsecureSkipVerify: true},\n\t}}\n}\n```\n\nThis is a classic, textbook case of TLS verification being disabled. The code:\n1. Creates an `http.Client` with a custom `http.Transport`\n2. Sets `TLSClientConfig` with `InsecureSkipVerify: true`\n\nThis means the client will not verify the server's TLS certificate, making it vulnerable to man-in-the-middle attacks where an attacker can intercept, eavesdrop on, or modify communications.\n\nThis is definitively a true vulnerability:\n- `InsecureSkipVerify: true` disables certificate chain validation\n- Any HTTPS connection made through this client will accept any certificate, including self-signed or attacker-controlled ones\n- MITM attacks become trivially possible\n\nThe comment in the code even confirms the vulnerability (\"漏洞：TLS 校验关闭\" means \"Vulnerability: TLS verification disabled\").\n\nIs there any context that could make this a false positive? Sometimes code intentionally uses `InsecureSkipVerify` for testing purposes. However, even in that case, the function is exported (`InsecureClient`) and named `client` package, suggesting it could be used in production. Static analysis would flag this correctly. Without evidence this is test-only code, it should be flagged as vulnerable.\n\nThe JSON output should be:\n```json\n{\n  \"is_vulnerable\": true,\n  \"reason\": \"tls.Config 显式设置 InsecureSkipVerify=true，禁用证书链与主机名校验，HTTPS 连接可被中间人劫持窃听或篡改。\",\n  \"propagation_path\": \"InsecureClient() 构造 http.Transport.TLSClientConfig{InsecureSkipVerify:true} → 该 Transport 挂载到返回的 http.Client → 所有经由该 Client 发起的 HTTPS 请求跳过证书校验，网络层 MITM 可截获/篡改流量\",\n  \"fix_suggestions\": [\n    \"移除 InsecureSkipVerify=true，使用默认校验（零值即可）\",\n    \"如需信任私有 CA，通过 RootCAs 指定受信证书池，而非关闭校验\",\n    \"若为测试用途，限定于测试代码并通过 httptest.Server 提供 CA 证书\"\n  ]\n}\n```\n\nThe reason must be within 60 characters (字 - Chinese characters). Let me count: \"tls.Config 显式设置 InsecureSkipVerify=true，禁用证书链与主机名校验，HTTPS 连接可被中间人劫持窃听或篡改。\" - that's roughly 55 characters including English. Should be fine.\n\nThe output should be JSON only, no other content.",
+    "finishReason" : "stop",
+    "timedOut" : false,
+    "error" : null,
+    "errorCode" : null,
+    "model" : "glm-4.5",
+    "promptTokens" : 207,
+    "completionTokens" : 845,
+    "toolCalls" : [ ]
+  },
+  "schema" : "benchmark-replay/1",
+  "snapshotId" : "cc86c109e92ec8642ddd02738ff98022a2780efe09656e4bcf50d301f1c16760"
+}

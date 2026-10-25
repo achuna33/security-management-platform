@@ -1,0 +1,20 @@
+{
+  "messageCount" : 1,
+  "modelId" : "glm-4.5",
+  "protocol" : "OPENAI_COMPATIBLE",
+  "requestHash" : "a0c859ffa077f92258c86f900679531cc875b41980c0834d505ce8b13a0d4aec",
+  "result" : {
+    "fullAnswer" : "{\"is_vulnerable\": true, \"reason\": \"CURLOPT_SSL_VERIFYPEER=false且VERIFYHOST=0，完全关闭TLS证书与主机名校验，可被中间人攻击拦截篡改响应。\", \"propagation_path\": \"curl_init($url)→curl_setopt_array(VERIFYPEER=false,VERIFYHOST=0)→curl_exec发起未校验HTTPS请求→MITM伪造证书拦截/篡改上游响应→数据泄露或响应注入\", \"fix_suggestions\": [\"移除CURLOPT_SSL_VERIFYPEER=>false，保持默认true\", \"将CURLOPT_SSL_VERIFYHOST设为2以校验主机名\", \"配置CA证书包：php.ini设置curl.cainfo或运行时CURLOPT_CAINFO指向cacert.pem\", \"如需测试环境跳过校验，应通过环境变量开关并禁止在生产启用\"]}",
+    "fullThinking" : "Let me analyze this candidate vulnerability report.\n\nThe code is PHP (despite the comment saying Go in the code fence - it's clearly PHP with `<?php`).\n\nThe function `callUpstream`:\n- Creates a cURL handle to `$url`\n- Sets `CURLOPT_SSL_VERIFYPEER => false` - this disables peer certificate verification\n- Sets `CURLOPT_SSL_VERIFYHOST => 0` - this disables hostname verification\n- Executes and returns\n\nThis is a classic TLS verification disable vulnerability. `CURLOPT_SSL_VERIFYPEER = false` means cURL will not verify the server's certificate against the CA bundle, allowing man-in-the-middle attacks. `CURLOPT_SSL_VERIFYHOST = 0` also disables hostname checking.\n\nThis is a true positive. The vulnerability is real:\n- Taint path: The HTTP client makes requests with TLS verification disabled → an attacker positioned on the network path (MITM) can present any certificate → intercepted/modified traffic → data exfiltration or injection of malicious responses.\n\nFix suggestions:\n- Set `CURLOPT_SSL_VERIFYPEER => true` (which is the default)\n- Set `CURLOPT_SSL_VERIFYHOST => 2`\n- Ensure CA bundle path is configured (CURLOPT_CAINFO / php.ini curl.cainfo)\n- If needed for testing, use environment-specific configuration, not hardcoded\n\nOutput must be in the JSON contract format only, with reason within 60 characters (Chinese).",
+    "finishReason" : "stop",
+    "timedOut" : false,
+    "error" : null,
+    "errorCode" : null,
+    "model" : "glm-4.5",
+    "promptTokens" : 219,
+    "completionTokens" : 480,
+    "toolCalls" : [ ]
+  },
+  "schema" : "benchmark-replay/1",
+  "snapshotId" : "cc86c109e92ec8642ddd02738ff98022a2780efe09656e4bcf50d301f1c16760"
+}

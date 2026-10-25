@@ -96,8 +96,10 @@ class ChainFusionModeGateTest {
     }
 
     private String append(String prompt, long defectId) {
+        // TODO-172：appendChainContractSection 增第三参 archiveSession（预扫描用）；
+        // 测试传 null + 预扫描组件未注入（required=false 缺席）→ 行为与旧签名等价
         return ReflectionTestUtils.invokeMethod(orchestrator, "appendChainContractSection",
-                prompt, defectId);
+                prompt, defectId, null);
     }
 
     @Test

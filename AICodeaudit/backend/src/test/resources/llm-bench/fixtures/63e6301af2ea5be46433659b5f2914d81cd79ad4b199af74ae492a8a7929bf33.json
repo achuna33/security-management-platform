@@ -1,0 +1,20 @@
+{
+  "messageCount" : 1,
+  "modelId" : "glm-4.5",
+  "protocol" : "OPENAI_COMPATIBLE",
+  "requestHash" : "63e6301af2ea5be46433659b5f2914d81cd79ad4b199af74ae492a8a7929bf33",
+  "result" : {
+    "fullAnswer" : "{\"is_vulnerable\": true, \"reason\": \"代码显式关闭HttpOnly与Secure，会话Cookie可被JS读取且可能经HTTP明文传输，属真实安全配置缺陷。\", \"propagation_path\": \"非污点数据流，攻击路径：应用存在XSS→JS通过document.cookie读取会话ID→会话劫持；或页面经HTTP访问→中间人嗅探窃取Session Cookie。\", \"fix_suggestions\": [\"将两处ini_set改为'1'：session.cookie_httponly=1、session.cookie_secure=1（需全站HTTPS）\", \"在session_start()前调用session_set_cookie_params(['httponly'=>true,'secure'=>true,'samesite'=>'Lax'])\", \"在php.ini全局固定session.cookie_httponly/session.cookie_secure，避免运行时被覆盖\"]}",
+    "fullThinking" : "The user is asking me to review a candidate vulnerability as a code audit gatekeeper. The code is PHP:\n\n```php\nini_set('session.cookie_httponly', '0');\nini_set('session.cookie_secure', '0');\nsession_start();\n```\n\nThis explicitly disables HttpOnly and Secure flags on session cookies. This is a real security configuration weakness (CWE-1004 for HttpOnly missing, and cookie without Secure flag). The code explicitly sets these to '0', meaning the session cookie will be readable by JavaScript (enabling XSS-based session theft) and can be transmitted over plain HTTP (enabling interception).\n\nIs this \"vulnerable\"? As a configuration weakness, yes — it's a security misconfiguration (CWE-16 / CWE-1004). The candidate defect is real in the sense that the code deliberately disables these protections. The report is accurate.\n\nI need to output JSON only:\n{\"is_vulnerable\": true, \"reason\": \"...\", \"propagation_path\": \"...\", \"fix_suggestions\": [...]}\n\nReason within 60 characters (Chinese characters). Propagation path: since this is a config issue, not a taint flow, but the contract asks \"若成立给出污点路径\" — if valid, give the taint path. For config issues, I can describe the attack path: XSS in app → document.cookie reads session ID → session hijacking; or HTTP transmission → network MITM sniffs cookie.\n\nFix suggestions:\n- ini_set('session.cookie_httponly', '1');\n- ini_set('session.cookie_secure', '1');\n- set SameSite=Lax/Strict via session.cookie_samesite\n- Use session_set_cookie_params with array form before session_start\n- Or set in php.ini\n\nKeep the JSON valid, output only JSON. The reason must be ≤60 chars. Let me draft:\n\nReason: \"代码显式关闭HttpOnly与Secure，会话Cookie可被JS读取并经HTTP明文传输，属真实配置缺陷\" — count characters: roughly 45 chars, fine.\n\nPropagation path: \"非污点流，攻击路径：应用存在XSS→JS读取document.cookie获取会话ID→劫持会话；或HTTP传输→中间人嗅探Cookie\" \n\nFix suggestions:\n1. \"设置 ini_set('session.cookie_httponly','1') 与 'secure','1'（需HTTPS）\"\n2. \"使用 session_set_cookie_params(['httponly'=>true,'secure'=>true,'samesite'=>'Lax']) 后再 session_start()\"\n3. \"在 php.ini 全局配置 session.cookie_httponly=1, session.cookie_secure=1\"\n\nOutput only JSON, no markdown fences? The contract says \"按以下 JSON 契约输出（不要输出其他内容）\" — output only the JSON. I'll output raw JSON without code fences to be safe. Actually code fences might be acceptable but \"不要输出其他内容\" suggests raw JSON only. I'll output raw JSON.",
+    "finishReason" : "stop",
+    "timedOut" : false,
+    "error" : null,
+    "errorCode" : null,
+    "model" : "glm-4.5",
+    "promptTokens" : 173,
+    "completionTokens" : 800,
+    "toolCalls" : [ ]
+  },
+  "schema" : "benchmark-replay/1",
+  "snapshotId" : "cc86c109e92ec8642ddd02738ff98022a2780efe09656e4bcf50d301f1c16760"
+}

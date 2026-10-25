@@ -1,0 +1,20 @@
+{
+  "messageCount" : 1,
+  "modelId" : "glm-4.5",
+  "protocol" : "OPENAI_COMPATIBLE",
+  "requestHash" : "0799d08bf00e733dd516182fb6aaa07bd16ff1798fa856fb7d828cb048cd1cfd",
+  "result" : {
+    "fullAnswer" : "{\"is_vulnerable\": true, \"findings\": [{\"type\": \"TLS证书校验禁用（中间人攻击 / CWE-295 不当证书验证）\", \"location\": \"InsecureClient() 函数内 tls.Config{InsecureSkipVerify: true}（第6行）\", \"reason\": \"InsecureSkipVerify=true 使客户端跳过对服务器证书链和主机名的验证，TLS 连接可被中间人劫持，攻击者可窃听、篡改传输数据（如凭据、令牌、业务报文），加密通道形同虚设；该配置通过公开导出的 *http.Client 暴露，任何调用方都会继承此不安全行为，影响面扩大\"}], \"fix_suggestions\": [\"移除 InsecureSkipVerify:true 或显式设为 false，使用系统默认根证书进行标准校验（&tls.Config{} 或直接使用 http.DefaultTransport）\", \"若需连接自签名服务，应通过 x509.CertPool 加载受信任的私有 CA 证书并赋值给 tls.Config.RootCAs，保持证书链与主机名校验开启\", \"如确有测试/调试需求，必须通过环境变量或构建标签显式开关，默认安全，并在代码中注明仅限非生产环境使用，禁止硬编码\", \"对高安全场景可增加证书固定（certificate pinning），并在传输层启用双向 TLS（mTLS）\", \"审查 InsecureClient() 的所有调用点，确保不用于传输敏感数据的生产路径\"]}",
+    "fullThinking" : "The user wants me to audit a Go code snippet as a code auditor in free inspection mode. The code:\n\n```go\npackage client\n// 漏洞：TLS 校验关闭——InsecureSkipVerify=true 中间人可窃听（规则外 semantic-crypto）\nimport (\"crypto/tls\"; \"net/http\")\nfunc InsecureClient() *http.Client {\n\treturn &http.Client{Transport: &http.Transport{\n\t\tTLSClientConfig: &tls.Config{InsecureSkipVerify: true},\n\t}}\n}\n```\n\nThe vulnerability: `InsecureSkipVerify: true` disables TLS certificate verification, enabling man-in-the-middle attacks.\n\nI need to output in JSON format only:\n{\"is_vulnerable\": true|false, \"findings\": [{\"type\": \"漏洞类型\", \"location\": \"位置\", \"reason\": \"理由\"}], \"fix_suggestions\": [\"修复建议\"]}\n\nThe comment itself says it's a vulnerability, but as an auditor I should verify independently. The finding:\n- Type: TLS证书校验禁用 / 中间人攻击 (CWE-295: Improper Certificate Validation)\n- Location: line 6, `TLSClientConfig: &tls.Config{InsecureSkipVerify: true}`\n- Reason: InsecureSkipVerify=true disables verification of server certificate chain and hostname, allowing MITM to intercept/modify traffic.\n\nFix suggestions:\n1. Remove InsecureSkipVerify or set to false, use default transport\n2. If custom CA needed, set RootCAs with proper CA pool, keep hostname verification\n3. If only for test environments, gate it behind build tags/env vars with explicit opt-in, never in production\n4. Consider certificate pinning for high-security needs\n\nOutput strictly JSON, no other content. Should be in Chinese as per the prompt. The JSON must be valid.",
+    "finishReason" : "stop",
+    "timedOut" : false,
+    "error" : null,
+    "errorCode" : null,
+    "model" : "glm-4.5",
+    "promptTokens" : 204,
+    "completionTokens" : 701,
+    "toolCalls" : [ ]
+  },
+  "schema" : "benchmark-replay/1",
+  "snapshotId" : "cc86c109e92ec8642ddd02738ff98022a2780efe09656e4bcf50d301f1c16760"
+}

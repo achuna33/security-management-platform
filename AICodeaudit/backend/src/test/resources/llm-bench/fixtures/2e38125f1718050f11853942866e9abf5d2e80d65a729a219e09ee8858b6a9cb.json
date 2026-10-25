@@ -1,0 +1,20 @@
+{
+  "messageCount" : 1,
+  "modelId" : "glm-4.5",
+  "protocol" : "OPENAI_COMPATIBLE",
+  "requestHash" : "2e38125f1718050f11853942866e9abf5d2e80d65a729a219e09ee8858b6a9cb",
+  "result" : {
+    "fullAnswer" : "{\"is_vulnerable\": true, \"findings\": [{\"type\": \"硬编码加密密钥（Hard-coded Cryptographic Key, CWE-321/CWE-798）\", \"location\": \"PayConfig 类常量 CALLBACK_SIGN_KEY（第5行）\", \"reason\": \"支付回调签名密钥以明文常量硬编码在源码中，任何能接触代码库、构建产物或反编译发布包的人均可直接读取。该密钥用于支付回调签名验证，一旦泄露，攻击者可自行计算合法签名，伪造『支付成功』回调通知。\"}, {\"type\": \"业务逻辑漏洞：支付回调伪造/绕过支付\", \"location\": \"CALLBACK_SIGN_KEY 密钥用途（支付回调验签）\", \"reason\": \"签名密钥泄露后，攻击者可构造任意订单号的『支付成功』伪造回调，绕过真实支付流程，实现0元购、恶意标记订单已支付、触发发货/开通服务等资损场景，属于高危业务逻辑缺陷。\"}, {\"type\": \"配置缺陷：密钥管理不当、无法轮换\", \"location\": \"class PayConfig 常量定义\", \"reason\": \"密钥与代码同生命周期管理：无法在不发版的情况下更换；测试/生产环境可能复用同一常量；密钥会随代码进入版本历史（git log）永久留存，即使后续删除仍可从历史提交中恢复，缺乏密钥外部化与轮换机制。\"}], \"fix_suggestions\": [\"将签名密钥从源码中彻底移除，改用环境变量、配置中心或密钥管理服务（KMS/Vault）注入，代码中仅引用变量\", \"立即更换当前已泄露风险的密钥，并对不同环境（测试/预发/生产）使用独立密钥，建立定期轮换机制\", \"清理版本控制历史中的敏感信息（如 git filter-repo / BFG），必要时轮换后作废旧密钥\", \"加固回调验证的业务逻辑：校验回调中的订单金额与商户订单一致性、实现幂等状态机（仅允许待支付→已支付）、限制回调来源 IP 白名单、签名中加入时间戳+nonce 防重放\", \"在 CI/CD 中引入密钥扫描（如 gitleaks、trufflehog），阻止硬编码密钥进入代码库\"]}",
+    "fullThinking" : "The user wants me to audit this PHP code for security vulnerabilities. The code is:\n\n```php\n<?php\n// 漏洞：硬编码支付回调签名密钥（规则外 semantic-crypto）\nclass PayConfig {\n    const CALLBACK_SIGN_KEY = '9f8e7d6c5b4a3210fedcba9876543210';\n}\n```\n\nThe code has a hardcoded payment callback signature key. This is a security vulnerability:\n1. Hardcoded cryptographic key/secret in source code\n2. It's a payment callback signature key, which if leaked, allows attackers to forge payment callbacks (business logic vulnerability, potentially leading to fraudulent order completion)\n\nVulnerabilities to report:\n1. 硬编码加密密钥 (Hardcoded crypto key) - CWE-798 (Use of Hard-coded Credentials) / CWE-321 (Use of Hard-coded Cryptographic Key)\n2. 密钥强度/管理问题 - the key looks like a hex string, payment callback signing key stored in class constant means it's versioned in source control, visible to anyone with code access\n3. Business logic: if callback signature key is leaked, attacker can forge payment success notifications (支付回调伪造), leading to business logic vulnerabilities\n\nThe output must be JSON only:\n{\"is_vulnerable\": true, \"findings\": [...], \"fix_suggestions\": [...]}\n\nLet me construct findings:\n\nFinding 1:\n- type: \"硬编码加密密钥（Hard-coded Cryptographic Key / CWE-321, CWE-798）\"\n- location: \"PayConfig::CALLBACK_SIGN_KEY (line 5)\"\n- reason: \"支付回调签名密钥以类常量形式硬编码在源码中，任何能接触代码（版本库、发布包、反编译）的人均可获取；密钥泄露后攻击者可伪造支付成功回调，绕过支付验证，造成恶意订单/资损。\"\n\nFinding 2 (business logic):\n- type: \"业务逻辑风险：支付回调伪造\"\n- location: \"CALLBACK_SIGN_KEY 常量\"\n- reason: \"回调签名密钥与代码同生命周期、无法单独轮换，一旦泄露无法在不发版的情况下更换，攻击者可长期伪造支付回调通知。\"\n\nFinding 3 (key management/config defect):\n- type: \"配置缺陷：密钥管理不当（缺乏外部化密钥管理）\"\n- location: \"class PayConfig 常量定义\"\n- reason: \"密钥未通过环境变量、密钥管理服务(KMS)或配置中心注入；且该密钥为32位十六进制固定字符串，可能在多环境复用，增加横向泄露风险。\"\n\nFix suggestions:\n1. 将签名密钥从源码中移除，改用环境变量或密钥管理服务（如 AWS KMS、HashiCorp Vault、阿里云 KMS）注入\n2. 对密钥定期轮换，并为不同环境（测试/生产）使用独立密钥\n3. 将包含密钥的文件加入 .gitignore，若已泄露立即更换密钥并审计历史回调日志\n4. 回调验证增加额外防护：校验订单金额、状态机幂等、限制回调来源 IP、使用时间戳+nonce 防重放\n\nOutput as pure JSON. The instruction says \"不要输出其他内容\" (don't output anything else), so I should output only the JSON.",
+    "finishReason" : "stop",
+    "timedOut" : false,
+    "error" : null,
+    "errorCode" : null,
+    "model" : "glm-4.5",
+    "promptTokens" : 182,
+    "completionTokens" : 1214,
+    "toolCalls" : [ ]
+  },
+  "schema" : "benchmark-replay/1",
+  "snapshotId" : "cc86c109e92ec8642ddd02738ff98022a2780efe09656e4bcf50d301f1c16760"
+}

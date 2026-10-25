@@ -1,0 +1,20 @@
+{
+  "messageCount" : 1,
+  "modelId" : "glm-4.5",
+  "protocol" : "OPENAI_COMPATIBLE",
+  "requestHash" : "2fcca33e19723da27b220e569224d0507ca9feb2a8cf5b20aed8c0ba79f02882",
+  "result" : {
+    "fullAnswer" : "{\"is_vulnerable\": true, \"reason\": \"orderId完全由用户输入控制，dbQueryOrder仅按id查询未绑定uid校验归属，uid取出后被_显式弃用，攻击者可遍历id读取任意用户订单\", \"propagation_path\": \"HTTP请求参数 r.URL.Query().Get(\\\"id\\\") → strconv.Atoi 转换 → orderId → dbQueryOrder(orderId) 无归属过滤的DB查询 → order → json.NewEncoder(w).Encode(order) 响应泄露他人订单数据\", \"fix_suggestions\": [\"查询改为按双条件过滤：SELECT ... FROM orders WHERE id = ? AND user_id = ?\", \"或查询后校验 order.UserID == uid，不匹配时返回403/404而非订单数据\", \"处理strconv.Atoi的错误返回，非法id直接返回400\", \"辅助措施：对外使用不可枚举的UUID作为订单标识，降低批量遍历风险\"]}",
+    "fullThinking" : "The user wants me to act as a code audit gatekeeper reviewing a candidate vulnerability: IDOR (Insecure Direct Object Reference) - querying by order ID without verifying ownership.\n\nLet me analyze the Go code:\n\n```go\nfunc GetOrder(w http.ResponseWriter, r *http.Request) {\n\tuid := r.Context().Value(\"uid\").(int)\n\torderId, _ := strconv.Atoi(r.URL.Query().Get(\"id\"))\n\t// 缺陷：只按 orderId 查询，未加 user_id = uid 条件\n\torder := dbQueryOrder(orderId)\n\tjson.NewEncoder(w).Encode(order)\n\t_ = uid\n}\n```\n\nAnalysis:\n1. `uid` is retrieved from context (authenticated user ID)\n2. `orderId` is taken from user-controlled query parameter\n3. `dbQueryOrder(orderId)` queries only by orderId, without filtering by user_id\n4. The order data is returned to the requester\n5. `uid` is fetched but explicitly discarded with `_ = uid` - confirming it's never used for authorization\n\nThis is a textbook IDOR vulnerability:\n- Source: `r.URL.Query().Get(\"id\")` - user-controlled input\n- Sink: `dbQueryOrder(orderId)` - database query without ownership check\n- The `uid` variable proves authentication exists but authorization is missing\n\nThe candidate is TRUE (vulnerable).\n\nTaint path:\n- Source: `r.URL.Query().Get(\"id\")` (HTTP request parameter)\n- → `strconv.Atoi(...)` → `orderId`\n- → `dbQueryOrder(orderId)` (DB query without ownership filter)\n- → `order` → `json.NewEncoder(w).Encode(order)` (response leak)\n\nFix suggestions:\n1. Add ownership check in query: `SELECT ... FROM orders WHERE id = ? AND user_id = ?`\n2. Or verify `order.UserID == uid` before encoding response, return 403/404 otherwise\n3. Also handle `strconv.Atoi` error (defensive, not the main issue)\n4. Consider using UUIDs instead of sequential IDs (defense in depth)\n\nThe JSON contract requires:\n- is_vulnerable: true\n- reason: within 60 characters (Chinese)\n- propagation_path: taint path if valid\n- fix_suggestions: array\n\nReason needs to be ≤60 chars. Let me draft: \"orderId来自用户输入，查询未绑定uid做归属校验，uid被显式弃用，任意用户可遍历id读取他人订单\" - let me count... that's about 48 characters. Good.\n\nLet me format the output as pure JSON only.",
+    "finishReason" : "stop",
+    "timedOut" : false,
+    "error" : null,
+    "errorCode" : null,
+    "model" : "glm-4.5",
+    "promptTokens" : 265,
+    "completionTokens" : 734,
+    "toolCalls" : [ ]
+  },
+  "schema" : "benchmark-replay/1",
+  "snapshotId" : "cc86c109e92ec8642ddd02738ff98022a2780efe09656e4bcf50d301f1c16760"
+}

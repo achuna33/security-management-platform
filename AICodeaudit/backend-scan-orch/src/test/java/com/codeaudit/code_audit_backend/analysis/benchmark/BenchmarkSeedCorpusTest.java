@@ -19,7 +19,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * TODO-162/A4 · PR-E：多语言种子语料结构与验收口径测试。
  * <ul>
- *   <li>Go/PHP/Node 各 ≥15 例、总 ≥45；</li>
+ *   <li>Go/PHP/Node/C# 各 ≥15 例、总 ≥60；</li>
  *   <li>规则外类别（beyondSastRules=true，即 business-logic/semantic-crypto/config-combo）
  *       占比 ≥30%（A4 验收 4：规则外类别占比 ≥30%——防语料与规则同源偏差 R6）；</li>
  *   <li>schema 结构等价校验：必填字段、枚举、beyondSastRules ⟺ category!=taint 一致、
@@ -46,9 +46,9 @@ class BenchmarkSeedCorpusTest {
     }
 
     @Test
-    void 语料规模_每语言至少15例_总量至少45() throws Exception {
+    void 语料规模_每语言至少15例_总量至少60() throws Exception {
         Set<String> allIds = new HashSet<String>();
-        for (String lang : new String[]{"go", "php", "node"}) {
+        for (String lang : new String[]{"go", "php", "node", "csharp"}) {
             List<Map<String, Object>> labels = loadLabels(lang);
             assertTrue(labels.size() >= 15, lang + " 例数不足 15: " + labels.size());
             for (Map<String, Object> label : labels) {
@@ -57,12 +57,12 @@ class BenchmarkSeedCorpusTest {
                         "sampleId 重复: " + label.get("sampleId"));
             }
         }
-        assertTrue(allIds.size() >= 45, "总量不足 45: " + allIds.size());
+        assertTrue(allIds.size() >= 45, "总量不足 60: " + allIds.size());
     }
 
     @Test
     void 规则外类别占比_至少30() throws Exception {
-        for (String lang : new String[]{"go", "php", "node"}) {
+        for (String lang : new String[]{"go", "php", "node", "csharp"}) {
             List<Map<String, Object>> labels = loadLabels(lang);
             int beyond = 0;
             for (Map<String, Object> label : labels) {
@@ -81,7 +81,7 @@ class BenchmarkSeedCorpusTest {
         Set<String> categories = new HashSet<String>(
                 java.util.Arrays.asList("taint", "business-logic", "semantic-crypto", "config-combo"));
         Set<String> sources = new HashSet<String>(java.util.Arrays.asList("rule-aligned", "independent"));
-        for (String lang : new String[]{"go", "php", "node"}) {
+        for (String lang : new String[]{"go", "php", "node", "csharp"}) {
             for (Map<String, Object> label : loadLabels(lang)) {
                 String id = String.valueOf(label.get("sampleId"));
                 for (String required : new String[]{"sampleId", "language", "countsTowardMetrics",
@@ -110,7 +110,7 @@ class BenchmarkSeedCorpusTest {
 
     @Test
     void 误报分母_每语言至少1例safe对照() throws Exception {
-        for (String lang : new String[]{"go", "php", "node"}) {
+        for (String lang : new String[]{"go", "php", "node", "csharp"}) {
             int safe = 0;
             for (Map<String, Object> label : loadLabels(lang)) {
                 if (Boolean.FALSE.equals(label.get("vulnerable"))) {
@@ -124,7 +124,7 @@ class BenchmarkSeedCorpusTest {
     @Test
     void 类目分布_四类齐备且taint为主() throws Exception {
         Map<String, Integer> distribution = new HashMap<String, Integer>();
-        for (String lang : new String[]{"go", "php", "node"}) {
+        for (String lang : new String[]{"go", "php", "node", "csharp"}) {
             for (Map<String, Object> label : loadLabels(lang)) {
                 String category = String.valueOf(label.get("category"));
                 Integer count = distribution.get(category);

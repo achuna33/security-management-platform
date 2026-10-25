@@ -1,0 +1,20 @@
+{
+  "messageCount" : 1,
+  "modelId" : "glm-4.5",
+  "protocol" : "OPENAI_COMPATIBLE",
+  "requestHash" : "164127585759043db6a221a892b798a3eb0c14755c0075bd0a60e8e160ee8539",
+  "result" : {
+    "fullAnswer" : "{\"is_vulnerable\": true, \"reason\": \"重置令牌是安全敏感凭据，math/rand为非加密PRNG、输出可预测，攻击者可枚举猜测令牌进而接管账户。\", \"propagation_path\": \"math/rand默认源 → rand.Int63()返回值 → token → saveResetToken(token) → 密码重置流程 → 账户接管\", \"fix_suggestions\": [\"改用crypto/rand生成令牌：buf:=make([]byte,32); rand.Read(buf)，再用hex/base64编码\", \"确保熵≥128位，避免使用时间戳或用户信息参与生成\", \"令牌应设置有效期、一次性使用并在重置后立即失效\"]}",
+    "fullThinking" : "The task is to act as a code audit gatekeeper reviewing a candidate vulnerability. The candidate claims: weak randomness - reset token uses math/rand which is predictable.\n\nLooking at the code:\n```go\npackage handler\nimport (\"math/rand\"; \"net/http\")\nfunc GenResetToken(w http.ResponseWriter, r *http.Request) {\n\ttoken := rand.Int63() // 可预测：未用 crypto/rand\n\tsaveResetToken(token)\n\tw.Write([]byte(\"token sent\"))\n}\n```\n\nThis is a classic CWE-338 (Use of Cryptographically Weak Pseudo-Random Number Generator) or CWE-330. Using math/rand for security-sensitive tokens like password reset tokens is indeed a vulnerability because math/rand is deterministic and predictable (especially if seeded with a known value or default seed in older Go versions).\n\nThe verdict: is_vulnerable = true.\n\nReason: Reset tokens are security-critical; math/rand is a non-cryptographic PRNG that is predictable, allowing attackers to guess reset tokens and take over accounts. Should use crypto/rand.\n\nPropagation path: math/rand source → rand.Int63() → token → saveResetToken(token) → password reset flow → account takeover.\n\nFix suggestions:\n1. Use crypto/rand to generate tokens, e.g., crypto/rand.Read with 32 bytes, then hex/base64 encode.\n2. Ensure sufficient entropy (≥128 bits).\n3. Set token expiry and single-use in saveResetToken.\n\nThe output must be JSON only, following the contract. The reason should be within 60 characters (Chinese). Let me craft it concisely.\n\nReason: \"重置令牌属安全敏感凭据，math/rand为非加密PRNG，输出可预测，可被猜测令牌接管账户。\" - that's about 45 characters, good.\n\nPropagation path: \"math/rand源 → rand.Int63() → token → saveResetToken(token) → 密码重置流程 → 账户接管\"\n\nFix suggestions:\n- \"改用crypto/rand生成令牌，如crypto/rand.Read生成32字节随机数\"\n- \"Base64/hex编码后存储，保证熵≥128位\"\n- \"令牌设置过期时间与一次性使用\"\n\nOutput pure JSON, no other content.",
+    "finishReason" : "stop",
+    "timedOut" : false,
+    "error" : null,
+    "errorCode" : null,
+    "model" : "glm-4.5",
+    "promptTokens" : 209,
+    "completionTokens" : 605,
+    "toolCalls" : [ ]
+  },
+  "schema" : "benchmark-replay/1",
+  "snapshotId" : "cc86c109e92ec8642ddd02738ff98022a2780efe09656e4bcf50d301f1c16760"
+}

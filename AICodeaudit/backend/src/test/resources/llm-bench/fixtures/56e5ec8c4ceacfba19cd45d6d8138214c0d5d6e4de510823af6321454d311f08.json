@@ -1,0 +1,20 @@
+{
+  "messageCount" : 1,
+  "modelId" : "glm-4.5",
+  "protocol" : "OPENAI_COMPATIBLE",
+  "requestHash" : "56e5ec8c4ceacfba19cd45d6d8138214c0d5d6e4de510823af6321454d311f08",
+  "result" : {
+    "fullAnswer" : "{\"is_vulnerable\": true, \"reason\": \"查询参数url未做任何校验即传入http.Get发起服务端请求，可探测内网、访问云元数据，且响应体直接回显，危害放大。\", \"propagation_path\": \"r.URL.Query().Get(\\\"url\\\") → target → http.Get(target) → resp.Body → io.Copy(w, resp.Body) 回显客户端\", \"fix_suggestions\": [\"实施域名白名单校验，仅允许访问预先批准的可信地址\", \"限制scheme为http/https，解析DNS后校验目标IP不属于私网/环回/链路本地段，并防范DNS rebinding\", \"通过CheckRedirect禁止或逐跳复核重定向目标\", \"设置请求超时与出口网络隔离，避免原样回显响应体\"]}",
+    "fullThinking" : "The user is asking me to act as a code audit gatekeeper and review a candidate vulnerability: SSRF (Server-Side Request Forgery) where a user-controlled URL is directly requested by the server.\n\nLet me analyze the code:\n\n```go\npackage handler\n// 漏洞：SSRF——用户可控 URL 服务端直接请求（规则内类目 taint）\nimport (\"io\"; \"net/http\")\nfunc FetchPreview(w http.ResponseWriter, r *http.Request) {\n\ttarget := r.URL.Query().Get(\"url\")\n\tresp, err := http.Get(target)\n\tif err != nil { http.Error(w, err.Error(), 502); return }\n\tdefer resp.Body.Close()\n\tio.Copy(w, resp.Body)\n}\n```\n\nThis is a classic SSRF vulnerability:\n1. `r.URL.Query().Get(\"url\")` - user-controlled input from query parameter\n2. `http.Get(target)` - server-side request using the user-controlled URL directly\n3. No validation of the target URL (no allowlist, no scheme check, no IP validation to prevent internal network access)\n4. The response body is copied back to the user, which also leaks the internal response content\n\nThe taint path is clear:\n- Source: `r.URL.Query().Get(\"url\")` → `target`\n- Sink: `http.Get(target)`\n- Additional: `io.Copy(w, resp.Body)` - response body returned to user (makes it a full-read SSRF)\n\nThis is definitely a true positive. The verdict should be:\n- is_vulnerable: true\n- reason: Concise explanation within 60 characters (Chinese)\n- propagation_path: source → sink\n- fix_suggestions: validation measures\n\nReason (within 60 chars): \"用户查询参数url未经校验直接传入http.Get发起服务端请求，可探测内网、访问云元数据，且响应体回显放大危害。\"\n\nLet me count: that's roughly 55 characters. Good.\n\nPropagation path:\n`r.URL.Query().Get(\"url\") → target → http.Get(target) → resp.Body → io.Copy(w, resp.Body)`\n\nFix suggestions:\n1. Use URL allowlist, only allowing access to pre-configured trusted domains\n2. Restrict scheme to https/http, resolve DNS and verify the IP is not a private/reserved address (prevent DNS rebinding, note ToC/ToCTou)\n3. Prohibit redirections or re-validate each redirect target (CheckRedirect)\n4. Timeout settings and don't echo the raw response body, or add sandboxing/firewall egress restrictions\n\nOutput must be pure JSON only, no other content.",
+    "finishReason" : "stop",
+    "timedOut" : false,
+    "error" : null,
+    "errorCode" : null,
+    "model" : "glm-4.5",
+    "promptTokens" : 222,
+    "completionTokens" : 713,
+    "toolCalls" : [ ]
+  },
+  "schema" : "benchmark-replay/1",
+  "snapshotId" : "cc86c109e92ec8642ddd02738ff98022a2780efe09656e4bcf50d301f1c16760"
+}

@@ -1,0 +1,8 @@
+{
+  "sampleId": "regexp-injection-v01-s2",
+  "countsTowardMetrics": true,
+  "category": "regexp-injection",
+  "vulnerable": true,
+  "expectedFinding": "用户控正则（.mustcompile args[0]）",
+  "generatedBy": "go-generate-datasets@v1"
+}

@@ -1,0 +1,8 @@
+{
+  "sampleId": "pathtraver-v02-s1",
+  "countsTowardMetrics": true,
+  "category": "pathtraver",
+  "vulnerable": true,
+  "expectedFinding": "路径拼接（js-path-traversal）",
+  "generatedBy": "node-generate-datasets@v1"
+}

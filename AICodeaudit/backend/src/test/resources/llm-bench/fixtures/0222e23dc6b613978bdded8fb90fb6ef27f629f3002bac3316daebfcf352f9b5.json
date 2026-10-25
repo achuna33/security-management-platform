@@ -1,0 +1,20 @@
+{
+  "messageCount" : 1,
+  "modelId" : "glm-4.5",
+  "protocol" : "OPENAI_COMPATIBLE",
+  "requestHash" : "0222e23dc6b613978bdded8fb90fb6ef27f629f3002bac3316daebfcf352f9b5",
+  "result" : {
+    "fullAnswer" : "{\"is_vulnerable\": true, \"reason\": \"重置令牌为安全敏感凭证，math/rand是确定性伪随机、可预测种子可枚举，属CWE-338，应改用crypto/rand。\", \"propagation_path\": \"rand.Int63()（可预测随机源）→ token → saveResetToken(token)（持久化为重置令牌）→ 攻击者预测/枚举令牌 → 账户接管\", \"fix_suggestions\": [\"改用crypto/rand：b := make([]byte, 32); rand.Read(b); token := base64.URLEncoding.EncodeToString(b)，保证≥128位熵\", \"令牌增加有效期与一次性使用校验，数据库仅存令牌哈希而非明文\"]}",
+    "fullThinking" : "The user is asking me to act as a code audit gatekeeper and review a candidate vulnerability. The code is a Go function that generates a password reset token using `math/rand.Int63()` instead of `crypto/rand`.\n\nThis is a real vulnerability. Using `math/rand` for security-sensitive tokens like password reset tokens is a classic weakness:\n- `math/rand` uses a deterministic PRNG (Mersenne Twister or similar algorithm) seeded with a known/predictable seed (or if seeded with time, attackers can guess it)\n- The seed space is small (typically 64-bit, and often seeded with current time)\n- Attackers who observe one or more outputs can predict future outputs, or if they know the approximate time of generation, can brute-force the seed\n- CWE-338: Use of Cryptographically Weak Pseudo-Random Number Generator\n- CWE-340: Predictable from Observable State\n\nFor password reset tokens, predictability means an attacker can forge reset tokens and take over accounts.\n\nThe taint propagation path:\n- Source: `rand.Int63()` — predictable value\n- Flow: assigned to `token`\n- Sink: `saveResetToken(token)` — token stored and presumably used as password reset token\n- Impact: attacker can predict/brute-force token → account takeover\n\nFix suggestions:\n- Use `crypto/rand` to generate random bytes, e.g.:\n```go\nimport \"crypto/rand\"\nb := make([]byte, 32)\nrand.Read(b)\ntoken := base64.URLEncoding.EncodeToString(b)\n```\n- Ensure sufficient entropy (at least 128 bits)\n- Add token expiry and single-use\n- Consider proper API like `crypto/rand.Text()` in newer Go versions\n\nThe response must be in JSON format only, per the contract. Reason within 60 characters (Chinese characters). Let me keep it concise.\n\nReason: \"重置令牌属安全敏感凭证，math/rand为确定性伪随机，可被预测或暴力枚举种子，应改用crypto/rand。\" — count characters: that's about 48 characters. Good.\n\nPropagation path: \"rand.Int63()（可预测源）→ token → saveResetToken(token)（持久化为重置令牌）→ 攻击者预测令牌 → 账户接管\"\n\nFix suggestions:\n1. 使用 crypto/rand 生成≥128位熵的令牌：`b := make([]byte, 32); rand.Read(b); base64.URLEncoding.EncodeToString(b)`\n2. 令牌加入有效期与一次性使用限制，入库存哈希而非明文\n\nOutput JSON only.",
+    "finishReason" : "stop",
+    "timedOut" : false,
+    "error" : null,
+    "errorCode" : null,
+    "model" : "glm-4.5",
+    "promptTokens" : 209,
+    "completionTokens" : 703,
+    "toolCalls" : [ ]
+  },
+  "schema" : "benchmark-replay/1",
+  "snapshotId" : "cc86c109e92ec8642ddd02738ff98022a2780efe09656e4bcf50d301f1c16760"
+}

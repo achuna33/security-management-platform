@@ -1,0 +1,20 @@
+{
+  "messageCount" : 1,
+  "modelId" : "glm-4.5",
+  "protocol" : "OPENAI_COMPATIBLE",
+  "requestHash" : "61fba63f6fda32bf3124b2fcb3bc22ff01be9b9a7e5f813b8aa212208bd75271",
+  "result" : {
+    "fullAnswer" : "{\"is_vulnerable\": true, \"reason\": \"MD5为已破解的快速哈希且无盐，直接用于口令摘要存储，易受彩虹表与暴力破解，属CWE-327/916。\", \"propagation_path\": \"Request.Form[\\\"pwd\\\"](污点源) → Encoding.UTF8.GetBytes(pwd) → MD5.Create().ComputeHash(弱算法汇聚点) → hash → Db.Save(hash)(敏感数据入库)\", \"fix_suggestions\": [\"改用慢速口令哈希算法：Argon2id、bcrypt、scrypt 或 PBKDF2（Rfc2898DeriveBytes，≥10万次迭代）\", \"为每用户生成唯一随机盐（推荐直接用 ASP.NET Core Identity 的 PasswordHasher）\", \"如仅作校验和用途保留MD5，须与口令存储路径彻底隔离并加注释说明\"]}",
+    "fullThinking" : "The code presented is labeled as Go in the prompt (\"被审代码\" - code under review, and the prompt says \"静态引擎报告了以下候选缺陷\" with a note about Go), but the actual code is C# (using statements, ASP.NET Core controller). Regardless, the task is to review the candidate vulnerability: MD5 weak hash used for password digest.\n\nAnalysis:\n- The code uses MD5.Create().ComputeHash() to hash a user password and stores it. This is a classic CWE-327 (Use of a Broken or Risky Cryptographic Algorithm) / CWE-916 (Use of Password Hash With Insufficient Computational Effort). MD5 is cryptographically broken and unsuitable for password storage—no salt, fast hash susceptible to rainbow tables and brute force.\n- Taint path: Request.Form[\"pwd\"] (source: user input) → Encoding.UTF8.GetBytes(pwd) → MD5.Create().ComputeHash → hash → Db.Save(hash) (sink: persisted credential). The vulnerability: user-controlled password is stored using a weak, fast, unsalted hash, enabling credential compromise.\n\nIs it a true positive? Yes. The comment even says \"漏洞：弱哈希——MD5 用于口令摘要\". So is_vulnerable: true.\n\nFix suggestions:\n- Use a slow password hashing algorithm: bcrypt, scrypt, Argon2id, or PBKDF2 (with high iteration count) — in .NET, use Rfc2898DeriveBytes (PBKDF2) or Microsoft.AspNetCore.Identity's PasswordHasher.\n- Add unique salt per user (built into bcrypt/argon2 implementations).\n- If MD5 needed for non-security checksums, keep it separate from passwords.\n\nReason within 60 characters (Chinese characters). Let me draft: \"MD5为已破解的快速哈希且未加盐，直接用于口令存储，易遭彩虹表与暴力破解，属CWE-327/916。\" Count roughly: that's about 45 characters. Fine.\n\nPropagation path: \"Request.Form[\\\"pwd\\\"] → UTF8.GetBytes → MD5.ComputeHash → hash → Db.Save(hash)（弱摘要入库）\".\n\nOutput only JSON.",
+    "finishReason" : "stop",
+    "timedOut" : false,
+    "error" : null,
+    "errorCode" : null,
+    "model" : "glm-4.5",
+    "promptTokens" : 219,
+    "completionTokens" : 644,
+    "toolCalls" : [ ]
+  },
+  "schema" : "benchmark-replay/1",
+  "snapshotId" : "cc86c109e92ec8642ddd02738ff98022a2780efe09656e4bcf50d301f1c16760"
+}

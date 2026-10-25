@@ -288,6 +288,36 @@ class ProjectArchiveSessionTest {
                     + "func QueryAll(sql string, args []string) *Rows { return doQuery(sql) }\n";
 
     @Test
+    void grepSourceLinesMulti_classifiesTokensInSinglePassWithPerTokenCap() throws Exception {
+        Path artifact = tempDir.resolve("multi-grep.zip");
+        try (ZipOutputStream zos = new ZipOutputStream(Files.newOutputStream(artifact))) {
+            putEntry(zos, "src/A.java",
+                    "callFoo();\ncallBar();\ncallFoo();\n".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            putEntry(zos, "src/B.java",
+                    "callBar();\nnothing();\n".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            putEntry(zos, "src/README.md", "callFoo();\n".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        }
+        try (ProjectArchiveSession session = ProjectArchiveSession.open(
+                tempDir.toString(), artifact.getFileName().toString(), new DefaultCodeParser())) {
+            java.util.Map<String, java.util.List<ProjectArchiveSession.GrepHit>> hits =
+                    session.grepSourceLinesMulti(java.util.Arrays.asList("callFoo", "callBar", "absent"), 100);
+            assertEquals(3, hits.size());
+            // callFoo 两处（README.md 非源码条目不计——与 grepSourceLines 同口径）
+            assertEquals(2, hits.get("callFoo").size());
+            assertEquals(2, hits.get("callBar").size());
+            assertTrue(hits.get("absent").isEmpty());
+            // per-token 上限：cap=1 时 callFoo 截到 1 条、callBar 截到 1 条
+            java.util.Map<String, java.util.List<ProjectArchiveSession.GrepHit>> capped =
+                    session.grepSourceLinesMulti(java.util.Arrays.asList("callFoo", "callBar"), 1);
+            assertEquals(1, capped.get("callFoo").size());
+            assertEquals(1, capped.get("callBar").size());
+            // 空 token / 未就绪入参防御
+            assertTrue(session.grepSourceLinesMulti(java.util.Arrays.asList("  "), 10).isEmpty());
+            assertTrue(session.grepSourceLinesMulti(null, 10).isEmpty());
+        }
+    }
+
+    @Test
     void loadGoSourceResource_returnsFileAndPackageContent() throws Exception {
         Path artifact = tempDir.resolve("go-src.zip");
         try (ZipOutputStream zos = new ZipOutputStream(Files.newOutputStream(artifact))) {

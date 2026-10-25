@@ -7,17 +7,18 @@ GATEKEEPER vs PLAN+ROAM 四指标 harness 的种子语料。**规则外类别（
 ```
 benchmark-seeds/
 ├── labels.schema.json          # 标注 schema（draft 2020-12；source 区分规则同源/独立）
-├── {go,php,node}/labels.json   # 每语言 15 例标注
-└── {go,php,node}/cases/        # 样例源文件（与 labels 的 entryFile 一一对应）
+├── {go,php,node,csharp}/labels.json   # 每语言 15 例标注
+└── {go,php,node,csharp}/cases/        # 样例源文件（与 labels 的 entryFile 一一对应）
 ```
 
-## 配比（2026-10-23 首版，共 45 例）
+## 配比（2026-10-23 首版，共 60 例，2026-10-23 增 csharp 15 例）
 
 | 语言 | taint（规则内，含 safe 对照） | business-logic | semantic-crypto | config-combo | 规则外占比 |
 |------|------|------|------|------|------|
 | go | 7（5 漏洞 + 2 safe） | 3 | 3 | 2 | 8/15 = 53% |
 | php | 6（5 + 1 safe） | 2 | 4 | 3 | 9/15 = 60% |
 | node | 6（5 + 1 safe） | 3 | 3 | 3 | 9/15 = 60% |
+| csharp | 6（5 + 1 safe） | 3 | 3 | 3 | 9/15 = 60% |
 
 A4 验收要求：每语言 ≥15 例、规则外类别 ≥30% ✓（实测 53–60%）；safe 对照每语言 ≥1（误报口径分母非零）。
 

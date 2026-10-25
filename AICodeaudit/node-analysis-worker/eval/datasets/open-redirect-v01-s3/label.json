@@ -1,0 +1,8 @@
+{
+  "sampleId": "open-redirect-v01-s3",
+  "countsTowardMetrics": true,
+  "category": "open-redirect",
+  "vulnerable": true,
+  "expectedFinding": "用户控重定向（js-open-redirect）",
+  "generatedBy": "node-generate-datasets@v1"
+}

@@ -469,7 +469,10 @@ function extractWithTs(ts, root, file, rel, text, symbols, calls, functions, par
     }
     if (ts.isCallExpression(node)) {
       const callee = node.expression.getText(sf);
-      const args = node.arguments.map((a) => a.getText(sf));
+      // new Fn(args)() 立即调用：实参在内层 NewExpression（外层 CallExpression 的 arguments 为空）
+      const argSource = node.expression && ts.isNewExpression(node.expression)
+        ? node.expression.arguments : node.arguments;
+      const args = argSource.map((a) => a.getText(sf));
       const callLine = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
       // owner 判定解绑（N1 修复）：app.get('/x', cb) 常在模块顶层（owner=null），
       // 路由挂载（pendingRoutes）不依赖 owner；仅调用记录需要归属函数
@@ -1108,7 +1111,18 @@ function collectPackageSpecifiers(text) {
 }
 
 function maybeSink(fn, callee, args, argTaint, taint, findings, sinkHits, line, sanitizerFnNames) {
-  const c = callee.replace(/\s/g, '');
+  let c = callee.replace(/\s/g, '');
+  // 立即调用形态 new Fn(args)()：callee 文本携带实参（"new Function(userInput)"）。
+  // 仅当整串以 ')' 结尾时，剥掉末尾的平衡括号段还原被调者（基准 code-execution v02
+  // 四例漏报根因）；require('fs').readFileSync 这类中缀括号不受影响（不以 ')' 结尾）
+  if (c.length && c.charAt(c.length - 1) === ')') {
+    let depth = 0;
+    for (let k = c.length - 1; k >= 0; k--) {
+      const ch = c.charAt(k);
+      if (ch === ')') depth++;
+      else if (ch === '(') { depth--; if (depth === 0) { c = c.slice(0, k); break; } }
+    }
+  }
   const loc = { file: fn.file, line: line || fn.startLine, methodName: fn.logicalId };
   function hit(ruleCode, type, severity, verdict, kinds, argIndex) {
     const tk = argTaint[argIndex] || [];
@@ -1154,7 +1168,7 @@ function maybeSink(fn, callee, args, argTaint, taint, findings, sinkHits, line, 
     if (spawnArr) return;
     hit('js-command-injection', 'COMMAND_INJECTION', 'critical', 'PROVEN', ['cmd'], 0);
   }
-  if (/(^|\.)(eval|Function)$/.test(c)) {
+  if (/(^|\.)(new)?(eval|Function)$/.test(c)) {
     // TODO-T2 客户端动态求值归 DOM_XSS（medium）：浏览器/通用代码里的 eval(new Function) 是
     // XSS 链路而非服务端代码执行；服务端 vm.* 单独按 CODE_EXECUTION critical 处理
     hit('js-code-execution', 'DOM_XSS', 'medium', 'PROVEN', ['code'], 0);
@@ -1168,7 +1182,7 @@ function maybeSink(fn, callee, args, argTaint, taint, findings, sinkHits, line, 
   if (c === 'fetch' || /^(http|https)\.get$/.test(c) || /^axios\.(get|post|request)$/.test(c)) {
     hit('js-ssrf', 'SSRF', 'high', 'PROVEN', ['ssrf'], 0);
   }
-  if (/\.redirect$/.test(c)) {
+  if (/\.redirect$/.test(c) || /\.location$/.test(c)) {
     hit('js-open-redirect', 'OPEN_REDIRECT', 'medium', 'CANDIDATE', ['generic'], 0);
   }
   if (/unserialize$/.test(c) || /node-serialize/.test(c)) {

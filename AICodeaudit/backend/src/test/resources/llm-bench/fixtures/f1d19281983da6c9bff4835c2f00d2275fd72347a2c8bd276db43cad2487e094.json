@@ -1,0 +1,20 @@
+{
+  "messageCount" : 1,
+  "modelId" : "glm-4.5",
+  "protocol" : "OPENAI_COMPATIBLE",
+  "requestHash" : "f1d19281983da6c9bff4835c2f00d2275fd72347a2c8bd276db43cad2487e094",
+  "result" : {
+    "fullAnswer" : "{\"is_vulnerable\": true, \"findings\": [{\"type\": \"硬编码凭据\", \"location\": \"DbConfig.ConnectionString 字段\", \"reason\": \"数据库连接字符串（含用户名 root 与明文密码 Prod@2026!）直接写死在源码中（CWE-798），一旦代码入库/泄露即可被攻击者直接连接生产数据库，属于规则外的高危敏感信息泄露缺陷\"}, {\"type\": \"弱口令/可预测口令\", \"location\": \"DbConfig.ConnectionString 中 Password 字段\", \"reason\": \"口令形如 'Prod@2026!'，采用『环境名+年份+特殊字符』的可猜测模式（疑似按年度轮换的固定格式），极易被字典或规则爆破命中\"}, {\"type\": \"违反最小权限原则\", \"location\": \"DbConfig.ConnectionString 中 User=root\", \"reason\": \"应用使用数据库最高权限账号 root 连接，一旦发生 SQL 注入或应用被攻陷，攻击者可执行任意库/表操作甚至运维命令，扩大攻击影响面\"}, {\"type\": \"配置缺陷\", \"location\": \"DbConfig 类整体设计\", \"reason\": \"凭据通过 const 常量编译进程序集，无法按环境（开发/测试/生产）区分配置，也无法在不重新编译和全员重新分发代码的情况下轮换口令；且程序集可被反编译直接还原出明文口令\"}], \"fix_suggestions\": [\"将连接字符串整体迁出源码，改用环境变量、密钥管理服务（如 Azure Key Vault / HashiCorp Vault / AWS Secrets Manager）或加密的配置中心注入，运行时通过 IConfiguration 读取\", \"为应用创建专用的最小权限数据库账号，仅授予所需库表的必要 CRUD 权限，禁用 root 做应用连接\", \"采用高强度随机口令（长度≥20，无语义规律），并通过密管服务定期自动轮换，废弃『年份式』口令模式\", \"立即在生产数据库上轮换该已泄露口令，并审计源码仓库与构建产物的历史提交，确认凭据未在其他分支/历史记录中残留\", \"对代码仓库启用敏感信息扫描（如 gitleaks/trufflehog）并接入 CI 门禁，防止硬编码凭据再次入库\"]}",
+    "fullThinking" : "The user wants me to audit the C# code and output findings in a specific JSON contract format. The code shows a hardcoded database credential in source code. Let me analyze:\n\n1. Hardcoded credentials (password in source code) - CWE-798\n2. Using root account - violates least privilege\n3. Password contains year \"2026\" suggesting weak/predictable pattern\n4. Connection string with plaintext password\n\nThe output must be pure JSON, no other content.",
+    "finishReason" : "stop",
+    "timedOut" : false,
+    "error" : null,
+    "errorCode" : null,
+    "model" : "glm-4.5",
+    "promptTokens" : 194,
+    "completionTokens" : 586,
+    "toolCalls" : [ ]
+  },
+  "schema" : "benchmark-replay/1",
+  "snapshotId" : "cc86c109e92ec8642ddd02738ff98022a2780efe09656e4bcf50d301f1c16760"
+}

@@ -278,8 +278,10 @@ public final class WebFrameworkTaintSourceCollector {
             collectFromAnnotatedParameters(md, importMap, out, categoriesOut);
             collectFromImplicitHandlerParameters(md, importMap, out, categoriesOut);
             if (md.getBody().isPresent()) {
+                // 请求包装器接收者登记表：变量名 → Web 输入细档类别（构造时吞入 Web 输入的对象）
+                Map<String, String> requestWrapperReceivers = new HashMap<>();
                 for (Statement stmt : md.getBody().get().getStatements()) {
-                    visitStatement(stmt, out, categoriesOut, localTypes, importMap);
+                    visitStatement(stmt, out, categoriesOut, localTypes, importMap, requestWrapperReceivers);
                 }
                 // 接收者标记：若某方法调用的实参中内联了 Web 读取（如 dao.query(request.getParameter("id"))），
                 // 将该调用的接收者对象变量也标记为污点源，防止追踪在「实参→方法」边处断路。
@@ -541,7 +543,8 @@ public final class WebFrameworkTaintSourceCollector {
     }
 
     private static void visitStatement(Statement stmt, Map<String, String> out,
-            Map<String, String> categoriesOut, Map<String, String> variableTypes, Map<String, String> importMap) {
+            Map<String, String> categoriesOut, Map<String, String> variableTypes, Map<String, String> importMap,
+            Map<String, String> requestWrapperReceivers) {
         if (stmt == null) {
             return;
         }
@@ -558,6 +561,13 @@ public final class WebFrameworkTaintSourceCollector {
                         if (expressionReadsWebInput(init)) {
                             out.put(varName, typeStr);
                             recordCategory(categoriesOut, varName, categoryOfWebRead(init));
+                        } else if (readsFromRequestWrapper(init, requestWrapperReceivers)) {
+                            out.put(varName, typeStr);
+                            recordCategory(categoriesOut, varName,
+                                    requestWrapperReadCategory(init, requestWrapperReceivers));
+                        } else if (init.isObjectCreationExpr()) {
+                            registerRequestWrapper(init.asObjectCreationExpr(), varName, variableTypes,
+                                    out, categoriesOut, requestWrapperReceivers);
                         }
                     }
                 }
@@ -569,77 +579,173 @@ public final class WebFrameworkTaintSourceCollector {
                     if (expressionReadsWebInput(ae.getValue())) {
                         out.put(name, type);
                         recordCategory(categoriesOut, name, categoryOfWebRead(ae.getValue()));
+                    } else if (readsFromRequestWrapper(ae.getValue(), requestWrapperReceivers)) {
+                        out.put(name, type);
+                        recordCategory(categoriesOut, name,
+                                requestWrapperReadCategory(ae.getValue(), requestWrapperReceivers));
                     }
                 }
             }
         } else if (stmt.isBlockStmt()) {
             for (Statement s : stmt.asBlockStmt().getStatements()) {
-                visitStatement(s, out, categoriesOut, variableTypes, importMap);
+                visitStatement(s, out, categoriesOut, variableTypes, importMap, requestWrapperReceivers);
             }
         } else if (stmt.isIfStmt()) {
             IfStmt ifStmt = stmt.asIfStmt();
             if (ifStmt.getThenStmt().isBlockStmt()) {
                 for (Statement s : ifStmt.getThenStmt().asBlockStmt().getStatements()) {
-                    visitStatement(s, out, categoriesOut, variableTypes, importMap);
+                    visitStatement(s, out, categoriesOut, variableTypes, importMap, requestWrapperReceivers);
                 }
             } else {
-                visitStatement(ifStmt.getThenStmt(), out, categoriesOut, variableTypes, importMap);
+                visitStatement(ifStmt.getThenStmt(), out, categoriesOut, variableTypes, importMap, requestWrapperReceivers);
             }
             if (ifStmt.getElseStmt().isPresent()) {
                 Statement el = ifStmt.getElseStmt().get();
                 if (el.isBlockStmt()) {
                     for (Statement s : el.asBlockStmt().getStatements()) {
-                        visitStatement(s, out, categoriesOut, variableTypes, importMap);
+                        visitStatement(s, out, categoriesOut, variableTypes, importMap, requestWrapperReceivers);
                     }
                 } else if (el.isIfStmt()) {
-                    visitStatement(el, out, categoriesOut, variableTypes, importMap);
+                    visitStatement(el, out, categoriesOut, variableTypes, importMap, requestWrapperReceivers);
                 } else {
-                    visitStatement(el, out, categoriesOut, variableTypes, importMap);
+                    visitStatement(el, out, categoriesOut, variableTypes, importMap, requestWrapperReceivers);
                 }
             }
         } else if (stmt.isForStmt()) {
             ForStmt forStmt = stmt.asForStmt();
             if (forStmt.getBody().isBlockStmt()) {
                 for (Statement s : forStmt.getBody().asBlockStmt().getStatements()) {
-                    visitStatement(s, out, categoriesOut, variableTypes, importMap);
+                    visitStatement(s, out, categoriesOut, variableTypes, importMap, requestWrapperReceivers);
                 }
             } else {
-                visitStatement(forStmt.getBody(), out, categoriesOut, variableTypes, importMap);
+                visitStatement(forStmt.getBody(), out, categoriesOut, variableTypes, importMap, requestWrapperReceivers);
             }
         } else if (stmt.isForEachStmt()) {
             ForEachStmt fe = stmt.asForEachStmt();
             if (fe.getBody().isBlockStmt()) {
                 for (Statement s : fe.getBody().asBlockStmt().getStatements()) {
-                    visitStatement(s, out, categoriesOut, variableTypes, importMap);
+                    visitStatement(s, out, categoriesOut, variableTypes, importMap, requestWrapperReceivers);
                 }
             } else {
-                visitStatement(fe.getBody(), out, categoriesOut, variableTypes, importMap);
+                visitStatement(fe.getBody(), out, categoriesOut, variableTypes, importMap, requestWrapperReceivers);
             }
         } else if (stmt.isWhileStmt()) {
             WhileStmt w = stmt.asWhileStmt();
             if (w.getBody().isBlockStmt()) {
                 for (Statement s : w.getBody().asBlockStmt().getStatements()) {
-                    visitStatement(s, out, categoriesOut, variableTypes, importMap);
+                    visitStatement(s, out, categoriesOut, variableTypes, importMap, requestWrapperReceivers);
                 }
             } else {
-                visitStatement(w.getBody(), out, categoriesOut, variableTypes, importMap);
+                visitStatement(w.getBody(), out, categoriesOut, variableTypes, importMap, requestWrapperReceivers);
             }
         } else if (stmt.isTryStmt()) {
             TryStmt t = stmt.asTryStmt();
             for (Statement s : t.getTryBlock().getStatements()) {
-                visitStatement(s, out, categoriesOut, variableTypes, importMap);
+                visitStatement(s, out, categoriesOut, variableTypes, importMap, requestWrapperReceivers);
             }
             for (CatchClause c : t.getCatchClauses()) {
                 for (Statement s : c.getBody().getStatements()) {
-                    visitStatement(s, out, categoriesOut, variableTypes, importMap);
+                    visitStatement(s, out, categoriesOut, variableTypes, importMap, requestWrapperReceivers);
                 }
             }
             t.getFinallyBlock().ifPresent(fb -> {
                 for (Statement s : fb.getStatements()) {
-                    visitStatement(s, out, categoriesOut, variableTypes, importMap);
+                    visitStatement(s, out, categoriesOut, variableTypes, importMap, requestWrapperReceivers);
                 }
             });
         }
+    }
+
+    /**
+     * 请求包装器读取判定：RHS 是对「构造时吞入 Web 输入的对象」的取值调用
+     * （如 SeparateClassRequest 型包装器的 getTheParameter/getTheCookie…）。
+     * 包装器实例本身不进污点表（非字符串值，直接标污会产生跨方法噪音），
+     * 仅登记接收者；其取值调用的返回值按 Web 输入标记。
+     * <p>读动词须点名请求数据类别（param/header/cookie/query/input/body/part/attribute）：
+     * 泛名取值（如 getValue）不标——OWASP 助手类 getTheValue 即返回硬编码常量的
+     * 「安全源」，泛名放行会整体污染该类用例（基准实测误报源）。
+     */
+    static boolean readsFromRequestWrapper(Expression expr, Map<String, String> requestWrapperReceivers) {
+        if (!expr.isMethodCallExpr() || requestWrapperReceivers.isEmpty()) {
+            return false;
+        }
+        com.github.javaparser.ast.expr.MethodCallExpr mc = expr.asMethodCallExpr();
+        if (!mc.getScope().isPresent() || !isRequestDataReadVerb(mc.getNameAsString())) {
+            return false;
+        }
+        Expression scope = mc.getScope().get();
+        if (scope.isNameExpr()) {
+            return requestWrapperReceivers.containsKey(scope.asNameExpr().getNameAsString());
+        }
+        // 内联形态：new Wrapper(request.getParameter(...)).getTheParameter(...)
+        return scope.isObjectCreationExpr()
+                && objectCreationArgumentWebCategory(scope.asObjectCreationExpr(), null, null) != null;
+    }
+
+    /** 读动词是否点名请求数据类别（大小写不敏感子串）。 */
+    private static boolean isRequestDataReadVerb(String methodName) {
+        if (methodName == null) {
+            return false;
+        }
+        String lower = methodName.toLowerCase(java.util.Locale.ROOT);
+        return lower.contains("param") || lower.contains("header") || lower.contains("cookie")
+                || lower.contains("query") || lower.contains("input") || lower.contains("body")
+                || lower.contains("part") || lower.contains("attribute");
+    }
+
+    /** 包装器取值调用的 Web 细档类别：优先接收者登记的类别，缺省 HTTP_PARAMETER。 */
+    private static String requestWrapperReadCategory(Expression expr,
+            Map<String, String> requestWrapperReceivers) {
+        Expression scope = expr.asMethodCallExpr().getScope().orElse(null);
+        if (scope != null && scope.isNameExpr()) {
+            String category = requestWrapperReceivers.get(scope.asNameExpr().getNameAsString());
+            if (category != null) {
+                return category;
+            }
+        }
+        return TaintSource.SourceType.HTTP_PARAMETER.name();
+    }
+
+    /**
+     * 构造实参吞入 Web 输入（Web 读表达式 / Servlet 请求型变量）时，
+     * 登记该实例为请求包装器接收者。
+     */
+    private static void registerRequestWrapper(com.github.javaparser.ast.expr.ObjectCreationExpr ctor,
+            String varName, Map<String, String> variableTypes,
+            Map<String, String> out, Map<String, String> categoriesOut,
+            Map<String, String> requestWrapperReceivers) {
+        String category = objectCreationArgumentWebCategory(ctor, variableTypes, categoriesOut);
+        if (category != null) {
+            requestWrapperReceivers.put(varName, category);
+        }
+    }
+
+    /**
+     * 构造实参中首个 Web 输入的细档类别；无则 null。
+     * variableTypes/categoriesOut 可空（内联形态仅做 Web 读表达式判定）。
+     */
+    private static String objectCreationArgumentWebCategory(
+            com.github.javaparser.ast.expr.ObjectCreationExpr ctor,
+            Map<String, String> variableTypes, Map<String, String> categoriesOut) {
+        for (Expression arg : ctor.getArguments()) {
+            if (expressionReadsWebInput(arg)) {
+                return categoryOfWebRead(arg);
+            }
+            if (arg.isNameExpr() && variableTypes != null) {
+                String type = variableTypes.get(arg.asNameExpr().getNameAsString());
+                if (type != null && isServletRequestCarrierType(type)) {
+                    return TaintSource.SourceType.HTTP_PARAMETER.name();
+                }
+            }
+        }
+        return null;
+    }
+
+    /** Servlet 请求载体类型（javax/jakarta HttpServletRequest、ServletRequest、Spring WebRequest）。 */
+    private static boolean isServletRequestCarrierType(String type) {
+        return type != null && (type.endsWith("HttpServletRequest")
+                || type.endsWith("ServletRequest")
+                || type.endsWith("WebRequest"));
     }
 
     /**

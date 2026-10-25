@@ -407,6 +407,81 @@ public class ProjectArchiveSession implements AutoCloseable {
     }
 
     /**
+     * TODO-172：多 token 单次遍历检索——断点前沿预扫描用（N 个方法名共享一次 zip IO）。
+     * 口径与 {@link #grepSourceLines(String, int)} 完全一致（源码类条目、超大条目跳过、
+     * 行截断 240、区分大小写），命中按 token 分桶返回；每 token 独立 maxHitsPerToken 上限，
+     * 全部 token 达上限才提前结束遍历（单 token 满载不终止——其余 token 仍需覆盖）。
+     */
+    public Map<String, List<GrepHit>> grepSourceLinesMulti(List<String> tokens, int maxHitsPerToken) {
+        if (!isZipReady() || tokens == null || tokens.isEmpty() || maxHitsPerToken <= 0) {
+            return Collections.emptyMap();
+        }
+        List<String> needles = new ArrayList<>();
+        for (String token : tokens) {
+            if (token != null && !token.trim().isEmpty() && !needles.contains(token.trim())) {
+                needles.add(token.trim());
+            }
+        }
+        if (needles.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        synchronized (zipLock) {
+            Map<String, List<GrepHit>> hitsByToken = new java.util.LinkedHashMap<>();
+            for (String needle : needles) {
+                hitsByToken.put(needle, new ArrayList<GrepHit>());
+            }
+            Enumeration<? extends ZipEntry> en = zipFile.entries();
+            while (en.hasMoreElements()) {
+                ZipEntry ze = en.nextElement();
+                String name = ze.getName();
+                if (ze.isDirectory() || !isSourceTextEntry(name)) {
+                    continue;
+                }
+                boolean allSaturated = true;
+                for (List<GrepHit> hits : hitsByToken.values()) {
+                    if (hits.size() < maxHitsPerToken) {
+                        allSaturated = false;
+                        break;
+                    }
+                }
+                if (allSaturated) {
+                    break;
+                }
+                try {
+                    byte[] bytes;
+                    try (InputStream in = zipFile.getInputStream(ze)) {
+                        bytes = readEntryBytes(in, MAX_TEXT_RESOURCE_BYTES);
+                    }
+                    String content = new String(bytes, StandardCharsets.UTF_8);
+                    String entryPath = ArchiveEntryUtils.normalizeEntryPath(name);
+                    int lineNo = 0;
+                    int from = 0;
+                    while (from <= content.length()) {
+                        int lineEnd = content.indexOf('\n', from);
+                        String line = lineEnd >= 0 ? content.substring(from, lineEnd) : content.substring(from);
+                        lineNo++;
+                        for (String needle : needles) {
+                            List<GrepHit> hits = hitsByToken.get(needle);
+                            if (hits.size() < maxHitsPerToken && line.contains(needle)) {
+                                String trimmed = line.trim();
+                                hits.add(new GrepHit(entryPath, lineNo,
+                                        trimmed.length() > 240 ? trimmed.substring(0, 240) : trimmed));
+                            }
+                        }
+                        if (lineEnd < 0) {
+                            break;
+                        }
+                        from = lineEnd + 1;
+                    }
+                } catch (Exception e) {
+                    // 单条目读取失败跳过，不影响整体扫描
+                }
+            }
+            return hitsByToken;
+        }
+    }
+
+    /**
      * TODO-121 S3：归档内全部类 simple name（编辑距离相近候选用；复用 basename 索引）。
      */
     public List<String> listClassSimpleNames() {

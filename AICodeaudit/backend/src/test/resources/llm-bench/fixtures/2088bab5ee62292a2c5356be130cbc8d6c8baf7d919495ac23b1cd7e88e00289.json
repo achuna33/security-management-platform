@@ -1,0 +1,20 @@
+{
+  "messageCount" : 1,
+  "modelId" : "glm-4.5",
+  "protocol" : "OPENAI_COMPATIBLE",
+  "requestHash" : "2088bab5ee62292a2c5356be130cbc8d6c8baf7d919495ac23b1cd7e88e00289",
+  "result" : {
+    "fullAnswer" : "{\"is_vulnerable\": true, \"findings\": [{\"type\": \"会话Cookie安全属性缺失\", \"location\": \"Login函数 - http.SetCookie调用处\", \"reason\": \"会话Cookie未设置Secure=true，会话令牌可通过明文HTTP传输，易被中间人嗅探劫持；未设置HttpOnly=true，Cookie可被JavaScript读取，存在XSS窃取会话的风险\"}, {\"type\": \"Cookie缺少SameSite属性\", \"location\": \"Login函数 - http.SetCookie调用处\", \"reason\": \"未设置SameSite属性，默认行为依赖浏览器实现，跨站请求伪造（CSRF）防护不足，会话Cookie可能随跨站请求自动发送\"}, {\"type\": \"配置缺陷/不完整的登录响应\", \"location\": \"Login函数整体\", \"reason\": \"登录成功后仅写入'ok'，未校验凭证逻辑（newSession来源不明），若newSession基于r中可预测信息（如时间戳、IP）生成会话值，存在会话可预测风险；同时未设置会话过期时间（Expires/MaxAge），会话可能长期有效\"}], \"fix_suggestions\": [\"为会话Cookie添加Secure=true，确保仅在HTTPS连接上传输\", \"为会话Cookie添加HttpOnly=true，防止客户端脚本读取会话令牌\", \"为会话Cookie添加SameSite=Lax（或Strict），缓解CSRF风险\", \"使用密码学安全的随机源（crypto/rand）生成会话ID，确保不可预测\", \"设置合理的会话过期时间（MaxAge），并在服务端实现会话失效机制\", \"登录接口增加凭证校验、失败次数限制与限流，防止暴力破解\"]}",
+    "fullThinking" : "The user wants me to audit this Go code for security vulnerabilities. The code sets a session cookie without Secure and HttpOnly flags. Let me analyze:\n\n1. Cookie missing Secure flag - cookie can be sent over unencrypted HTTP, vulnerable to interception\n2. Cookie missing HttpOnly flag - cookie can be accessed via JavaScript, vulnerable to XSS stealing session tokens\n3. No SameSite attribute - CSRF risks\n4. Session value - `newSession(r)` is unknown, but could be predictable\n5. No input validation / authentication logic visible\n6. No rate limiting / brute force protection (login endpoint)\n7. Cookie Path \"/\" - broad scope\n\nThe code itself acknowledges the vulnerability in comments. Let me output the JSON as requested.\n\nMain findings:\n- Missing Secure flag on session cookie\n- Missing HttpOnly flag on session cookie\n- Missing SameSite attribute (CSRF)\n- Login endpoint lacks rate limiting/brute force protection (though this may be out of scope of visible code)\n\nLet me format the JSON output only.",
+    "finishReason" : "stop",
+    "timedOut" : false,
+    "error" : null,
+    "errorCode" : null,
+    "model" : "glm-4.5",
+    "promptTokens" : 210,
+    "completionTokens" : 569,
+    "toolCalls" : [ ]
+  },
+  "schema" : "benchmark-replay/1",
+  "snapshotId" : "cc86c109e92ec8642ddd02738ff98022a2780efe09656e4bcf50d301f1c16760"
+}

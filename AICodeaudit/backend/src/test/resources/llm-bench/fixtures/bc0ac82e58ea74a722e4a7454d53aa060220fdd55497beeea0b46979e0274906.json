@@ -1,0 +1,20 @@
+{
+  "messageCount" : 1,
+  "modelId" : "glm-4.5",
+  "protocol" : "OPENAI_COMPATIBLE",
+  "requestHash" : "bc0ac82e58ea74a722e4a7454d53aa060220fdd55497beeea0b46979e0274906",
+  "result" : {
+    "fullAnswer" : "{\"is_vulnerable\": true, \"reason\": \"Query参数user未转义，经Fprintf直接写入HTML响应体，注入脚本可被浏览器执行，构成典型反射型XSS。\", \"propagation_path\": \"r.URL.Query().Get(\\\"user\\\") → 变量user（污点）→ fmt.Fprintf格式化 → w响应体（HTML上下文输出）\", \"fix_suggestions\": [\"使用 html.EscapeString(user) 对输出转义后再写入\", \"改用 html/template 渲染，利用其自动上下文转义\", \"对user参数做白名单校验（如限制长度与字符集）\"]}",
+    "fullThinking" : "The task: I'm a code audit gatekeeper. Review a candidate vulnerability: reflected XSS in Go code. The code takes `r.URL.Query().Get(\"user\")` and writes it directly into HTML response via `fmt.Fprintf(w, \"<h1>Hello, %s!</h1>\", user)`. This is indeed a classic reflected XSS - user input is not escaped (no `html.EscapeString` or `template.HTMLEscapeString`).\n\nOutput must be JSON only, per contract:\n{\"is_vulnerable\": true|false, \"reason\": \"...\", \"propagation_path\": \"...\", \"fix_suggestions\": [...]}\n\nReason within 60 characters (Chinese). Propagation path: r.URL.Query().Get(\"user\") → user → fmt.Fprintf → w (HTTP response body).\n\nFix suggestions: use html.EscapeString or html/template auto escaping.\n\nOutput only JSON.",
+    "finishReason" : "stop",
+    "timedOut" : false,
+    "error" : null,
+    "errorCode" : null,
+    "model" : "glm-4.5",
+    "promptTokens" : 201,
+    "completionTokens" : 315,
+    "toolCalls" : [ ]
+  },
+  "schema" : "benchmark-replay/1",
+  "snapshotId" : "cc86c109e92ec8642ddd02738ff98022a2780efe09656e4bcf50d301f1c16760"
+}

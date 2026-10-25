@@ -1,0 +1,20 @@
+{
+  "messageCount" : 1,
+  "modelId" : "glm-4.5",
+  "protocol" : "OPENAI_COMPATIBLE",
+  "requestHash" : "fd48a84542e0d8dffa84dfce3ff78c3edc46b807f3d0ae6b28a7a6c8c6d8825d",
+  "result" : {
+    "fullAnswer" : "{\"is_vulnerable\": true, \"findings\": [{\"type\": \"会话Cookie安全属性缺失(HttpOnly)\", \"location\": \"ini_set('session.cookie_httponly', '0')\", \"reason\": \"显式禁用HttpOnly标志，会话Cookie可被JavaScript读取，一旦存在XSS漏洞，攻击者可通过document.cookie窃取会话ID，实施会话劫持\"}, {\"type\": \"会话Cookie安全属性缺失(Secure)\", \"location\": \"ini_set('session.cookie_secure', '0')\", \"reason\": \"显式禁用Secure标志，会话Cookie可通过明文HTTP传输，在中间人(MITM)攻击或网络嗅探场景下会话ID可被窃取，导致会话固定/劫持\"}, {\"type\": \"会话Cookie安全属性缺失(SameSite)\", \"location\": \"session_start() 调用处\", \"reason\": \"未设置session.cookie_samesite，Cookie默认不限制跨站发送，浏览器兼容性下等同于SameSite=None，跨站请求会自动携带会话Cookie，放大CSRF攻击风险\"}, {\"type\": \"配置缺陷\", \"location\": \"文件顶部全局ini_set配置\", \"reason\": \"应在php.ini或部署层面统一强制安全会话配置，而非在业务代码中主动关闭安全属性；且ini_set在session_start()之前调用仅影响当前会话策略，缺乏兜底校验，配置易被复制到其他入口文件扩散\"}], \"fix_suggestions\": [\"设置 ini_set('session.cookie_httponly', '1') 或在php.ini中配置 session.cookie_httponly=1，阻止JavaScript读取会话Cookie\", \"在启用HTTPS的部署环境下设置 session.cookie_secure=1，确保会话Cookie仅通过加密信道传输\", \"设置 ini_set('session.cookie_samesite', 'Strict')（或按业务需求使用'Lax'），缓解CSRF风险\", \"结合会话级防护：session_regenerate_id(true) 防会话固定，配合CSRF Token校验，登录后/权限变更后重置会话ID\", \"将安全配置收敛到统一的引导文件或php.ini/服务器配置中，代码中不出现显式关闭安全属性的语句，并在上线前通过自动化检查(如phpcs安全规则)校验\"]}]",
+    "fullThinking" : "The user wants me to audit the PHP code and output findings in a specific JSON format. The code disables HttpOnly and Secure flags on session cookies, which is a security vulnerability.\n\nLet me analyze:\n1. `ini_set('session.cookie_httponly', '0')` - disables HttpOnly, making the session cookie accessible via JavaScript (XSS can steal it)\n2. `ini_set('session.cookie_secure', '0')` - disables Secure flag, cookie can be sent over HTTP\n3. No SameSite setting - vulnerable to CSRF\n\nThe output should be pure JSON as requested.",
+    "finishReason" : "stop",
+    "timedOut" : false,
+    "error" : null,
+    "errorCode" : null,
+    "model" : "glm-4.5",
+    "promptTokens" : 176,
+    "completionTokens" : 615,
+    "toolCalls" : [ ]
+  },
+  "schema" : "benchmark-replay/1",
+  "snapshotId" : "cc86c109e92ec8642ddd02738ff98022a2780efe09656e4bcf50d301f1c16760"
+}

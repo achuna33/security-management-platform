@@ -1,0 +1,20 @@
+{
+  "messageCount" : 1,
+  "modelId" : "glm-4.5",
+  "protocol" : "OPENAI_COMPATIBLE",
+  "requestHash" : "ddc820c8c64fbf488cad2f27fe49958ebc323a8f242e5d667d213bc07b28c92e",
+  "result" : {
+    "fullAnswer" : "{\"is_vulnerable\": true, \"reason\": \"会话令牌用mt_rand生成，MT19937非密码学安全，仅约31位熵且输出可预测可枚举，可致会话劫持。\", \"propagation_path\": \"mt_rand()（弱随机源）→ strval() → bin2hex() → $_SESSION['token'] → 会话认证凭证 → 攻击者预测/穷举令牌实现会话劫持\", \"fix_suggestions\": [\"改用密码学安全随机源：$_SESSION['token'] = bin2hex(random_bytes(32))\", \"PHP<7环境使用 openssl_random_pseudo_bytes(32, $strong) 并校验$strong，或读取/dev/urandom\", \"作废存量弱令牌，强制用户重新登录并轮换会话ID（session_regenerate_id(true)）\", \"增加安全测试用例：断言令牌不可由mt_getrandmax范围穷举且长度≥64个十六进制字符\"]}",
+    "fullThinking" : "The user wants me to review a candidate vulnerability report. The code is:\n\n```php\n<?php\n// 漏洞：弱随机——会话令牌用 mt_rand 生成（规则外 semantic-crypto）\nfunction createSession() {\n    $_SESSION['token'] = bin2hex(strval(mt_rand())); // 可预测，应使用 random_bytes(32)\n}\n```\n\nThis is clearly a real vulnerability: using mt_rand() for session tokens is predictable because Mersenne Twister is not cryptographically secure. The session token should use random_bytes(32) or similar CSPRNG.\n\nWait — one interesting note: the code is labeled as Go code block (```go) but it's actually PHP. That's just a formatting quirk, the content is PHP.\n\nLet me analyze:\n- mt_rand() generates a Mersenne Twister based pseudo-random number. It's seeded predictably and its output can be predicted after observing enough outputs, or even by brute force since mt_rand() returns a value in range 0 to mt_getrandmax() (typically 2147483647, i.e., 31 bits).\n- bin2hex(strval(mt_rand())) — converts the integer to string, then hex-encodes. So the token is just a hex representation of a decimal number string. Entropy is at most 31 bits, and actually much less predictable since MT19937 states can be recovered.\n- Session tokens need CSPRNG: random_bytes(32) in PHP 7+.\n\nTaint path: mt_rand() [weak random source] → strval() → bin2hex() → $_SESSION['token'] → session authentication (attacker can predict/brute-force token → session hijack).\n\nThe JSON contract:\n```json\n{\"is_vulnerable\": true, \"reason\": \"...\", \"propagation_path\": \"...\", \"fix_suggestions\": [\"...\"]}\n```\n\nReason within 60 characters (Chinese characters count). Let me write concisely.\n\nReason: \"会话令牌由mt_rand生成，MT19937非密码学安全，输出可预测可暴力枚举，仅约31位熵，可致会话劫持。\" — need ≤60 chars. Let me count roughly: that's about 50 chars. Fine.\n\nPropagation path: \"mt_rand() → strval() → bin2hex() → $_SESSION['token'] → 会话认证凭证（攻击者预测令牌→会话劫持）\"\n\nFix suggestions:\n- 使用 random_bytes(32) 并 bin2hex 生成令牌\n- PHP < 7 使用 openssl_random_pseudo_bytes（带强参数）或 /dev/urandom\n- 旧会话令牌全部作废并强制重新登录\n\nOutput only JSON.",
+    "finishReason" : "stop",
+    "timedOut" : false,
+    "error" : null,
+    "errorCode" : null,
+    "model" : "glm-4.5",
+    "promptTokens" : 186,
+    "completionTokens" : 791,
+    "toolCalls" : [ ]
+  },
+  "schema" : "benchmark-replay/1",
+  "snapshotId" : "cc86c109e92ec8642ddd02738ff98022a2780efe09656e4bcf50d301f1c16760"
+}

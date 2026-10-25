@@ -19,4 +19,8 @@
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
   </ItemGroup>
+  <ItemGroup>
+    <!-- 基准语料目录：不参与 worker 自身编译（dotnet run 曾把 eval/datasets 编进工程导致 CS0111） -->
+    <Compile Remove="eval/**" />
+  </ItemGroup>
 </Project>

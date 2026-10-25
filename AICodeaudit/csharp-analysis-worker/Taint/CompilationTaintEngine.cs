@@ -633,6 +633,16 @@ public sealed class CompilationTaintEngine
                     return IsTainted(paren.Operand);
                 case IBinaryOperation bin:
                     return IsTainted(bin.LeftOperand) || IsTainted(bin.RightOperand);
+                // 净化器调用整体判净（含拼接内联形态："<p>" + Html.Encode(t) + "</p>"——
+                // 此前走 Children.Any(IsTainted) 把实参污点上透，基准 xss/pathtraver safe
+                // 误报根因，2026-10-23 基准驱动修复；混合拼接 HtmlEncode(a)+b(污) 仍判污于右元）
+                case IInvocationOperation sanitizerCall when IsSanitizerSyntax(sanitizerCall.Syntax):
+                    return false;
+                // error-type（缺引用程序集）下净化调用是 IInvalidOperation——同款判净
+                // （基准 xss-safe01 的 HttpUtility.HtmlEncode 即此形态）
+                case IInvalidOperation invalidSanitizer when invalidSanitizer.Syntax is Microsoft.CodeAnalysis.CSharp.Syntax.InvocationExpressionSyntax
+                    && IsSanitizerSyntax(invalidSanitizer.Syntax):
+                    return false;
                 case IInterpolatedStringOperation interp:
                     return interp.Parts.Any(IsTainted);
                 case IInterpolationOperation interpolation:

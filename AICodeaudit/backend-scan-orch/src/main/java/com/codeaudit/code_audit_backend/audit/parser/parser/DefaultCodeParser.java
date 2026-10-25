@@ -1180,6 +1180,44 @@ public class DefaultCodeParser implements CodeParser {
                 if (valueExpr.isMethodCallExpr()) {
                     processMethodCall(valueExpr.asMethodCallExpr(), targetVar, method, dataFlowRelations, stmt, importMap, variableTypes);
                 }
+                // 处理new表达式（先声明后赋值形态：fis = new FileInputStream(fileName)）
+                // 与 VariableDeclarationExpr 形态同构：此前重赋值形态只落 var→var 关系，
+                // 「实参 → [method]Type.<init>」缺失导致构造器 Sink 危险槽位判定结构性漏报
+                else if (valueExpr.isObjectCreationExpr()) {
+                    com.github.javaparser.ast.expr.ObjectCreationExpr objectCreationExpr = valueExpr.asObjectCreationExpr();
+                    String constructorType = objectCreationExpr.getType().asString();
+                    if (importMap != null) {
+                        String typeName = constructorType.split("<")[0].trim();
+                        String resolvedTypeName = resolveClassName(typeName, importMap);
+                        if (!resolvedTypeName.equals(typeName)) {
+                            constructorType = constructorType.replace(typeName, resolvedTypeName);
+                        }
+                    }
+                    int ctorLine = toRealLine(stmt.getBegin().map(p -> p.line).orElse(method.getStartLine()), method);
+                    String constructorInitTarget = "[method]" + constructorType.trim() + ".<init>";
+                    String ctorTargetDisplay = variableTypes.containsKey(targetVar) ? variableTypes.get(targetVar) + " " + targetVar : targetVar;
+                    CodeParser.DataFlowRelation constructorRelation = new CodeParser.DataFlowRelation();
+                    constructorRelation.setSourceVariable(constructorInitTarget);
+                    constructorRelation.setTargetVariable(ctorTargetDisplay);
+                    constructorRelation.setLine(ctorLine);
+                    dataFlowRelations.add(constructorRelation);
+                    List<com.github.javaparser.ast.expr.Expression> constructorArgs =
+                            objectCreationExpr.getArguments();
+                    for (int argIdx = 0; argIdx < constructorArgs.size(); argIdx++) {
+                        com.github.javaparser.ast.expr.Expression argExpr = constructorArgs.get(argIdx);
+                        // 叶子变量闭包（含直接 NameExpr 与嵌套调用/二元表达式内的变量），
+                        // 与 D-new4 传递闭包同口径
+                        for (String leafVar : extractVariablesFromExpression(argExpr)) {
+                            String leafDisplay = variableTypes.containsKey(leafVar) ? variableTypes.get(leafVar) + " " + leafVar : leafVar;
+                            CodeParser.DataFlowRelation leafRelation = new CodeParser.DataFlowRelation();
+                            leafRelation.setSourceVariable(leafDisplay);
+                            leafRelation.setTargetVariable(constructorInitTarget);
+                            leafRelation.setLine(ctorLine);
+                            leafRelation.setArgIndex(argIdx);
+                            dataFlowRelations.add(leafRelation);
+                        }
+                    }
+                }
                 // 处理变量引用
                 else if (valueExpr.isNameExpr()) {
                     String sourceVar = valueExpr.asNameExpr().getNameAsString();
@@ -1365,7 +1403,10 @@ public class DefaultCodeParser implements CodeParser {
                 intoMethodRelation.setArgIndex(argIdx);  // D-IV
                 dataFlowRelations.add(intoMethodRelation);
 
-                if (targetVar != null) {
+                if (targetVar != null && !isCarrierObjectDisplay(paramDisplay)) {
+                    // 类型导向 arg→result（第三轮②）：载体对象（request/response/session 等）
+                    // 不整体参与实参→返回值传播——其污点应经读取方法（getParameter 等）进入，
+                    // 而非「request 作实参 ⇒ 方法返回值污点」的整对象过近似
                     CodeParser.DataFlowRelation paramRelation = new CodeParser.DataFlowRelation();
                     paramRelation.setSourceVariable(paramDisplay);
                     paramRelation.setTargetVariable(targetVar);
@@ -1432,7 +1473,7 @@ public class DefaultCodeParser implements CodeParser {
                     intoMethodRelation.setArgIndex(argIdx);  // D-IV
                     dataFlowRelations.add(intoMethodRelation);
 
-                    if (targetVar != null) {
+                    if (targetVar != null && !isCarrierObjectDisplay(paramDisplay)) {
                         CodeParser.DataFlowRelation paramRelation = new CodeParser.DataFlowRelation();
                         paramRelation.setSourceVariable(paramDisplay);
                         paramRelation.setTargetVariable(targetVar);
@@ -1523,6 +1564,27 @@ public class DefaultCodeParser implements CodeParser {
     /**
      * 从表达式中提取变量
      */
+    /**
+     * 载体对象类型（第三轮②类型导向传播）：请求/响应/会话/上下文/用户主体——
+     * 这类对象本身不是污点值，污点经其读取方法进入；作实参传递时不应把返回值整体标污。
+     * 判定基于 paramDisplay 的类型段（"javax.servlet.http.HttpServletRequest request" → 类型段
+     * 以这些后缀结尾）；无类型信息（裸变量名）时返回 false（保守保持旧传播行为）。
+     */
+    private static boolean isCarrierObjectDisplay(String display) {
+        if (display == null) {
+            return false;
+        }
+        int lastSpace = display.lastIndexOf(' ');
+        if (lastSpace <= 0) {
+            return false; // 裸变量名，无类型信息
+        }
+        String type = display.substring(0, lastSpace);
+        return type.endsWith("HttpServletRequest") || type.endsWith("ServletRequest")
+                || type.endsWith("HttpServletResponse") || type.endsWith("ServletResponse")
+                || type.endsWith("ServletContext") || type.endsWith("HttpSession")
+                || type.endsWith("Principal");
+    }
+
     private List<String> extractVariablesFromExpression(com.github.javaparser.ast.expr.Expression expr) {
         List<String> variables = new ArrayList<>();
         
@@ -1578,7 +1640,26 @@ public class DefaultCodeParser implements CodeParser {
                 variables.addAll(extractVariablesFromExpression(arg));
             }
         }
-        
+        // 处理数组创建/初始化器（能力提升：Object[] obj = {"a", bar} / new String[]{bar}）
+        else if (expr.isArrayCreationExpr()) {
+            com.github.javaparser.ast.expr.ArrayCreationExpr arrayCreation = expr.asArrayCreationExpr();
+            if (arrayCreation.getInitializer().isPresent()) {
+                for (com.github.javaparser.ast.expr.Expression value : arrayCreation.getInitializer().get().getValues()) {
+                    variables.addAll(extractVariablesFromExpression(value));
+                }
+            }
+        }
+        // 裸数组初始化器形态
+        else if (expr.isArrayInitializerExpr()) {
+            for (com.github.javaparser.ast.expr.Expression value : expr.asArrayInitializerExpr().getValues()) {
+                variables.addAll(extractVariablesFromExpression(value));
+            }
+        }
+        // 处理强制转换表达式（能力提升：(String) map.get(k) 此前整表达式被丢弃）
+        else if (expr.isCastExpr()) {
+            variables.addAll(extractVariablesFromExpression(expr.asCastExpr().getExpression()));
+        }
+
         return variables;
     }
     

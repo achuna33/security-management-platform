@@ -1,0 +1,8 @@
+{
+  "sampleId": "ssrf-v03-s1",
+  "countsTowardMetrics": true,
+  "category": "ssrf",
+  "vulnerable": true,
+  "expectedFinding": "用户控 URL 出站（http.get/newrequest args[0/1]）",
+  "generatedBy": "go-generate-datasets@v1"
+}
