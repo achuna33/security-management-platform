@@ -72,6 +72,39 @@
 
 ### 扫描引擎与审计链
 
+- **Java 多框架 LLM 评测基准轨道**（TODO-183）：新增第三条 LLM 语料
+  `eval/java-frameworks-corpus`（16 例 × 11 框架维度），用双模式 harness
+  （候选复核 vs 自由巡检）量化 AI 审计层对新框架入口形态的判断——glm-4.5
+  ×3 采样 96 份夹具入库可离线复算，CI 随基准 job 常跑。首跑结论：两模式在
+  全部 11 个框架维度（含仅 XML 声明、无注解的老 Spring/Dubbo）**漏洞召回
+  10/10 零漏报**；候选复核误报率 9.1%，自由巡检误报率 37.5% 且 token 成本
+  高 97%——"SAST 宽召回 + LLM 压误报"分工在框架扩展后依然成立。
+- **Java 框架兼容收口（J-04）**（TODO-181）：在 JAX-RS/Struts2/Servlet/JSP 之上
+  补齐 Netty（`channelRead` 消息本体标污）、Vert.x（`RoutingContext` 载体 +
+  `getParam`/`getFormAttribute`）、Solon（`@Controller/@Mapping/@Param/@Body`，
+  对 MyBatis `@Param`/MapStruct `@Mapping`/Retrofit `@Body` 同名注解做包名级
+  防护，不误伤存量工程）、JFinal（`extends Controller` + `getPara` 系）与
+  XML 配置式老 Spring MVC（`SimpleFormController` 一代 + `*-servlet.xml`
+  SimpleUrlHandlerMapping 路由解析）、Dubbo XML（`<dubbo:service>` 实现 bean
+  登记）六类入口；Quarkus REST 走 JAX-RS 同名注解天然覆盖。框架模型包升
+  1.5.0，门禁语料扩至 13 例（新增 MyBatis 同名防护反例）；三个 XML 解析器
+  统一禁用外部 DTD 拉取（struts DTD 在慢网环境曾致解析超时 75s）。
+- **Java 多框架扫描兼容**（TODO-175~180）：非 Spring Boot 的 Java Web 项目不再是
+  二等公民。JAX-RS（@Path/@GET/@POST + @QueryParam/@FormParam/@PathParam 等绑定，
+  资源方法无注解参数按请求体隐式绑定）、Servlet 3.0 注解（@WebServlet/@WebFilter）、
+  Struts2（ActionSupport/ServletRequestAware 动作类的 setter 参数绑定入口、
+  ActionContext 取参、struts.xml 显式 method 动作）、JAX-WS（@WebService）入口
+  全部进入污点源识别与 SourceKind 分类（WEB_REQUEST/RPC 基础分对齐，非 Spring
+  入口不再因 ASSUMED 降档被 AI 审计 0.5 阈值拦掉）；web.xml/struts.xml 声明式
+  入口随项目全局上下文采集（frameworkConfigEntries 含 URL 路由，供 AI 复核判断
+  可达性）；越权/IDOR 访问控制检测器由 Spring 专属泛化为 Java Web 入口通用
+  （@WebServlet/@Path/HttpServlet/ActionSupport，规则指纹保持连续）；`.jsp`
+  进入扫描面按脚本级行检测（request 内建对象污点）；WAR 口径修补（WEB-INF.classes
+  点分前缀归一、web.xml/struts.xml 进增量语义配置、类预览 WEB-INF 前缀损坏修复）；
+  框架模型包升级 1.4.0（JAX-RS/Servlet/JAX-WS/Struts2 条目）。新增
+  `benchmark/java-frameworks` 门禁语料（7 例正反例，CI 锚定不回退）与
+  `eval/framework-labs` 三个端到端靶场（spring-mvc-war / struts2-lab / jaxrs-jersey，
+  含期望发现清单，可直接打包上传扫描测试）。
 - **Agent 扫描能力通用性整改六里程碑**（TODO-095~101）：PHP 安全语义
   （sink 参数过滤/白名单守卫/净化证据保留）、可达性与权限语境、
   polyglot 任务派生（语言探测 + 次引擎 + Node worker 修复 + SCA 默认开启）、
@@ -82,6 +115,31 @@
   修复）、落库闸豁免、无代理环境热更部署脚本。
 - **项目级 AI 模型覆盖**（TODO-090）：项目配置可覆盖审计/RAG 模型绑定，
   Security Agent 审阅器收口为进程内实现。
+
+### 漏洞台账与平台体验（全功能测试修复批，TODO-174）
+
+- **严重度口径全平台统一**：权威值大写 CRITICAL/HIGH/MEDIUM/LOW（严重/高危/中危/低危）。
+  修复漏洞列表"高危行全显示低危、高危/中危统计恒为 0"（大小写敏感匹配历史存量
+  小写行所致）；新增"严重"等级完整链路（统计卡、筛选、快捷筛选、主题色阶）；
+  仪表盘新增"严重漏洞"卡片与分布图例，高危/严重数字与漏洞页逐一对齐；扫描入库
+  五处写点统一归一化（含 MODERATE→MEDIUM 折叠），存量数据 V4 迁移已执行。
+- **手工添加漏洞修复**：接口不再因 detected_time 非空约束 500（自动补当前时间），
+  列号不再丢失（此前恒存 0）；添加失败必有错误提示（原失败静默无反馈）。
+- **运维告警状态修正**：触发中（FIRING）告警不再错误显示为绿色"已恢复"。
+- **漏洞运营嵌入修复**：iframe 不再嵌套整个主系统（"应用套应用"）——子系统
+  dev 与生产统一 `/vuln-ops-app` base（根因：dev base='/' 时资产从主系统解析），
+  子系统整页跳转补前缀，主应用增加逃逸检测兜底（异常时隐藏 iframe 并给出
+  配置指引与重试）。
+- **体验修补**：位置列不再出现 `L:Cundefined`；日期统一中文 24 小时制（漏洞
+  列表/用户管理）；AI 审计工作台独立进入时可直选系统与项目（原提示"选择项目"
+  却无入口）；跨缺陷复盘无项目时禁用并提示；代码上传页已有制品时提供
+  "重新上传制品"入口；历史数据 `difyCalls` 残留字段清理（llmCalls 已并存的
+  1106+727 行剥除）、漏洞类型字典空描述回填。
+- **项目配置「本地上传」不再被劫持回「Git拉取」**（TODO-182）：系统配置了仓库
+  地址时，项目配置页每次进入都会把已保存的「本地上传」强制翻回「Git拉取」并
+  回填系统仓库地址（前端预填 effect 误伤编辑态；后端存储一直正确）。现在该
+  预填仅在新建项目且用户未手动切换过检测方式时生效，编辑态一律尊重已保存
+  配置。
 
 ### 构建与工程
 
@@ -98,6 +156,13 @@
 
 ### 部署与安装
 
+- **本地测试栈多语言 worker 自足**（TODO-182）：`docker-compose.local-test.yml`
+  并入 php/node/csharp 三个分析 worker 服务与 backend 三组 HTTP 通道环境变量。
+  此前 backend 若仅用两条 -f 文件重建，会丢失随 deep overlay 起栈时注入的
+  `ANALYSIS_*_WORKER_HTTP*` 环境——NODE/PHP/CSHARP_SAST 落入 CLI 回退后在容器内
+  找不到宿主机布局的脚本路径（`Cannot find module '/node-analysis-worker/...'`），
+  含 .js/.php/.cs 的仓库扫描整体失败。现在两条 -f 文件即可完整重建 polyglot
+  扫描栈，容器重建不再丢通道。
 - **安装与启动不再依赖 Dify**（TODO-154）：Windows 安装/启动脚本不再拉取、
   等待或校验 Dify，修复全新安装因缺少 `DIFY_DOCKER_DIR` 而必失败的问题；
   `--skip-dify` 成为废弃兼容参数（旧调用方式仍可传入，不影响安装）。
