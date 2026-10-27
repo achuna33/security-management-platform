@@ -41,6 +41,7 @@ export const defaultDarkSkin: SkinDefinition = {
         info: '#5E9BD1',
       },
       risk: {
+        critical: { fg: '#F5B8B2', bg: 'rgba(219, 90, 82, 0.20)', border: 'rgba(219, 90, 82, 0.45)' },
         high: { fg: '#F0918A', bg: 'rgba(219, 90, 82, 0.13)', border: 'rgba(219, 90, 82, 0.32)' },
         medium: { fg: '#E5B566', bg: 'rgba(217, 160, 63, 0.12)', border: 'rgba(217, 160, 63, 0.30)' },
         low: { fg: '#82B4DE', bg: 'rgba(94, 155, 209, 0.13)', border: 'rgba(94, 155, 209, 0.30)' },

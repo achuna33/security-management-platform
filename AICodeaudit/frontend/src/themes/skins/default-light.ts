@@ -41,6 +41,7 @@ export const defaultLightSkin: SkinDefinition = {
         info: '#2D6E9E',
       },
       risk: {
+        critical: { fg: '#912018', bg: '#FDEBE9', border: '#EEB4AE' },
         high: { fg: '#B42318', bg: '#FDF3F2', border: '#F2C6C2' },
         medium: { fg: '#AD6800', bg: '#FFF9EC', border: '#F2DCB6' },
         low: { fg: '#175C93', bg: '#F0F6FA', border: '#C2D6E4' },

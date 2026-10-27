@@ -74,8 +74,9 @@ export default defineConfig(({ mode }) => {
       '/vuln-ops-app': {
         target: vulnOpsAppTarget,
         changeOrigin: true,
-        // 开发态子系统 base 为 /；去掉前缀，避免 iframe 回落到主系统 SPA 造成嵌套白屏
-        rewrite: (path) => path.replace(/^\/vuln-ops-app/, '') || '/',
+        // 子系统 dev/prod 统一 base=/vuln-ops-app/（见 report-system vite.config），
+        // 前缀原样透传。此前剥离前缀 + 子系统 dev base='/' 时，HTML 内根相对资产
+        // 路径会从主系统 dev server 解析，iframe 启动的是主系统 SPA 并跳回 '/'（I1）。
       },
       '/vuln-ops-api': {
         target: vulnOpsApiTarget,

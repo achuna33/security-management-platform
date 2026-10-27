@@ -278,11 +278,11 @@ class PhpStaticAnalysisEngineTest {
         AnalysisHandle handle = engine.submit(request(artifact));
 
         AnalysisResult result = engine.collect(handle.getAnalysisRunId());
-        // 3 条 worker findings → 2 条保留：ssrf 被停用过滤；sql 规则级别 high→medium 覆盖
+        // 3 条 worker findings → 2 条保留：ssrf 被停用过滤；sql 规则级别 high→MEDIUM 覆盖（TODO-174 权威大写）
         assertEquals(2, result.getFindings().size());
         for (UnifiedFinding finding : result.getFindings()) {
             if ("php-sql-injection-raw-query".equals(finding.getRuleCode())) {
-                assertEquals("medium", finding.getSeverity(), "规则台账级别覆盖引擎默认");
+                assertEquals("MEDIUM", finding.getSeverity(), "规则台账级别覆盖引擎默认（大写归一）");
             }
         }
         verify(findingPersistenceService).persistDetailed(any(), any());

@@ -14,6 +14,8 @@ import {
   VULN_OPS_INTEGRATION_REQUIRED_TIP,
 } from '../config/vulnOps';
 import { formatVulnerabilityType, getVulnerabilityTypeLabel } from '../utils/vulnerabilityTypeDisplay';
+import { normalizeCountMap, normalizeSeverity, severityLabel, severityTokenKey } from '../utils/severityDisplay';
+import { formatDateTime } from '../utils/dateTime';
 import WorkbenchPageHeader from '../components/WorkbenchPageHeader';
 import HttpRequestTemplatePanel from '../components/HttpRequestTemplatePanel';
 
@@ -123,13 +125,15 @@ const Vulnerabilities: React.FC = () => {
     byStatus: Record<string, number>;
     byType: Record<string, number>;
   }>({ bySeverity: {}, byStatus: {}, byType: {} });
-  // 支持 /vulnerabilities?severity=high 直达筛选（仪表盘高危入口）
+  // 支持 /vulnerabilities?severity=high 直达筛选（仪表盘高危入口）；
+  // 内部统一存大写权威值（后端 _ci 排序规则大小写不敏感匹配，兼容存量小写行）
   const [filters, setFilters] = useState<FilterState>(() => {
     const severityParam = new URLSearchParams(window.location.search).get('severity') ?? undefined;
+    const severityUpper = normalizeSeverity(severityParam);
     return {
       projectId: undefined as number | undefined,
       severity:
-        severityParam && ['high', 'medium', 'low'].includes(severityParam) ? severityParam : undefined,
+        ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW'].includes(severityUpper) ? severityUpper : undefined,
       status: undefined as string | undefined,
       type: undefined as string | undefined,
       discoverySource: undefined as string | undefined,
@@ -179,9 +183,9 @@ const Vulnerabilities: React.FC = () => {
         setVulnerabilities(data);
         setPagination(prev => ({ ...prev, total: data.length }));
         setFilterStats({
-          bySeverity: countRowsBy(data, v => v.severity),
-          byStatus: countRowsBy(data, v => v.status),
-          byType: countRowsBy(data, v => v.type)
+          bySeverity: normalizeCountMap(countRowsBy(data, v => v.severity)),
+          byStatus: normalizeCountMap(countRowsBy(data, v => v.status)),
+          byType: normalizeCountMap(countRowsBy(data, v => v.type))
         });
         return;
       }
@@ -198,10 +202,11 @@ const Vulnerabilities: React.FC = () => {
       }
       setVulnerabilities(items);
       setPagination(prev => ({ ...prev, total }));
+      // 后端聚合 key 为 DB 原值（存量大小写混杂），统一大写后再进 state
       setFilterStats({
-        bySeverity: data.bySeverity ?? {},
-        byStatus: data.byStatus ?? {},
-        byType: data.byType ?? {}
+        bySeverity: normalizeCountMap(data.bySeverity),
+        byStatus: normalizeCountMap(data.byStatus),
+        byType: normalizeCountMap(data.byType)
       });
     } catch (error) {
       console.error('Error loading vulnerabilities:', error);
@@ -265,9 +270,10 @@ const Vulnerabilities: React.FC = () => {
       form.resetFields();
       await loadVulnerabilities();
     } catch (error) {
-      if ((error as Error)?.message?.includes('API请求失败')) {
-        message.error('漏洞添加失败');
-      }
+      // 任何失败都要给用户可见反馈（历史 BUG：500 被静默吞掉，弹窗无响应）
+      console.error('Error creating vulnerability:', error);
+      const detail = error instanceof Error && error.message ? `：${error.message}` : '';
+      message.error(`漏洞添加失败${detail}`);
     } finally {
       setIsCreating(false);
     }
@@ -440,13 +446,12 @@ const Vulnerabilities: React.FC = () => {
   });
 
   const renderSeverityPill = (severity: string) => {
-    const key = severity === 'high' ? 'high' : severity === 'medium' ? 'medium' : 'low';
-    const r = tokens.color.risk[key];
-    const label = severity === 'high' ? '高危' : severity === 'medium' ? '中危' : '低危';
+    // 大小写归一后匹配（后端权威值大写；禁止裸字符串相等比较，历史 BUG：HIGH 全显示"低危"）
+    const r = tokens.color.risk[severityTokenKey(severity)];
     return (
       <span className="risk-pill" style={pillStyle(r.fg, r.bg, r.border)}>
         <span className="risk-pill__dot" style={{ background: r.fg }} />
-        {label}
+        {severityLabel(severity)}
       </span>
     );
   };
@@ -600,13 +605,26 @@ const Vulnerabilities: React.FC = () => {
       title: '位置',
       key: 'location',
       width: 100,
-      render: (_, record: VulnerabilityDTO) => (
-        <Tooltip title={`行 ${record.line}，列 ${record.columnNumber}`}>
-          <Text className="data-mono" style={{ fontSize: 12, color: tokens.color.text.secondary }}>
-            {`L${record.line}:C${record.columnNumber}`}
-          </Text>
-        </Tooltip>
-      )
+      render: (_, record: VulnerabilityDTO) => {
+        // line/columnNumber 可能为空/空串/0（部分来源只定位到方法），缺失段不渲染，
+        // 防止出现 "L:Cundefined" 或孤零零的 "C0"
+        const has = (v: unknown) => v !== undefined && v !== null && String(v) !== '' && String(v) !== '0';
+        const segments = [
+          has(record.line) ? `L${record.line}` : null,
+          has(record.columnNumber) ? `C${record.columnNumber}` : null,
+        ].filter(Boolean);
+        const tooltip = [
+          has(record.line) ? `行 ${record.line}` : null,
+          has(record.columnNumber) ? `列 ${record.columnNumber}` : null,
+        ].filter(Boolean).join('，');
+        return (
+          <Tooltip title={tooltip || undefined}>
+            <Text className="data-mono" style={{ fontSize: 12, color: tokens.color.text.secondary }}>
+              {segments.join(':') || '-'}
+            </Text>
+          </Tooltip>
+        );
+      }
     },
     {
       title: '严重程度',
@@ -682,7 +700,7 @@ const Vulnerabilities: React.FC = () => {
       width: 165,
       render: (text: string) => (
         <Text className="data-mono" style={{ fontSize: 12, color: tokens.color.text.secondary }}>
-          {new Date(text).toLocaleString()}
+          {formatDateTime(text)}
         </Text>
       )
     },
@@ -778,10 +796,11 @@ const Vulnerabilities: React.FC = () => {
         <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', gap: 16 }}>
           {[
             { label: '漏洞总数', value: pagination.total, color: tokens.color.text.primary, filter: {} as Partial<FilterState> },
-            { label: '高危', value: filterStats.bySeverity.high ?? 0, color: tokens.color.risk.high.fg, filter: { severity: 'high' } as Partial<FilterState> },
-            { label: '中危', value: filterStats.bySeverity.medium ?? 0, color: tokens.color.risk.medium.fg, filter: { severity: 'medium' } as Partial<FilterState> },
-            { label: '低危', value: filterStats.bySeverity.low ?? 0, color: tokens.color.risk.low.fg, filter: { severity: 'low' } as Partial<FilterState> },
-            { label: '未处理', value: filterStats.byStatus.open ?? 0, color: tokens.color.status.error, filter: { status: 'open' } as Partial<FilterState> },
+            { label: '严重', value: filterStats.bySeverity.CRITICAL ?? 0, color: tokens.color.risk.critical.fg, filter: { severity: 'CRITICAL' } as Partial<FilterState> },
+            { label: '高危', value: filterStats.bySeverity.HIGH ?? 0, color: tokens.color.risk.high.fg, filter: { severity: 'HIGH' } as Partial<FilterState> },
+            { label: '中危', value: filterStats.bySeverity.MEDIUM ?? 0, color: tokens.color.risk.medium.fg, filter: { severity: 'MEDIUM' } as Partial<FilterState> },
+            { label: '低危', value: filterStats.bySeverity.LOW ?? 0, color: tokens.color.risk.low.fg, filter: { severity: 'LOW' } as Partial<FilterState> },
+            { label: '未处理', value: filterStats.byStatus.OPEN ?? 0, color: tokens.color.status.error, filter: { status: 'open' } as Partial<FilterState> },
           ].map((item) => (
             <button
               key={item.label}
@@ -837,9 +856,10 @@ const Vulnerabilities: React.FC = () => {
               value={filters.severity}
               onChange={(value) => handleFilterChange('severity', value)}
             >
-              <Option value="high">高</Option>
-              <Option value="medium">中</Option>
-              <Option value="low">低</Option>
+              <Option value="CRITICAL">严重</Option>
+              <Option value="HIGH">高</Option>
+              <Option value="MEDIUM">中</Option>
+              <Option value="LOW">低</Option>
             </Select>
 
             <Select
@@ -881,11 +901,14 @@ const Vulnerabilities: React.FC = () => {
           </div>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
             <FilterOutlined style={{ color: tokens.color.text.tertiary, fontSize: 12 }} />
-            <Button size="small" type={filters.severity === 'high' && filters.status === 'open' ? 'primary' : 'default'} onClick={() => applyQuickFilter({ severity: 'high', status: 'open' })}>
+            <Button size="small" type={filters.severity === 'HIGH' && filters.status === 'open' ? 'primary' : 'default'} onClick={() => applyQuickFilter({ severity: 'HIGH', status: 'open' })}>
               高危未处理
             </Button>
-            <Button size="small" type={filters.severity === 'high' && !filters.status ? 'primary' : 'default'} onClick={() => applyQuickFilter({ severity: 'high' })}>
+            <Button size="small" type={filters.severity === 'HIGH' && !filters.status ? 'primary' : 'default'} onClick={() => applyQuickFilter({ severity: 'HIGH' })}>
               全部高危
+            </Button>
+            <Button size="small" type={filters.severity === 'CRITICAL' ? 'primary' : 'default'} onClick={() => applyQuickFilter({ severity: 'CRITICAL' })}>
+              全部严重
             </Button>
             <Button size="small" type={!filters.severity && filters.status === 'open' ? 'primary' : 'default'} onClick={() => applyQuickFilter({ status: 'open' })}>
               全部未处理
@@ -1025,7 +1048,7 @@ const Vulnerabilities: React.FC = () => {
         cancelText="取消"
         width={760}
       >
-        <Form form={form} layout="vertical" initialValues={{ severity: 'medium', status: 'open', line: 1, columnNumber: 1 }}>
+        <Form form={form} layout="vertical" initialValues={{ severity: 'MEDIUM', status: 'open', line: 1, columnNumber: 1 }}>
           <Form.Item name="projectId" label="所属项目" rules={[{ required: true, message: '请选择所属项目' }]}>
             <Select placeholder="请选择项目">
               {projects.map(project => (
@@ -1048,9 +1071,10 @@ const Vulnerabilities: React.FC = () => {
             </Form.Item>
             <Form.Item name="severity" label="严重程度" style={{ flex: 1 }} rules={[{ required: true }]}>
               <Select>
-                <Option value="high">高</Option>
-                <Option value="medium">中</Option>
-                <Option value="low">低</Option>
+                <Option value="CRITICAL">严重</Option>
+                <Option value="HIGH">高</Option>
+                <Option value="MEDIUM">中</Option>
+                <Option value="LOW">低</Option>
               </Select>
             </Form.Item>
             <Form.Item name="status" label="状态" style={{ flex: 1 }} rules={[{ required: true }]}>

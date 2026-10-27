@@ -13,6 +13,19 @@ export function getRouterBasename(): string | undefined {
     : undefined;
 }
 
+/**
+ * 应用相对路径 → 浏览器绝对路径。嵌入模式下 window.location.href 赋值不受
+ * Router basename 影响，裸 "/login" 会整页跳出 /vuln-ops-app 前缀、
+ * 落到主系统 SPA 形成「应用嵌应用」（历史 BUG，I1）——所有整页跳转必须走本函数。
+ */
+export function toAbsoluteAppPath(path: string): string {
+  const basename = getRouterBasename();
+  if (!basename) {
+    return path;
+  }
+  return `${basename}${path.startsWith('/') ? path : `/${path}`}`;
+}
+
 export function getAppPathname(): string {
   if (typeof window === 'undefined') {
     return '/';

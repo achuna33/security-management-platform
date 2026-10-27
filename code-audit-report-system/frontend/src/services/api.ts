@@ -1,7 +1,7 @@
 // API服务文件，用于处理与后端的通信
 
 import dayjs from 'dayjs';
-import { getApiBaseUrl, getEmbeddedLoginPath } from '../config/embedConfig';
+import { getApiBaseUrl, getEmbeddedLoginPath, toAbsoluteAppPath } from '../config/embedConfig';
 import {
   clearAuthTokens,
   getAccessToken,
@@ -75,7 +75,8 @@ const ensureValidAccessToken = async (skipAuth: boolean) => {
 const redirectToLogin = () => {
   clearAuthTokens();
   setTimeout(() => {
-    window.location.href = getEmbeddedLoginPath();
+    // 嵌入模式必须带 /vuln-ops-app 前缀，否则整页跳转逃逸到主系统 SPA（I1）
+    window.location.href = toAbsoluteAppPath(getEmbeddedLoginPath());
   }, 100);
 };
 

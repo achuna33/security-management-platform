@@ -61,7 +61,7 @@ public final class NodeCompatRegexDetector {
         finding.setEngine(AnalysisEngineCodes.NODE_SAST);
         finding.setRuleCode(ruleCode);
         finding.setType("PATTERN");
-        finding.setSeverity("medium");
+        finding.setSeverity("MEDIUM");
         finding.setFile(root.relativize(file).toString().replace('\\', '/'));
         finding.setLine(1);
         finding.setProofStatus(FindingVerdict.INCONCLUSIVE);

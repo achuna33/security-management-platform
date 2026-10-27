@@ -9,6 +9,7 @@ public class DashboardStatsDTO {
     private long totalAuditTasks;
     private long completedTasks;
     private long totalVulnerabilities;
+    private long criticalSeverityVulnerabilities;
     private long highSeverityVulnerabilities;
     private long mediumSeverityVulnerabilities;
     private long lowSeverityVulnerabilities;

@@ -1579,11 +1579,42 @@ const AIAudit: React.FC = () => {
                 >
                   AI 审计工作台
                 </span>
-                <Pill className="audit-pill--accent">
-                  <ProjectOutlined style={{ marginRight: 4 }} />
-                  {resolvedProjectName || selectedProjectId || '未选择项目'}
-                </Pill>
-                <Pill>{resolvedSystemName || selectedSystemId || '未选择系统'}</Pill>
+                {hasIncomingProjectId ? (
+                  <>
+                    <Pill className="audit-pill--accent">
+                      <ProjectOutlined style={{ marginRight: 4 }} />
+                      {resolvedProjectName || selectedProjectId || '未选择项目'}
+                    </Pill>
+                    <Pill>{resolvedSystemName || selectedSystemId || '未选择系统'}</Pill>
+                  </>
+                ) : (
+                  /* 独立进入本页（无 URL/state 直达）：提供系统/项目选择器，
+                     否则"选择项目后开始审计"提示无落脚点（功能测试 BUG F10） */
+                  <>
+                    <Select
+                      size="small"
+                      showSearch
+                      optionFilterProp="label"
+                      placeholder={systems.length ? '选择系统' : '系统加载中…'}
+                      loading={systems.length === 0}
+                      value={selectedSystemId || undefined}
+                      onChange={(v) => { setSelectedSystemId(v || ''); setSelectedProjectId(''); }}
+                      options={systems.map((s) => ({ value: String(s.id), label: s.systemName }))}
+                      style={{ minWidth: 150, maxWidth: 220 }}
+                    />
+                    <Select
+                      size="small"
+                      showSearch
+                      optionFilterProp="label"
+                      placeholder={selectedSystemId ? (projects.length ? '选择项目' : '该项目组暂无版本') : '请先选择系统'}
+                      disabled={!selectedSystemId}
+                      value={selectedProjectId || undefined}
+                      onChange={(v) => setSelectedProjectId(v || '')}
+                      options={projects.map((p) => ({ value: String(p.id), label: p.version ? `${p.name} · ${p.version}` : p.name }))}
+                      style={{ minWidth: 160, maxWidth: 240 }}
+                    />
+                  </>
+                )}
                 <Tag color={liveStageTone === 'warn' ? 'gold' : liveStageTone === 'success' ? 'green' : liveStageTone === 'accent' ? 'blue' : 'default'}>
                   <ClockCircleOutlined style={{ marginRight: 4 }} />
                   {liveStageLabel}

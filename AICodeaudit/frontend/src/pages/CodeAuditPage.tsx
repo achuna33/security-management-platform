@@ -1984,9 +1984,14 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled, onView
     }
   };
 
-  // 清除上传状态
+  // 清除上传状态（含制品绑定：fileUuid 置空以重新展示上传区；同步清掉 URL 参数防 effect 回源复活）
   const handleClear = () => {
     setFile(null);
+    setFileUuid(null);
+    if (searchParams.has('fileUuid')) {
+      searchParams.delete('fileUuid');
+      setSearchParams(searchParams, { replace: true });
+    }
     setUploadedFile(null);
     setJarStructure([]);
     jarStructureRef.current = [];
@@ -2123,6 +2128,12 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled, onView
         title="代码上传扫描"
         description="上传项目代码，按项目配置选择扫描引擎，并在执行后查看漏洞结果。"
         actions={<div className="scan-header-actions">
+          {/* 已有制品（URL 或项目配置回源）时上传区隐藏——补"重新上传"入口，避免无法换包 */}
+          {fileUuid && (
+            <Button disabled={isScanning || loading} onClick={handleClear}>
+              重新上传制品
+            </Button>
+          )}
           {aiAuditEnabled ? (
             <>
               {/* AI 能力（TODO-091 口径）开启：扫描发起收敛到 AI 审计工作台，本页不再保留

@@ -42,6 +42,7 @@ interface DashboardStats {
   totalAuditTasks: number;
   completedTasks: number;
   totalVulnerabilities: number;
+  criticalSeverityVulnerabilities?: number;
   highSeverityVulnerabilities: number;
   mediumSeverityVulnerabilities: number;
   lowSeverityVulnerabilities: number;
@@ -82,6 +83,7 @@ const Dashboard: React.FC = () => {
     ? Math.max(
         0,
         stats.totalVulnerabilities -
+          (stats.criticalSeverityVulnerabilities ?? 0) -
           stats.highSeverityVulnerabilities -
           stats.mediumSeverityVulnerabilities -
           stats.lowSeverityVulnerabilities
@@ -90,6 +92,7 @@ const Dashboard: React.FC = () => {
 
   const severityData = stats
     ? [
+        { name: '严重', value: stats.criticalSeverityVulnerabilities ?? 0, color: tokens.color.risk.critical.fg },
         { name: '高危', value: stats.highSeverityVulnerabilities, color: tokens.color.risk.high.fg },
         { name: '中危', value: stats.mediumSeverityVulnerabilities, color: tokens.color.risk.medium.fg },
         { name: '低危', value: stats.lowSeverityVulnerabilities, color: tokens.color.risk.low.fg },
@@ -127,6 +130,15 @@ const Dashboard: React.FC = () => {
           icon: <SecurityScanOutlined />,
           danger: false,
           onClick: () => navigate('/vulnerabilities'),
+        },
+        {
+          key: 'critical',
+          label: '严重漏洞',
+          value: stats.criticalSeverityVulnerabilities ?? 0,
+          sub: '点击筛选严重',
+          icon: <WarningOutlined />,
+          danger: true,
+          onClick: () => navigate('/vulnerabilities?severity=critical'),
         },
         {
           key: 'high',
@@ -178,7 +190,7 @@ const Dashboard: React.FC = () => {
 
       <Row gutter={[16, 16]} style={{ marginBottom: 16 }}>
         {loading && !stats
-          ? [0, 1, 2, 3].map((i) => (
+          ? [0, 1, 2, 3, 4].map((i) => (
               <Col xs={24} sm={12} md={8} lg={6} key={i}>
                 <Card style={ps.card} styles={{ body: { padding: 20 } }}>
                   <Spin />

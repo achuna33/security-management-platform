@@ -26,7 +26,8 @@ class NodeCompatRegexDetectorTest {
         List<UnifiedFinding> findings = NodeCompatRegexDetector.scan(tempDir);
         assertFalse(findings.isEmpty());
         for (UnifiedFinding finding : findings) {
-            assertEquals("medium", finding.getSeverity());
+            // TODO-174 严重度权威大写口径
+            assertEquals("MEDIUM", finding.getSeverity());
             assertEquals(FindingVerdict.INCONCLUSIVE, finding.getProofStatus());
             assertFalse(finding.getProofStatus().isProven());
             assertEquals("NODE_SAST_COMPAT_FALLBACK", finding.getDegradationReason());

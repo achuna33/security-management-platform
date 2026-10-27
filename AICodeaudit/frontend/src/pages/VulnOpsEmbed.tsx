@@ -9,6 +9,7 @@ import {
   VULN_OPS_NAV_ITEMS,
   VULN_OPS_INTEGRATION_REQUIRED_TIP,
   VULN_OPS_ROUTE_PREFIX,
+  VULN_OPS_APP_PREFIX,
 } from '../config/vulnOps';
 import { resolveVulnOpsMenuSelectedKey } from '../utils/vulnOpsNavigation';
 import { hasMenu } from '../utils/authz';
@@ -60,6 +61,7 @@ const VulnOpsEmbed: React.FC = () => {
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
+  const [retryKey, setRetryKey] = useState(0);
 
   if (!integrationLoading && !configured) {
     return (
@@ -158,6 +160,28 @@ const VulnOpsEmbed: React.FC = () => {
     return () => window.clearTimeout(fallbackTimer);
   }, [iframeSrc]);
 
+  // 子系统整页跳转逃逸检测（I1 兜底）：onLoad 时标题校验是一次性的，子系统
+  // 未登录重定向发生在 load 之后——轮询 iframe 实际地址，一旦脱离 /vuln-ops-app
+  // 前缀（落到主系统 SPA 形成"应用嵌应用"）立即提示，而不是渲染嵌套主界面。
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      const iframe = iframeRef.current;
+      if (!iframe?.contentWindow) {
+        return;
+      }
+      try {
+        const innerPath = iframe.contentWindow.location.pathname;
+        if (innerPath && !innerPath.startsWith(VULN_OPS_APP_PREFIX)) {
+          setLoadError(true);
+          setLoading(false);
+        }
+      } catch {
+        // 跨域不可读时忽略（同源代理场景本分支不会触发）
+      }
+    }, 1500);
+    return () => window.clearInterval(timer);
+  }, []);
+
   const handleNavClick = ({ key }: { key: string }) => {
     const params = new URLSearchParams(location.search);
     params.set('embedded', '1');
@@ -193,42 +217,57 @@ const VulnOpsEmbed: React.FC = () => {
           style={{ marginBottom: 12 }}
           message="漏洞运营子系统未就绪"
           description="请确认漏洞管理平台前端 (3000) 与后端 (8881) 已启动，且主系统 dev 代理已配置 /vuln-ops-app → 3000。若 iframe 内出现嵌套的「代码审计系统」，说明代理未生效或集成地址配置错误。"
+          action={(
+            <Button size="small" onClick={() => {
+              setLoadError(false);
+              setLoading(true);
+              setRetryKey((k) => k + 1);
+            }}>
+              重试
+            </Button>
+          )}
         />
       )}
 
       <div style={{ position: 'relative', flex: 1, minHeight: 640, borderRadius: tokens.radius.lg, overflow: 'hidden', border: `1px solid ${tokens.color.border.default}` }}>
-        {loading && (
-          <div style={{
-            position: 'absolute',
-            inset: 0,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            background: tokens.color.bg.page,
-            zIndex: 1,
-          }}>
-            <Spin tip="加载漏洞运营子系统..." />
-          </div>
+        {/* 逃逸/失败时不再渲染 iframe——避免嵌套的主系统 SPA 在页面里继续运行 */}
+        {!loadError && (
+          <>
+            {loading && (
+              <div style={{
+                position: 'absolute',
+                inset: 0,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                background: tokens.color.bg.page,
+                zIndex: 1,
+              }}>
+                <Spin tip="加载漏洞运营子系统..." />
+              </div>
+            )}
+            <iframe
+              key={retryKey}
+              ref={iframeRef}
+              title="漏洞运营子系统"
+              src={iframeSrc}
+              style={{ width: '100%', height: '100%', minHeight: 640, border: 0, background: tokens.color.bg.page }}
+              onLoad={() => {
+                const iframe = iframeRef.current;
+                const validDocument = isEmbeddedVulnOpsDocument(iframe);
+                setLoading(false);
+                setLoadError(!validDocument);
+                if (validDocument) {
+                  sendHostAuthToken(iframe);
+                }
+              }}
+              onError={() => {
+                setLoading(false);
+                setLoadError(true);
+              }}
+            />
+          </>
         )}
-        <iframe
-          ref={iframeRef}
-          title="漏洞运营子系统"
-          src={iframeSrc}
-          style={{ width: '100%', height: '100%', minHeight: 640, border: 0, background: tokens.color.bg.page }}
-          onLoad={() => {
-            const iframe = iframeRef.current;
-            const validDocument = isEmbeddedVulnOpsDocument(iframe);
-            setLoading(false);
-            setLoadError(!validDocument);
-            if (validDocument) {
-              sendHostAuthToken(iframe);
-            }
-          }}
-          onError={() => {
-            setLoading(false);
-            setLoadError(true);
-          }}
-        />
       </div>
     </div>
   );

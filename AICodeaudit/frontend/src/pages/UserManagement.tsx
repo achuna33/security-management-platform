@@ -20,6 +20,7 @@ import type { ColumnsType } from 'antd/es/table';
 import type { Dayjs } from 'dayjs';
 import { UserOutlined, PlusOutlined, EditOutlined, DeleteOutlined, LockOutlined, UnlockOutlined, SearchOutlined, ReloadOutlined } from '@ant-design/icons';
 import { get, post, put, del } from '../utils/api';
+import { formatDateTime } from '../utils/dateTime';
 import { hasPermission } from '../utils/authz';
 import { useThemeTokens } from '../hooks/useThemeTokens';
 
@@ -396,7 +397,12 @@ const UserManagement: React.FC<UserManagementProps> = ({ embedded = false, view 
             </span>
           ),
         },
-        { title: '创建时间', dataIndex: 'createTime', key: 'createTime' },
+        {
+          title: '创建时间',
+          dataIndex: 'createTime',
+          key: 'createTime',
+          render: (v: string) => formatDateTime(v),
+        },
         {
           title: '操作',
           key: 'action',

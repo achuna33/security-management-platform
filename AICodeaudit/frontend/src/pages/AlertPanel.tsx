@@ -5,8 +5,8 @@ import { get } from '../utils/api';
 interface AlertRow {
   id: number;
   ruleKey: string;
-  severity: 'critical' | 'warning' | 'info';
-  status: 'firing' | 'resolved';
+  severity: string;
+  status: string;
   dimension?: { engineCode?: string; instanceKey?: string };
   metricName?: string;
   metricValue?: number;
@@ -28,13 +28,17 @@ const ruleText: Record<string, string> = {
   engine_offline: '引擎离线',
 };
 
-const severityColor: Record<AlertRow['severity'], string> = {
+// 级别/状态均大小写归一后匹配（后端实际返回 status 为大写 "FIRING"——
+// 历史 BUG：严格相等比较致触发中告警全部显示为绿色"已恢复"）
+const normKey = (raw?: string | null): string => (raw ?? '').trim().toLowerCase();
+
+const severityColor: Record<string, string> = {
   critical: 'error',
   warning: 'warning',
   info: 'default',
 };
 
-const severityText: Record<AlertRow['severity'], string> = {
+const severityText: Record<string, string> = {
   critical: '严重',
   warning: '警告',
   info: '提示',
@@ -130,11 +134,14 @@ const AlertPanel: React.FC = () => {
             dataIndex: 'severity',
             key: 'severity',
             width: 72,
-            render: (severity: AlertRow['severity']) => (
-              <Tag color={severityColor[severity] || 'default'}>
-                {severityText[severity] || severity}
-              </Tag>
-            ),
+            render: (severity: string) => {
+              const key = normKey(severity);
+              return (
+                <Tag color={severityColor[key] || 'default'}>
+                  {severityText[key] || severity}
+                </Tag>
+              );
+            },
           },
           {
             title: '规则',
@@ -161,11 +168,14 @@ const AlertPanel: React.FC = () => {
             dataIndex: 'status',
             key: 'status',
             width: 88,
-            render: (status: AlertRow['status']) => (
-              <Tag color={status === 'firing' ? 'error' : 'success'}>
-                {status === 'firing' ? '触发中' : '已恢复'}
-              </Tag>
-            ),
+            render: (status: string) => {
+              const firing = normKey(status) === 'firing';
+              return (
+                <Tag color={firing ? 'error' : 'success'}>
+                  {firing ? '触发中' : '已恢复'}
+                </Tag>
+              );
+            },
           },
           {
             title: '持续',

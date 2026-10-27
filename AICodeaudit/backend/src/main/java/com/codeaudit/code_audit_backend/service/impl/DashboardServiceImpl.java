@@ -29,11 +29,12 @@ public class DashboardServiceImpl implements DashboardService {
         stats.setTotalAuditTasks(auditTaskRepository.count());
         stats.setCompletedTasks(auditTaskRepository.countByStatus(AuditTask.TaskStatus.success));
         
-        // 漏洞统计
+        // 漏洞统计（权威值大写；countBySeverity 大小写不敏感，兼容存量小写行）
         stats.setTotalVulnerabilities(vulnerabilityRepository.count());
-        stats.setHighSeverityVulnerabilities(vulnerabilityRepository.findBySeverity("high").size());
-        stats.setMediumSeverityVulnerabilities(vulnerabilityRepository.findBySeverity("medium").size());
-        stats.setLowSeverityVulnerabilities(vulnerabilityRepository.findBySeverity("low").size());
+        stats.setCriticalSeverityVulnerabilities(vulnerabilityRepository.countBySeverityIgnoreCase("CRITICAL"));
+        stats.setHighSeverityVulnerabilities(vulnerabilityRepository.countBySeverityIgnoreCase("HIGH"));
+        stats.setMediumSeverityVulnerabilities(vulnerabilityRepository.countBySeverityIgnoreCase("MEDIUM"));
+        stats.setLowSeverityVulnerabilities(vulnerabilityRepository.countBySeverityIgnoreCase("LOW"));
         
         return stats;
     }

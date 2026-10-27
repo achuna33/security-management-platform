@@ -229,6 +229,15 @@ public class ScanResultSnapshotService {
         if (rowTaskId != null) {
             entity.setAuditTask(reference(AuditTask.class, rowTaskId));
         }
+        // severity 大小写归一 + detected_time NOT NULL 兜底（快照行缺失时防 500）
+        String normalizedSeverity = com.codeaudit.code_audit_backend.finding.FindingSeverity
+                .lenient(entity.getSeverity());
+        if (normalizedSeverity != null) {
+            entity.setSeverity(normalizedSeverity);
+        }
+        if (entity.getDetectedTime() == null) {
+            entity.setDetectedTime(java.time.LocalDateTime.now());
+        }
         vulnerabilityRepository.save(entity);
     }
 

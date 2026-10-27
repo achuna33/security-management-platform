@@ -47,6 +47,7 @@ export interface ThemeTokens {
       info: string;
     };
     risk: {
+      critical: RiskColorSet;
       high: RiskColorSet;
       medium: RiskColorSet;
       low: RiskColorSet;

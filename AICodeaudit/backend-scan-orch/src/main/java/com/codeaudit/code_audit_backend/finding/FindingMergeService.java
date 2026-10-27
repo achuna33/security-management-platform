@@ -348,6 +348,8 @@ public class FindingMergeService {
                                   LocalDateTime now,
                                   String snapshotStatus,
                                   ProjectFinding existingFinding) {
+        // 权威口径大写归一（外部引擎可能传小写/别名，防止 severity 大小写混存进台账与漏洞表）
+        severity = FindingSeverity.lenient(severity);
         ProjectFinding finding = existingFinding;
         boolean created = finding == null;
         boolean regressed = false;

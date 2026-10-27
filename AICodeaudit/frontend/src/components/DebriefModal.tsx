@@ -76,8 +76,19 @@ const DebriefModal: React.FC<DebriefModalProps> = ({ projectId, size = 'small' }
 
   return (
     <>
-      <Tooltip title="复盘 Agent 通读全部已审判定，二阶审视系统性模式（同根因聚类/疑似误报簇）">
-        <Button size={size} icon={<RadarChartOutlined />} onClick={runDebrief}>
+      <Tooltip
+        title={
+          projectId
+            ? '复盘 Agent 通读全部已审判定，二阶审视系统性模式（同根因聚类/疑似误报簇）'
+            : '请先选择项目——复盘依赖该项目的已审判定记录'
+        }
+      >
+        <Button
+          size={size}
+          icon={<RadarChartOutlined />}
+          disabled={!projectId}
+          onClick={runDebrief}
+        >
           跨缺陷复盘
         </Button>
       </Tooltip>

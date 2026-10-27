@@ -562,7 +562,7 @@ public class PhpStaticAnalysisEngine implements StaticAnalysisEngine {
             }
             if (StringUtils.hasText(rule.getSeverity())
                     && !rule.getSeverity().equalsIgnoreCase(finding.getSeverity())) {
-                finding.setSeverity(rule.getSeverity().toLowerCase(Locale.ROOT));
+                finding.setSeverity(rule.getSeverity().trim().toUpperCase(Locale.ROOT));
                 overridden++;
             }
             kept.add(finding);

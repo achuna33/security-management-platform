@@ -13,9 +13,8 @@ import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
-import java.util.Collections;
-
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -40,9 +39,11 @@ class DashboardServiceImplTest {
         when(auditTaskRepository.count()).thenReturn(10L);
         when(auditTaskRepository.countByStatus(AuditTask.TaskStatus.success)).thenReturn(7L);
         when(vulnerabilityRepository.count()).thenReturn(20L);
-        when(vulnerabilityRepository.findBySeverity("high")).thenReturn(Collections.emptyList());
-        when(vulnerabilityRepository.findBySeverity("medium")).thenReturn(Collections.emptyList());
-        when(vulnerabilityRepository.findBySeverity("low")).thenReturn(Collections.emptyList());
+        // TODO-174 严重度计数走 countBySeverityIgnoreCase（权威大写），不再全量加载实体
+        when(vulnerabilityRepository.countBySeverityIgnoreCase("CRITICAL")).thenReturn(2L);
+        when(vulnerabilityRepository.countBySeverityIgnoreCase("HIGH")).thenReturn(9L);
+        when(vulnerabilityRepository.countBySeverityIgnoreCase("MEDIUM")).thenReturn(4L);
+        when(vulnerabilityRepository.countBySeverityIgnoreCase("LOW")).thenReturn(5L);
 
         DashboardStatsDTO stats = service.getDashboardStats();
 
@@ -50,7 +51,13 @@ class DashboardServiceImplTest {
         assertEquals(3L, stats.getActiveProjects());
         assertEquals(10L, stats.getTotalAuditTasks());
         assertEquals(7L, stats.getCompletedTasks());
+        assertEquals(20L, stats.getTotalVulnerabilities());
+        assertEquals(2L, stats.getCriticalSeverityVulnerabilities());
+        assertEquals(9L, stats.getHighSeverityVulnerabilities());
+        assertEquals(4L, stats.getMediumSeverityVulnerabilities());
+        assertEquals(5L, stats.getLowSeverityVulnerabilities());
         verify(auditTaskRepository, never()).findAll();
         verify(projectRepository, never()).findAll();
+        verify(vulnerabilityRepository, never()).findBySeverity(anyString());
     }
 }

@@ -40,6 +40,7 @@ export const softLightSkin: SkinDefinition = {
         info: '#4E7C97',
       },
       risk: {
+        critical: { fg: '#8F3530', bg: '#F9EAE8', border: '#DFB5B0' },
         high: { fg: '#A8423B', bg: '#FBF1EF', border: '#E8C7C3' },
         medium: { fg: '#96702A', bg: '#FAF4E8', border: '#E6D6AE' },
         low: { fg: '#41708F', bg: '#EEF3F6', border: '#C4D8E2' },
