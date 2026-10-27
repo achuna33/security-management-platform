@@ -141,7 +141,8 @@ public class ScanPipelineService {
      * <p>用户未显式指定引擎时（engine 参数为空），按制品内容探测语言集合，
      * 为「非主语言」派生次引擎任务（buildadmin 形态：PHP 主 + web/ 子目录 Vue → 追加 NODE_SAST）。
      * 用户显式选择了引擎则尊重其选择，不做 fan-out；fan-out 产生的任务 triggerSource=
-     * {@value #POLYGLOT_FANOUT_TRIGGER}，自身不再级联。幂等键按 engine 维度构造，重复提交自动复用。
+     * {@value #POLYGLOT_FANOUT_TRIGGER}，自身不再级联。子任务幂等语义见
+     * {@link #createOrReuseFanOutTask}（健康复用、终态失败重建）。
      */
     void maybeFanOutPolyglotTasks(AuditTaskDTO primary, ProjectConfigDTO config, String explicitlyRequestedEngine) {
         if (!polyglotFanoutEnabled || primary == null) {
@@ -198,7 +199,7 @@ public class ScanPipelineService {
                 secondary.setFilePath(primary.getFilePath());
                 secondary.setArtifactSha256(primary.getArtifactSha256());
                 secondary.setArtifactSize(primary.getArtifactSize());
-                AuditTaskDTO created = createAndEnqueue(secondary, true);
+                AuditTaskDTO created = createOrReuseFanOutTask(secondary);
                 log.info("[PolyglotFanOut] 次语言引擎任务已派生 projectId={} engine={} language={} taskId={}",
                         primary.getProjectId(), secondaryEngine, language, created.getId());
             } catch (Exception e) {
@@ -206,6 +207,32 @@ public class ScanPipelineService {
                         primary.getProjectId(), language, secondaryEngine, e.getMessage());
             }
         }
+    }
+
+    /**
+     * fan-out 子任务落库：健康状态（pending/running/success）按幂等键复用（重复提交去重、
+     * 成功结果复用）；终态失败（failed/timeout/cancelled）不得静默复用——同制品重扫时
+     * 复用死子任务会让次语言扫描永久缺失（TODO-184：项目 87 的 NODE_SAST 子任务在
+     * worker 通道故障时代失败一次后，其后每次同制品重扫都复用失败任务、无任何新扫描）。
+     * 按主任务强制重扫语义重建新任务重跑（幂等键时间戳后缀，必落新行）。
+     */
+    private AuditTaskDTO createOrReuseFanOutTask(AuditTaskDTO secondary) {
+        String idempotencyKey = buildIdempotencyKey(
+                secondary.getProjectId(), normalizeRevision(secondary.getRevision()),
+                normalizeEngine(secondary.getEngine()), secondary.getArtifactSha256(),
+                secondary.getScopeFingerprint());
+        java.util.Optional<AuditTask> existing =
+                auditTaskRepository.findTopByIdempotencyKeyOrderByIdDesc(idempotencyKey);
+        if (existing.isPresent()) {
+            AuditTask.TaskStatus status = existing.get().getStatus();
+            if (status == AuditTask.TaskStatus.pending || status == AuditTask.TaskStatus.running
+                    || status == AuditTask.TaskStatus.success) {
+                return toDto(existing.get());
+            }
+            log.info("[PolyglotFanOut] 历史次语言任务已终态失败 status={} taskId={}，重建新任务重跑",
+                    status, existing.get().getId());
+        }
+        return createAndEnqueue(secondary, false);
     }
 
     /** Web UI / 手动触发的扫描应执行新任务，而非复用历史 success 结果。 */

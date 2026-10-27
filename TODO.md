@@ -1536,9 +1536,18 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
 - 边界登记：语料为单文件用例（浅链、合成形态），量级 16 例小于 seeds60/realworld，定位是"框架扩展后 AI 层不劣化"的定向回归轨道，非统计基线；mybatis-param 例的标注口径歧义已知（README 注明）。
 - 待办衔接：与 TODO-175~182 同批提交；后续可按框架家族扩例（每框架 +safe 对照）或接入真实 GitHub 项目片段（realworld 轨道扩展）。
 
+### TODO-184 [x] polyglot fan-out 子任务幂等语义修复——终态失败子任务不再被静默复用，同制品重扫重建重跑（2026-10-28）
+- 负责人：本轮开发（ZCode 会话）；分支：`monthly/2026.10`
+- 背景与根因勘误（重要）：用户要求补全"polyglot fan-out 的 Git 重扫入口"。深入调查推翻了 TODO-182 时代登记的观察——Git 重扫入口的 fan-out **触发一直正常**（当时的误判根源：`[PolyglotFanOut]` 为 INFO 级，只落容器内 `/app/logs/scan.log`，docker stdout 仅 WARN+，按 stdout 排查得出"未触发"的错误结论）。真实缺陷在子任务幂等语义：`maybeFanOutPolyglotTasks` → `createAndEnqueue(secondary, true)` 按幂等键复用历史任务**不区分状态**——项目 87 的 NODE_SAST 子任务 403 在 worker 通道故障时代（2026-10-26）失败一次后，404/405/406 三次同制品强制重扫全部静默复用死任务（scan.log 可证：15:23:45 派生日志 taskId=403），次语言扫描持续缺失；410 之所以正常是 Git 重拉换了制品 sha、幂等键变了。
+- 修复：`ScanPipelineService` 新增 `createOrReuseFanOutTask`——fan-out 子任务落库前按幂等键查历史：pending/running/success 复用（重复提交去重、成功结果复用，保持原语义）；failed/timeout/cancelled 重建新任务重跑（幂等键时间戳后缀必落新行），对齐主任务 force 重扫语义。重建/复用决策 INFO 留痕。
+- 顺带核实（不改行为）：①次语言文件数 <5 阈值不 fan-out 属设计（对齐 PhpProjectDetector ≥5 噪音闸，防 Java 仓库里一两个杂散 .js 触发无谓引擎任务，407 例实证）；②ingest/CI 入口 engine 原样透传，未显式指定时 fan-out 正常；③容器 `/app/config/application-local.properties`（2026-10-15 遗留、local profile 未激活）中的旧手工 HTTP 开关为死文件，已由 TODO-182 overlay env 取代。
+- 验收：单测 5 例全绿（终态失败重建+幂等键时间戳后缀断言、timeout/cancelled 同样重建、running/success 复用不落新行、无历史落新任务、显式引擎与 fanout 触发源跳过语义保持）；scan-orch 全量回归绿；E2E（部署新 jar 后）——410 标 failed 复现死子任务 → 强制重扫 → 日志「历史次语言任务已终态失败 status=failed taskId=410，重建新任务重跑」→ 新子任务 412 创建 → NODE_SAST HTTP 主链路（worker 日志 source=http）success，主任务 411 success。
+- 观测面注记：fan-out/编排 INFO 日志只落容器 `/app/logs/scan.log`（stdout WARN+），后续排查编排行为以文件日志为准。
+
 ## 提交记录
 
 | 日期 | 提交号 | 任务编号 | 本次完成内容 | 验证结果 | 下一步 |
+| 2026-10-28 | 待提交 | TODO-184 | polyglot fan-out 子任务幂等语义修复：`createOrReuseFanOutTask`——健康状态（pending/running/success）复用、终态失败（failed/timeout/cancelled）重建重跑；勘误 TODO-182 时代"Git 重扫未触发 fan-out"的观察（实为 INFO 日志仅落容器文件、stdout 仅 WARN+ 所致误判，真实缺陷是 failed 子任务被幂等键永久静默复用） | 单测 5 例 + scan-orch 全量回归绿；E2E：410 标 failed → 强制重扫 → 日志确认重建 → 新子任务 412 经 NODE_SAST HTTP 主链路 success | 提交入库；后续观察 fan-out 重建在真实用户重扫中的表现 |
 | 2026-10-27 | 待提交 | TODO-183 | Java 多框架 LLM 基准轨道：`eval/java-frameworks-corpus` 16 例（11 框架维度，门禁语料答案零泄漏转制 + spring-xml/dubbo-xml 新例）；`LlmBenchmarkHarness` 第三轨道 `runJavaFrameworks`（byFramework，三分列不混合）；接线测试 + 夹具结构锁/蜜罐闸；glm-4.5 record ×3 真跑 96 夹具入库；CI LLM replay 步骤并入 | 双模式 11 框架**零漏报**（GK 漏洞召回 10/10、误报 0.091；ROAM 10/10 锚点全过、误报 0.375、成本 +97%；G5Δ 正向系误报口径假象已注记）；入库夹具 replay 复现录制数字；backend 定向测试全绿 | 与 TODO-175~182 同批提交；按框架家族扩例 |
 | 2026-10-27 | 待提交 | TODO-182 | 测试战役两项遗留正式修复：①`docker-compose.local-test.yml` 并入 php/node/csharp worker 服务 + backend 三组 HTTP 通道 env（根因实为 backend 重建丢 overlay 注入 env 后 CLI 回退在容器内找不到宿主机布局路径，非 worker 容器路径漂移；两条 -f 即可完整重建 polyglot 栈）②`ProjectConfig.tsx` systemRepositoryUrl 预填 effect 加 `isNewProject` 守卫 + `detectionMethodTouchedRef` 用户意图锁（根因为前端每次进页把保存的「本地上传」劫持回「Git拉取」，非服务端回退） | NODE_SAST HTTP 主链路端到端验证（任务 408 COMPLETED 无降级、worker 日志 source=http、命令注入发现落库）；配置页浏览器双向往返验证（本地上传正确回显 + Git拉取切换持久化）；前端 tsc 零错误 | 与 TODO-175~181 同批提交 |
 | 2026-10-26 | 待提交 | TODO-181 | Java 框架兼容收口（J-04）：模型包 1.5.0 五条新框架 source；收集器 Netty channelRead 消息标污/Vert.x 载体与读取/Solon 绑定（MyBatis@Param、MapStruct@Mapping、Retrofit@Body 同名 FQN+通配 import 双防护）/JFinal getPara/老 Spring command 绑定；SourceClassifier/行级检测器/访问控制检测器/JAVA_DEEP worker/规则包同步；新增 SpringXmlEntryParser（老 Spring MVC handler 路由 + dubbo:service 实现 bean）随全局上下文采集；XML 解析器禁外部 DTD（修 struts DTD 慢网 75s 超时）；门禁语料 13 例（v2，+MyBatis 同名防护反例）；架构文档 §12.2.5~12.2.6、能力矩阵 J-04 收口 | 三模块定向测试全绿（scan-orch 收集器 23/解析器 8 三连稳定/门禁 13 例；worker 106；backend 检测器 17）；详见 TODO-181 验收栏 | 与 TODO-175~180 同批提交；GitHub 真实项目端到端冒烟已完成（8 系统，见 TODO-181 验收补充） |
