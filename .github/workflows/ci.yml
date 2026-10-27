@@ -103,11 +103,11 @@ jobs:
         run: >
           mvn -B -pl backend-scan-orch test -DfailIfNoTests=false
           -Dtest='BenchmarkExpectedResultsTest,RegexSinkBenchmarkRunnerTest,BenchmarkGraphBaselineGateTest,InternalFastBenchmarkGateTest'
-      - name: LLM benchmark replay (offline fixtures, M0)
+      - name: LLM benchmark replay (offline fixtures, M0 + realworld + java-frameworks wiring)
         run: >
           mvn -B -pl backend test -DfailIfNoTests=false
-          -Dtest='LlmBenchFixtureCorpusTest,LlmBenchmarkHarnessTest'
-          -Dllm.bench.mode=replay -Dllm.bench.runs=3
+          -Dtest='LlmBenchFixtureCorpusTest,LlmBenchmarkHarnessTest,RealworldLlmBenchmarkHarnessTest,FrameworksLlmBenchFixtureCorpusTest,FrameworksLlmBenchmarkHarnessTest'
+          -Dllm.bench.mode=replay -Dllm.bench.runs=3 -Dllm.fw.mode=replay -Dllm.fw.runs=3
         working-directory: AICodeaudit
         continue-on-error: false
         working-directory: AICodeaudit

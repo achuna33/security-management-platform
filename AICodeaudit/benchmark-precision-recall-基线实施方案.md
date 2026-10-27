@@ -104,10 +104,12 @@ CI 纪律（A4 §9）：基准 job 先 `continue-on-error` 观察两周再转硬
 | 语言 | 引擎形态 | 基准现状 | 口径与轨道 |
 |------|----------|----------|-----------|
 | Java | 进程内污点核（`SingleMethodTaintAnalyzer`） | **OWASP 198 例 golden 门禁**（三轮能力提升：R 0.058→0.272 / F1 3.6×） | regex + 图引擎双口径，纯 JVM CI 常跑 |
-| Node | 进程内兜底 `NodeCompatRegexDetector`（冻结 2 规则 exec/eval）+ worker 增强 | **种子冒烟门禁**（`MultiLanguageSeedEngineSmokeTest`，2026-10-23）：taint 1/5 检出、safe 零误报、规则外 9 例如实计漏 | 冒烟定位=检测器活性+兜底能力上限量化（离线兜底仅 exec/eval），非统计基线；深度能力随 worker 属 IT 轨道 |
+| Node | 进程内兜底 `NodeCompatRegexDetector`（冻结 2 规则 exec/eval）+ worker 增强 | **种子冒烟门禁**（`MultiLanguageSeedEngineSmokeTest`，2026-10-23）：taint 1/5 检出、safe 零误报、规则外 9 例如实计漏；**worker 契约基准已建（2026-10-24，随 baa3de3d）**：`NodeEngineBenchmarkRunner` + `engine-baseline.json` golden + CI multi-lang 门禁 | 冒烟定位=检测器活性+兜底能力上限量化（离线兜底仅 exec/eval），非统计基线；深度能力经 worker 契约基准（同 Go 模式，worker 不在线显式 SKIPPED） |
 | PHP | worker 型 + 自有 eval-runner | **独立评测集已达标**（`eval/php-sast/`：210 例标注、docker runner、P0 召回 100%/HIGH 误报 0%，TODO-020） | 不重复建；后续项=产出接入统一报告页（`/api/ai-audit/benchmark/latest` bySource 分语言） |
-| Go | worker 型（GoDeep；compat 走 artifact scan 管线，需服务上下文） | 无 | 纯 JVM 结构性不可行 → testcontainers/worker 镜像 CI 轨道（先例：`mysql-migration-it` job） |
-| C# | worker 型（.NET worker） | 无 | 同 Go |
+| Go | worker 型（GoDeep；compat 走 artifact scan 管线，需服务上下文） | **worker 契约基准已建（2026-10-24，随 baa3de3d）**：`GoEngineBenchmarkRunner` 真跑 + `engine-baseline.json` golden + CI `multi-lang-engine-benchmark` 门禁 | worker HTTP 契约（POST /worker/v1/analysis-runs + inlineTextArtifacts）真跑；worker 不在线 Assumptions 显式 SKIPPED 不静默绿 |
+| C# | worker 型（.NET worker） | **worker 契约基准已建（2026-10-24，同 Go 模式）**：`CsharpEngineBenchmarkRunner` + golden + CI multi-lang 门禁 | 同 Go |
+
+> **矩阵更新（2026-10-26 台账回写）**：Go/C#/Node 三语言 worker 契约基准轨道已随 baa3de3d 入库（原「无」为 2026-10-23 立矩阵时状态）——runner/golden/CI job 与下方「worker 型语言的基准必须挂真实 worker」纪律一致。
 
 口径纪律：各语言语料可从 `eval/benchmark-seeds/`（LLM 四指标种子，45 例）起步扩充，但引擎基准的统计口径需按语言独立声明（PHP 的「已建模形态泛化」先例）；worker 型语言的基准必须挂真实 worker（compat 兜底不代测深度能力——引擎侧已用 `PATTERN` 能力分级防混淆）。
 
@@ -135,3 +137,10 @@ CI 纪律（A4 §9）：基准 job 先 `continue-on-error` 观察两周再转硬
 > **离线复算验证**：入库夹具 replay 0.37s 复现录制数字（GK 0.917/ROAM 0.850/G5Δ −0.067）——CI 可全离线跑四指标基准。**M0 至此收口，A4 全链路（预检→首录→×3→入库→离线复算）闭环。**
 
 > **M0 收尾三件（2026-10-24）**：① CI `benchmark-regression` job 新增 LLM replay 步骤（离线入库夹具跑四指标，非 continue-on-error——夹具+结构锁即防退化门禁）；② 报告页回退接线：运行时 outputs 无报告时读入库 `benchmark/llm-latest.json`（M0 ×3 终版数字），部署环境开箱即见 LLM 双模式列；③ **W5（TODO-170 运行时收敛/删 NATIVE）硬前置已满足**——§9 既定"replay 等价裁判就绪即可按 W5 四个 PR 推进内核收敛"，M0 的 INV-A3 离线裁判正是该前置，W5 可开工。A4/TODO-162 至此全量收口：五语言 SAST + LLM 双模式六列基准、CI 门禁、报告页、replay 离线复算全链路闭环。
+
+> **Java 多框架 LLM 轨道（TODO-183，2026-10-27 收口）**：第三条 LLM 语料 `eval/java-frameworks-corpus/`（16 例：TODO-175~181 八框架入口形态 + Spring XML/Dubbo XML，11 框架维度，漏洞 10/safe 6；SAST 门禁语料同源转制——类名/注释**答案零泄漏**清洗，`FrameworksLlmBenchmarkHarnessTest` 断言锁定纪律；safe 样本走 gatekeeperCandidate 错误候选）。harness 第三轨道 `runJavaFrameworks`（byFramework 聚合，与 seeds60/realworld 三分列不混合）。**×3 终版（glm-4.5，96 采样，夹具 96 份已入库 `llm-bench/frameworks-fixtures/` + 蜜罐闸）**：
+> | 模式 | 总召回* | 漏洞召回 | 误报率 | tokens |
+> |------|--------|---------|--------|--------|
+> | GATEKEEPER 候选复核 | 0.688 | **10/10=1.000** | 0.091（1/11） | 60,071 |
+> | PLAN_ROAM 自由巡检 | 1.000* | **10/10=1.000** | 0.375（6/16） | 118,076（+97%） |
+> **口径解读（防误读）**：*ROAM 总召回 1.000 是 found/total 口径把 safe 误标也计入"发现"——G5Δ=+0.3125 正向增量**全部来自误报**，非巡检优势（两模式漏洞召回均 10/10 满分，含无注解、仅 XML 声明的 spring-xml/dubbo-xml）；真实结论是**双模式在全部 11 个框架维度零漏报**，巡检成本贵 97% 且把 5 个参数化/常量对照全部误标。唯一 GK 误报 = mybatis-param 来源可达性争议例（README 已注明的标注口径歧义，variance 台账同例）。结论级稳定性：variance 2/96=2.1%（jaxrs-cmdi 一轮否决、mybatis 一轮翻转）。CI `benchmark-regression` LLM replay 步骤已并入 frameworks 测试与 `llm.fw.*` 开关。**与 SAST 门禁互补定位**：SAST 门禁证明引擎识别框架入口（13 例命中/抗误报），本轨道证明 LLM 裁决层对新框架形态的判断不劣化——架构上"SAST 宽召回 + LLM 压误报"分工在框架扩展后依然成立。

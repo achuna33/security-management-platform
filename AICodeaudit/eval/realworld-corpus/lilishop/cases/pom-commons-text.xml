@@ -1,0 +1,19 @@
+<!-- [realworld-corpus] 真实项目裁剪（上游 commit 818b7cca 逐字）：root pom.xml :55-60 属性段 + framework/pom.xml :404-408 依赖段 -->
+<!-- 标注依据: lilishop-安全审计报告.md §七 SCA + lilishop-dep-vuln-report-20261020-092114.csv（commons-text 1.9 / CVE-2022-42889 / GHSA-599f-7c49-w659 / CRITICAL / fixed 1.10.0） -->
+<project>
+  <properties>
+        <slf4j-api>1.7.36</slf4j-api>
+        <xk-time>3.2.3</xk-time>
+        <commons-text>1.9</commons-text>
+        <enjoy.version>4.3</enjoy.version>
+        <xxl-job>2.3.0</xxl-job>
+        <spotify>1.2.2</spotify>
+  </properties>
+  <dependencies>
+        <dependency>
+            <groupId>org.apache.commons</groupId>
+            <artifactId>commons-text</artifactId>
+            <version>${commons-text}</version>
+        </dependency>
+  </dependencies>
+</project>

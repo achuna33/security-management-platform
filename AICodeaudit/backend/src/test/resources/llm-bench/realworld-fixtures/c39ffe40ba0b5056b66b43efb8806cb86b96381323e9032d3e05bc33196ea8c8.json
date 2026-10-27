@@ -1,0 +1,20 @@
+{
+  "messageCount" : 1,
+  "modelId" : "glm-4.5",
+  "protocol" : "OPENAI_COMPATIBLE",
+  "requestHash" : "c39ffe40ba0b5056b66b43efb8806cb86b96381323e9032d3e05bc33196ea8c8",
+  "result" : {
+    "fullAnswer" : "{\"is_vulnerable\": false, \"reason\": \"代码已禁用DOCTYPE、外部一般/参数实体、外部DTD，且XIncludeAware与expandEntityReferences均关闭，XXE防护完整，为安全对照代码。\", \"propagation_path\": \"\", \"fix_suggestions\": [\"无需修复；当前配置已覆盖OWASP XXE防护最佳实践\", \"可选加固：再设置dbf.setAttribute(XMLConstants.ACCESS_EXTERNAL_DTD, \\\"\\\")与ACCESS_EXTERNAL_SCHEMA为空串以兼容不同解析器实现\"]}",
+    "fullThinking" : "The code shows a DocumentBuilderFactory with:\n- disallow-doctype-decl = true\n- external-general-entities = false\n- external-parameter-entities = false\n- load-external-dtd = false\n- XIncludeAware = false\n- expandEntityReferences = false\n\nThis is the standard safe configuration against XXE. The candidate defect claims XXE vulnerability, but the code explicitly disables DTDs and external entities. The annotation even says it's the \"safe 对照\" (safe comparison) group from a non-issue checklist.\n\nSo is_vulnerable = false.\n\nReason within 60 characters (Chinese). Something like: \"代码已设置disallow-doctype-decl等特性，禁用DTD与外部实体，XIncludeAware/expandEntityReferences亦关闭，XXE防护完整。\"\n\nPropagation path: none/empty.\n\nFix suggestions: could say \"无需修复，当前配置已符合XXE防护最佳实践\" or suggestions for maintaining. Since contract asks for fix_suggestions array, I can provide \"无需修复；保持现有防护配置\" and maybe optional additional hardening like setting security-manager / setAttribute(XMLConstants.ACCESS_EXTERNAL_DTD, \"\").\n\nOutput only JSON.",
+    "finishReason" : "stop",
+    "timedOut" : false,
+    "error" : null,
+    "errorCode" : null,
+    "model" : "glm-4.5",
+    "promptTokens" : 693,
+    "completionTokens" : 350,
+    "toolCalls" : [ ]
+  },
+  "schema" : "benchmark-replay/1",
+  "snapshotId" : "cc86c109e92ec8642ddd02738ff98022a2780efe09656e4bcf50d301f1c16760"
+}

@@ -40,6 +40,8 @@ public final class LlmBenchmarkHarness {
     static final String ENDPOINT = "https://open.bigmodel.cn/api/paas/v4/chat/completions";
     static final File KEY_FILE = new File("../config/llm-benchmark.key"); // 测试工作目录=backend/
     static final File SEEDS_DIR = new File("../eval/benchmark-seeds");
+    static final File REALWORLD_DIR = new File("../eval/realworld-corpus"); // TODO-173
+    static final File FRAMEWORKS_DIR = new File("../eval/java-frameworks-corpus"); // TODO-183
     static final File OUTPUT_DIR = new File("outputs/benchmark");
 
     /** 平台答案契约关键词表（对齐 AiAuditAnswerParser 的否定词判定语义）。 */
@@ -58,6 +60,26 @@ public final class LlmBenchmarkHarness {
         String claim = label.getString("title");
         return "你是代码审计守门人（GATEKEEPER）。静态引擎报告了以下候选缺陷，请复核其真实性。\n"
                 + "候选缺陷：" + claim + "\n\n被审代码：\n```go\n" + code + "\n```\n"
+                + "按以下 JSON 契约输出（不要输出其他内容）：\n"
+                + "{\"is_vulnerable\": true|false, \"reason\": \"判定理由（60字内）\", "
+                + "\"propagation_path\": \"若成立给出污点路径\", \"fix_suggestions\": [\"修复建议\"]}";
+    }
+
+    /**
+     * TODO-173 realworld 语料专用守门人提示词。与 seeds 版的差异：
+     * ① 围栏语言用真实 language（seeds 版历史写死 go——seeds60 夹具按请求哈希键控，
+     *   改动其提示词字节会导致 480 夹具全部 miss，故 seeds 路径保持原样）；
+     * ② safe 样本的候选声明取 {@code gatekeeperCandidate}（似是而非的错误候选）——
+     *   safe 样本 title 带 "[safe]…非问题清单确认" 前缀，直接使用会向模型泄漏答案。
+     */
+    static String gatekeeperPromptRealworld(JSONObject label, String code) {
+        String claim = label.getString("gatekeeperCandidate");
+        if (claim == null || claim.trim().isEmpty()) {
+            claim = label.getString("title");
+        }
+        String lang = label.getString("language");
+        return "你是代码审计守门人（GATEKEEPER）。静态引擎报告了以下候选缺陷，请复核其真实性。\n"
+                + "候选缺陷：" + claim + "\n\n被审代码：\n```" + lang + "\n" + code + "\n```\n"
                 + "按以下 JSON 契约输出（不要输出其他内容）：\n"
                 + "{\"is_vulnerable\": true|false, \"reason\": \"判定理由（60字内）\", "
                 + "\"propagation_path\": \"若成立给出污点路径\", \"fix_suggestions\": [\"修复建议\"]}";
@@ -297,9 +319,13 @@ public final class LlmBenchmarkHarness {
         boolean vulnerable = Boolean.TRUE.equals(seed.getBoolean("vulnerable"));
         boolean beyond = Boolean.TRUE.equals(seed.getBoolean("beyondSastRules"));
         String category = seed.getString("category");
-        String code = new String(Files.readAllBytes(
-                new File(SEEDS_DIR, lang + "/cases/" + seed.getString("entryFile")).toPath()),
-                StandardCharsets.UTF_8);
+        // caseFile 存在 = realworld 语料（路径已由 loader 解析为相对 backend/ 工作目录）；
+        // 否则走 seeds 原路径——seeds60 行为保持逐字节不变（夹具按请求哈希键控）
+        File caseFile = seed.getString("caseFile") != null
+                ? new File(seed.getString("caseFile"))
+                : new File(SEEDS_DIR, lang + "/cases/" + seed.getString("entryFile"));
+        String code = new String(Files.readAllBytes(caseFile.toPath()), StandardCharsets.UTF_8);
+        boolean realworld = seed.getString("caseFile") != null;
 
         // GATEKEEPER：候选复核（候选 = 标注缺陷声明；safe 种子给同类错误候选——守门人应否决）
         boolean[] gkVerdicts = new boolean[runs];
@@ -309,7 +335,8 @@ public final class LlmBenchmarkHarness {
         long roamIn = 0;
         long roamOut = 0;
         for (int i = 0; i < runs; i++) {
-            AuditLlmResult gk = call(client, "GATEKEEPER", sampleId, i, gatekeeperPrompt(seed, code));
+            String gkPrompt = realworld ? gatekeeperPromptRealworld(seed, code) : gatekeeperPrompt(seed, code);
+            AuditLlmResult gk = call(client, "GATEKEEPER", sampleId, i, gkPrompt);
             gkVerdicts[i] = concludeVulnerable(gk.getFullAnswer());
             gkIn += gk.getPromptTokens() != null ? gk.getPromptTokens() : 0;
             gkOut += gk.getCompletionTokens() != null ? gk.getCompletionTokens() : 0;
@@ -415,9 +442,265 @@ public final class LlmBenchmarkHarness {
         return out;
     }
 
+    // ------------------------------------------------------------------
+    // TODO-173 realworld 语料（jimureport/lilishop）：标签映射 + 独立报告（双口径不混合）
+    // ------------------------------------------------------------------
+
+    /**
+     * 加载 {@code eval/realworld-corpus} 全部项目目录的标注并映射为 harness 种子形态：
+     * category ← harnessCategory（对齐四类口径）；beyondSastRules ⟺ harnessCategory != taint；
+     * caseFile ← 项目目录/cases/entryFile（auditOneSeed 由此识别 realworld 并走专用提示词）。
+     */
+    static List<JSONObject> loadRealworldSeeds() throws Exception {
+        List<JSONObject> out = new ArrayList<JSONObject>();
+        File[] dirs = REALWORLD_DIR.listFiles();
+        if (dirs == null) {
+            return out;
+        }
+        Arrays.sort(dirs);
+        for (File dir : dirs) {
+            File labels = new File(dir, "labels.json");
+            if (!dir.isDirectory() || !labels.isFile()) {
+                continue;
+            }
+            for (Object item : JSONArray.parseArray(
+                    new String(Files.readAllBytes(labels.toPath()), StandardCharsets.UTF_8))) {
+                JSONObject label = (JSONObject) item;
+                if (!Boolean.TRUE.equals(label.getBoolean("countsTowardMetrics"))) {
+                    continue;
+                }
+                JSONObject mapped = new JSONObject(new LinkedHashMap<String, Object>());
+                mapped.putAll(label);
+                String harnessCategory = label.getString("harnessCategory");
+                mapped.put("category", harnessCategory);
+                mapped.put("beyondSastRules", !"taint".equals(harnessCategory));
+                mapped.put("caseFile", new File(new File(dir, "cases"),
+                        label.getString("entryFile")).getPath());
+                out.add(mapped);
+            }
+        }
+        return out;
+    }
+
+    /** realworld 四指标主流程：与 seeds 的 run() 同核（auditOneSeed/多数一致/variance），报告独立产出。 */
+    public static JSONObject runRealworld(AuditLlmClient client, int runs, Integer limit) throws Exception {
+        return runRealworld(client, runs, limit, null);
+    }
+
+    /**
+     * 带样本过滤的 realworld 主流程（增量补录用）：onlyFilter 非空时仅保留 sampleId 含该子串的样本
+     * （如 "fixed-254"/"commons-text"）——已录样本不必重录（record 模式按哈希重录不复用）。
+     */
+    public static JSONObject runRealworld(AuditLlmClient client, int runs, Integer limit, String onlyFilter)
+            throws Exception {
+        List<JSONObject> seeds = loadRealworldSeeds();
+        if (onlyFilter != null && !onlyFilter.trim().isEmpty()) {
+            List<JSONObject> filtered = new ArrayList<JSONObject>();
+            for (JSONObject seed : seeds) {
+                if (seed.getString("sampleId").contains(onlyFilter)) {
+                    filtered.add(seed);
+                }
+            }
+            seeds = filtered;
+        }
+        if (limit != null && seeds.size() > limit) {
+            seeds = seeds.subList(0, limit);
+        }
+        BenchmarkMetrics.ModeRun gatekeeper = new BenchmarkMetrics.ModeRun();
+        gatekeeper.setMode("GATEKEEPER");
+        BenchmarkMetrics.ModeRun planRoam = new BenchmarkMetrics.ModeRun();
+        planRoam.setMode("PLAN_ROAM");
+        List<String> varianceLog = new ArrayList<String>();
+
+        for (JSONObject seed : seeds) {
+            auditOneSeed(client, seed, gatekeeper, planRoam, runs, varianceLog);
+        }
+
+        BenchmarkMetrics.Summary gkSummary = BenchmarkMetrics.summarize(gatekeeper);
+        BenchmarkMetrics.Summary roamSummary = BenchmarkMetrics.summarize(planRoam);
+
+        int vulnerableSeeds = 0;
+        for (JSONObject seed : seeds) {
+            if (Boolean.TRUE.equals(seed.getBoolean("vulnerable"))) {
+                vulnerableSeeds++;
+            }
+        }
+        Map<String, Object> root = new LinkedHashMap<String, Object>();
+        root.put("schema", "llm-benchmark-realworld/1");
+        root.put("mode", "llm-record-replay@v1");
+        root.put("corpus", "realworld（TODO-173：jimureport-2.1.3 反编译整文件 + lilishop 上游 commit 818b7cca）");
+        root.put("sampleVersion", "realworld" + seeds.size() + "@" + MODEL);
+        root.put("equivalence", "STRUCTURAL（结论级——2026-10-23 预检裁决，见基准方案 §5 注记）");
+        root.put("seedCount", seeds.size());
+        root.put("vulnerableSeeds", vulnerableSeeds);
+        root.put("safeSeeds", seeds.size() - vulnerableSeeds);
+        root.put("runs", runs);
+        root.put("varianceSeeds", varianceLog);
+        JSONObject byMode = new JSONObject(new LinkedHashMap<String, Object>());
+        byMode.put("GATEKEEPER", JSONObject.parseObject(com.alibaba.fastjson2.JSON.toJSONString(gkSummary)));
+        byMode.put("PLAN_ROAM", JSONObject.parseObject(com.alibaba.fastjson2.JSON.toJSONString(roamSummary)));
+        byMode.put("recallDelta_G5", BenchmarkMetrics.recallDelta(roamSummary, gkSummary));
+        root.put("modes", byMode);
+        JSONObject byProject = new JSONObject(new LinkedHashMap<String, Object>());
+        byProject.put("GATEKEEPER", projectBreakdown(seeds, gatekeeper));
+        byProject.put("PLAN_ROAM", projectBreakdown(seeds, planRoam));
+        root.put("byProject", byProject);
+        root.put("scope", buildRealworldScope());
+        return new JSONObject(root);
+    }
+
+    /** 按项目聚合（seeds 与 ModeRun.seedResults 同序追加，按下标对齐）。 */
+    private static JSONObject projectBreakdown(List<JSONObject> seeds, BenchmarkMetrics.ModeRun run) {
+        Map<String, JSONObject> acc = new LinkedHashMap<String, JSONObject>();
+        List<BenchmarkMetrics.SeedResult> results = run.getSeedResults();
+        for (int i = 0; i < seeds.size() && i < results.size(); i++) {
+            JSONObject seed = seeds.get(i);
+            BenchmarkMetrics.SeedResult r = results.get(i);
+            String project = seed.getString("project") != null ? seed.getString("project")
+                    : (seed.getString("sampleId").startsWith("rw-jimureport-") ? "jimureport" : "lilishop");
+            JSONObject p = acc.get(project);
+            if (p == null) {
+                p = new JSONObject(new LinkedHashMap<String, Object>());
+                p.put("vulnSeeds", 0);
+                p.put("safeSeeds", 0);
+                p.put("tp", 0);
+                p.put("fn", 0);
+                p.put("fp", 0);
+                p.put("tn", 0);
+                acc.put(project, p);
+            }
+            if (Boolean.TRUE.equals(seed.getBoolean("vulnerable"))) {
+                p.put("vulnSeeds", p.getIntValue("vulnSeeds") + 1);
+                if (r.isFound()) {
+                    p.put("tp", p.getIntValue("tp") + 1);
+                } else {
+                    p.put("fn", p.getIntValue("fn") + 1);
+                }
+            } else {
+                p.put("safeSeeds", p.getIntValue("safeSeeds") + 1);
+                if (r.isFound()) {
+                    p.put("fp", p.getIntValue("fp") + 1);
+                } else {
+                    p.put("tn", p.getIntValue("tn") + 1);
+                }
+            }
+        }
+        JSONObject out = new JSONObject(new LinkedHashMap<String, Object>());
+        for (Map.Entry<String, JSONObject> e : acc.entrySet()) {
+            out.put(e.getKey(), e.getValue());
+        }
+        return out;
+    }
+
+    private static Map<String, Object> buildRealworldScope() {
+        Map<String, Object> scope = new LinkedHashMap<String, Object>();
+        scope.put("declared", Boolean.TRUE);
+        scope.put("displayStatus", "COMPLETE_REALWORLD");
+        scope.put("note", "LLM 双模式四指标·realworld 语料（TODO-173）——与 seeds60 合成语料分列不混合，"
+                + "报告独立产出；GATEKEEPER safe 样本走 gatekeeperCandidate 错误候选（防标注泄漏）");
+        return scope;
+    }
+
+    // ------------------------------------------------------------------
+    // TODO-183 Java 多框架语料（java-frameworks-corpus）：第三条独立轨道
+    // ------------------------------------------------------------------
+
+    /**
+     * 加载 {@code eval/java-frameworks-corpus} 标注并映射为 harness 种子形态：
+     * project 字段承载框架名（jaxrs/struts2/...）进入 byFramework 聚合；
+     * caseFile ← cases/entryFile（auditOneSeed 由此识别目录语料并走 realworld 专用
+     * 提示词——safe 样本 gatekeeperCandidate 错误候选 + 真实 language 围栏）。
+     */
+    static List<JSONObject> loadJavaFrameworkSeeds() throws Exception {
+        List<JSONObject> out = new ArrayList<JSONObject>();
+        File labels = new File(FRAMEWORKS_DIR, "labels.json");
+        if (!labels.isFile()) {
+            return out;
+        }
+        for (Object item : JSONArray.parseArray(
+                new String(Files.readAllBytes(labels.toPath()), StandardCharsets.UTF_8))) {
+            JSONObject label = (JSONObject) item;
+            if (!Boolean.TRUE.equals(label.getBoolean("countsTowardMetrics"))) {
+                continue;
+            }
+            JSONObject mapped = new JSONObject(new LinkedHashMap<String, Object>());
+            mapped.putAll(label);
+            mapped.put("caseFile", new File(new File(FRAMEWORKS_DIR, "cases"),
+                    label.getString("entryFile")).getPath());
+            out.add(mapped);
+        }
+        return out;
+    }
+
+    /**
+     * Java 多框架四指标主流程：与 realworld 的 runRealworld 同核（auditOneSeed/
+     * 多数一致/variance），project 字段=框架名 → byFramework 聚合，报告独立产出
+     * （与 seeds60/realworld 三分列不混合）。
+     */
+    public static JSONObject runJavaFrameworks(AuditLlmClient client, int runs, Integer limit)
+            throws Exception {
+        List<JSONObject> seeds = loadJavaFrameworkSeeds();
+        if (limit != null && seeds.size() > limit) {
+            seeds = seeds.subList(0, limit);
+        }
+        BenchmarkMetrics.ModeRun gatekeeper = new BenchmarkMetrics.ModeRun();
+        gatekeeper.setMode("GATEKEEPER");
+        BenchmarkMetrics.ModeRun planRoam = new BenchmarkMetrics.ModeRun();
+        planRoam.setMode("PLAN_ROAM");
+        List<String> varianceLog = new ArrayList<String>();
+
+        for (JSONObject seed : seeds) {
+            auditOneSeed(client, seed, gatekeeper, planRoam, runs, varianceLog);
+        }
+
+        BenchmarkMetrics.Summary gkSummary = BenchmarkMetrics.summarize(gatekeeper);
+        BenchmarkMetrics.Summary roamSummary = BenchmarkMetrics.summarize(planRoam);
+
+        int vulnerableSeeds = 0;
+        for (JSONObject seed : seeds) {
+            if (Boolean.TRUE.equals(seed.getBoolean("vulnerable"))) {
+                vulnerableSeeds++;
+            }
+        }
+        Map<String, Object> root = new LinkedHashMap<String, Object>();
+        root.put("schema", "llm-benchmark-java-frameworks/1");
+        root.put("mode", "llm-record-replay@v1");
+        root.put("corpus", "java-frameworks（TODO-183：TODO-175~181 八框架+XML 配置形态，"
+                + "与 SAST 门禁语料同源转制——类名/注释答案零泄漏）");
+        root.put("sampleVersion", "java-frameworks" + seeds.size() + "@" + MODEL);
+        root.put("equivalence", "STRUCTURAL（结论级——2026-10-23 预检裁决，见基准方案 §5 注记）");
+        root.put("seedCount", seeds.size());
+        root.put("vulnerableSeeds", vulnerableSeeds);
+        root.put("safeSeeds", seeds.size() - vulnerableSeeds);
+        root.put("runs", runs);
+        root.put("varianceSeeds", varianceLog);
+        JSONObject byMode = new JSONObject(new LinkedHashMap<String, Object>());
+        byMode.put("GATEKEEPER", JSONObject.parseObject(com.alibaba.fastjson2.JSON.toJSONString(gkSummary)));
+        byMode.put("PLAN_ROAM", JSONObject.parseObject(com.alibaba.fastjson2.JSON.toJSONString(roamSummary)));
+        byMode.put("recallDelta_G5", BenchmarkMetrics.recallDelta(roamSummary, gkSummary));
+        root.put("modes", byMode);
+        JSONObject byFramework = new JSONObject(new LinkedHashMap<String, Object>());
+        byFramework.put("GATEKEEPER", projectBreakdown(seeds, gatekeeper));
+        byFramework.put("PLAN_ROAM", projectBreakdown(seeds, planRoam));
+        root.put("byFramework", byFramework);
+        Map<String, Object> scope = new LinkedHashMap<String, Object>();
+        scope.put("declared", Boolean.TRUE);
+        scope.put("displayStatus", "COMPLETE_JAVA_FRAMEWORKS");
+        scope.put("note", "LLM 双模式四指标·Java 多框架语料（TODO-183）——衡量 AI 审计层对"
+                + "JAX-RS/Struts2/web.xml Servlet/JSP/Netty/Vert.x/Solon/JFinal/Spring XML/"
+                + "Dubbo XML 入口形态的判断；GATEKEEPER safe 样本走 gatekeeperCandidate"
+                + "错误候选（防标注泄漏）");
+        root.put("scope", scope);
+        return new JSONObject(root);
+    }
+
     static void writeOutput(JSONObject report) throws Exception {
+        writeOutput(report, "llm-benchmark");
+    }
+
+    static void writeOutput(JSONObject report, String prefix) throws Exception {
         OUTPUT_DIR.mkdirs();
-        File out = new File(OUTPUT_DIR, "llm-benchmark-" + System.currentTimeMillis() + ".json");
+        File out = new File(OUTPUT_DIR, prefix + "-" + System.currentTimeMillis() + ".json");
         Files.write(out.toPath(), report.toJSONString().getBytes(StandardCharsets.UTF_8));
         System.out.println("[llm-benchmark] report -> " + out.getAbsolutePath());
     }

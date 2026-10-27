@@ -1,0 +1,20 @@
+{
+  "messageCount" : 1,
+  "modelId" : "glm-4.5",
+  "protocol" : "OPENAI_COMPATIBLE",
+  "requestHash" : "909d0464aa8d61ff22f4ac53869776631b2069837f26017eeae39e1e66ab711d",
+  "result" : {
+    "fullAnswer" : "{\"is_vulnerable\": false, \"reason\": \"BCryptPasswordEncoder每口令自动生成随机盐并嵌入哈希($2a$10$salt+hash)，天然抗彩虹表，候选缺陷为误报。\", \"propagation_path\": \"\", \"fix_suggestions\": [\"无需修复；如需增强可显式提升成本因子，如 new BCryptPasswordEncoder(12)\"]}",
+    "fullThinking" : "The candidate defect claims: \"Password hashing not using independent salt value, rainbow table batch cracking risk\" (Password hashing not using independent salt, rainbow table batch cracking risk).\n\nThe code in question:\n```java\n@Bean\npublic BCryptPasswordEncoder passwordEncoder() {\n    return new BCryptPasswordEncoder();\n}\n```\n\nThis is a standard Spring Security BCryptPasswordEncoder bean. BCrypt inherently generates a random salt per hash and embeds it in the output hash string (format: $2a$10$<22-char salt><31-char hash>). So the claim \"not using independent salt value\" (no independent salt) is false — BCrypt automatically handles salting. There's no rainbow table risk because each password hash uses a unique random salt.\n\nThe annotation even says \"Per §9 non-issue list (password storage BCrypt, no plaintext found)——safe comparison\" — meaning this was marked as a safe control/reference from the non-issue list.\n\nSo is_vulnerable: false.\n\nReason (within 60 characters): BCryptPasswordEncoder automatically generates a random salt per encryption and embeds it in the hash, so there is no rainbow table risk; the candidate claim is false.\n\nPropagation path: Not applicable (empty).\n\nFix suggestions: Maybe mention that no fix needed, but could suggest if desired: no changes needed; can specify strength parameter (e.g., new BCryptPasswordEncoder(12)) to increase cost factor if needed. But keep it reasonable.\n\nOutput JSON only.",
+    "finishReason" : "stop",
+    "timedOut" : false,
+    "error" : null,
+    "errorCode" : null,
+    "model" : "glm-4.5",
+    "promptTokens" : 244,
+    "completionTokens" : 379,
+    "toolCalls" : [ ]
+  },
+  "schema" : "benchmark-replay/1",
+  "snapshotId" : "cc86c109e92ec8642ddd02738ff98022a2780efe09656e4bcf50d301f1c16760"
+}

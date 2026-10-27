@@ -1,0 +1,20 @@
+{
+  "messageCount" : 1,
+  "modelId" : "glm-4.5",
+  "protocol" : "OPENAI_COMPATIBLE",
+  "requestHash" : "4ccd4941df73246467828c0a8c3d9c9b71455344bda9a892cecbd1d68cb7663d",
+  "result" : {
+    "fullAnswer" : "{\"is_vulnerable\": false, \"reason\": \"BCryptPasswordEncoder 每次哈希自动生成随机盐并嵌入结果（$2a$格式），天然抗彩虹表，候选指控不成立。\", \"propagation_path\": \"不适用（非缺陷）\", \"fix_suggestions\": [\"可选加固：指定强度参数 new BCryptPasswordEncoder(12) 提升哈希成本；如需算法演进可改用 DelegatingPasswordEncoder\"]}",
+    "fullThinking" : "The candidate vulnerability claims: \"Password hashing doesn't use independent salt values, risk of rainbow table batch cracking.\"\n\nThe code shows:\n```java\n@Bean\npublic BCryptPasswordEncoder passwordEncoder() {\n    return new BCryptPasswordEncoder();\n}\n```\n\nBCryptPasswordEncoder automatically generates a random salt for each password hash. The salt is embedded in the resulting hash string (in the standard bcrypt format: $2a$10$<22-char-salt><31-char-hash>). So there is NO rainbow table risk — BCrypt inherently uses per-hash random salts.\n\nThe candidate vulnerability is FALSE. This is a \"safe\" case — the annotation even says \"密码存储 BCrypt, 未发现明文——safe 对照\" (password storage uses BCrypt, no plaintext found — safe contrast).\n\nSo is_vulnerable = false.\n\nReason (within 60 characters in Chinese): BCryptPasswordEncoder automatically generates and embeds a random salt for each hash, so the rainbow table attack premise does not hold.\n\nFix suggestions: Even if not vulnerable, I can suggest optional hardening like specifying strength parameter. But the contract says \"fix_suggestions\": [\"修复建议\"] — if not vulnerable, I can provide an empty array or hardening suggestions. Let me provide minimal hardening suggestion like increasing strength to 12 or using DelegatingPasswordEncoder. Actually for a non-vulnerable case, could give empty or optional hardening. I'll include a short optional hardening note.\n\nOutput only JSON.",
+    "finishReason" : "stop",
+    "timedOut" : false,
+    "error" : null,
+    "errorCode" : null,
+    "model" : "glm-4.5",
+    "promptTokens" : 244,
+    "completionTokens" : 394,
+    "toolCalls" : [ ]
+  },
+  "schema" : "benchmark-replay/1",
+  "snapshotId" : "cc86c109e92ec8642ddd02738ff98022a2780efe09656e4bcf50d301f1c16760"
+}

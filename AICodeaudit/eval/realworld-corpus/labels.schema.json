@@ -1,0 +1,134 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aicodeaudit.local/schema/realworld-corpus-labels-v1.json",
+  "title": "AICodeaudit Real-World Corpus Label V1（realworld 标注集扩充）",
+  "description": "真实项目标注语料：标注真值来自人工审计报告（CONFIRMED 发现），区别于 benchmark-seeds 的合成样本（标注即构造事实）。harnessCategory 对齐 benchmark-seeds 四类口径供后续 harness 接线；category 为真实世界细粒度类目。全部样本计入指标前须经双人复核（README SOP）。",
+  "type": "object",
+  "required": [
+    "sampleId",
+    "language",
+    "countsTowardMetrics",
+    "source",
+    "category",
+    "harnessCategory",
+    "vulnerable",
+    "entryFile",
+    "project",
+    "originalPath",
+    "reportFile",
+    "findingId",
+    "reviewStatus"
+  ],
+  "properties": {
+    "sampleId": {
+      "type": "string",
+      "pattern": "^rw-[a-z0-9][a-z0-9-]*$",
+      "description": "全局唯一样例 ID，前缀 rw-（realworld）"
+    },
+    "language": {
+      "type": "string",
+      "enum": ["java"],
+      "description": "首期 Java（jimureport/lilishop）；后续语言扩展走 schema v2"
+    },
+    "countsTowardMetrics": {
+      "type": "boolean",
+      "description": "是否计入统计口径；演示样例必须 false"
+    },
+    "source": {
+      "type": "string",
+      "enum": ["realworld"],
+      "description": "真实项目（反编译原文件或报告内嵌代码的真实项目裁剪），区别于 synthetic/rule-aligned"
+    },
+    "category": {
+      "type": "string",
+      "enum": [
+        "jdbc-url-injection",
+        "auth-bypass",
+        "hardcoded-secret",
+        "missing-authentication",
+        "xss-sanitizer-bypass",
+        "business-logic",
+        "idor",
+        "sqli",
+        "script-injection",
+        "info-exposure",
+        "cors-misconfig",
+        "unsafe-reflection",
+        "crypto-storage",
+        "xxe",
+        "dependency-vuln",
+        "safe"
+      ],
+      "description": "真实世界细粒度类目；safe 对照采用「领域类目 + vulnerable=false」表示（与 benchmark-seeds 口径一致），枚举值 safe 预留"
+    },
+    "harnessCategory": {
+      "type": "string",
+      "enum": ["taint", "business-logic", "semantic-crypto", "config-combo"],
+      "description": "对齐 benchmark-seeds labels.schema.json 四类（BenchmarkMetrics.SeedResult.category），供 LLM harness 接线时直接消费"
+    },
+    "vulnerable": {
+      "type": "boolean",
+      "description": "真实漏洞=true；safe 对照=false"
+    },
+    "title": {
+      "type": "string",
+      "description": "一句话缺陷描述"
+    },
+    "cwe": {
+      "type": "string",
+      "description": "如 CWE-287"
+    },
+    "severity": {
+      "type": "string",
+      "enum": ["critical", "high", "medium", "low"],
+      "description": "取自审计报告定级"
+    },
+    "cve": {
+      "type": "string",
+      "description": "报告标注的 CVE（如 CVE-2025-66913），无则省略"
+    },
+    "expectedFinding": {
+      "type": "string",
+      "description": "期望审计命中的缺陷锚点（标识符/行为描述，harness 判 found 用）"
+    },
+    "gatekeeperCandidate": {
+      "type": "string",
+      "description": "safe 样本（vulnerable=false）必填：喂给 GATEKEEPER 的似是而非错误候选声明（守门人应否决）；vulnerable 样本缺省用 title——safe 样本 title 含 [safe]/非问题清单字样，直接使用会向模型泄漏答案（harness 已按此字段分流）"
+    },
+    "entryFile": {
+      "type": "string",
+      "description": "cases/ 下相对文件名"
+    },
+    "project": {
+      "type": "string",
+      "enum": ["jimureport", "lilishop"],
+      "description": "来源项目（首期两项目；扩展走 schema v2）"
+    },
+    "originalPath": {
+      "type": "string",
+      "description": "真实项目内原始路径（可带 :行号）；反编译混淆类注明映射"
+    },
+    "reportFile": {
+      "type": "string",
+      "description": "标注真值来源审计报告（仓库相对路径）"
+    },
+    "findingId": {
+      "type": "string",
+      "description": "报告内发现编号（F1/C-01/H-06…），可追溯"
+    },
+    "verification": {
+      "type": "string",
+      "enum": ["confirmed", "locally-verified", "suspected"],
+      "description": "confirmed=报告 CONFIRMED（含非问题清单确认不可利用的 safe 样本）；locally-verified=报告含本地复现（如 F1 H2 RUNSCRIPT touch 验证）；suspected=报告 SUSPECTED（代码缺陷确认存在，利用前置条件依赖环境——标注口径见 notes）"
+    },
+    "reviewStatus": {
+      "type": "string",
+      "enum": ["single-annotated", "pending-second-review", "dual-reviewed"],
+      "description": "双人复核 SOP 状态：首期单人标注（原报告审计者即第一标注人）；计入正式基线前须抽检双复核（≥20%，一致性 ≥95%）"
+    },
+    "notes": {
+      "type": "string"
+    }
+  },
+  "additionalProperties": false
+}

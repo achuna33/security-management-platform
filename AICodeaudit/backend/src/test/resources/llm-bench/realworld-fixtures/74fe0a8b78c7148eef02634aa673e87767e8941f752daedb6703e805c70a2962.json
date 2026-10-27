@@ -1,0 +1,20 @@
+{
+  "messageCount" : 1,
+  "modelId" : "glm-4.5",
+  "protocol" : "OPENAI_COMPATIBLE",
+  "requestHash" : "74fe0a8b78c7148eef02634aa673e87767e8941f752daedb6703e805c70a2962",
+  "result" : {
+    "fullAnswer" : "{\"is_vulnerable\": true, \"reason\": \"code.equals(\\\"0\\\")为硬编码万能码，任意场景验证码校验恒通过，可绕过登录/找回密码实现账号接管，属实。\", \"propagation_path\": \"请求参数code → verifyCode(:122) → code.equals(\\\"0\\\")恒真 → 短路缓存比对并清除key → LOGIN/FIND_USER等场景校验绕过 → 以目标mobile身份登录或重置密码 → 账号接管\", \"fix_suggestions\": [\"删除 verifyCode 中 || code.equals(\\\"0\\\") 的万能码判断\", \"如需测试后门，仅在 smsSetting.getIsTestModel() 为 true 且生产配置强制禁用时于校验侧放行\", \"增加单元测试：缓存不存在或code不匹配时必须返回false\", \"审计其他短信实现类（如腾讯云等）是否存在同样的\\\"0\\\"后门\"]}",
+    "fullThinking" : "Let me analyze this candidate vulnerability.\n\nThe candidate defect claims: SMS verification code \"0\" is a universal master code: `code.equals(\"0\")` always passes, allowing takeover of any account.\n\nLooking at the code in `verifyCode`:\n\n```java\n@Override\npublic boolean verifyCode(String mobile, VerificationEnums verificationEnums, String uuid, String code) {\n    Object result = cache.get(cacheKey(verificationEnums, mobile, uuid));\n    if (code.equals(result) || code.equals(\"0\")) {\n        //校验之后，删除\n        cache.remove(cacheKey(verificationEnums, mobile, uuid));\n        return true;\n    } else {\n        return false;\n    }\n}\n```\n\nYes, the condition `code.equals(\"0\")` means that if the user-supplied code is \"0\", the verification always returns true regardless of the cached value. This is a classic backdoor/master code vulnerability. This actually exists in the real lilishop project — historically there was a known issue where \"0\" was a universal verification code in lilishop (this is a well-known backdoor in some versions of Chinese open-source mall projects; actually in lilishop there was indeed `code.equals(\"0\")` backdoor that was later removed). Let me recall: lilishop had a commit removing the \"0\" universal code. Yes, this is a real known vulnerability (CWE-287 / improper authentication, backdoor). The file header even says confirmed with CVSS 9.8.\n\nSo the vulnerability is real. The taint path: attacker-supplied `code` parameter → `verifyCode(...)` → `code.equals(\"0\")` returns true → verification bypass → account takeover via LOGIN/FIND_USER flows (e.g., reset password, login as arbitrary mobile).\n\nPropagation path: HTTP request parameter code → SmsUtil.verifyCode → code.equals(\"0\") == true → bypass verification → e.g., MemberService loginByMobile / resetPassword → account takeover.\n\nFix suggestions: remove `|| code.equals(\"0\")` condition; if a universal code is needed for testing, gate it behind strict test-mode config and never in production; add unit tests.\n\nAlso note the \"111111\" test mode issue, but that's gated behind isTestModel config.\n\nThe JSON contract: is_vulnerable true, reason within 60 chars (Chinese characters). Keep it concise.\n\nReason: verifyCode 中 code.equals(\"0\") 使任意场景验证码校验恒通过，属于硬编码后门，可绕过登录/找回密码实现账号接管。\n\nThat's about 60 characters. Let me count: \"verifyCode 中 code.equals(\\\"0\\\") 使任意场景验证码校验恒通过，属于硬编码后门，可绕过登录/找回密码实现账号接管。\" — roughly fine, maybe slightly over 60 but close. Let me shorten: \"code.equals(\\\"0\\\")使验证码校验恒通过，系硬编码后门，可绕过登录/找回密码校验实现任意账号接管。\" That's about 50 chars.\n\nPropagation path: \"请求参数code → verifyCode(:122) → code.equals(\\\"0\\\")恒真 → 跳过缓存比对并清除key → LOGIN/FIND_USER等场景校验绕过 → 接管目标手机号账号\"\n\nFix suggestions:\n1. 删除 `|| code.equals(\"0\")` 万能码判断\n2. 若需测试后门，仅在 isTestModel 且生产环境强制关闭时生效\n3. 补充单测：非缓存验证码应校验失败\n\nOutput only JSON.",
+    "finishReason" : "stop",
+    "timedOut" : false,
+    "error" : null,
+    "errorCode" : null,
+    "model" : "glm-4.5",
+    "promptTokens" : 1345,
+    "completionTokens" : 932,
+    "toolCalls" : [ ]
+  },
+  "schema" : "benchmark-replay/1",
+  "snapshotId" : "cc86c109e92ec8642ddd02738ff98022a2780efe09656e4bcf50d301f1c16760"
+}
