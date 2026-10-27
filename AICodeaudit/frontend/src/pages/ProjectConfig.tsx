@@ -204,6 +204,8 @@ const ProjectConfig: React.FC = () => {
   // 从URL参数中获取系统名称和版本号（新增项目时）
   const searchParams = new URLSearchParams(location.search);
   const isNewProject = projectId === 'new';
+  // 用户是否手动切换过检测方式（区别于程序预填），用于抑制系统仓库地址预填的覆盖
+  const detectionMethodTouchedRef = useRef(false);
   const initialSystemName = searchParams.get('systemName') || '';
   const initialVersion = searchParams.get('version') || 'v1.0';
 
@@ -767,11 +769,15 @@ const ProjectConfig: React.FC = () => {
   }, [systemId]);
 
   useEffect(() => {
-    if (loading || !systemRepositoryUrl) {
+    // 系统仓库地址仅作为「新建项目」的默认拉取方式预填。编辑态必须以已保存配置为准：
+    // 本地上传配置的 gitUrl 恒为空，此前该 effect 在每次进页时把保存过的「本地上传」
+    // 强制翻回「Git拉取」并回填系统仓库地址，造成"保存后被服务端回退"的假象。
+    // 用户手动切换过检测方式后也不再覆盖（新建态防竞态）。
+    if (loading || !systemRepositoryUrl || !isNewProject || detectionMethodTouchedRef.current) {
       return;
     }
     setFormData((prev) => {
-      if (prev.gitUrl.trim()) {
+      if (prev.gitUrl.trim() || prev.detectionMethod === 'Git拉取') {
         return prev;
       }
       return {
@@ -781,7 +787,7 @@ const ProjectConfig: React.FC = () => {
         gitBranch: prev.gitBranch?.trim() ? prev.gitBranch : 'main',
       };
     });
-  }, [loading, systemRepositoryUrl]);
+  }, [loading, systemRepositoryUrl, isNewProject]);
 
   useEffect(() => {
     const fetchCredentials = async () => {
@@ -823,6 +829,10 @@ const ProjectConfig: React.FC = () => {
     field: 'detectionMethod'
   ) => (newValue: string) => {
     if (newValue === null || newValue === undefined) return;
+    if (field === 'detectionMethod') {
+      // 用户显式选择检测方式后锁定，系统仓库地址预填不再覆盖（见预填 effect 注释）
+      detectionMethodTouchedRef.current = true;
+    }
     setFormData(prev => ({
       ...prev,
       [field]: newValue,

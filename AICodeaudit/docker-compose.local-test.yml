@@ -1,8 +1,93 @@
-# 本地测试覆盖层：新代码镜像 + PI 运行时 + 链契约开启 + 主机端口。
+# 本地测试覆盖层：新代码镜像 + PI 运行时 + 链契约开启 + 主机端口 + 多语言 worker 全开。
 # ⚠️ 必须叠加在默认 compose 之上使用（单独 -f 会丢挂载/env，uploads 卷不挂载导致
 #    制品"消失"、扫描报「上传制品不存在或已被删除」）：
 #   docker compose -f docker-compose.yml -f docker-compose.local-test.yml up -d --no-deps backend
+#
+# 本覆盖层自足多语言 worker 栈（TODO-182）：php/node/csharp worker 服务与其 backend
+# HTTP 通道 env 一并声明在此。背景事故：backend 曾仅用本文件重建，丢失了当初随
+# php-deep/node-deep/csharp-deep overlay 起栈时注入的 ANALYSIS_*_WORKER_HTTP* 环境变量，
+# NODE_SAST 落入 CLI 回退后在容器内执行 ${user.dir}/../node-analysis-worker/bin/node-analyze
+# （宿主机 repo 布局路径，容器内不存在）→ MODULE_NOT_FOUND，含 .js 的仓库全量扫描整体
+# 失败。fold 在此之后，两条 -f 文件即可完整重建 polyglot 栈，不再依赖"记得带上全部
+# deep overlay"。服务定义与各 deep overlay 保持同构（改动需同步）。
 services:
+  php-analysis-worker:
+    build:
+      context: ./php-analysis-worker
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    expose:
+      - "18087"
+    environment:
+      PHP_WORKER_TOKEN: ${PHP_ANALYSIS_WORKER_TOKEN:-change-me-php-worker}
+      PHP_WORKER_AUTH_HEADER: ${PHP_WORKER_AUTH_HEADER:-X-Worker-Token}
+      ENGINE_HEARTBEAT_SERVER_URL: ${ENGINE_HEARTBEAT_SERVER_URL:-http://backend:8082}
+      ENGINE_HEARTBEAT_TOKEN: ${ENGINE_HEARTBEAT_TOKEN:-}
+      ENGINE_HEARTBEAT_INTERVAL_SECONDS: ${ENGINE_HEARTBEAT_INTERVAL_SECONDS:-15}
+      ANALYSIS_PHP_WORKER_FRAMEWORK_CVE_ENABLED: ${ANALYSIS_PHP_WORKER_FRAMEWORK_CVE_ENABLED:-true}
+    volumes:
+      - uploads_data:/app/uploads:ro
+    healthcheck:
+      test: ["CMD", "php", "-r", "exit(@fsockopen('127.0.0.1',18087)?0:1);"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    deploy:
+      resources:
+        limits:
+          memory: 1536m
+          cpus: '1'
+
+  node-analysis-worker:
+    build:
+      context: ./node-analysis-worker
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    expose:
+      - "18089"
+    environment:
+      NODE_WORKER_TOKEN: ${NODE_ANALYSIS_WORKER_TOKEN:-change-me-node-worker}
+      ENGINE_HEARTBEAT_SERVER_URL: ${ENGINE_HEARTBEAT_SERVER_URL:-http://backend:8082}
+      ENGINE_HEARTBEAT_TOKEN: ${ENGINE_HEARTBEAT_TOKEN:-}
+      ENGINE_HEARTBEAT_INTERVAL_SECONDS: ${ENGINE_HEARTBEAT_INTERVAL_SECONDS:-15}
+    volumes:
+      - uploads_data:/app/uploads:ro
+    deploy:
+      resources:
+        limits:
+          memory: 1536m
+          cpus: '1'
+    command: ["node", "bin/node-analyze", "--serve", "--port", "18089"]
+
+  csharp-analysis-worker:
+    build:
+      context: ./csharp-analysis-worker
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    expose:
+      - "18088"
+    environment:
+      ASPNETCORE_URLS: http://0.0.0.0:18088
+      CSHARP_WORKER_TOKEN: ${CSHARP_WORKER_TOKEN:-}
+      CSHARP_WORKER_AUTH_HEADER: ${CSHARP_WORKER_AUTH_HEADER:-X-Worker-Token}
+      ENGINE_HEARTBEAT_SERVER_URL: ${ENGINE_HEARTBEAT_SERVER_URL:-http://backend:8082}
+      ENGINE_HEARTBEAT_TOKEN: ${ENGINE_HEARTBEAT_TOKEN:-}
+      ENGINE_HEARTBEAT_INTERVAL_SECONDS: ${ENGINE_HEARTBEAT_INTERVAL_SECONDS:-15}
+    volumes:
+      - uploads_data:/app/uploads:ro
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:18088/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    deploy:
+      resources:
+        limits:
+          memory: 1536m
+          cpus: '1'
+
   backend:
     image: aicodeaudit-backend:newcode
     ports:
@@ -11,6 +96,20 @@ services:
       AI_AUDIT_AGENT_RUNTIME: "PI"
       # TODO-153/PR-D：链融合模式跟随新键（SHADOW 默认；本地栈不再硬编码旧 ENFORCE 值）
       AI_AUDIT_CHAIN_FUSION_MODE: "SHADOW"
+      # 多语言 worker HTTP 主链路（与上方三个 worker 服务配对；镜像 token 须与各
+      # worker 服务 TOKEN 一致，详见各 deep overlay 同名 env 的鉴权注释）
+      ANALYSIS_PHP_WORKER_HTTPENABLED: "true"
+      ANALYSIS_PHP_WORKER_HTTPBASEURL: http://php-analysis-worker:18087
+      ANALYSIS_PHP_WORKER_HTTPTOKEN: ${PHP_ANALYSIS_WORKER_TOKEN:-change-me-php-worker}
+      ANALYSIS_PHP_WORKER_FACTS_SHARDING: ${ANALYSIS_PHP_WORKER_FACTS_SHARDING:-true}
+      ANALYSIS_PHP_WORKER_FALLBACKTODETECTOR: "true"
+      ANALYSIS_NODE_WORKER_HTTPENABLED: "true"
+      ANALYSIS_NODE_WORKER_HTTPBASEURL: http://node-analysis-worker:18089
+      ANALYSIS_NODE_WORKER_HTTPTOKEN: ${NODE_ANALYSIS_WORKER_TOKEN:-change-me-node-worker}
+      ANALYSIS_CSHARP_WORKER_HTTPENABLED: "true"
+      ANALYSIS_CSHARP_WORKER_HTTPBASEURL: http://csharp-analysis-worker:18088
+      ANALYSIS_CSHARP_WORKER_ENABLED: "true"
+      ANALYSIS_CSHARP_WORKER_HTTPTOKEN: ${CSHARP_WORKER_TOKEN:-}
       # T6 验收：22MB 级制品 ×14 检测器 180s 超时不足（task=334 实测超时丢 findings），
       # 本地测试栈放宽到 600s + 检测线程 4→8（Spring 松绑定 scan.artifact-detector.stage-timeout-seconds）
       SCAN_ARTIFACTDETECTOR_STAGETIMEOUTSECONDS: "600"
@@ -28,3 +127,4 @@ services:
       HTTPS_PROXY: ""
       http_proxy: ""
       https_proxy: ""
+
