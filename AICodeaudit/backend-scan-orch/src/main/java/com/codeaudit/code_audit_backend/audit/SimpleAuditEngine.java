@@ -13,7 +13,7 @@ import com.codeaudit.code_audit_backend.audit.detector.GoSqlInjectionDetector;
 import com.codeaudit.code_audit_backend.audit.detector.GoSsrfDetector;
 import com.codeaudit.code_audit_backend.audit.detector.GoWeakCryptoRandomDetector;
 import com.codeaudit.code_audit_backend.audit.detector.JavaDangerousApiDetector;
-import com.codeaudit.code_audit_backend.audit.detector.JavaSpringAccessControlDetector;
+import com.codeaudit.code_audit_backend.audit.detector.JavaWebAccessControlDetector;
 import com.codeaudit.code_audit_backend.audit.detector.MyBatisSqlInjectionDetector;
 import com.codeaudit.code_audit_backend.audit.detector.PhpTaintPatternDetector;
 import com.codeaudit.code_audit_backend.audit.detector.SqlInjectionDetector;
@@ -62,7 +62,7 @@ public class SimpleAuditEngine implements AuditEngine {
                 new MyBatisSqlInjectionDetector(),
                 new MyBatisPlusQueryWrapperDetector(),
                 new JavaDangerousApiDetector(),
-                new JavaSpringAccessControlDetector(),
+                new JavaWebAccessControlDetector(),
                 new ConfigHardcodedCredentialDetector(),
                 new GoSqlInjectionDetector(),
                 new GoCommandInjectionDetector(),
@@ -119,6 +119,9 @@ public class SimpleAuditEngine implements AuditEngine {
             normalized = "typescript";
         } else if ("py".equals(normalized)) {
             normalized = "python";
+        } else if ("jsp".equals(normalized)) {
+            // TODO-178：JSP 脚本段按 Java 语义路由行级检测器
+            normalized = "java";
         }
         return SUPPORTED_LANGUAGES.contains(normalized);
     }

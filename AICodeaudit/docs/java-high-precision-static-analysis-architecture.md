@@ -1155,6 +1155,73 @@ Worker 必须保留：
 - `@DeleteMapping`；
 - 参数绑定和 RequestBody。
 
+### 12.2.1 JAX-RS（Jersey / RESTEasy，TODO-175）
+
+- 类/方法级 `@Path`；
+- HTTP 动词注解 `@GET` / `@POST` / `@PUT` / `@DELETE` / `@PATCH` / `@HEAD` / `@OPTIONS`；
+- 绑定注解 `@QueryParam` / `@FormParam` / `@HeaderParam` / `@CookieParam` /
+  `@PathParam` / `@BeanParam`（细档对齐 Spring：param/header/cookie/path）；
+- 资源方法**无注解参数**按请求体隐式绑定（与 Spring 隐式绑定同一守卫）；
+- `@Context` 注入形参（UriInfo/HttpHeaders/SecurityContext 等）为框架载体，不标污。
+
+### 12.2.2 Servlet 3.0 注解与 web.xml 声明式入口（TODO-175/177）
+
+- `@WebServlet` / `@WebFilter` / `@WebInitParam`；
+- `HttpServlet` 子类生命周期方法（service/doGet/doPost…，Servlet 请求型形参守卫）；
+- `WEB-INF/web.xml` 声明的 servlet/filter/listener：由 `WebXmlEntryParser` 解析，
+  产出类 FQN + urlPattern 路由，随项目全局上下文（`frameworkConfigEntries`）透出，
+  供入口分类辅助与 AI 复核可达性判断。
+
+### 12.2.3 Struts2（TODO-176）
+
+- 动作类约定：`extends ActionSupport`（xwork2/struts2 任一包）、
+  `implements Action / ServletRequestAware / SessionAware / ParameterAware`、
+  `*Action` 命名（AST 精确匹配，`implements ActionListener` 等不误判）；
+- 参数绑定 setter：动作类 public `setXxx(单参)` 的形参按 HTTP_PARAMETER 标污
+  （params 拦截器按请求参数名反射调用 setter，dvja：request→setter→字段→
+  getter→execute→sink）；
+- `ActionContext.getContext().getParameter()` / `ServletActionContext.getRequest()`
+  链式读取按既有 Web 读方法口径覆盖；
+- `struts.xml` / `struts-plugin.xml`：`StrutsXmlEntryParser` 解析 package namespace +
+  action name/class/method（缺省 execute，含通配符动作），路由随全局上下文透出。
+
+### 12.2.4 JAX-WS 与 JSP（TODO-175/178）
+
+- `@WebService` / `@WebMethod` → RPC 入口档；
+- JSP 脚本段（scriptlet）：按行级检测进入扫描面（`.jsp` 为代码条目，内建
+  `request` 对象污点）；**不做** JSP→Servlet 编译建模与 EL 解析（能力边界，
+  深检由 AI 审计承担）。
+
+### 12.2.5 Netty / Vert.x / Solon / JFinal / Quarkus（TODO-181，J-04 收口）
+
+- **Netty**：`SimpleChannelInboundHandler` / `ChannelInboundHandlerAdapter` 子类的
+  `channelRead` / `messageReceived`——首参 `ChannelHandlerContext` 为注入载体，
+  其余消息形参按远端输入标污（HTTP_BODY 细档）；
+- **Vert.x**：`Handler<RoutingContext>` 的 `handle`——`RoutingContext` /
+  `HttpServerRequest` 为载体；`ctx.request().getParam()` / `getFormAttribute()`
+  按 Web 读方法口径标污；
+- **Solon**：`@Controller` + `@Mapping` / `@Get`/`@Post`/`@Put`/`@Delete`，绑定
+  注解 `@Param` / `@Body`——与 MyBatis `@Param`、MapStruct `@Mapping`、
+  Retrofit `@Body` 同名，按 import 表（含通配 import）做包名级防护，
+  仅 `org.noear.solon.annotation` 来源按 Web 绑定处理；
+- **JFinal**：`extends Controller` 动作方法 + `getPara` / `getParaMap` /
+  `getParaValues` 读取（无接收者调用）；
+- **Quarkus**：REST 端点为 JAX-RS 同名注解（javax/jakarta.ws.rs），随 §12.2.1
+  天然覆盖；`@Scheduled`（io.quarkus.scheduler）随任务档简单名覆盖。
+
+### 12.2.6 XML 配置式老 Spring MVC 与 Dubbo（TODO-181）
+
+- 老 Spring MVC（XML 配置一代）：`SimpleFormController` / `AbstractController`
+  子类的 `handleRequestInternal` / `formBackingObject` / `onSubmit(request,
+  response, command, errors)`——Servlet 形参守卫 + `command` POJO 隐式绑定
+  （`BindException` 为载体不标）；`SpringXmlEntryParser` 解析 `*-servlet.xml` /
+  `applicationContext*.xml` 的 handler bean、`SimpleUrlHandlerMapping` 路由
+  （`<prop key="/path">beanId</prop>`）与 `<mvc:view-controller path>`，
+  路由随全局上下文（`frameworkConfigEntries`）透出；
+- Dubbo XML：`<dubbo:service interface ref="beanId">` → 实现 bean 类登记为
+  `dubbo-xml` 框架入口（route=接口 FQN）；实现类在 CPG 链上按 ASSUMED 档分类
+  （无注解信号，登记边界而非静默漏报）。
+
 ### 12.3 Spring WebFlux
 
 - RouterFunction；

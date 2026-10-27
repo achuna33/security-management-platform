@@ -17,7 +17,7 @@ class JavaFrameworkModelPackServiceTest {
         assertTrue(service.enabledAndHealthy(), service.healthCheck().getReason());
         FrameworkModelPack pack = service.getPack();
         assertEquals("java-framework-models", pack.getModelId());
-        assertEquals("1.3.0", pack.getVersion());
+        assertEquals("1.5.0", pack.getVersion());
         assertEquals("java", pack.getLanguage());
         assertTrue(pack.hasKind("source"));
         assertTrue(pack.hasKind("sink"));
@@ -44,7 +44,7 @@ class JavaFrameworkModelPackServiceTest {
         assertTrue(edge.isSynthetic());
         assertEquals(CPGEdge.EdgeType.CALLS, edge.getType());
         assertEquals("java-framework-models", edge.getModelId());
-        assertEquals("1.3.0", edge.getModelVersion());
+        assertEquals("1.5.0", edge.getModelVersion());
         assertEquals(Double.valueOf(0.7d), edge.getConfidence());
         assertTrue(edge.getReason().startsWith("framework-model:"));
     }

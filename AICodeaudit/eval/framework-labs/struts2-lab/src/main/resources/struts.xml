@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE struts PUBLIC
+        "-//Apache Software Foundation//DTD Struts Configuration 2.3//EN"
+        "http://struts.apache.org/dtds/struts-2.3.dtd">
+<struts>
+    <package name="lab" namespace="/lab" extends="struts-default">
+
+        <!-- dvja 形态：约定式动作（execute），params 拦截器 setter 绑定 -->
+        <action name="ping" class="com.lab.struts.action.PingAction">
+            <result name="success">/ok.jsp</result>
+        </action>
+
+        <!-- 显式 method 动作：入口方法 run，ActionContext 取参 -->
+        <action name="orders" class="com.lab.struts.action.OrderAction" method="run">
+            <result name="success">/orders.jsp</result>
+        </action>
+
+        <!-- 对照：白名单反例 -->
+        <action name="echo" class="com.lab.struts.action.EchoAction">
+            <result name="success">/echo.jsp</result>
+        </action>
+    </package>
+</struts>

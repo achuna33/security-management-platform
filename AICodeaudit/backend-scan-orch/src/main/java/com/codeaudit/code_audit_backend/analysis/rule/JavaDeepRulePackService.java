@@ -165,6 +165,21 @@ public class JavaDeepRulePackService {
         patterns.add("@RequestPart\\b");
         patterns.add("@MatrixVariable\\b");
         patterns.add("@ModelAttribute\\b");
+        // JAX-RS / Servlet 注解入口（TODO-175）
+        patterns.add("@QueryParam\\b");
+        patterns.add("@FormParam\\b");
+        patterns.add("@HeaderParam\\b");
+        patterns.add("@CookieParam\\b");
+        patterns.add("@PathParam\\b");
+        patterns.add("@BeanParam\\b");
+        patterns.add("@WebServlet\\b");
+        patterns.add("@WebFilter\\b");
+        // JFinal / Vert.x 读取方法（J04-1；@Mapping/@Param 与 MapStruct/MyBatis 同名，走文件级 Solon 判定不进默认表）
+        patterns.add("\\.getPara\\s*\\(");
+        patterns.add("\\.getParaMap\\s*\\(");
+        patterns.add("\\.getParaValues\\s*\\(");
+        patterns.add("\\.getParam\\s*\\(");
+        patterns.add("\\.getFormAttribute\\s*\\(");
         return patterns;
     }
 

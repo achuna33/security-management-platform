@@ -95,3 +95,26 @@ JAVA_HOME=/Library/Java/JavaVirtualMachines/jdk-1.8.jdk/Contents/Home \
 ## 5. 剩余断链
 
 v1 基线内已无剩余断链。本次追加对账已消除 3 类可确认的靶场扫描不一致：Spring MVC 注解参数、Struts setter 字段传播、跨行 ObjectInputStream 反序列化。外部靶场抽样仍显示模板/XML、SQL/ORM、服务层跨文件流、真实字节码/嵌套制品和复杂对象语义需要后续 JavaDeep/调用图/框架模型增强，不能仅靠轻量 detector 覆盖。
+
+## 6. 增补：多框架靶场与系统性兼容（TODO-175~180，2026-10-26）
+
+上节"剩余断链"中的 Struts/XML 方向已部分收口，并把当时依赖外部 /tmp 浅克隆的靶场
+固化为入库语料：
+
+- **入口识别层泛化**：JAX-RS（@Path/动词/参数绑定注解 + 资源方法请求体隐式绑定）、
+  Servlet 3.0 注解（@WebServlet/@WebFilter）、Struts2（动作类约定 + setter 参数
+  绑定 + ActionContext 取参 + struts.xml 显式 method）、JAX-WS（@WebService）。
+  dvja 形态（setter→字段→getter→execute→sink）进入收集器与 JAVA_DEEP worker
+  两条路径；`JavaSpringAccessControlDetector` 泛化为 `JavaWebAccessControlDetector`
+  （规则 slug 不变），非 Spring 项目的越权/IDOR 不再整类跳过。
+- **配置解析**：`WebXmlEntryParser` / `StrutsXmlEntryParser`（`scan/config/`），
+  随 `ProjectGlobalContextService` 采集为 `frameworkConfigEntries`（含 URL 路由），
+  供 AI 复核可达性；web.xml/struts.xml 进增量语义配置名单。
+- **JSP**：`.jsp` 进扫描面（脚本级行检测，内建 request 污点）；不做 JSP→Servlet
+  编译建模（边界，深检由 AI 审计承担）。
+- **靶场语料入库**：`backend-scan-orch/src/test/resources/benchmark/java-frameworks/`
+  （7 例正反例 + `JavaFrameworkCompatGateTest` CI 门禁）与 `eval/framework-labs/`
+  三个端到端工程（spring-mvc-war / struts2-lab / jaxrs-jersey，各含
+  expected-findings 清单）——此前 dvja 只能靠 /tmp 浅克隆复测的问题就此消除。
+- **仍开放**：模板（Freemarker/Velocity 注入面）、XML 配置式老 Spring MVC 控制器、
+  Netty/Solon/JFinal/Quarkus、JSP EL/自定义标签解析。

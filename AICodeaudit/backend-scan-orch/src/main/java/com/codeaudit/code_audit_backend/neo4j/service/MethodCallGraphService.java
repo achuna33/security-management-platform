@@ -49,12 +49,10 @@ public class MethodCallGraphService {
             String entryName = e.getKey();
             byte[] bytes = e.getValue();
             if (entryName.endsWith(".java")) {
-                String cn = entryName.replace(".java", "").replace('/', '.')
-                        .replaceFirst("^BOOT-INF\\.classes\\.", "");
+                String cn = stripPackagingClassPrefix(entryName.replace(".java", "").replace('/', '.'));
                 prescanGen.preScanDeclarations(bytes, cn);
             } else if (entryName.endsWith(".class")) {
-                String cn = entryName.replace(".class", "").replace('/', '.')
-                        .replaceFirst("^BOOT-INF\\.classes\\.", "");
+                String cn = stripPackagingClassPrefix(entryName.replace(".class", "").replace('/', '.'));
                 prescanGen.preScanClassDeclarations(bytes, cn);
             }
         }
@@ -65,12 +63,20 @@ public class MethodCallGraphService {
             if (!entryName.endsWith(".java")) {
                 continue;
             }
-            String cn = entryName.replace(".java", "").replace('/', '.')
-                    .replaceFirst("^BOOT-INF\\.classes\\.", "");
+            String cn = stripPackagingClassPrefix(entryName.replace(".java", "").replace('/', '.'));
             prescanGen.preScanSourceTypeRelations(e.getValue(), cn);
         }
         log.info("[Phase 1] 预扫描完成，全局声明索引条目数: {}", prescanGen.getGlobalDeclarationIndex().size());
         return prescanGen.getGlobalDeclarationIndex();
+    }
+
+    /**
+     * TODO-177：剥除 Spring Boot fat jar（BOOT-INF.classes.）与传统 WAR（WEB-INF.classes.）
+     * 的点分类名前缀，两者口径对齐（此前 WAR 点分形态漏剥会导致类名解析不一致）。
+     */
+    static String stripPackagingClassPrefix(String dottedClassName) {
+        String name = dottedClassName.replaceFirst("^BOOT-INF\\.classes\\.", "");
+        return name.replaceFirst("^WEB-INF\\.classes\\.", "");
     }
 
     // ════════════════════════════════════════════════════════════════════

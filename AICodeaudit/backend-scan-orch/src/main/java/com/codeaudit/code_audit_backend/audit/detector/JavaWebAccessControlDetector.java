@@ -12,13 +12,18 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Spring Web 控制器访问控制语义检测器（文本级）。
+ * Java Web 入口访问控制语义检测器（文本级，TODO-175 由 Spring 泛化为多框架）。
  *
  * <p>背景：内置 SAST 主路径 = 调用图 sink 匹配 + 污点传播，只能发现
  * 「不可信数据流入危险 API」类漏洞。越权 / 未授权 / IDOR / 敏感数据返回 /
  * 会话固定 / 明文口令比较这类「缺失某种安全控制」的漏洞没有 sink 可言，
  * 台账对比中全部漏报。本检测器按方法块做保守的语义模式匹配补齐该类盲区，
  * 每条规则都要求「命中正向信号且缺失反向（防护）信号」以压低误报。</p>
+ *
+ * <p>入口形态（TODO-175 泛化）：Spring MVC/WebFlux 控制器（@Controller/@RestController + *Mapping）、
+ * Servlet 3.0 注解（@WebServlet）、JAX-RS 资源（@Path + HTTP 动词注解）、
+ * HttpServlet 子类与 Struts2 动作（extends ActionSupport）。规则 slug 沿用
+ * {@code java-spring-access-control}，保持既有台账指纹与去重连续性。</p>
  *
  * <p>覆盖模式（对应漏洞台账一）：
  * <ol>
@@ -31,25 +36,50 @@ import java.util.regex.Pattern;
  *   <li>INFORMATION_LEAK —— catch 分支把 e.getMessage() 原样回显客户端。</li>
  * </ol>
  */
-public class JavaSpringAccessControlDetector implements SecurityIssueDetector {
+public class JavaWebAccessControlDetector implements SecurityIssueDetector {
 
     private static final String SLINK = "java-spring-access-control";
 
+    /** Web 入口类信号：Spring/Solon 控制器、@WebServlet、JAX-RS @Path 资源、HttpServlet/ActionSupport/
+     * JFinal Controller/Netty 入站处理器子类、Vert.x 路由上下文（J04-1 泛化）。 */
     private static final Pattern CONTROLLER_PATTERN = Pattern.compile(
             "@(?:Rest)?Controller\\b"
+                    + "|@WebServlet\\b"
+                    + "|@Path\\b"
+                    + "|@Mapping\\s*\\("
+                    + "|extends\\s+\\w*HttpServlet\\b"
+                    + "|extends\\s+\\w*ActionSupport\\b"
+                    + "|extends\\s+\\w*SimpleChannelInboundHandler\\b"
+                    + "|extends\\s+Controller\\b"
+                    + "|implements\\s+Servlet\\b"
+                    + "|RoutingContext"
     );
-    /** 控制器方法签名（public 修饰，含注解参数行的下一行）。 */
+    /** 控制器方法签名（public 修饰，含注解参数行的下一行）。参数组贪心到最后一个右括号，
+     * 以容忍 @PathParam("id")/@RequestParam(value="x") 等带值注解中的括号（TODO-175）。 */
     private static final Pattern METHOD_SIGNATURE = Pattern.compile(
-            "^\\s*(?:public|protected)\\s+([\\w$<>\\[\\],.]+)\\s+([A-Za-z_$][A-Za-z0-9_$]*)\\s*\\(([^)]*)\\)\\s*(?:throws[\\w\\s,.]+)?\\{"
+            "^\\s*(?:public|protected)\\s+([\\w$<>\\[\\],.]+)\\s+([A-Za-z_$][A-Za-z0-9_$]*)\\s*\\((.*)\\)\\s*(?:throws[\\w\\s,.]+)?\\{"
     );
-    private static final Pattern MAPPING_ANNOTATION = Pattern.compile(
-            "@(?:Get|Post|Put|Delete|Patch|Request)Mapping\\s*\\(([^)]*)\\)"
-    );
+    /**
+     * 入口路由注解的取值模式（admin 命名/登录入口提示用）：
+     * Spring *Mapping、JAX-RS 动词注解与 @Path、@WebServlet 的注解实参原文。
+     */
+    private static final Pattern[] MAPPING_VALUE_PATTERNS = new Pattern[]{
+            Pattern.compile("@(?:Get|Post|Put|Delete|Patch|Request)Mapping\\s*\\(([^)]*)\\)"),
+            Pattern.compile("@(?:GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)\\s*(?:\\(\\s*\"([^\"]*)\"\\s*\\))?"),
+            Pattern.compile("@Path\\s*\\(\\s*\"([^\"]*)\"\\s*\\)"),
+            Pattern.compile("@WebServlet\\s*\\(([^)]*)\\)"),
+            // Solon 路由（J04-1；MapStruct @Mapping 无字面量首参时取空串，不影响判定）
+            Pattern.compile("@Mapping\\s*\\(\\s*\"([^\"]*)\"")
+    };
+    /** 路径变量注入：Spring @PathVariable 与 JAX-RS @PathParam（TODO-175 泛化）。 */
     private static final Pattern PATH_VARIABLE = Pattern.compile(
             "@PathVariable\\s+(?:[\\w$<>\\[\\],.\\s]+?\\s+)?([A-Za-z_$][A-Za-z0-9_$]*)"
+                    + "|@PathParam\\s*(?:\\([^)]*\\))?\\s+(?:final\\s+)?[\\w$<>\\[\\],.\\s]+?\\s+([A-Za-z_$][A-Za-z0-9_$]*)"
     );
+    /** 请求参数注入形态：Spring @RequestParam 与 JAX-RS @QueryParam/@FormParam（TODO-175 泛化）。 */
     private static final Pattern REQUEST_PARAM = Pattern.compile(
             "@RequestParam\\s*(?:\\([^)]*\\))?\\s+(?:final\\s+)?[\\w$<>\\[\\],.\\s]+?\\s+([A-Za-z_$][A-Za-z0-9_$]*)"
+                    + "|@(?:QueryParam|FormParam)\\s*(?:\\([^)]*\\))?\\s+(?:final\\s+)?[\\w$<>\\[\\],.\\s]+?\\s+([A-Za-z_$][A-Za-z0-9_$]*)"
     );
     /** 鉴权/属主校验信号：方法体或注解出现即认为存在访问控制痕迹。 */
     private static final Pattern AUTHZ_SIGNAL = Pattern.compile(
@@ -352,8 +382,17 @@ public class JavaSpringAccessControlDetector implements SecurityIssueDetector {
         }
 
         String mappingValue() {
-            Matcher mapping = MAPPING_ANNOTATION.matcher(annotations);
-            return mapping.find() ? mapping.group(1) : "";
+            StringBuilder joined = new StringBuilder();
+            for (Pattern pattern : MAPPING_VALUE_PATTERNS) {
+                Matcher mapping = pattern.matcher(annotations);
+                if (mapping.find()) {
+                    if (joined.length() > 0) {
+                        joined.append(' ');
+                    }
+                    joined.append(mapping.group(1) != null ? mapping.group(1) : "");
+                }
+            }
+            return joined.toString();
         }
 
         String returnType() {
@@ -364,21 +403,21 @@ public class JavaSpringAccessControlDetector implements SecurityIssueDetector {
             return AUTHZ_SIGNAL.matcher(body).find() || AUTHZ_SIGNAL.matcher(annotations).find();
         }
 
-        /** 参数名是否为 @RequestParam 注入（形参名比较，忽略注解属性重命名）。 */
+        /** 参数名是否为请求参数注入（@RequestParam/@QueryParam/@FormParam，忽略注解属性重命名）。 */
         boolean isRequestParam(String varName) {
             if (varName == null) {
                 return false;
             }
             Matcher param = REQUEST_PARAM.matcher(params);
             while (param.find()) {
-                if (varName.equals(param.group(1))) {
+                if (varName.equals(firstGroup(param))) {
                     return true;
                 }
             }
             return false;
         }
 
-        /** 参数是否为外部可控的对象 ID（@PathVariable 或 @RequestParam 且名字像 ID）。 */
+        /** 参数是否为外部可控的对象 ID（@PathVariable/@PathParam 或请求参数且名字像 ID）。 */
         boolean isExternalIdParam(String varName) {
             if (varName == null) {
                 return false;
@@ -390,24 +429,30 @@ public class JavaSpringAccessControlDetector implements SecurityIssueDetector {
             }
             Matcher pathVar = PATH_VARIABLE.matcher(params);
             while (pathVar.find()) {
-                if (varName.equals(pathVar.group(1))) {
+                if (varName.equals(firstGroup(pathVar))) {
                     return true;
                 }
             }
             return isRequestParam(varName);
         }
 
-        /** 返回口令类参数名（@RequestParam String password / pwd 形态）。 */
+        /** 返回口令类参数名（@RequestParam/@QueryParam String password / pwd 形态）。 */
         String passwordParamName() {
             Matcher param = REQUEST_PARAM.matcher(params);
             while (param.find()) {
-                String candidate = param.group(1);
+                String candidate = firstGroup(param);
                 String lower = candidate.toLowerCase(Locale.ROOT);
                 if (lower.contains("password") || lower.contains("passwd") || lower.equals("pwd")) {
                     return candidate;
                 }
             }
             return null;
+        }
+
+        /** 双组择一正则（Spring | JAX-RS 两种形态）的命中组值。 */
+        private static String firstGroup(Matcher matcher) {
+            String value = matcher.group(1);
+            return value != null ? value : matcher.group(2);
         }
     }
 }

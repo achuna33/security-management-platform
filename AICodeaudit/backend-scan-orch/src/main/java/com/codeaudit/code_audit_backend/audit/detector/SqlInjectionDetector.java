@@ -1036,11 +1036,18 @@ public class SqlInjectionDetector implements SecurityIssueDetector {
         if ("py".equals(normalized)) {
             return "python";
         }
+        if ("jsp".equals(normalized)) {
+            return "java";
+        }
         if (!normalized.isEmpty()) {
             return normalized;
         }
         String lowerPath = filePath == null ? "" : filePath.toLowerCase(Locale.ROOT);
         if (lowerPath.endsWith(".java")) {
+            return "java";
+        }
+        // TODO-178：JSP 脚本段按 Java 语义走语句级污点（内建 request 对象同为污点源口径）
+        if (lowerPath.endsWith(".jsp")) {
             return "java";
         }
         if (lowerPath.endsWith(".js") || lowerPath.endsWith(".jsx") || lowerPath.endsWith(".mjs")

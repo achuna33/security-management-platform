@@ -63,8 +63,8 @@ class DefaultEngineJavaQualityBaselineTest {
         assertEquals(0, sql.getFalseNegative());
         assertEquals(1.0d, sql.getPrecision(), 0.0001d);
         assertEquals(1.0d, sql.getRecall(), 0.0001d);
-        assertEquals(22, report.getTotalCaseCount());
-        assertEquals(22, report.getAnalyzedCaseCount());
+        assertEquals(24, report.getTotalCaseCount());
+        assertEquals(24, report.getAnalyzedCaseCount());
         assertEquals(0, report.getUncoveredCaseCount());
         assertEquals("lightweight-detector", report.getRunnerKind());
         assertFalse(report.isProductionEquivalent());
@@ -73,7 +73,7 @@ class DefaultEngineJavaQualityBaselineTest {
         assertTrue(report.getUncoveredCaseIds().isEmpty());
         assertTrue(report.getRegressions().isEmpty());
 
-        assertHealthyRule(report, "COMMAND_INJECTION", 6, 5, 1);
+        assertHealthyRule(report, "COMMAND_INJECTION", 8, 6, 2);
         assertHealthyRule(report, "PATH_TRAVERSAL", 3, 2, 1);
         assertHealthyRule(report, "ARBITRARY_FILE_WRITE", 3, 2, 1);
         assertHealthyRule(report, "UNSAFE_DESERIALIZATION", 3, 2, 1);

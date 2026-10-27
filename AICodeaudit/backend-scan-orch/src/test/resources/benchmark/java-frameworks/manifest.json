@@ -1,0 +1,98 @@
+{
+  "corpusVersion": "java-framework-compat/v2",
+  "engineVersion": "lightweight-detector/simple-audit-engine/1",
+  "description": "TODO-179/J04-1 Java 多框架兼容门禁语料：JAX-RS / Struts2 / web.xml Servlet / JSP / Netty / Vert.x / Solon / JFinal 的正反例单文件用例，跑 SimpleAuditEngine 行级检测核对命中与抗误报（含 MyBatis @Param 同名防护反例）。",
+  "cases": [
+    {
+      "name": "JaxrsCommandInjectionVulnerable",
+      "framework": "jaxrs",
+      "ruleCode": "COMMAND_INJECTION",
+      "file": "cases/JaxrsCommandInjectionVulnerable.java",
+      "realVulnerability": true
+    },
+    {
+      "name": "JaxrsSqlInjectionSafe",
+      "framework": "jaxrs",
+      "ruleCode": "SQL_INJECTION",
+      "file": "cases/JaxrsSqlInjectionSafe.java",
+      "realVulnerability": false
+    },
+    {
+      "name": "StrutsCommandInjectionVulnerable",
+      "framework": "struts2",
+      "ruleCode": "COMMAND_INJECTION",
+      "file": "cases/StrutsCommandInjectionVulnerable.java",
+      "realVulnerability": true
+    },
+    {
+      "name": "StrutsSafeAction",
+      "framework": "struts2",
+      "ruleCode": "COMMAND_INJECTION",
+      "file": "cases/StrutsSafeAction.java",
+      "realVulnerability": false
+    },
+    {
+      "name": "WebXmlServletCommandInjectionVulnerable",
+      "framework": "servlet-webxml",
+      "ruleCode": "COMMAND_INJECTION",
+      "file": "cases/WebXmlServletCommandInjectionVulnerable.java",
+      "realVulnerability": true
+    },
+    {
+      "name": "WebXmlServletSqlSafe",
+      "framework": "servlet-webxml",
+      "ruleCode": "SQL_INJECTION",
+      "file": "cases/WebXmlServletSqlSafe.java",
+      "realVulnerability": false
+    },
+    {
+      "name": "JspScriptletCommandInjectionVulnerable",
+      "framework": "jsp",
+      "ruleCode": "COMMAND_INJECTION",
+      "file": "cases/JspScriptletCommandInjectionVulnerable.jsp",
+      "realVulnerability": true
+    },
+    {
+      "name": "NettyChannelCommandInjectionVulnerable",
+      "framework": "netty",
+      "ruleCode": "COMMAND_INJECTION",
+      "file": "cases/NettyChannelCommandInjectionVulnerable.java",
+      "realVulnerability": true
+    },
+    {
+      "name": "NettyChannelConstantSafe",
+      "framework": "netty",
+      "ruleCode": "COMMAND_INJECTION",
+      "file": "cases/NettyChannelConstantSafe.java",
+      "realVulnerability": false
+    },
+    {
+      "name": "VertxCommandInjectionVulnerable",
+      "framework": "vertx",
+      "ruleCode": "COMMAND_INJECTION",
+      "file": "cases/VertxCommandInjectionVulnerable.java",
+      "realVulnerability": true
+    },
+    {
+      "name": "SolonCommandInjectionVulnerable",
+      "framework": "solon",
+      "ruleCode": "COMMAND_INJECTION",
+      "file": "cases/SolonCommandInjectionVulnerable.java",
+      "realVulnerability": true
+    },
+    {
+      "name": "JfinalCommandInjectionVulnerable",
+      "framework": "jfinal",
+      "ruleCode": "COMMAND_INJECTION",
+      "file": "cases/JfinalCommandInjectionVulnerable.java",
+      "realVulnerability": true
+    },
+    {
+      "name": "MybatisParamNotWebSourceSafe",
+      "framework": "mybatis-negative",
+      "ruleCode": "COMMAND_INJECTION",
+      "file": "cases/MybatisParamNotWebSourceSafe.java",
+      "realVulnerability": false
+    }
+  ]
+}

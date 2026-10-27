@@ -1,6 +1,6 @@
 {
   "modelId": "java-framework-models",
-  "version": "1.3.0",
+  "version": "1.5.0",
   "language": "java",
   "entries": [
     {
@@ -10,6 +10,76 @@
       "signature": "org.springframework.web.bind.annotation.RequestParam",
       "markers": ["@RequestParam", "@RequestBody"],
       "argIndex": 0
+    },
+    {
+      "id": "netty-channel-handler",
+      "kind": "source",
+      "sourceKind": "WEB_REQUEST",
+      "signature": "io.netty.channel.SimpleChannelInboundHandler",
+      "markers": ["SimpleChannelInboundHandler", "ChannelInboundHandlerAdapter", "channelRead"]
+    },
+    {
+      "id": "vertx-routing-context",
+      "kind": "source",
+      "sourceKind": "WEB_REQUEST",
+      "signature": "io.vertx.ext.web.RoutingContext",
+      "markers": ["RoutingContext", "io.vertx.ext.web"]
+    },
+    {
+      "id": "solon-controller",
+      "kind": "source",
+      "sourceKind": "WEB_REQUEST",
+      "signature": "org.noear.solon.annotation.Mapping",
+      "markers": ["org.noear.solon", "@Mapping("]
+    },
+    {
+      "id": "jfinal-controller",
+      "kind": "source",
+      "sourceKind": "WEB_REQUEST",
+      "signature": "com.jfinal.core.Controller",
+      "markers": ["com.jfinal.core.Controller", "extends Controller", "getPara("]
+    },
+    {
+      "id": "spring-xml-controller",
+      "kind": "source",
+      "sourceKind": "WEB_REQUEST",
+      "signature": "org.springframework.web.servlet.mvc.SimpleFormController",
+      "markers": ["SimpleFormController", "handleRequestInternal", "formBackingObject", "AbstractCommandController"]
+    },
+    {
+      "id": "jaxrs-resource",
+      "kind": "source",
+      "sourceKind": "WEB_REQUEST",
+      "signature": "javax.ws.rs.Path",
+      "markers": ["@Path", "@GET", "@POST", "@PUT", "@DELETE", "@PATCH", "@HEAD", "@OPTIONS"]
+    },
+    {
+      "id": "jaxrs-param-binding",
+      "kind": "source",
+      "sourceKind": "WEB_REQUEST",
+      "signature": "javax.ws.rs.QueryParam",
+      "markers": ["@QueryParam", "@FormParam", "@HeaderParam", "@CookieParam", "@BeanParam", "@PathParam", "@MatrixParam"]
+    },
+    {
+      "id": "servlet-annotation",
+      "kind": "source",
+      "sourceKind": "WEB_REQUEST",
+      "signature": "javax.servlet.annotation.WebServlet",
+      "markers": ["@WebServlet", "@WebFilter"]
+    },
+    {
+      "id": "jaxws-webservice",
+      "kind": "source",
+      "sourceKind": "RPC",
+      "signature": "javax.jws.WebService",
+      "markers": ["@WebService", "@WebMethod"]
+    },
+    {
+      "id": "struts-action",
+      "kind": "source",
+      "sourceKind": "WEB_REQUEST",
+      "signature": "com.opensymphony.xwork2.ActionSupport",
+      "markers": ["ActionSupport", "@Action", "ActionMapping", "ServletRequestAware", "ActionContext"]
     },
     {
       "id": "kafka-listener",

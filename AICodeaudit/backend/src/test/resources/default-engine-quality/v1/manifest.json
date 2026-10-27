@@ -179,6 +179,22 @@
       "artifactKind": "SOURCE",
       "fixturePath": "default-engine-quality/v1/java/positive/CommandInjectionCollection.java",
       "expectedVulnerable": true
+    },
+    {
+      "caseId": "command-jaxrs-queryparam-positive",
+      "ruleCode": "COMMAND_INJECTION",
+      "category": "framework-entry",
+      "artifactKind": "SOURCE",
+      "fixturePath": "default-engine-quality/v1/java/positive/CommandInjectionJaxrs.java",
+      "expectedVulnerable": true
+    },
+    {
+      "caseId": "command-jaxrs-constant-negative",
+      "ruleCode": "COMMAND_INJECTION",
+      "category": "constant-negative",
+      "artifactKind": "SOURCE",
+      "fixturePath": "default-engine-quality/v1/java/negative/CommandInjectionJaxrsConstant.java",
+      "expectedVulnerable": false
     }
   ]
 }

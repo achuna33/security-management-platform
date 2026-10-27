@@ -61,7 +61,8 @@ public final class DefaultSastRuleCatalog {
                             + "|org\\.jdbi\\..*\\.(?:createQuery|createUpdate|execute)"
                             + "|org\\.jooq\\.DSLContext\\.(?:fetch|execute|resultQuery)).*",
                     "(?:getParameter|getHeader|getCookies|getInputStream|queryParam|pathVariable"
-                            + "|@RequestParam|@PathVariable|@RequestBody|@RequestHeader|@CookieValue|@QueryParam|@FormParam)",
+                            + "|@RequestParam|@PathVariable|@RequestBody|@RequestHeader|@CookieValue|@QueryParam|@FormParam"
+                            + "|@PathParam|@HeaderParam|@WebServlet)",
                     "(?:setString|setInt|setLong|setObject)",
                     "SELECT.*FROM.*WHERE.*=.*\\$"),
             new Definition(
@@ -82,7 +83,8 @@ public final class DefaultSastRuleCatalog {
                     "HIGH",
                     "<script>.*<\\/script>",
                     "java\\.io\\.(?:PrintWriter|Writer)\\.(?:print|println|write|append).*",
-                    "(?:getParameter|getHeader|@RequestParam|@PathVariable|@RequestBody)",
+                    "(?:getParameter|getHeader|@RequestParam|@PathVariable|@RequestBody"
+                            + "|@QueryParam|@FormParam|@PathParam|@HeaderParam)",
                     "(?:escapeHtml|encodeForHTML|HtmlUtils\\.htmlEscape|StringEscapeUtils\\.escapeHtml)",
                     "<script>.*<\\/script>"),
             new Definition(
@@ -92,7 +94,8 @@ public final class DefaultSastRuleCatalog {
                     "CRITICAL",
                     "Runtime\\.getRuntime\\(\\)\\.exec",
                     "(?:java\\.lang\\.Runtime\\.exec|java\\.lang\\.ProcessBuilder\\.(?:start|startPipeline)).*",
-                    "(?:getParameter|getHeader|@RequestParam|@PathVariable|@RequestBody)",
+                    "(?:getParameter|getHeader|@RequestParam|@PathVariable|@RequestBody"
+                            + "|@QueryParam|@FormParam|@PathParam|@HeaderParam)",
                     "(?:allowlist|whitelist|validateCommand|validateArgument)",
                     "Runtime\\.getRuntime\\(\\)\\.exec"),
             new Definition(
@@ -114,7 +117,8 @@ public final class DefaultSastRuleCatalog {
                     "(?:java\\.io\\.(?:FileInputStream|FileReader|RandomAccessFile)\\.<init>"
                             + "|java\\.nio\\.file\\.Files\\.(?:readAllBytes|readAllLines|readString|newInputStream|newBufferedReader|lines)"
                             + "|org\\.springframework\\.core\\.io\\.FileSystemResource\\.(?:getInputStream|getContentAsByteArray|getContentAsString)).*",
-                    "(?:getParameter|getHeader|getPathInfo|getRequestURI|@RequestParam|@PathVariable|@RequestBody)",
+                    "(?:getParameter|getHeader|getPathInfo|getRequestURI|@RequestParam|@PathVariable|@RequestBody"
+                            + "|@QueryParam|@FormParam|@PathParam|@HeaderParam)",
                     "(?:normalize|toRealPath|getCanonicalPath|PathUtils\\.safeJoin|FilenameUtils\\.getName|startsWith)",
                     "(?:\\.\\./|\\.\\.\\\\|Files\\.readAllBytes|Paths\\.get|FileInputStream)"),
             new Definition(
@@ -235,7 +239,8 @@ public final class DefaultSastRuleCatalog {
                             + "|com\\.alibaba\\.druid\\.pool\\.(?:DruidAbstractDataSource|DruidDataSource)\\.setUrl"
                             + "|org\\.springframework\\.boot\\.autoconfigure\\.jdbc\\.DataSourceProperties\\.setUrl).*",
                     "(?:getParameter|getHeader|getCookies|getInputStream|queryParam|pathVariable"
-                            + "|@RequestParam|@PathVariable|@RequestBody|@RequestHeader|@CookieValue|@QueryParam|@FormParam)",
+                            + "|@RequestParam|@PathVariable|@RequestBody|@RequestHeader|@CookieValue|@QueryParam|@FormParam"
+                            + "|@PathParam|@HeaderParam|@WebServlet)",
                     "(?:allowlistJdbcUrl|whitelistJdbcUrl|validateJdbcUrl|isTrustedDatabaseHost|ALLOWED_JDBC_HOSTS)",
                     "(?:DriverManager\\.getConnection|setJdbcUrl|autoDeserialize|allowLoadLocalInfile|queryInterceptors)"),
             new Definition(

@@ -861,6 +861,8 @@ public class JavaDeepAnalyzer {
             String pendingMapping = null;
             String currentClass = "";
             String packageName = inferPackageName(codeLines);
+            // J04-1：文件级 Solon 探测——@Mapping 与 MapStruct 同名，仅在 Solon 文件内按入口注解处理
+            boolean solonArtifact = joinContains(artifact.getLines(), "org.noear.solon");
             Set<String> currentInterfaces = new HashSet<String>();
             Map<String, String> currentFields = new LinkedHashMap<String, String>();
             Map<String, String> currentFieldConcreteTypes = new LinkedHashMap<String, String>();
@@ -904,10 +906,11 @@ public class JavaDeepAnalyzer {
                                 currentFieldConcreteTypes, globalBraceDepth + 1));
                     }
                 }
-                if (isMappingAnnotation(trimmed)) {
+                if (isMappingAnnotation(trimmed) || isWebEntryAnnotation(trimmed, solonArtifact)) {
                     pendingMapping = trimSnippet(trimmed);
                 }
                 if (looksLikeMethodDeclaration(trimmed)) {
+                    String frameMethodName = inferMethodName(artifact.getLines(), i);
                     current = new MethodFrame(
                             artifact.getPath(),
                             currentClass,
@@ -916,10 +919,11 @@ public class JavaDeepAnalyzer {
                             currentInterfaces,
                             currentFields,
                             currentFieldConcreteTypes,
-                            inferMethodName(artifact.getLines(), i),
-                            inferMethodReturnType(trimmed, inferMethodName(artifact.getLines(), i), currentClass),
+                            frameMethodName,
+                            inferMethodReturnType(trimmed, frameMethodName, currentClass),
                             lineNo);
-                    current.requestEntry = pendingMapping != null || trimmed.contains("@Request");
+                    current.requestEntry = pendingMapping != null || isWebEntryAnnotation(trimmed, solonArtifact)
+                            || isStrutsActionEntryMethod(currentClass, index, frameMethodName);
                     current.annotation = pendingMapping;
                     seedTaintedParameters(current, trimmed, sourceMatchers);
                     pendingMapping = null;
@@ -1538,7 +1542,12 @@ public class JavaDeepAnalyzer {
                 || "ServletRequest".equals(simple)
                 || "MultipartHttpServletRequest".equals(simple)
                 || "WebRequest".equals(simple)
-                || "NativeWebRequest".equals(simple);
+                || "NativeWebRequest".equals(simple)
+                // Netty / Vert.x 入口载体（J04-1）：消息本体另行标污
+                || "ChannelHandlerContext".equals(simple)
+                || "RoutingContext".equals(simple)
+                || "HttpServerRequest".equals(simple)
+                || "HttpServerResponse".equals(simple);
     }
 
     private boolean isFrameworkInfrastructureParameter(String parameter, String type) {
@@ -1561,7 +1570,9 @@ public class JavaDeepAnalyzer {
                 || "TimeZone".equals(simple)
                 || "ZoneId".equals(simple)
                 || "OutputStream".equals(simple)
-                || "Writer".equals(simple);
+                || "Writer".equals(simple)
+                // 老 Spring MVC 绑定结果异常（J04-1）
+                || "BindException".equals(simple);
     }
 
     private String requestBindingAnnotation(String parameter) {
@@ -1573,7 +1584,14 @@ public class JavaDeepAnalyzer {
                 {"@RequestBody", "HTTP_REQUEST_BODY"},
                 {"@RequestPart", "HTTP_MULTIPART_PART"},
                 {"@MatrixVariable", "HTTP_MATRIX_VARIABLE"},
-                {"@ModelAttribute", "HTTP_MODEL_ATTRIBUTE"}
+                {"@ModelAttribute", "HTTP_MODEL_ATTRIBUTE"},
+                // JAX-RS 绑定注解（TODO-175）
+                {"@QueryParam", "HTTP_REQUEST_PARAMETER"},
+                {"@FormParam", "HTTP_REQUEST_PARAMETER"},
+                {"@PathParam", "HTTP_PATH_VARIABLE"},
+                {"@HeaderParam", "HTTP_REQUEST_HEADER"},
+                {"@CookieParam", "HTTP_COOKIE"},
+                {"@BeanParam", "HTTP_REQUEST_PARAMETER"}
         };
         for (String[] binding : bindings) {
             if (parameter.contains(binding[0])) {
@@ -5281,6 +5299,90 @@ public class JavaDeepAnalyzer {
                 || normalized.contains("patchmapping");
     }
 
+    /**
+     * TODO-175/J04-1：方法级 Web 入口注解（JAX-RS 动词/@Path、Servlet @WebServlet/@WebFilter、Struts2 @Action）
+     * 与网络框架入口信号（Netty ChannelHandlerContext / Vert.x RoutingContext 形参行）。
+     * Solon @Mapping 与 MapStruct @Mapping 同名，仅在 import org.noear.solon 的文件内生效。
+     * JAX-RS 动词是裸词（@GET/@POST），按大小写敏感匹配避免与普通标识符混淆。
+     */
+    private boolean isWebEntryAnnotation(String line, boolean solonArtifact) {
+        if (!StringUtils.hasText(line)) {
+            return false;
+        }
+        if (line.contains("@Request")) {
+            return true;
+        }
+        if (line.contains("@Path") || line.contains("@WebServlet") || line.contains("@WebFilter")
+                || line.contains("@Action")) {
+            return true;
+        }
+        // Netty / Vert.x 入口载体出现在签名行（channelRead(ctx,...)/handle(RoutingContext)）
+        if (line.contains("ChannelHandlerContext") || line.contains("RoutingContext")) {
+            return true;
+        }
+        if (solonArtifact && line.contains("@Mapping")) {
+            return true;
+        }
+        return line.contains("@GET") || line.contains("@POST") || line.contains("@PUT")
+                || line.contains("@DELETE") || line.contains("@PATCH") || line.contains("@HEAD")
+                || line.contains("@OPTIONS");
+    }
+
+    /** 文件级 marker 探测（J04-1）：任一行包含目标串即命中（行数上限保护，避免大文件全扫）。 */
+    private static boolean joinContains(List<String> lines, String marker) {
+        int limit = Math.min(lines.size(), 200);
+        for (int i = 0; i < limit; i++) {
+            String line = lines.get(i);
+            if (line != null && line.contains(marker)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * TODO-176：Struts2 动作类入口方法（execute / 参数绑定 setter）。
+     * 动作类判定：类名 *Action 约定、父类 *ActionSupport、实现 Action/ServletRequestAware/
+     * SessionAware/ParameterAware（与 backend-scan-orch 行级检测器 frameworkActionClass 口径一致）。
+     */
+    private boolean isStrutsActionEntryMethod(String className, SemanticIndex index, String methodName) {
+        if (!StringUtils.hasText(methodName) || !isStrutsEntryMethodName(methodName)) {
+            return false;
+        }
+        if (StringUtils.hasText(className) && className.endsWith("Action")) {
+            return true;
+        }
+        Set<String> supers = index.classSuperTypes.get(className);
+        if (supers != null) {
+            for (String parent : supers) {
+                if (parent != null && parent.endsWith("ActionSupport")) {
+                    return true;
+                }
+            }
+        }
+        Set<String> faces = index.classInterfaces.get(className);
+        if (faces != null) {
+            for (String face : faces) {
+                String simple = face != null && face.contains(".")
+                        ? face.substring(face.lastIndexOf('.') + 1) : face;
+                if ("Action".equals(simple) || "ServletRequestAware".equals(simple)
+                        || "SessionAware".equals(simple) || "ParameterAware".equals(simple)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /** execute 或 setXxx 形态的 Struts 入口方法名。 */
+    private boolean isStrutsEntryMethodName(String methodName) {
+        if ("execute".equals(methodName)) {
+            return true;
+        }
+        return methodName.length() > 3 && methodName.startsWith("set")
+                && Character.isUpperCase(methodName.charAt(3));
+    }
+
     private String inferDeclaredName(String line, String token) {
         String marker = token + " ";
         int idx = line.indexOf(marker);
@@ -6688,6 +6790,21 @@ public class JavaDeepAnalyzer {
         patterns.add("@RequestPart\\b");
         patterns.add("@MatrixVariable\\b");
         patterns.add("@ModelAttribute\\b");
+        // JAX-RS / Servlet 注解入口（TODO-175）
+        patterns.add("@QueryParam\\b");
+        patterns.add("@FormParam\\b");
+        patterns.add("@HeaderParam\\b");
+        patterns.add("@CookieParam\\b");
+        patterns.add("@PathParam\\b");
+        patterns.add("@BeanParam\\b");
+        patterns.add("@WebServlet\\b");
+        patterns.add("@WebFilter\\b");
+        // JFinal / Vert.x 读取方法（J04-1；@Mapping/@Param 与 MapStruct/MyBatis 同名，走 Solon 文件级判定不进默认表）
+        patterns.add("\\.getPara\\s*\\(");
+        patterns.add("\\.getParaMap\\s*\\(");
+        patterns.add("\\.getParaValues\\s*\\(");
+        patterns.add("\\.getParam\\s*\\(");
+        patterns.add("\\.getFormAttribute\\s*\\(");
         return patterns;
     }
 

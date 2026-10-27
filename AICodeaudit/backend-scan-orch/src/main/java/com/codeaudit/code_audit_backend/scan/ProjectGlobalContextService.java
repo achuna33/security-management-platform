@@ -1,5 +1,9 @@
 package com.codeaudit.code_audit_backend.scan;
 
+import com.codeaudit.code_audit_backend.scan.config.FrameworkConfigEntryRegistry;
+import com.codeaudit.code_audit_backend.scan.config.SpringXmlEntryParser;
+import com.codeaudit.code_audit_backend.scan.config.StrutsXmlEntryParser;
+import com.codeaudit.code_audit_backend.scan.config.WebXmlEntryParser;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -113,6 +117,7 @@ public class ProjectGlobalContextService {
         Map<String, String> installLocks = new LinkedHashMap<String, String>();
         Map<String, Boolean> envDebug = new LinkedHashMap<String, Boolean>();
         Map<String, Boolean> manifests = new LinkedHashMap<String, Boolean>();
+        FrameworkConfigEntryRegistry.Builder configEntries = FrameworkConfigEntryRegistry.builder();
         try (ZipFile zip = new ZipFile(zipPath.toFile())) {
             Enumeration<? extends ZipEntry> entries = zip.entries();
             while (entries.hasMoreElements()) {
@@ -147,6 +152,9 @@ public class ProjectGlobalContextService {
                         manifests.put(lockMarker(lock), true);
                     }
                 }
+                // TODO-176/177：框架配置入口（web.xml / struts.xml）
+                collectFrameworkConfigEntry(fileName, manifests,
+                        readText(zip, entry, MAX_CONFIG_XML_CHARS), configEntries);
             }
         }
         if (!installLocks.isEmpty()) {
@@ -161,13 +169,15 @@ public class ProjectGlobalContextService {
             context.put("envDebugOn", debugOn);
         }
         putManifestCompleteness(manifests, context);
+        putFrameworkConfigEntries(configEntries.build(), context);
     }
 
     private void collectDirectoryShallow(Path root, Map<String, Object> context) throws Exception {
         Map<String, String> installLocks = new LinkedHashMap<String, String>();
         Map<String, Boolean> envDebug = new LinkedHashMap<String, Boolean>();
         Map<String, Boolean> manifests = new LinkedHashMap<String, Boolean>();
-        probeDirectoryEntry(root, root, installLocks, envDebug, manifests);
+        FrameworkConfigEntryRegistry.Builder configEntries = FrameworkConfigEntryRegistry.builder();
+        probeDirectoryEntry(root, root, installLocks, envDebug, manifests, configEntries);
         try (java.nio.file.DirectoryStream<Path> stream = Files.newDirectoryStream(root)) {
             for (Path child : stream) {
                 if (Files.isDirectory(child)) {
@@ -175,7 +185,7 @@ public class ProjectGlobalContextService {
                     if ("node_modules".equals(name) || "vendor".equals(name) || ".git".equals(name)) {
                         continue;
                     }
-                    probeDirectoryEntry(root, child, installLocks, envDebug, manifests);
+                    probeDirectoryEntry(root, child, installLocks, envDebug, manifests, configEntries);
                 }
             }
         }
@@ -191,10 +201,12 @@ public class ProjectGlobalContextService {
             context.put("envDebugOn", debugOn);
         }
         putManifestCompleteness(manifests, context);
+        putFrameworkConfigEntries(configEntries.build(), context);
     }
 
     private void probeDirectoryEntry(Path root, Path dir, Map<String, String> installLocks,
-                                     Map<String, Boolean> envDebug, Map<String, Boolean> manifests) throws Exception {
+                                     Map<String, Boolean> envDebug, Map<String, Boolean> manifests,
+                                     FrameworkConfigEntryRegistry.Builder configEntries) throws Exception {
         try (java.nio.file.DirectoryStream<Path> stream = Files.newDirectoryStream(dir)) {
             for (Path file : stream) {
                 if (!Files.isRegularFile(file)) {
@@ -225,6 +237,15 @@ public class ProjectGlobalContextService {
                     if (fileName.equals(lock)) {
                         manifests.put(lockMarker(lock), true);
                     }
+                }
+                // TODO-176/177：框架配置入口（web.xml / struts.xml）
+                if (isFrameworkConfigFile(fileName)) {
+                    byte[] bytes = Files.readAllBytes(file);
+                    String text = new String(bytes, StandardCharsets.UTF_8);
+                    if (text.length() > MAX_CONFIG_XML_CHARS) {
+                        text = text.substring(0, MAX_CONFIG_XML_CHARS);
+                    }
+                    collectFrameworkConfigEntry(fileName, manifests, text, configEntries);
                 }
             }
         }
@@ -260,6 +281,111 @@ public class ProjectGlobalContextService {
     private static String lowerFileName(String entryName) {
         String lower = entryName.toLowerCase();
         return lower.contains("/") ? lower.substring(lower.lastIndexOf('/') + 1) : lower;
+    }
+
+    // ---- TODO-176/177：框架配置入口（web.xml / struts.xml）采集 ----
+
+    private static final int MAX_CONFIG_XML_CHARS = 2 * 1024 * 1024;
+    private static final int MAX_CONFIG_ENTRIES = 2000;
+    private static final int MAX_CONFIG_ENTRY_SUMMARY = 50;
+
+    private final StrutsXmlEntryParser strutsXmlEntryParser = new StrutsXmlEntryParser();
+    private final WebXmlEntryParser webXmlEntryParser = new WebXmlEntryParser();
+    private final SpringXmlEntryParser springXmlEntryParser = new SpringXmlEntryParser();
+
+    private static boolean isFrameworkConfigFile(String fileName) {
+        return "web.xml".equals(fileName) || "struts.xml".equals(fileName)
+                || "struts-plugin.xml".equals(fileName)
+                // J04-1：老 Spring MVC / Dubbo XML 声明式入口
+                || fileName.endsWith("-servlet.xml")
+                || fileName.equals("spring.xml")
+                || (fileName.startsWith("applicationContext") && fileName.endsWith(".xml"))
+                || (fileName.startsWith("dubbo") && fileName.endsWith(".xml"))
+                // 候选池：任意 .xml 由内容标记（<beans/<struts/<web-app/dubbo:service）嗅探后再解析
+                || fileName.endsWith(".xml");
+    }
+
+    /**
+     * 内容标记嗅探：短名单文件直接解析；其余 .xml 须含框架标记才进解析器
+     * （真实工程里 dubbo 配置常命名为 provider.xml/spring-*.xml，文件名白名单覆盖不到）。
+     */
+    private static boolean isNamedFrameworkConfig(String fileName) {
+        return "web.xml".equals(fileName) || "struts.xml".equals(fileName)
+                || "struts-plugin.xml".equals(fileName)
+                || fileName.endsWith("-servlet.xml")
+                || fileName.equals("spring.xml")
+                || (fileName.startsWith("applicationContext") && fileName.endsWith(".xml"))
+                || (fileName.startsWith("dubbo") && fileName.endsWith(".xml"));
+    }
+
+    private static boolean hasFrameworkContentMarker(String content) {
+        if (content == null) {
+            return false;
+        }
+        // 只看开头段（根元素与命名空间声明都在头部；避免大文档全文扫描）
+        String head = content.length() > 8192 ? content.substring(0, 8192) : content;
+        return head.contains("<beans") || head.contains("dubbo:service")
+                || head.contains("<struts") || head.contains("<web-app");
+    }
+
+    private void collectFrameworkConfigEntry(String fileName, Map<String, Boolean> manifests,
+            String content, FrameworkConfigEntryRegistry.Builder builder) {
+        if (!isFrameworkConfigFile(fileName) || content == null) {
+            return;
+        }
+        boolean strutsLike = fileName.startsWith("struts");
+        boolean webXml = fileName.equals("web.xml");
+        if (!isNamedFrameworkConfig(fileName)) {
+            // 候选池内容嗅探：按根元素/命名空间标记路由到对应解析器
+            String head = content.length() > 8192 ? content.substring(0, 8192) : content;
+            strutsLike = head.contains("<struts");
+            webXml = head.contains("<web-app");
+            if (!strutsLike && !webXml && !head.contains("<beans") && !head.contains("dubbo:service")) {
+                return;
+            }
+        }
+        manifests.put(fileName, Boolean.TRUE);
+        java.util.List<FrameworkConfigEntryRegistry.ConfigEntry> parsed;
+        if (strutsLike) {
+            parsed = strutsXmlEntryParser.parse(content).getEntries();
+        } else if (webXml) {
+            parsed = webXmlEntryParser.parse(content);
+        } else {
+            // Spring MVC / Dubbo XML（非 beans 根的常规 XML 静默返回空）
+            parsed = springXmlEntryParser.parse(content);
+        }
+        for (FrameworkConfigEntryRegistry.ConfigEntry entry : parsed) {
+            if (builder.size() >= MAX_CONFIG_ENTRIES) {
+                return;
+            }
+            builder.add(entry);
+        }
+    }
+
+    private void putFrameworkConfigEntries(FrameworkConfigEntryRegistry registry, Map<String, Object> context) {
+        if (registry.isEmpty()) {
+            return;
+        }
+        java.util.List<Map<String, String>> summary = new java.util.ArrayList<Map<String, String>>();
+        for (FrameworkConfigEntryRegistry.ConfigEntry entry : registry.getEntries()) {
+            if (summary.size() >= MAX_CONFIG_ENTRY_SUMMARY) {
+                break;
+            }
+            Map<String, String> row = new LinkedHashMap<String, String>();
+            row.put("framework", entry.getKind().framework());
+            row.put("kind", entry.getKind().name().toLowerCase(java.util.Locale.ROOT));
+            row.put("className", entry.getClassName());
+            row.put("methodName", entry.getMethodName() != null
+                    ? entry.getMethodName()
+                    : (entry.getKind() == FrameworkConfigEntryRegistry.EntryKind.ACTION ? "execute" : ""));
+            if (entry.getRoute() != null) {
+                row.put("route", entry.getRoute());
+            }
+            summary.add(row);
+        }
+        context.put("frameworks", registry.frameworks());
+        context.put("frameworkConfigEntryCount", registry.size());
+        context.put("frameworkConfigEntries", summary);
     }
 
     private static String readSnippet(ZipFile zip, ZipEntry entry) {

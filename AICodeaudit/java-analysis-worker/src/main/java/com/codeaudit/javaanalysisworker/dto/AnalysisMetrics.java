@@ -8,13 +8,32 @@ public class AnalysisMetrics {
     private int ruleGroupCount;
     private int candidateFindingCount;
     private int persistedFindingCount;
-    // 以下为 backend 契约字段（worker-v1 golden fixtures 锁定），worker 仅容忍
+    // 以下为 backend 契约字段（worker-v1 golden fixtures 锁定），worker 仅容忍。
+    // M6.3 三值对账（与 backend AnalysisMetrics 同名口径）：证据去重后行数 / verdict 闸门后漏洞行数
+    private int evidenceRowPersistedCount;
+    private int vulnerabilityRowPersistedCount;
     private int failedFileCount;
     private int failedRuleCount;
     private int timedOutStageCount;
     private int truncatedResultCount;
     private int persistenceFailureCount;
     private Map<String, Object> stageMetrics;
+
+    public int getEvidenceRowPersistedCount() {
+        return evidenceRowPersistedCount;
+    }
+
+    public void setEvidenceRowPersistedCount(int evidenceRowPersistedCount) {
+        this.evidenceRowPersistedCount = evidenceRowPersistedCount;
+    }
+
+    public int getVulnerabilityRowPersistedCount() {
+        return vulnerabilityRowPersistedCount;
+    }
+
+    public void setVulnerabilityRowPersistedCount(int vulnerabilityRowPersistedCount) {
+        this.vulnerabilityRowPersistedCount = vulnerabilityRowPersistedCount;
+    }
 
     public int getFailedFileCount() {
         return failedFileCount;

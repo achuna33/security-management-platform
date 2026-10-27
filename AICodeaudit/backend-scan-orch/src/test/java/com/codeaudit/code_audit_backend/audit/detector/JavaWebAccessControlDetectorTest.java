@@ -13,9 +13,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * 漏洞台账基准回测：以 Vul 靶场（com.example.vuln）真实代码形态为样例，
  * 验证访问控制语义检测器的命中与抗误报。
  */
-class JavaSpringAccessControlDetectorTest {
+class JavaWebAccessControlDetectorTest {
 
-    private final JavaSpringAccessControlDetector detector = new JavaSpringAccessControlDetector();
+    private final JavaWebAccessControlDetector detector = new JavaWebAccessControlDetector();
 
     private static final String ROLE_TRUST_CONTROLLER = String.join("\n",
             "@RestController",
@@ -155,5 +155,82 @@ class JavaSpringAccessControlDetectorTest {
                 "public class Service { public String role(String role) { return role.equals(\"admin\") ? \"a\" : \"b\"; } }",
                 "java", "Service.java");
         assertEquals(0, findings.size());
+    }
+
+    // ---- TODO-175：非 Spring 入口形态泛化 ----
+
+    private static final String JAXRS_IDOR_RESOURCE = String.join("\n",
+            "import javax.ws.rs.*;",
+            "@Path(\"/api\")",
+            "public class UserResource {",
+            "    @GET",
+            "    @Path(\"/user/{id}\")",
+            "    public User getUser(@PathParam(\"id\") Long id) {",
+            "        return userService.getUserById(id);",
+            "    }",
+            "}");
+
+    private static final String JAXRS_ROLE_TRUST_RESOURCE = String.join("\n",
+            "import javax.ws.rs.*;",
+            "@Path(\"/admin\")",
+            "public class AdminResource {",
+            "    @GET",
+            "    public String view(@QueryParam(\"role\") String role) {",
+            "        if (role.equals(\"admin\")) {",
+            "            return \"admin view\";",
+            "        }",
+            "        return \"denied\";",
+            "    }",
+            "}");
+
+    private static final String WEBSERVLET_ADMIN_PAGE = String.join("\n",
+            "import javax.servlet.annotation.WebServlet;",
+            "import javax.servlet.http.*;",
+            "@WebServlet(name = \"adminPage\", urlPatterns = {\"/admin/page\"})",
+            "public class AdminPageServlet extends HttpServlet {",
+            "    protected void doGet(HttpServletRequest request, HttpServletResponse response) {",
+            "        String role = request.getParameter(\"role\");",
+            "        if (role.equals(\"admin\")) {",
+            "            write(response, \"admin\");",
+            "        }",
+            "    }",
+            "}");
+
+    @Test
+    void detectsJaxrsIdorByPathParam() {
+        List<VulnerabilityDTO> findings = detector.detect(JAXRS_IDOR_RESOURCE, "java", "UserResource.java");
+        assertTrue(findings.stream().anyMatch(v -> "IDOR".equals(v.getType())),
+                "JAX-RS @PathParam + getById 应命中 IDOR: " + findings);
+    }
+
+    @Test
+    void detectsJaxrsRoleParamTrust() {
+        List<VulnerabilityDTO> findings = detector.detect(JAXRS_ROLE_TRUST_RESOURCE, "java", "AdminResource.java");
+        assertTrue(findings.stream().anyMatch(v -> "AUTH_BYPASS".equals(v.getType())),
+                "JAX-RS @QueryParam 角色信任应命中 AUTH_BYPASS: " + findings);
+    }
+
+    @Test
+    void detectsWebServletRoleParamTrust() {
+        List<VulnerabilityDTO> findings = detector.detect(WEBSERVLET_ADMIN_PAGE, "java", "AdminPageServlet.java");
+        assertTrue(findings.stream().anyMatch(v -> "AUTH_BYPASS".equals(v.getType())),
+                "@WebServlet 入口的角色参数信任应命中 AUTH_BYPASS: " + findings);
+    }
+
+    // ---- J04-1：JFinal / Netty 入口形态 ----
+
+    @Test
+    void detectsJfinalAdminEntryWithoutAuthz() {
+        String code = String.join("\n",
+                "import com.jfinal.core.Controller;",
+                "public class AdminController extends Controller {",
+                "    public void adminPanel() {",
+                "        String role = getPara(\"role\");",
+                "        render(\"admin.html\");",
+                "    }",
+                "}");
+        List<VulnerabilityDTO> findings = detector.detect(code, "java", "AdminController.java");
+        assertTrue(findings.stream().anyMatch(v -> "AUTH_BYPASS".equals(v.getType())),
+                "JFinal admin 命名入口无鉴权信号应命中 AUTH_BYPASS: " + findings);
     }
 }

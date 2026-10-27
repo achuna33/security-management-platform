@@ -25,7 +25,7 @@ import lombok.extern.slf4j.Slf4j;
 import java.util.*;
 
 /**
- * 从 Spring / Spring Boot / Servlet(Tomcat) 相关 API 与绑定注解中收集「Web 输入」污点源，
+ * 从 Spring / Spring Boot / Servlet(Tomcat) / JAX-RS（TODO-175）相关 API 与绑定注解中收集「Web 输入」污点源，
  * 变量名 → 类型，供 {@link com.codeaudit.code_audit_backend.audit.cpg.CPGFlowService} 合并进 pollutionSourceMap。
  * <p>
  * 语言级别与工程一致为 <b>Java 8</b>：不使用 {@code var}、{@code String.isBlank}、{@code Optional.isEmpty} 等 Java 9+ API。
@@ -38,9 +38,12 @@ public final class WebFrameworkTaintSourceCollector {
     }
 
     /**
-     * Spring MVC / WebFlux 等：绑定到 HTTP 输入的形参注解简单名。
+     * Spring MVC / WebFlux、JAX-RS、Solon（J04-1）等：绑定到 HTTP 输入的形参注解简单名。
+     * 注意：Solon 的 @Param 与 MyBatis @Param 同名，不在此集合——由
+     * {@link #isSolonParamAnnotation} 按 import 表做 FQN 判定后单独收集。
      */
     private static final Set<String> WEB_BINDING_PARAM_ANNOTATIONS = new HashSet<>(Arrays.asList(
+            // Spring MVC / WebFlux
             "RequestParam",
             "PathVariable",
             "RequestBody",
@@ -48,19 +51,50 @@ public final class WebFrameworkTaintSourceCollector {
             "CookieValue",
             "RequestHeader",
             "RequestPart",
-            "MatrixVariable"
+            "MatrixVariable",
+            // JAX-RS（javax.ws.rs / jakarta.ws.rs，简单名同名）
+            "QueryParam",
+            "FormParam",
+            "HeaderParam",
+            "CookieParam",
+            "PathParam",
+            "BeanParam"
     ));
 
     /**
-     * Spring MVC / WebFlux：标识方法本身是 HTTP handler 的注解。
+     * 与其他常用库同名的绑定注解（Solon @Param ↔ MyBatis @Param、Solon @Body ↔ Retrofit @Body）：
+     * 仅当 import 表证明是 org.noear.solon.annotation.* 时才按 Web 绑定处理。
+     */
+    private static final String SOLON_ANNOTATION_PREFIX = "org.noear.solon.annotation.";
+
+    /**
+     * Spring MVC / WebFlux、JAX-RS、Solon（J04-1）等：标识方法本身是 HTTP handler 的注解。
+     * JAX-RS 动词注解（GET/POST/...）与 Solon 动词注解（Get/Post/...）为精确简单名匹配，
+     * 不会误伤同名的其他标识符；Solon @Mapping 与 MapStruct @Mapping 同名，
+     * 由 {@link #hasSolonHandlerAnnotation} 按 import 表判定。
      */
     private static final Set<String> WEB_HANDLER_METHOD_ANNOTATIONS = new HashSet<>(Arrays.asList(
+            // Spring MVC / WebFlux
             "RequestMapping",
             "GetMapping",
             "PostMapping",
             "PutMapping",
             "DeleteMapping",
-            "PatchMapping"
+            "PatchMapping",
+            // JAX-RS 方法级注解（@Path 也可用于子资源定位器）
+            "Path",
+            "GET",
+            "POST",
+            "PUT",
+            "DELETE",
+            "HEAD",
+            "OPTIONS",
+            "PATCH",
+            // Solon 动词注解（org.noear.solon.annotation.*；@Mapping 单独 FQN 判定）
+            "Get",
+            "Post",
+            "Put",
+            "Delete"
     ));
 
     private static final Set<String> SIMPLE_WEB_BINDABLE_TYPES = new HashSet<>(Arrays.asList(
@@ -117,6 +151,16 @@ public final class WebFrameworkTaintSourceCollector {
             // 安全主体与 IO 通道
             "Principal", "Authentication", "AuthenticationPrincipal",
             "InputStream", "OutputStream", "Reader", "Writer",
+            // JAX-RS @Context 注入型形参（TODO-175）：框架上下文载体，非用户数据
+            "HttpHeaders", "UriInfo", "SecurityContext", "ContainerRequestContext",
+            "AsyncResponse", "ResourceContext", "Providers", "Request",
+            // Servlet/JSP 上下文
+            "ServletContext", "ServletConfig", "PageContext",
+            // 老 Spring MVC 绑定结果异常（J04-1：XML 配置式一代 onSubmit 第三参）
+            "BindException",
+            // Netty / Vert.x 注入载体（J04-1）：网络/路由上下文，消息本体另行标污
+            "ChannelHandlerContext", "Channel", "EventLoop",
+            "RoutingContext", "HttpServerRequest", "HttpServerResponse", "Buffer",
             // 通用承载（绑定无意义）
             "Object", "Class", "Locale", "TimeZone", "ZoneId"
     ));
@@ -151,7 +195,14 @@ public final class WebFrameworkTaintSourceCollector {
             // Spring WebRequest / ServletWebRequest
             "getHeaderValues",
             // MultipartFile（文件名；字节流请依赖 @RequestPart MultipartFile 形参污点）
-            "getOriginalFilename"
+            "getOriginalFilename",
+            // Vert.x（J04-1）：HttpServerRequest.getParam / getFormAttribute（接收者无关，方法名口径同 getHeader）
+            "getParam",
+            "getFormAttribute",
+            // JFinal（J04-1）：Controller.getPara 系（无接收者调用）
+            "getPara",
+            "getParaMap",
+            "getParaValues"
     ));
 
     /**
@@ -169,6 +220,16 @@ public final class WebFrameworkTaintSourceCollector {
             put("CookieValue", TaintSource.SourceType.COOKIE);
             put("RequestHeader", TaintSource.SourceType.HTTP_HEADER);
             put("RequestPart", TaintSource.SourceType.FILE_UPLOAD);
+            // JAX-RS 绑定注解（TODO-175）
+            put("QueryParam", TaintSource.SourceType.HTTP_PARAMETER);
+            put("FormParam", TaintSource.SourceType.HTTP_PARAMETER);
+            put("PathParam", TaintSource.SourceType.PATH_VARIABLE);
+            put("HeaderParam", TaintSource.SourceType.HTTP_HEADER);
+            put("CookieParam", TaintSource.SourceType.COOKIE);
+            put("BeanParam", TaintSource.SourceType.HTTP_PARAMETER);
+            // Solon 绑定注解（J04-1，FQN 判定后进入）
+            put("Param", TaintSource.SourceType.HTTP_PARAMETER);
+            put("Body", TaintSource.SourceType.HTTP_BODY);
         }
     };
 
@@ -194,6 +255,12 @@ public final class WebFrameworkTaintSourceCollector {
             put("getParts", TaintSource.SourceType.FILE_UPLOAD);
             put("getOriginalFilename", TaintSource.SourceType.FILE_UPLOAD);
             put("getCookies", TaintSource.SourceType.COOKIE);
+            // Vert.x / JFinal（J04-1）
+            put("getParam", TaintSource.SourceType.HTTP_PARAMETER);
+            put("getFormAttribute", TaintSource.SourceType.HTTP_PARAMETER);
+            put("getPara", TaintSource.SourceType.HTTP_PARAMETER);
+            put("getParaMap", TaintSource.SourceType.HTTP_PARAMETER);
+            put("getParaValues", TaintSource.SourceType.HTTP_PARAMETER);
         }
     };
 
@@ -277,6 +344,8 @@ public final class WebFrameworkTaintSourceCollector {
 
             collectFromAnnotatedParameters(md, importMap, out, categoriesOut);
             collectFromImplicitHandlerParameters(md, importMap, out, categoriesOut);
+            collectFromStrutsAction(md, cu, importMap, out, categoriesOut);
+            collectFromNetworkHandler(md, importMap, out, categoriesOut);
             if (md.getBody().isPresent()) {
                 // 请求包装器接收者登记表：变量名 → Web 输入细档类别（构造时吞入 Web 输入的对象）
                 Map<String, String> requestWrapperReceivers = new HashMap<>();
@@ -395,7 +464,11 @@ public final class WebFrameworkTaintSourceCollector {
         for (Parameter param : md.getParameters()) {
             for (AnnotationExpr ann : param.getAnnotations()) {
                 String simple = simpleName(ann.getNameAsString());
-                if (WEB_BINDING_PARAM_ANNOTATIONS.contains(simple)) {
+                boolean webBinding = WEB_BINDING_PARAM_ANNOTATIONS.contains(simple)
+                        // Solon 同名注解（@Param↔MyBatis/@Body↔Retrofit）按 import 表 FQN 判定（J04-1）
+                        || (("Param".equals(simple) || "Body".equals(simple))
+                                && isSolonAnnotation(ann, importMap));
+                if (webBinding) {
                     String type = resolveType(param.getType().asString(), importMap);
                     out.putIfAbsent(param.getNameAsString(), type);
                     if (categoriesOut != null) {
@@ -408,6 +481,45 @@ public final class WebFrameworkTaintSourceCollector {
                 }
             }
         }
+    }
+
+    /**
+     * Solon 同名注解判定：注解全名或 import 表证明来自 org.noear.solon.annotation
+     * （含通配 import——JavaParser 将 {@code import x.y.*} 存为父包名值）。防止
+     * MyBatis @Param / MapStruct @Mapping / Retrofit @Body 等高频同名注解被误判为 Web 绑定。
+     */
+    static boolean isSolonAnnotation(AnnotationExpr ann, Map<String, String> importMap) {
+        String name = ann.getNameAsString();
+        if (name.startsWith(SOLON_ANNOTATION_PREFIX)) {
+            return true;
+        }
+        if (solonPackage(importMap.get(simpleName(name)))) {
+            return true;
+        }
+        // 通配 import：import 表中任一值等于 solon 注解包（显式类导入的值是类 FQN，不会恰好等于包名）
+        for (String value : importMap.values()) {
+            if (solonPackage(value)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean solonPackage(String fqn) {
+        if (fqn == null) {
+            return false;
+        }
+        return fqn.startsWith(SOLON_ANNOTATION_PREFIX) || fqn.equals("org.noear.solon.annotation");
+    }
+
+    /** Solon @Mapping（与 MapStruct @Mapping 同名）handler 判定。 */
+    private static boolean hasSolonHandlerAnnotation(MethodDeclaration md, Map<String, String> importMap) {
+        for (AnnotationExpr ann : md.getAnnotations()) {
+            if ("Mapping".equals(simpleName(ann.getNameAsString())) && isSolonAnnotation(ann, importMap)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -425,6 +537,7 @@ public final class WebFrameworkTaintSourceCollector {
     private static void collectFromImplicitHandlerParameters(MethodDeclaration md,
             Map<String, String> importMap, Map<String, String> out, Map<String, String> categoriesOut) {
         if (!hasAnyAnnotation(md.getAnnotations(), WEB_HANDLER_METHOD_ANNOTATIONS)
+                && !hasSolonHandlerAnnotation(md, importMap)
                 && !hasServletStyleParameter(md, importMap)) {
             return;
         }
@@ -455,6 +568,107 @@ public final class WebFrameworkTaintSourceCollector {
             }
         }
         return false;
+    }
+
+    /**
+     * TODO-176：Struts2 动作入口建模（dvja：request 参数 → params 拦截器 setter 注入 → 字段 → execute → sink）。
+     * <ul>
+     *   <li>动作类判定（AST 精确匹配，非子串）：extends ActionSupport（xwork2/struts2 任一包）、
+     *       implements Action/ServletRequestAware/SessionAware/ParameterAware、类名 *Action；</li>
+     *   <li>public setter 单形参按 HTTP_PARAMETER 记源（params 拦截器按请求参数名反射调用 setter）；</li>
+     *   <li>ActionContext.getContext().getParameter() / ServletActionContext.getRequest() 链式读取
+     *       由 {@link #WEB_INPUT_READ_METHODS} 按方法名既有口径覆盖，无需特判。</li>
+     * </ul>
+     */
+    private static void collectFromStrutsAction(MethodDeclaration md, CompilationUnit cu,
+            Map<String, String> importMap, Map<String, String> out, Map<String, String> categoriesOut) {
+        com.github.javaparser.ast.body.ClassOrInterfaceDeclaration clazz =
+                md.findAncestor(com.github.javaparser.ast.body.ClassOrInterfaceDeclaration.class).orElse(null);
+        if (clazz == null || !isStrutsActionClass(clazz)) {
+            return;
+        }
+        String methodName = md.getNameAsString();
+        if (!isStrutsSetterMethod(md)) {
+            return;
+        }
+        Parameter param = md.getParameter(0);
+        String type = resolveType(param.getType().asString(), importMap);
+        if (isImplicitBindingExcludedType(type)) {
+            return;
+        }
+        // setServletRequest(HttpServletRequest) 等框架注入型 setter 的参数本身不标，
+        // 但该 request 字段后续 getParameter 调用由 WEB_INPUT_READ_METHODS 覆盖
+        if (isSimpleWebBindableType(type)) {
+            out.putIfAbsent(param.getNameAsString(), type);
+            if (categoriesOut != null) {
+                categoriesOut.putIfAbsent(param.getNameAsString(),
+                        TaintSource.SourceType.HTTP_PARAMETER.name());
+            }
+        }
+    }
+
+    /** Struts2 动作类判定：父类/接口简单名精确匹配或 *Action 命名约定。 */
+    static boolean isStrutsActionClass(com.github.javaparser.ast.body.ClassOrInterfaceDeclaration clazz) {
+        String className = clazz.getNameAsString();
+        if (className.endsWith("Action")) {
+            return true;
+        }
+        if (clazz.getExtendedTypes() != null) {
+            for (com.github.javaparser.ast.type.ClassOrInterfaceType parent : clazz.getExtendedTypes()) {
+                String simple = simpleName(parent.getNameAsString());
+                if ("ActionSupport".equals(simple)) {
+                    return true;
+                }
+            }
+        }
+        if (clazz.getImplementedTypes() != null) {
+            for (com.github.javaparser.ast.type.ClassOrInterfaceType face : clazz.getImplementedTypes()) {
+                String simple = simpleName(face.getNameAsString());
+                if ("Action".equals(simple) || "ServletRequestAware".equals(simple)
+                        || "SessionAware".equals(simple) || "ParameterAware".equals(simple)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /** Struts2 参数绑定 setter：public setXxx(单参)（含 setServletRequest 注入回调，其类型走排除表）。 */
+    private static boolean isStrutsSetterMethod(MethodDeclaration md) {
+        String name = md.getNameAsString();
+        if (!md.isPublic() || name.length() <= 3 || !name.startsWith("set")
+                || !Character.isUpperCase(name.charAt(3)) || md.getParameters().size() != 1) {
+            return false;
+        }
+        return md.getBody().isPresent();
+    }
+
+    /**
+     * J04-1：Netty 入站处理器入口（channelRead/messageReceived）——
+     * 首参 ChannelHandlerContext 为注入载体（排除表），其余形参（远端消息本体）按网络输入标污。
+     */
+    private static void collectFromNetworkHandler(MethodDeclaration md, Map<String, String> importMap,
+            Map<String, String> out, Map<String, String> categoriesOut) {
+        String name = md.getNameAsString();
+        if (!"channelRead".equals(name) && !"messageReceived".equals(name)) {
+            return;
+        }
+        if (md.getParameters().isEmpty()) {
+            return;
+        }
+        String firstType = resolveType(md.getParameter(0).getType().asString(), importMap);
+        if (!firstType.endsWith("ChannelHandlerContext")) {
+            return;
+        }
+        for (int i = 1; i < md.getParameters().size(); i++) {
+            Parameter param = md.getParameter(i);
+            String type = resolveType(param.getType().asString(), importMap);
+            out.putIfAbsent(param.getNameAsString(), type);
+            if (categoriesOut != null) {
+                categoriesOut.putIfAbsent(param.getNameAsString(),
+                        TaintSource.SourceType.HTTP_BODY.name());
+            }
+        }
     }
 
     private static boolean isServletRequestStyleType(String resolvedType) {

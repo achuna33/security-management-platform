@@ -19,9 +19,18 @@ public class JavaDangerousApiDetector implements SecurityIssueDetector {
 
     private static final Pattern REQUEST_SOURCE_PATTERN = Pattern.compile(
             "(?i)\\b(?:request|req)\\s*\\.\\s*(?:getParameter|getParameterValues|getParameterMap|getHeader|getCookies|getInputStream|getReader)\\s*\\("
+                    // J04-1：JFinal getPara 系（无接收者调用）与 Vert.x getParam/getFormAttribute（任意接收者）
+                    + "|\\bgetPara(?:Map|Values)?\\s*\\("
+                    + "|\\.\\s*getParam\\s*\\("
+                    + "|\\.\\s*getFormAttribute\\s*\\("
     );
     private static final Pattern FRAMEWORK_SOURCE_PARAMETER_PATTERN = Pattern.compile(
-            "(?i)@(?:[A-Za-z_$][A-Za-z0-9_$]*\\.)*(?:RequestParam|PathVariable|RequestHeader|CookieValue|RequestBody|ModelAttribute|MatrixVariable)\\b"
+            "(?i)@(?:[A-Za-z_$][A-Za-z0-9_$]*\\.)*(?:RequestParam|PathVariable|RequestHeader|CookieValue|RequestBody|ModelAttribute|MatrixVariable"
+                    + "|QueryParam|FormParam|HeaderParam|CookieParam|PathParam|BeanParam)\\b"
+    );
+    /** Solon @Param（org.noear.solon.annotation.Param；与 MyBatis @Param 同名，文件级 FQN 防护）。 */
+    private static final Pattern SOLON_PARAM_PATTERN = Pattern.compile(
+            "(?i)@(?:[A-Za-z_$][A-Za-z0-9_$]*\\.)*Param\\b"
     );
     private static final Pattern CLASS_PATTERN = Pattern.compile(
             "\\bclass\\s+([A-Za-z_$][A-Za-z0-9_$]*)(?:\\s+extends\\s+([A-Za-z_$][A-Za-z0-9_$.]*))?"
@@ -75,10 +84,12 @@ public class JavaDangerousApiDetector implements SecurityIssueDetector {
         String[] lines = code.split("\\r?\\n", -1);
         Set<String> pendingTaintedMethods = new HashSet<String>();
         Set<String> fingerprints = new HashSet<String>();
+        // J04-1：文件级 Solon 探测——@Param 与 MyBatis 同名，仅在 Solon 文件内按绑定注解处理
+        boolean solonFile = code.contains("org.noear.solon");
 
         for (int pass = 0; pass < 3; pass++) {
             int before = findings.size() + pendingTaintedMethods.size();
-            scanPass(lines, findings, fingerprints, pendingTaintedMethods, filePath);
+            scanPass(lines, findings, fingerprints, pendingTaintedMethods, filePath, solonFile);
             if (findings.size() + pendingTaintedMethods.size() == before) {
                 break;
             }
@@ -90,7 +101,8 @@ public class JavaDangerousApiDetector implements SecurityIssueDetector {
                           List<VulnerabilityDTO> findings,
                           Set<String> fingerprints,
                           Set<String> pendingTaintedMethods,
-                          String filePath) {
+                          String filePath,
+                          boolean solonFile) {
         Set<String> taintedVariables = new HashSet<String>();
         Set<String> taintedFields = new HashSet<String>();
         Set<String> deserializerVariables = new HashSet<String>();
@@ -114,12 +126,12 @@ public class JavaDangerousApiDetector implements SecurityIssueDetector {
             if (!methodDeclarationBuffer.isEmpty()) {
                 methodDeclarationBuffer = methodDeclarationBuffer + " " + line.trim();
                 if (hasBalancedParentheses(methodDeclarationBuffer)) {
-                    method = methodDeclaration(methodDeclarationBuffer, frameworkActionClass);
+                    method = methodDeclaration(methodDeclarationBuffer, frameworkActionClass, solonFile);
                     methodDeclarationBuffer = "";
                 }
             } else if (looksLikeMethodDeclarationStart(line)) {
                 if (hasBalancedParentheses(line)) {
-                    method = methodDeclaration(line, frameworkActionClass);
+                    method = methodDeclaration(line, frameworkActionClass, solonFile);
                 } else {
                     methodDeclarationBuffer = line.trim();
                 }
@@ -328,7 +340,7 @@ public class JavaDangerousApiDetector implements SecurityIssueDetector {
         return last;
     }
 
-    private MethodDeclaration methodDeclaration(String line, boolean frameworkActionClass) {
+    private MethodDeclaration methodDeclaration(String line, boolean frameworkActionClass, boolean solonFile) {
         String text = line != null ? line.trim() : "";
         int open = text.indexOf('(');
         int close = matchingCloseParen(text, open);
@@ -341,9 +353,16 @@ public class JavaDangerousApiDetector implements SecurityIssueDetector {
         }
         String parametersText = text.substring(open + 1, close);
         List<String> parameters = parameterNames(parametersText);
-        List<String> taintedParameters = taintedParameterNames(parametersText);
+        List<String> taintedParameters = taintedParameterNames(parametersText, solonFile);
         if (frameworkActionClass && name.startsWith("set") && parameters.size() == 1) {
             taintedParameters.add(parameters.get(0));
+        }
+        // J04-1：Netty 入站入口 channelRead/messageReceived——首参 ctx 为载体，消息形参按远端输入标污
+        if (("channelRead".equals(name) || "messageReceived".equals(name))
+                && parametersText.contains("ChannelHandlerContext") && parameters.size() >= 2) {
+            for (int i = 1; i < parameters.size(); i++) {
+                taintedParameters.add(parameters.get(i));
+            }
         }
         return new MethodDeclaration(name, parameters, taintedParameters);
     }
@@ -381,13 +400,16 @@ public class JavaDangerousApiDetector implements SecurityIssueDetector {
         return -1;
     }
 
-    private List<String> taintedParameterNames(String parameters) {
+    private List<String> taintedParameterNames(String parameters, boolean solonFile) {
         List<String> names = new ArrayList<String>();
         if (parameters == null || parameters.trim().isEmpty()) {
             return names;
         }
         for (String part : parameters.split(",")) {
-            if (!FRAMEWORK_SOURCE_PARAMETER_PATTERN.matcher(part).find()) {
+            boolean webBinding = FRAMEWORK_SOURCE_PARAMETER_PATTERN.matcher(part).find()
+                    // Solon @Param（MyBatis 同名，仅在 import org.noear.solon 的文件内生效）
+                    || (solonFile && SOLON_PARAM_PATTERN.matcher(part).find());
+            if (!webBinding) {
                 continue;
             }
             String name = lastIdentifier(part);
@@ -569,7 +591,9 @@ public class JavaDangerousApiDetector implements SecurityIssueDetector {
     private boolean isJava(String language, String filePath) {
         String normalizedLanguage = language != null ? language.trim().toLowerCase(Locale.ROOT) : "";
         String normalizedPath = filePath != null ? filePath.trim().toLowerCase(Locale.ROOT) : "";
-        return "java".equals(normalizedLanguage) || normalizedPath.endsWith(".java");
+        // TODO-178：JSP 脚本段按 Java 行级语义检测（request 内建对象污点）
+        return "java".equals(normalizedLanguage) || normalizedPath.endsWith(".java")
+                || normalizedPath.endsWith(".jsp");
     }
 
     private void addFinding(List<VulnerabilityDTO> findings,

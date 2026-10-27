@@ -65,8 +65,8 @@ class DefaultEngineQualityBaselineReportTest {
         }
         mapper.writerWithDefaultPrettyPrinter().writeValue(output.toFile(), report);
         assertTrue(Files.size(output) > 0L);
-        assertEquals(22, report.getTotalCaseCount());
-        assertEquals(22, report.getAnalyzedCaseCount());
+        assertEquals(24, report.getTotalCaseCount());
+        assertEquals(24, report.getAnalyzedCaseCount());
         assertEquals(0, report.getUncoveredCaseCount());
         assertEquals("lightweight-detector", report.getRunnerKind());
         assertFalse(report.isProductionEquivalent());

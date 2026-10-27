@@ -61,6 +61,133 @@ class JavaDeepAnalyzerTest {
     }
 
     @Test
+    void provesStrutsActionSetterFieldFlowIntoSink() throws Exception {
+        Path source = tempDir.resolve("PingAction.java");
+        Files.write(source, Arrays.asList(
+                "import com.opensymphony.xwork2.ActionSupport;",
+                "public class PingAction extends ActionSupport {",
+                "  private String ip;",
+                "  public void setIp(String ip) { this.ip = ip; }",
+                "  public String getIp() { return ip; }",
+                "  public String execute() throws Exception {",
+                "    Runtime.getRuntime().exec(\"ping \" + getIp());",
+                "    return \"success\";",
+                "  }",
+                "}"), StandardCharsets.UTF_8);
+
+        AnalysisRequest request = new AnalysisRequest();
+        request.setAnalysisRunId("test:JAVA_DEEP:struts");
+        request.setEngine("JAVA_DEEP");
+        request.setProfile("DEEP");
+        request.setArtifactPath(tempDir.toString());
+        request.setAnalyzerOptions(rulePackOptions());
+
+        JavaDeepAnalyzer analyzer = new JavaDeepAnalyzer(new RulePackParser(), new ArtifactTextExtractor());
+        AnalysisResult result = analyzer.analyze(request);
+
+        // TODO-176：setter 入口（params 拦截器绑定）→ 字段 → getter → execute sink，
+        // 与 backend 侧行级检测器 dvja 复盘同链路；此处验证 worker 深路径同样命中
+        assertFalse(result.getLegacyRuleResults().get(1001L).isEmpty());
+        String proofStatus = String.valueOf(
+                result.getLegacyRuleResults().get(1001L).get(0).get("proofStatus"));
+        assertTrue("PROVEN".equals(proofStatus) || "CANDIDATE".equals(proofStatus),
+                "dvja setter→field→getter→exec 链应至少产出候选: " + proofStatus);
+    }
+
+    @Test
+    void provesJaxrsQueryParamTaintIntoSink() throws Exception {
+        Path source = tempDir.resolve("JaxrsDemo.java");
+        Files.write(source, Arrays.asList(
+                "import javax.ws.rs.GET;",
+                "import javax.ws.rs.Path;",
+                "import javax.ws.rs.QueryParam;",
+                "@Path(\"/demo\")",
+                "class JaxrsDemo {",
+                "  @GET",
+                "  void run(@QueryParam(\"cmd\") String cmd) throws Exception {",
+                "    Runtime.getRuntime().exec(cmd);",
+                "  }",
+                "}"), StandardCharsets.UTF_8);
+
+        AnalysisRequest request = new AnalysisRequest();
+        request.setAnalysisRunId("test:JAVA_DEEP:jaxrs");
+        request.setEngine("JAVA_DEEP");
+        request.setProfile("DEEP");
+        request.setArtifactPath(tempDir.toString());
+        request.setAnalyzerOptions(rulePackOptions());
+
+        JavaDeepAnalyzer analyzer = new JavaDeepAnalyzer(new RulePackParser(), new ArtifactTextExtractor());
+        AnalysisResult result = analyzer.analyze(request);
+
+        assertEquals(1, result.getMetrics().getCandidateFindingCount());
+        assertEquals(1, result.getMetrics().getStageMetrics().get("provenFindingCount"));
+        assertEquals("PROVEN", result.getLegacyRuleResults().get(1001L).get(0).get("proofStatus"));
+    }
+
+    @Test
+    void provesSolonMappingParamTaintIntoSink() throws Exception {
+        Path source = tempDir.resolve("ToolController.java");
+        Files.write(source, Arrays.asList(
+                "import org.noear.solon.annotation.Controller;",
+                "import org.noear.solon.annotation.Mapping;",
+                "import org.noear.solon.annotation.Param;",
+                "@Controller",
+                "class ToolController {",
+                "  @Mapping(\"/ping\")",
+                "  String ping(@Param(\"host\") String host) throws Exception {",
+                "    Runtime.getRuntime().exec(\"ping \" + host);",
+                "    return \"ok\";",
+                "  }",
+                "}"), StandardCharsets.UTF_8);
+
+        AnalysisRequest request = new AnalysisRequest();
+        request.setAnalysisRunId("test:JAVA_DEEP:solon");
+        request.setEngine("JAVA_DEEP");
+        request.setProfile("DEEP");
+        request.setArtifactPath(tempDir.toString());
+        request.setAnalyzerOptions(rulePackOptions());
+
+        JavaDeepAnalyzer analyzer = new JavaDeepAnalyzer(new RulePackParser(), new ArtifactTextExtractor());
+        AnalysisResult result = analyzer.analyze(request);
+
+        assertEquals(1, result.getMetrics().getCandidateFindingCount());
+        assertEquals("PROVEN", result.getLegacyRuleResults().get(1001L).get(0).get("proofStatus"));
+    }
+
+    @Test
+    void mapStructMappingIsNotAWebEntry() throws Exception {
+        // MapStruct @Mapping 与 Solon 同名：无 solon import 时不作为入口，参数不标污
+        Path source = tempDir.resolve("UserConverter.java");
+        Files.write(source, Arrays.asList(
+                "import org.mapstruct.Mapping;",
+                "class UserConverter {",
+                "  @Mapping(target = \"name\", source = \"fullName\")",
+                "  String toDto(String fullName) throws Exception {",
+                "    Runtime.getRuntime().exec(fullName);",
+                "    return fullName;",
+                "  }",
+                "}"), StandardCharsets.UTF_8);
+
+        AnalysisRequest request = new AnalysisRequest();
+        request.setAnalysisRunId("test:JAVA_DEEP:mapstruct");
+        request.setEngine("JAVA_DEEP");
+        request.setProfile("DEEP");
+        request.setArtifactPath(tempDir.toString());
+        request.setAnalyzerOptions(rulePackOptions());
+
+        JavaDeepAnalyzer analyzer = new JavaDeepAnalyzer(new RulePackParser(), new ArtifactTextExtractor());
+        AnalysisResult result = analyzer.analyze(request);
+
+        // sink 命中仍允许 CANDIDATE 行（保召回）；关键是 @Mapping 不得把参数升格为 PROVEN 污点
+        assertTrue(result.getLegacyRuleResults().get(1001L) == null
+                        || result.getLegacyRuleResults().get(1001L).isEmpty()
+                        || !"PROVEN".equals(String.valueOf(
+                                result.getLegacyRuleResults().get(1001L).get(0).get("proofStatus"))),
+                "MapStruct @Mapping 不得作为 Web 入口把参数标成 PROVEN 污点");
+        assertEquals(0, result.getMetrics().getStageMetrics().get("provenFindingCount"));
+    }
+
+    @Test
     void analyzesInlinePreviewTextArtifacts() throws Exception {
         AnalysisRequest request = new AnalysisRequest();
         request.setAnalysisRunId("test:JAVA_DEEP:inline-preview");

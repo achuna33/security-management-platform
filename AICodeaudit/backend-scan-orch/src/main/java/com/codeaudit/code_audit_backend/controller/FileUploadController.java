@@ -661,7 +661,7 @@ public class FileUploadController {
                             }
 
                             if (entryName.endsWith(".class")) {
-                                String className = entryName.replace('/', '.').replace(".class", "").replace("BOOT-INFes.", "");
+                                String className = normalizeArchiveClassName(entryName);
                                 classFileMap.put(className, entryName);
                             }
 
@@ -681,7 +681,7 @@ public class FileUploadController {
                                 continue;
                             }
                             if (entryName.endsWith(".class")) {
-                                String className = entryName.replace('/', '.').replace(".class", "").replace("BOOT-INFes.", "");
+                                String className = normalizeArchiveClassName(entryName);
                                 classFileMap.put(className, entryName);
                             }
                             appendEntryToTree(root, entryName, entry.getSize(), entry.getTime());
@@ -1174,6 +1174,25 @@ public class FileUploadController {
     // ─────────────────────────────────────────────────────────────────────
     // 多级类名搜索策略
     // ─────────────────────────────────────────────────────────────────────
+
+    /**
+     * TODO-177：归档条目 → 规范化点分类名。先剥路径前缀（BOOT-INF/classes/、WEB-INF/classes/）
+     * 再去 .class 后缀转点分——顺序颠倒会让 {@code .classes.} 中的 {@code .class} 被误删
+     * （旧实现以 {@code replace("BOOT-INFes.", "")} 兜底，WAR 条目因此损坏为 {@code WEB-INFes.*}）。
+     */
+    static String normalizeArchiveClassName(String entryName) {
+        String path = entryName == null ? "" : entryName;
+        for (String prefix : new String[] {"BOOT-INF/classes/", "WEB-INF/classes/", "classes/"}) {
+            if (path.startsWith(prefix)) {
+                path = path.substring(prefix.length());
+                break;
+            }
+        }
+        if (path.endsWith(".class")) {
+            path = path.substring(0, path.length() - ".class".length());
+        }
+        return path.replace('/', '.');
+    }
 
     /**
      * 在 JAR 文件中按优先级从高到低查找与指定类名对应的 entry 路径。

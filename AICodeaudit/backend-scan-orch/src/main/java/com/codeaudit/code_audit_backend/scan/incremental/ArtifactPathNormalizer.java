@@ -78,8 +78,10 @@ public final class ArtifactPathNormalizer {
         String lower = name.toLowerCase();
         // M-P3：与制品清单收集口径一致（NestedArchiveEntryReader/ArtifactManifestService），
         // .php/.go 同为可扫描代码条目——否则 PHP 项目 diff 可见但增量计划丢弃变更文件
+        // TODO-178：.jsp 进入扫描面（脚本级行检测；不做 JSP→Servlet 编译建模）
         return lower.endsWith(".java") || lower.endsWith(".class")
-                || lower.endsWith(".php") || lower.endsWith(".go");
+                || lower.endsWith(".php") || lower.endsWith(".go")
+                || lower.endsWith(".jsp");
     }
 
     /** 会改变框架入口、Bean/代理绑定或反射注册结果的配置文件。 */
@@ -99,6 +101,8 @@ public final class ArtifactPathNormalizer {
                 || lower.endsWith("autoconfiguration.imports")
                 || lower.endsWith("beans.xml")
                 || lower.endsWith("web.xml")
+                || lower.endsWith("struts.xml")
+                || lower.endsWith("struts-plugin.xml")
                 || lower.endsWith("reflect-config.json")
                 || lower.endsWith("resource-config.json")
                 || lower.endsWith("proxy-config.json")

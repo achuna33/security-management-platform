@@ -55,6 +55,18 @@ public final class SourceClassifier {
             "QuartzJobBean", "QuartzJob"};
     private static final String[] DESERIALIZATION_MARKERS = {
             "ObjectInputStream", "XMLDecoder", "HessianInput", "readUnshared("};
+    /** TODO-175/176/J04-1：Web 入口注解内置回落标记（包命中优先；仅高精度形态，避免 extends ActionListener 类误报）。 */
+    private static final String[] WEB_MARKERS = {
+            "@WebServlet", "@WebFilter", "@Path(", "@QueryParam", "@FormParam",
+            "@PathParam", "@HeaderParam", "@CookieParam", "@BeanParam",
+            "@GET", "@POST", "@PUT", "@DELETE",
+            "ActionSupport", "@Action", "ServletRequestAware", "ActionContext",
+            // J04-1：Netty / Vert.x / Solon / JFinal / 老 Spring XML 配置式
+            "SimpleChannelInboundHandler", "ChannelInboundHandlerAdapter", "channelRead",
+            "RoutingContext", "io.vertx.ext.web",
+            "org.noear.solon", "@Mapping(",
+            "com.jfinal.core.Controller", "getPara(",
+            "handleRequestInternal", "formBackingObject"};
 
     /**
      * 已识别的非启发式入口：参数本身就是不可信输入，完整绑定后允许权威 PROVEN。
@@ -163,6 +175,9 @@ public final class SourceClassifier {
             if (containsAny(fullCode, DESERIALIZATION_MARKERS)) {
                 return SourceKind.DESERIALIZATION;
             }
+            if (containsAny(fullCode, WEB_MARKERS)) {
+                return SourceKind.WEB_REQUEST;
+            }
         }
         if (assumedSource) {
             return SourceKind.ASSUMED_ALL_PARAMS;
@@ -212,6 +227,9 @@ public final class SourceClassifier {
                 || base.contains("WebRequest")
                 || base.contains("ServerWebExchange")
                 || base.contains("ServerHttpRequest")
+                // Vert.x（J04-1）：路由/请求上下文形参即 Web 入口载体
+                || base.contains("RoutingContext")
+                || base.contains("HttpServerRequest")
                 || base.endsWith("Authentication")
                 || base.endsWith("AuthenticationPrincipal")
                 || base.contains(".Authentication")

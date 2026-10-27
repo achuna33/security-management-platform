@@ -82,7 +82,7 @@
 | J-01 | P0 | 正确性 | 无 SSA/points-to；DEFAULT-P1-03 未完成 | S2 | 部分：假 PROVEN 封顶+字段别名 CANDIDATE；完整 SSA 明确延期 |
 | J-02 | P0 | 正确性 | 未识别入口仍假定源，不能 PROVEN | S2 | 已关闭 TODO-031（包命中/WebFlux/JPA/Security 不再 ASSUMED） |
 | J-03 | P1 | 规模 | 截断可见已做，断点续扫没有 | S2 | 已关闭 TODO-052（进程内游标续扫；PARTIAL 非零风险） |
-| J-04 | P1 | 召回 | 框架模型无 JPA / WebFlux / Spring Security | S2 | 已关闭 TODO-031（包 1.3.0） |
+| J-04 | P1 | 召回 | 框架模型无 JPA / WebFlux / Spring Security | S2 | 已关闭 TODO-031（包 1.3.0）；扩包一 TODO-175~178（包 1.4.0：JAX-RS/Servlet/Struts2/JAX-WS）；扩包二 TODO-181（包 1.5.0：Netty/Vert.x/Solon/JFinal/老Spring XML/Dubbo XML），J-04 收口——余量为模板 EL 层与 Dubbo XML 实现类分类档（已登记边界） |
 | J-05 | P1 | 诚实度 | 附加检测器语言范围 ≠ 主引擎污点 | S2 | 已关闭 TODO-042 |
 | L-JAVA-DEEP | P1 | 深度 | 无 points-to/增量/字节码混合；worker 默认关 | S3 | 开放（完整 SSA/points-to 明确延期） |
 | L-GO | P1 | 深度 | AST 启发式；无增量/框架模型；可回退正则 detector | S3 | 已关闭诚实度（TODO-040）；SSA/go/types 明确延期 |
@@ -185,8 +185,10 @@
 
 ### J-04 框架模型仅 Java 首包
 
-- **已交付**：`java-framework-models-v1.json`（Spring MVC / Kafka·Rabbit / MyBatis `${}` / ObjectInputStream）；合成 CALLS 带模型身份；capabilities 跟随健康检查（TODO-023）。
-- **仍开放**：JPA/Hibernate、WebFlux、Spring Security 扩包（DEFAULT-P2-01 未覆盖部分）。
+- **已交付**：`java-framework-models-v1.json`（Spring MVC / Kafka·Rabbit / MyBatis `${}` / ObjectInputStream）；合成 CALLS 带模型身份；capabilities 跟随健康检查（TODO-023）。JPA/WebFlux/Spring Security 入包 1.3.0（TODO-031）。
+- **多框架扩包一（TODO-175~178，包 1.4.0）**：JAX-RS（@Path/动词/参数绑定）、Servlet 注解（@WebServlet/@WebFilter）、JAX-WS（@WebService→RPC）、Struts2（ActionSupport/@Action/ActionContext）入包；配套 `WebFrameworkTaintSourceCollector` JAX-RS/Struts 分支、`SourceClassifier` 内置 WEB 回落标记、JAVA_DEEP worker 注解表对齐、web.xml/struts.xml 解析器（`scan/config/`）与 `benchmark/java-frameworks` 门禁语料。
+- **多框架扩包二（TODO-181/J04 收口，包 1.5.0）**：Netty（SimpleChannelInboundHandler/channelRead 消息标污）、Vert.x（RoutingContext 载体 + getParam/getFormAttribute 读取）、Solon（@Controller/@Mapping/@Param/@Body，MyBatis@Param/MapStruct@Mapping/Retrofit@Body 同名 FQN+通配 import 双防护）、JFinal（extends Controller + getPara 系）、老 Spring XML 配置式（SimpleFormController/handleRequestInternal/onSubmit command 绑定 + `SpringXmlEntryParser` 解析 *-servlet.xml SimpleUrlHandlerMapping/view-controller）、Dubbo XML（`<dubbo:service>` 实现 bean → registry/全局上下文）入包与识别层；Quarkus REST 走 JAX-RS 同名注解天然覆盖。门禁语料扩至 13 例（含 MyBatis @Param 同名防护反例）。三个 XML 解析器统一禁用外部 DTD 拉取（struts DTD 在慢网环境会解析超时）。
+- **仍开放**：Solon/JFinal 的 EL/模板表达式层（Beetl/enjoy）注入面；Dubbo XML 声明的实现类在 CPG 链上仍按 ASSUMED 档分类（实现类无注解信号，registry 未接入分类器——登记边界而非静默漏报）。
 - **关闭条件**：新模型有 fixture + 合成边 `modelId/version`；包不健康时不得宣称 `frameworkModels`。
 
 ### J-05 附加检测器范围 ≠ 主引擎

@@ -103,6 +103,48 @@ class SourceClassifierTest {
                 null, Collections.<CodeParser.ParameterInfo>emptyList(), null, false));
     }
 
+    @Test
+    void strutsAndJaxrsBuiltinMarkersAreWebRequest() {
+        // Struts2 动作类（TODO-176 内置回落，包禁用场景同判定）
+        assertEquals(SourceClassifier.SourceKind.WEB_REQUEST, SourceClassifier.classify(
+                null, Collections.singletonList(param("ip", "String")),
+                "public class PingAction extends ActionSupport {\n"
+                        + "  public void setIp(String ip) { this.ip = ip; }\n"
+                        + "  public String execute() { return run(); } }", false));
+        // JAX-RS 资源（TODO-175）
+        assertEquals(SourceClassifier.SourceKind.WEB_REQUEST, SourceClassifier.classify(
+                null, Collections.singletonList(param("q", "String")),
+                "@Path(\"/s\")\npublic class S { @GET public String find(@QueryParam(\"q\") String q)"
+                        + " { return q; } }", false));
+        // Swing/AWT 监听器不因 implements ActionListener 误判为 Web 入口
+        assertEquals(SourceClassifier.SourceKind.ASSUMED_ALL_PARAMS, SourceClassifier.classify(
+                null, Collections.singletonList(param("e", "java.awt.event.ActionEvent")),
+                "public class UiListener implements ActionListener {\n"
+                        + "  public void actionPerformed(java.awt.event.ActionEvent e) { } }", true));
+    }
+
+    @Test
+    void nettyVertxSolonJfinalBuiltinMarkersAreWebRequest() {
+        // Netty 入站处理器（J04-1）
+        assertEquals(SourceClassifier.SourceKind.WEB_REQUEST, SourceClassifier.classify(
+                null, Collections.singletonList(param("msg", "Object")),
+                "public class TelnetHandler extends SimpleChannelInboundHandler<String> {\n"
+                        + "  protected void channelRead(ChannelHandlerContext ctx, Object msg) { } }",
+                false));
+        // Vert.x：RoutingContext 形参即 Web 入口载体
+        assertEquals(SourceClassifier.SourceKind.WEB_REQUEST, SourceClassifier.classify(
+                null, Collections.singletonList(param("ctx", "io.vertx.ext.web.RoutingContext")),
+                null, false));
+        // Solon / JFinal
+        assertEquals(SourceClassifier.SourceKind.WEB_REQUEST, SourceClassifier.classify(
+                null, Collections.singletonList(param("q", "String")),
+                "import org.noear.solon.annotation.Mapping;\n@Mapping(\"/s\")\npublic class S { }", false));
+        assertEquals(SourceClassifier.SourceKind.WEB_REQUEST, SourceClassifier.classify(
+                null, Collections.<CodeParser.ParameterInfo>emptyList(),
+                "import com.jfinal.core.Controller;\npublic class HostController extends Controller {"
+                        + " public void ping() { String ip = getPara(\"ip\"); } }", false));
+    }
+
     private static CodeParser.ParameterInfo param(String name, String type) {
         CodeParser.ParameterInfo p = new CodeParser.ParameterInfo();
         p.setName(name);

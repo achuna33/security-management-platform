@@ -660,4 +660,20 @@ class SqlInjectionDetectorTest {
 
         assertTrue(findings.isEmpty());
     }
+
+    @Test
+    void jspScriptletSqlInjectionDetected() {
+        // TODO-178：JSP 脚本段按 Java 语句级污点（request 内建对象）
+        String jsp = "<%@ page import=\"java.sql.*\" %>\n"
+                + "<%\n"
+                + "    String id = request.getParameter(\"id\");\n"
+                + "    Connection conn = DriverManager.getConnection(\"jdbc:mysql://db/app\");\n"
+                + "    Statement stmt = conn.createStatement();\n"
+                + "    ResultSet rs = stmt.executeQuery(\"select * from users where id = \" + id);\n"
+                + "%>";
+
+        List<VulnerabilityDTO> findings = detector.detect(jsp, null, "list.jsp");
+
+        assertFalse(findings.isEmpty(), "JSP 脚本段拼接查询应命中 SQL 注入");
+    }
 }
