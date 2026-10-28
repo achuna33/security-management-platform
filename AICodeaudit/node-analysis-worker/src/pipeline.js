@@ -718,8 +718,11 @@ function bindCallee(root, callerRel, calleeText, importsByFile, byFile, byName) 
 }
 
 function resolveProjectCallees(root, functions, calls, importsByFile) {
-  const byFile = {};
-  const byName = {};
+  // TODO-187：byName/byFile 用无原型对象——函数名撞 Object.prototype 成员
+  // （constructor/toString 等，fastify 真实代码实测）时 `|| []` 兜底取到原型函数，
+  // .push 抛 "is not a function" 致整仓分析 FAILED
+  const byFile = Object.create(null);
+  const byName = Object.create(null);
   for (let i = 0; i < functions.length; i++) {
     const fn = functions[i];
     byFile[fn.file] = byFile[fn.file] || [];

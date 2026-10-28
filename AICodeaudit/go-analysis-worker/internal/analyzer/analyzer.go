@@ -2876,10 +2876,14 @@ func matchesAnyPattern(text string, patterns []string) bool {
 
 // webSourceIndicators / fileUploadSourceIndicators / envSourceIndicators
 // 内置源指示器（调用文本小写去空格子串），同时服务 isSourceCall 与 sourceKind 分类。
+// TODO-187：echo（.queryparam(/.queryparams()）与 beego（.getstring(/.getstrings(/.input().query()）
+// 框架取参形态补齐——多语言框架基准首跑实证两框架源识别为零。
 var webSourceIndicators = []string{
 	".url.query().get(", ".formvalue(", ".postformvalue(", ".pathvalue(",
 	".header.get(", ".cookie(", ".query(", ".defaultquery(", ".param(",
 	".postform(", ".getheader(", ".bind(", ".shouldbind",
+	".queryparam(", ".queryparams(", ".getstring(", ".getstrings(",
+	".input().query(", ".input().get(",
 }
 
 var fileUploadSourceIndicators = []string{

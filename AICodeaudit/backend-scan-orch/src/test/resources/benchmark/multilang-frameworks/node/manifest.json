@@ -1,0 +1,23 @@
+{
+  "language": "javascript",
+  "engine": "NODE_SAST",
+  "corpusVersion": "node-frameworks-stat/v1",
+  "description": "TODO-187 Node 多框架统计基准：Express/Koa/Fastify × {cmdi,codei,sqli,path,safe}，15 例（漏洞 12/safe 3），worker HTTP 内联真跑（NodeEngineBenchmarkRunner 同契约 + ruleCodes 白名单）。",
+  "cases": [
+    { "name": "ExpressCmdiVuln", "framework": "express", "category": "cmdi", "ruleCode": "js-command-injection", "file": "cases/ExpressCmdiVuln.js", "vulnerable": true },
+    { "name": "ExpressCodeiVuln", "framework": "express", "category": "codei", "ruleCode": "js-code-execution", "file": "cases/ExpressCodeiVuln.js", "vulnerable": true },
+    { "name": "ExpressSqlVuln", "framework": "express", "category": "sqli", "ruleCode": "js-sql-injection", "file": "cases/ExpressSqlVuln.js", "vulnerable": true },
+    { "name": "ExpressPathVuln", "framework": "express", "category": "pathtraver", "ruleCode": "js-path-traversal", "file": "cases/ExpressPathVuln.js", "vulnerable": true },
+    { "name": "ExpressSafe", "framework": "express", "category": "mixed", "ruleCode": "js-sql-injection", "file": "cases/ExpressSafe.js", "vulnerable": false },
+    { "name": "KoaCmdiVuln", "framework": "koa", "category": "cmdi", "ruleCode": "js-command-injection", "file": "cases/KoaCmdiVuln.js", "vulnerable": true },
+    { "name": "KoaCodeiVuln", "framework": "koa", "category": "codei", "ruleCode": "js-code-execution", "file": "cases/KoaCodeiVuln.js", "vulnerable": true },
+    { "name": "KoaSqlVuln", "framework": "koa", "category": "sqli", "ruleCode": "js-sql-injection", "file": "cases/KoaSqlVuln.js", "vulnerable": true },
+    { "name": "KoaPathVuln", "framework": "koa", "category": "pathtraver", "ruleCode": "js-path-traversal", "file": "cases/KoaPathVuln.js", "vulnerable": true },
+    { "name": "KoaSafe", "framework": "koa", "category": "sqli", "ruleCode": "js-sql-injection", "file": "cases/KoaSafe.js", "vulnerable": false },
+    { "name": "FastifyCmdiVuln", "framework": "fastify", "category": "cmdi", "ruleCode": "js-command-injection", "file": "cases/FastifyCmdiVuln.js", "vulnerable": true },
+    { "name": "FastifyCodeiVuln", "framework": "fastify", "category": "codei", "ruleCode": "js-code-execution", "file": "cases/FastifyCodeiVuln.js", "vulnerable": true },
+    { "name": "FastifySqlVuln", "framework": "fastify", "category": "sqli", "ruleCode": "js-sql-injection", "file": "cases/FastifySqlVuln.js", "vulnerable": true },
+    { "name": "FastifyPathVuln", "framework": "fastify", "category": "pathtraver", "ruleCode": "js-path-traversal", "file": "cases/FastifyPathVuln.js", "vulnerable": true },
+    { "name": "FastifySafe", "framework": "fastify", "category": "cmdi", "ruleCode": "js-command-injection", "file": "cases/FastifySafe.js", "vulnerable": false }
+  ]
+}

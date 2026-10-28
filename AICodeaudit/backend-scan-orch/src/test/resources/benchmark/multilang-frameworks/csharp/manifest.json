@@ -1,0 +1,16 @@
+{
+  "language": "csharp",
+  "engine": "CSHARP_SAST",
+  "corpusVersion": "csharp-frameworks-stat/v1",
+  "description": "TODO-187 C# 多框架统计基准：ASP.NET Core MVC（[FromQuery] 控制器）× {cmdi,sqli,path,xss,safe×4}，8 例（漏洞 4/safe 4），worker HTTP 内联真跑（CsharpEngineBenchmarkRunner 同契约，全规则）。",
+  "cases": [
+    { "name": "AspNetCmdiVuln", "framework": "aspnet-core", "category": "cmdi", "ruleCode": "csharp-command-injection", "file": "cases/AspNetCmdiVuln.cs", "vulnerable": true },
+    { "name": "AspNetSqlVuln", "framework": "aspnet-core", "category": "sqli", "ruleCode": "csharp-sql-injection", "file": "cases/AspNetSqlVuln.cs", "vulnerable": true },
+    { "name": "AspNetPathVuln", "framework": "aspnet-core", "category": "pathtraver", "ruleCode": "csharp-path-traversal", "file": "cases/AspNetPathVuln.cs", "vulnerable": true },
+    { "name": "AspNetXssVuln", "framework": "aspnet-core", "category": "xss", "ruleCode": "csharp-xss", "file": "cases/AspNetXssVuln.cs", "vulnerable": true },
+    { "name": "AspNetCmdiSafe", "framework": "aspnet-core", "category": "cmdi", "ruleCode": "csharp-command-injection", "file": "cases/AspNetCmdiSafe.cs", "vulnerable": false },
+    { "name": "AspNetSqlSafe", "framework": "aspnet-core", "category": "sqli", "ruleCode": "csharp-sql-injection", "file": "cases/AspNetSqlSafe.cs", "vulnerable": false },
+    { "name": "AspNetPathSafe", "framework": "aspnet-core", "category": "pathtraver", "ruleCode": "csharp-path-traversal", "file": "cases/AspNetPathSafe.cs", "vulnerable": false },
+    { "name": "AspNetXssSafe", "framework": "aspnet-core", "category": "xss", "ruleCode": "csharp-xss", "file": "cases/AspNetXssSafe.cs", "vulnerable": false }
+  ]
+}

@@ -72,6 +72,17 @@
 
 ### 扫描引擎与审计链
 
+- **多语言框架统计基准与真实项目战役**（TODO-187）：Java 框架统计基线扩展到
+  Node/Go/C#——35 例框架维度语料（Express/Koa/Fastify、Gin/Echo/Beego、
+  ASP.NET Core）+ 统一 worker 真跑 runner + golden 门禁入 CI。首版基线：
+  Go P/R 双满分（Echo/Beego 取参源识别随首跑补齐）、Node R 0.583（sqli
+  sink 面与形参名敏感已登记为改进靶点）、C# R 1.0。过程中修掉两个真 bug：
+  Go worker 不识别 Echo `QueryParam`/Beego `GetString` 取参（源识别为零）、
+  Node worker 函数名撞 `Object.prototype` 成员（如 `constructor`，fastify
+  真实代码触发）导致整仓分析崩溃。10 个真实 GitHub 框架项目（NodeGoat/
+  koa/fastify/laravel/think/CodeIgniter/gin/echo/beego/MusicStore）经平台
+  全量扫描 10/10 成功，共 129 条发现；Laravel 仓库自动派生 JS 次语言扫描
+  子任务（polyglot fan-out）在真实多语言仓库上自证。
 - **框架基线驱动能力提升第一轮**（TODO-186）：多框架统计基准首版登记的三个
   靶点全部落地——Struts 动作类的跨方法字段流（setter 绑定→字段→getter→sink）
   现可在单方法污点核内闭环识别（dvja 形态，此前结构性漏报）；Vert.x

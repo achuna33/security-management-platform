@@ -1,0 +1,20 @@
+{
+  "language": "go",
+  "engine": "GO_DEEP",
+  "corpusVersion": "go-frameworks-stat/v1",
+  "description": "TODO-187 Go 多框架统计基准：Gin/Echo/Beego × {cmdi,sqli,path,safe}，12 例（漏洞 9/safe 3），worker HTTP 内联真跑（GoEngineBenchmarkRunner 同契约 + 内建规则包）。",
+  "cases": [
+    { "name": "GinCmdiVuln", "framework": "gin", "category": "cmdi", "ruleCode": "go-command-injection", "file": "cases/GinCmdiVuln.go", "vulnerable": true },
+    { "name": "GinSqlVuln", "framework": "gin", "category": "sqli", "ruleCode": "go-sql-injection", "file": "cases/GinSqlVuln.go", "vulnerable": true },
+    { "name": "GinPathVuln", "framework": "gin", "category": "pathtraver", "ruleCode": "go-path-traversal", "file": "cases/GinPathVuln.go", "vulnerable": true },
+    { "name": "GinSafe", "framework": "gin", "category": "sqli", "ruleCode": "go-sql-injection", "file": "cases/GinSafe.go", "vulnerable": false },
+    { "name": "EchoCmdiVuln", "framework": "echo", "category": "cmdi", "ruleCode": "go-command-injection", "file": "cases/EchoCmdiVuln.go", "vulnerable": true },
+    { "name": "EchoSqlVuln", "framework": "echo", "category": "sqli", "ruleCode": "go-sql-injection", "file": "cases/EchoSqlVuln.go", "vulnerable": true },
+    { "name": "EchoPathVuln", "framework": "echo", "category": "pathtraver", "ruleCode": "go-path-traversal", "file": "cases/EchoPathVuln.go", "vulnerable": true },
+    { "name": "EchoSafe", "framework": "echo", "category": "sqli", "ruleCode": "go-sql-injection", "file": "cases/EchoSafe.go", "vulnerable": false },
+    { "name": "BeegoCmdiVuln", "framework": "beego", "category": "cmdi", "ruleCode": "go-command-injection", "file": "cases/BeegoCmdiVuln.go", "vulnerable": true },
+    { "name": "BeegoSqlVuln", "framework": "beego", "category": "sqli", "ruleCode": "go-sql-injection", "file": "cases/BeegoSqlVuln.go", "vulnerable": true },
+    { "name": "BeegoPathVuln", "framework": "beego", "category": "pathtraver", "ruleCode": "go-path-traversal", "file": "cases/BeegoPathVuln.go", "vulnerable": true },
+    { "name": "BeegoSafe", "framework": "beego", "category": "sqli", "ruleCode": "go-sql-injection", "file": "cases/BeegoSafe.go", "vulnerable": false }
+  ]
+}
