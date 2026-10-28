@@ -589,6 +589,28 @@ public final class WebFrameworkTaintSourceCollector {
         }
         String methodName = md.getNameAsString();
         if (!isStrutsSetterMethod(md)) {
+            // TODO-186 字段流：非 setter 方法（execute 等）收集时，为动作类全部 Web 绑定
+            // setter 播种对应访问器伪源（getX）——params 拦截器经 setter 写入字段后，
+            // 方法体内经 getter 读出的值即为外部输入（dvja：setIp→getIp→Runtime.exec）。
+            // 键取访问器名（\b 边界正则键匹配防碰撞）；提取器侧「无作用域无实参调用名」
+            // 作为伪叶子参与关系闭包（DefaultCodeParser.extractVariablesFromExpression），
+            // 两端配套后跨方法字段流在单方法核内闭环。注入型/排除型 setter 不产生字段污点。
+            for (MethodDeclaration candidate : clazz.getMethods()) {
+                if (!isStrutsSetterMethod(candidate)) {
+                    continue;
+                }
+                Parameter setterParam = candidate.getParameter(0);
+                String setterType = resolveType(setterParam.getType().asString(), importMap);
+                if (!isSimpleWebBindableType(setterType)) {
+                    continue;
+                }
+                String accessor = "get" + candidate.getNameAsString().substring(3);
+                out.putIfAbsent(accessor, setterType);
+                if (categoriesOut != null) {
+                    categoriesOut.putIfAbsent(accessor,
+                            TaintSource.SourceType.HTTP_PARAMETER.name());
+                }
+            }
             return;
         }
         Parameter param = md.getParameter(0);

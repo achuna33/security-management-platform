@@ -56,6 +56,15 @@ public final class FrameworkTaintBenchmarkRunner {
         // 能力边界而非语料问题；行级口径 UNSAFE_DESERIALIZATION 补位）
         SINK_SPECS.put("deser", Arrays.asList(
                 spec(9102, "java\\.io\\.ObjectInputStream.*", "java.io.ObjectInputStream.readObject()Ljava/lang/Object;")));
+        // TODO-186② Vert.x Web 输出面：RoutingContext.response().end(String)——链式
+        // 调用的 sink target 为脱类型文本（ctx.response().end(...)），模式按链式片段
+        // find 匹配；HttpServerResponse 直调形态（response 变量）由 matchesSink 的
+        // 接收者类型表回退覆盖。复制追加（不改 OWASP 共享 xss 表）
+        List<TaintSinkSpec> xss = new ArrayList<TaintSinkSpec>(
+                BenchmarkTaintEngineRunner.sinkSpecs().get("xss"));
+        xss.add(spec(9103, "\\.response\\(\\)\\.end\\(",
+                "io.vertx.ext.web.HttpServerResponse.end(Ljava/lang/String;)V"));
+        SINK_SPECS.put("xss", xss);
     }
 
     private FrameworkTaintBenchmarkRunner() {
@@ -136,9 +145,18 @@ public final class FrameworkTaintBenchmarkRunner {
                 if (!c.ruleCode.isEmpty()) {
                     List<VulnerabilityDTO> findings =
                             lineEngine.auditArtifactSecurityRules(source, "java", c.file);
-                    score(report.line, c, hasType(findings, c.ruleCode));
+                    boolean lineHit = hasType(findings, c.ruleCode);
+                    score(report.line, c, lineHit);
+                    if (Boolean.getBoolean("framework.benchmark.detail") && lineHit != c.vulnerable) {
+                        System.out.println("[fw-bench-detail] LINE " + (lineHit ? "FP " : "FN ")
+                                + c.name + " (" + c.framework + "/" + c.category + ")");
+                    }
                 } else {
                     report.lineSkipped++;
+                }
+                if (Boolean.getBoolean("framework.benchmark.detail") && taintDetected != c.vulnerable) {
+                    System.out.println("[fw-bench-detail] TAINT " + (taintDetected ? "FP " : "FN ")
+                            + c.name + " (" + c.framework + "/" + c.category + ")");
                 }
             }
         } finally {

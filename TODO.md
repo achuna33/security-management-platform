@@ -1552,9 +1552,17 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
 - 边界登记：Struts setter→execute 跨方法对单方法核结构性不覆盖（line 口径补位，字段流建模为下轮能力提升驱动目标）；xss/ssrf/ldapi/xpathi 无 Java 行级规则不参与 line 口径（lineSkipped=12）；语料为合成单文件浅链（与 OWASP 同限）。
 - 待办衔接：与本月批次同提交；下轮能力提升目标（基准驱动）：污点核字段流（struts 4fn）、Vertx/Solon 输出面 sink 规格、守卫式净化面建模（Netty path 1fp）。
 
+### TODO-186 [x] 框架基线驱动能力提升第一轮——Struts 字段流/Vertx 输出面/拒绝式守卫（2026-10-28）
+- 负责人：本轮开发（ZCode 会话）；分支：`monthly/2026.10`
+- 背景：TODO-185 框架统计基线首版登记的四个能力靶点，按 ①→②→③ 顺序实施基准驱动提升（第四靶点 Java XSS 行级规则需新增生产检测器，另行排期）。
+- 内容：①**Struts 字段流闭环**（两端配套）——`WebFrameworkTaintSourceCollector.collectFromStrutsAction`：非 setter 方法（execute 等）收集时为动作类全部简单类型 Web 绑定 setter 播种访问器伪源（键 getX；注入型 setter 排除、裸字段名不作键防 \b 边界碰撞）；`DefaultCodeParser.extractVariablesFromExpression`：无作用域无实参的方法调用名作为伪叶子参与关系闭包（访问器形态，dvja `setIp→getIp→exec` 跨方法流单方法核内闭环）。②**Vert.x 输出面**——`FrameworkTaintBenchmarkRunner` xss 规格表复制追加 `\.response\(\)\.end\(`（探针实证链式 sink target 为脱类型文本，RoutingContext 类型前缀不可见；不改 OWASP 共享表防串扰）。③**拒绝式守卫净化**——`SingleMethodTaintAnalyzer.rejectGuarded`：污点变量先经「路径分隔符常量（../、/、\）contains/startsWith 检查 + 400 字符窗口内 return/throw 早退」守卫后，其后的 sink 不计危险槽位；常量限定与早退限定双闸防过近似（分支过滤/观察性检查不净化）。
+- 验收：框架基线 **taint P 0.933→0.971 / R 0.778→0.917 / F1 0.848→0.943（R +13.9%，tp 28→33/fp 2→1/fn 8→3）**，struts2 R 0→1.0、vertx R 0.67→1.0、netty P 0.75→1.0，golden 再生；定向 33 测全绿（核内字段流 2 测 + 守卫 3 测 + 收集器访问器播种正反例 2 测 + 既有 Struts 断言语义升级）；**OWASP 198 golden 零回退**；scan-orch 全量回归绿。剩余边界：JSP 3fn（解析结构性，line 补位）、mybatis-param 1fp（标注歧义登记）。
+- 待办衔接：同批提交；第四靶点（Java XSS 行级检测器）与 line 口径 sqli 框架信号补强另行排期。
+
 ## 提交记录
 
 | 日期 | 提交号 | 任务编号 | 本次完成内容 | 验证结果 | 下一步 |
+| 2026-10-28 | 待提交 | TODO-186 | 框架基线驱动能力提升第一轮：①Struts 字段流（收集器访问器伪源播种 + 提取器访问器叶子闭包，dvja 跨方法形态单方法核闭环）②Vert.x response().end 输出面规格（链式脱类型文本模式）③拒绝式守卫净化（路径分隔符常量+早退双闸防过近似）；golden 再生 | taint P .933→.971 / R .778→.917 / F1 .848→.943（R+13.9%）；struts2 R 0→1.0、vertx→1.0、netty P→1.0；定向 33 测 + OWASP 198 零回退 + 模块全量回归全绿 | 同批提交；Java XSS 行级检测器另行排期 |
 | 2026-10-28 | 待提交 | TODO-185 | Java 多框架统计漏洞基准：`java-frameworks-stat` 55 例 × 11 框架 × 8 类目（ssrf/deser 新规格）；`FrameworkTaintBenchmarkRunner` 双口径（taint 单方法核 + line 行级）perFramework/perCategory 分解；golden baseline + 门禁（manifest 哈希/双口径阈值/perFramework 活性）；CI 并入 | 首版 golden：taint P .933/R .778/F1 .848、line P .941/R .640；9/11 框架 taint R=1.0；双口径互补实证（struts/jsp 由 line 补位、dubbo/spring-xml 由 taint 独占）；门禁 2 测 + 模块全量回归绿 | 同批提交；下轮基准驱动能力提升（struts 字段流/Vertx-Solon 输出面/守卫净化面） |
 | 2026-10-28 | 待提交 | TODO-184 | polyglot fan-out 子任务幂等语义修复：`createOrReuseFanOutTask`——健康状态（pending/running/success）复用、终态失败（failed/timeout/cancelled）重建重跑；勘误 TODO-182 时代"Git 重扫未触发 fan-out"的观察（实为 INFO 日志仅落容器文件、stdout 仅 WARN+ 所致误判，真实缺陷是 failed 子任务被幂等键永久静默复用） | 单测 5 例 + scan-orch 全量回归绿；E2E：410 标 failed → 强制重扫 → 日志确认重建 → 新子任务 412 经 NODE_SAST HTTP 主链路 success | 提交入库；后续观察 fan-out 重建在真实用户重扫中的表现 |
 | 2026-10-27 | 待提交 | TODO-183 | Java 多框架 LLM 基准轨道：`eval/java-frameworks-corpus` 16 例（11 框架维度，门禁语料答案零泄漏转制 + spring-xml/dubbo-xml 新例）；`LlmBenchmarkHarness` 第三轨道 `runJavaFrameworks`（byFramework，三分列不混合）；接线测试 + 夹具结构锁/蜜罐闸；glm-4.5 record ×3 真跑 96 夹具入库；CI LLM replay 步骤并入 | 双模式 11 框架**零漏报**（GK 漏洞召回 10/10、误报 0.091；ROAM 10/10 锚点全过、误报 0.375、成本 +97%；G5Δ 正向系误报口径假象已注记）；入库夹具 replay 复现录制数字；backend 定向测试全绿 | 与 TODO-175~182 同批提交；按框架家族扩例 |

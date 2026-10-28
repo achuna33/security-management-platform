@@ -243,10 +243,43 @@ class WebFrameworkTaintSourceCollectorCategoriesTest {
         Set<String> categories = WebFrameworkTaintSourceCollector.collectCategories(
                 method("setIp", 1), DVJA_PING_ACTION);
         assertTrue(categories.contains("HTTP_PARAMETER"), "Struts setter 细档为 HTTP_PARAMETER: " + categories);
-        // execute 无参：不因动作类身份全参标污（入口源来自 setter 链）
+        // TODO-186 字段流：execute 无参，但经绑定字段的访问器可读出外部输入——
+        // setIp 存在时 getIp 播种为访问器伪源（dvja setter→字段→getter→sink 单方法闭环）
         Map<String, String> executeSources = WebFrameworkTaintSourceCollector.collect(
                 method("execute", 0), DVJA_PING_ACTION);
-        assertTrue(executeSources.isEmpty(), "无参 execute 不产生参数污点: " + executeSources);
+        assertTrue(executeSources.containsKey("getIp"),
+                "绑定字段访问器应播种伪源（setIp→getIp）: " + executeSources);
+        assertTrue(!executeSources.containsKey("ip"),
+                "裸字段名不作键（\\b 边界防 description 类名碰撞）: " + executeSources);
+        Set<String> executeCategories = WebFrameworkTaintSourceCollector.collectCategories(
+                method("execute", 0), DVJA_PING_ACTION);
+        assertTrue(executeCategories.contains("HTTP_PARAMETER"),
+                "访问器伪源细档为 HTTP_PARAMETER: " + executeCategories);
+    }
+
+    @Test
+    void strutsAccessorSeedingOnlyForActionClassesAndBindableSetters() {
+        // 注入型 setter（HttpServletRequest）不产生访问器伪源
+        Map<String, String> injected = WebFrameworkTaintSourceCollector.collect(
+                method("execute", 0),
+                "import com.opensymphony.xwork2.interceptor.ServletRequestAware;\n"
+                        + "import javax.servlet.http.HttpServletRequest;\n"
+                        + "public class ProfileAction implements ServletRequestAware {\n"
+                        + "  private HttpServletRequest request;\n"
+                        + "  public void setServletRequest(HttpServletRequest request) { this.request = request; }\n"
+                        + "  public String execute() { return \"ok\"; }\n"
+                        + "}");
+        assertTrue(!injected.containsKey("getServletRequest"),
+                "注入回调 setter 不产生字段访问器伪源: " + injected);
+        // 非动作类（POJO service）同名 setter 不播种
+        Map<String, String> pojo = WebFrameworkTaintSourceCollector.collect(
+                method("handle", 0),
+                "public class OrderService {\n"
+                        + "  public void setNote(String note) { this.note = note; }\n"
+                        + "  private String note;\n"
+                        + "  public String handle() { return \"ok\"; }\n"
+                        + "}");
+        assertTrue(pojo.isEmpty(), "非动作类不播种访问器伪源: " + pojo);
     }
 
     @Test

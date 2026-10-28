@@ -199,7 +199,8 @@ public final class SingleMethodTaintAnalyzer {
                             incomplete = true;
                         }
                     } else if (sourceTainted
-                            && !isDefinitelyCleanAtSink(source, method, relation.getLine(), sanitizer)) {
+                            && !isDefinitelyCleanAtSink(source, method, relation.getLine(), sanitizer)
+                            && !rejectGuarded(source, method)) {
                         sinkIndices.add(Integer.valueOf(relation.getArgIndex()));
                     }
                 }
@@ -439,8 +440,40 @@ public final class SingleMethodTaintAnalyzer {
         return lastDot >= 0 ? t.substring(lastDot + 1) : t;
     }
 
-    private static boolean isTainted(String value,
-                                     Map<String, String> tainted,
+    /**
+     * TODO-186③ 拒绝式守卫净化：污点变量先经「含穿越片段即拒绝」的早退守卫
+     * （{@code if (v.contains("..") || v.contains("/")) return;}——basename/白名单式
+     * 路径检查的常见形态），其后的 sink 不再计污点。保守限定：检查常量须含路径
+     * 分隔符片段（../、/、\），且检查点后近邻存在 return/throw（拒绝语义而非
+     * 分支语义）；文本序即程序序（直线代码），窗口 400 字符防跨语句误配。
+     */
+    private static boolean rejectGuarded(String sourceVar, CodeParser.MethodInfo method) {
+        String block = method != null ? method.getMethodBlock() : null;
+        if (block == null || sourceVar == null || sourceVar.isEmpty()) {
+            return false;
+        }
+        String var = variableName(sourceVar);
+        if (var.isEmpty()) {
+            return false;
+        }
+        java.util.regex.Matcher guard = java.util.regex.Pattern
+                .compile("\\b" + java.util.regex.Pattern.quote(var)
+                        + "\\.(?:contains|startsWith)\\(\"([^\"]*)\"\\)")
+                .matcher(block);
+        while (guard.find()) {
+            String literal = guard.group(1);
+            if (!literal.contains("..") && !literal.contains("/") && !literal.contains("\\")) {
+                continue; // 非路径分隔符常量：不按穿越守卫建模（如 contains("abc") 分支过滤）
+            }
+            int windowEnd = Math.min(block.length(), guard.end() + 400);
+            if (block.substring(guard.end(), windowEnd).matches("(?s).*?\\b(?:return|throw)\\b.*")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isTainted(String value,                                     Map<String, String> tainted,
                                      Set<String> taintedMethods,
                                      Map<String, Pattern> keyPatternCache) {
         if (value == null || value.isEmpty()) {

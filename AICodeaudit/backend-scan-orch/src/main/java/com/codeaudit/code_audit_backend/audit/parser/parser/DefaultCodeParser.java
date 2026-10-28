@@ -1619,6 +1619,14 @@ public class DefaultCodeParser implements CodeParser {
             for (com.github.javaparser.ast.expr.Expression arg : methodCall.getArguments()) {
                 variables.addAll(extractVariablesFromExpression(arg));
             }
+            // TODO-186 字段流：无作用域、无实参的调用是同类内访问器形态（getter），
+            // 返回值可能承载外部输入（Struts params 拦截器 setter→字段→getter→sink、
+            // ActionContext 封装等）——方法名作为伪叶子参与关系闭包（与 D-new4 同口径）。
+            // 名碰撞由污点核的 \b 边界正则键匹配防（getIp 不匹配 getIpAddress/description），
+            // 非污点访问器产生的关系源不命中任何污点键、天然惰性。
+            if (!methodCall.getScope().isPresent() && methodCall.getArguments().isEmpty()) {
+                variables.add(methodCall.getNameAsString());
+            }
         }
         // 处理 lambda：提取 body 中捕获的外层变量，排除 lambda 自己的形参
         else if (expr.isLambdaExpr()) {

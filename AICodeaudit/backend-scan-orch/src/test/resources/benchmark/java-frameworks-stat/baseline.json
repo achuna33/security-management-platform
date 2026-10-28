@@ -7,22 +7,22 @@
 	"lineSkipped":12,
 	"taint":{
 		"overall":{
-			"precision":0.933333,
-			"recall":0.777778,
-			"f1":0.848485,
-			"tp":28,
-			"fp":2,
-			"fn":8,
-			"tn":17
+			"precision":0.970588,
+			"recall":0.916667,
+			"f1":0.942857,
+			"tp":33,
+			"fp":1,
+			"fn":3,
+			"tn":18
 		},
 		"perCategory":{
 			"cmdi":{
-				"precision":0.875,
-				"recall":0.777778,
-				"f1":0.823529,
-				"tp":7,
+				"precision":0.888889,
+				"recall":0.888889,
+				"f1":0.888889,
+				"tp":8,
 				"fp":1,
-				"fn":2,
+				"fn":1,
 				"tn":6,
 				"sinkModeled":true
 			},
@@ -47,22 +47,22 @@
 				"sinkModeled":true
 			},
 			"pathtraver":{
-				"precision":0.8,
-				"recall":0.8,
-				"f1":0.8,
-				"tp":4,
-				"fp":1,
-				"fn":1,
-				"tn":0,
+				"precision":1.0,
+				"recall":1.0,
+				"f1":1.0,
+				"tp":5,
+				"fp":0,
+				"fn":0,
+				"tn":1,
 				"sinkModeled":true
 			},
 			"sqli":{
 				"precision":1.0,
-				"recall":0.777778,
-				"f1":0.875,
-				"tp":7,
+				"recall":0.888889,
+				"f1":0.941176,
+				"tp":8,
 				"fp":0,
-				"fn":2,
+				"fn":1,
 				"tn":10,
 				"sinkModeled":true
 			},
@@ -88,11 +88,11 @@
 			},
 			"xss":{
 				"precision":1.0,
-				"recall":0.625,
-				"f1":0.769231,
-				"tp":5,
+				"recall":0.875,
+				"f1":0.933333,
+				"tp":7,
 				"fp":0,
-				"fn":3,
+				"fn":1,
 				"tn":1,
 				"sinkModeled":true
 			}
@@ -144,13 +144,13 @@
 				"tn":1
 			},
 			"netty":{
-				"precision":0.75,
+				"precision":1.0,
 				"recall":1.0,
-				"f1":0.857143,
+				"f1":1.0,
 				"tp":3,
-				"fp":1,
+				"fp":0,
 				"fn":0,
-				"tn":1
+				"tn":2
 			},
 			"servlet-webxml":{
 				"precision":1.0,
@@ -180,21 +180,21 @@
 				"tn":1
 			},
 			"struts2":{
-				"precision":0.0,
-				"recall":0.0,
-				"f1":0.0,
-				"tp":0,
+				"precision":1.0,
+				"recall":1.0,
+				"f1":1.0,
+				"tp":4,
 				"fp":0,
-				"fn":4,
+				"fn":0,
 				"tn":2
 			},
 			"vertx":{
 				"precision":1.0,
-				"recall":0.666667,
-				"f1":0.8,
-				"tp":2,
+				"recall":1.0,
+				"f1":1.0,
+				"tp":3,
 				"fp":0,
-				"fn":1,
+				"fn":0,
 				"tn":2
 			}
 		}
