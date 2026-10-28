@@ -90,6 +90,11 @@ public final class BenchmarkTaintEngineRunner {
         return SINK_SPECS.containsKey(category);
     }
 
+    /** TODO-185：六类 sink 规格共享给框架统计基准 runner（单一来源，防两处漂移）。 */
+    static Map<String, List<TaintSinkSpec>> sinkSpecs() {
+        return SINK_SPECS;
+    }
+
     public static Report run() throws Exception {
         File manifest = new File("src/test/resources/benchmark/sample-manifest.json");
         File casesDir = new File("src/test/resources/benchmark/cases");

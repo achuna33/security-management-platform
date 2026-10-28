@@ -99,10 +99,10 @@ jobs:
         run: mvn -B -q -pl backend-common,backend-scan-orch -am install -DskipTests -Dmaven.javadoc.skip=true
         working-directory: AICodeaudit
 
-      - name: Benchmark baseline regression (regex + taint-core golden + internal-fast)
+      - name: Benchmark baseline regression (regex + taint-core golden + internal-fast + java-frameworks-stat)
         run: >
           mvn -B -pl backend-scan-orch test -DfailIfNoTests=false
-          -Dtest='BenchmarkExpectedResultsTest,RegexSinkBenchmarkRunnerTest,BenchmarkGraphBaselineGateTest,InternalFastBenchmarkGateTest'
+          -Dtest='BenchmarkExpectedResultsTest,RegexSinkBenchmarkRunnerTest,BenchmarkGraphBaselineGateTest,InternalFastBenchmarkGateTest,FrameworkStatBaselineGateTest'
       - name: LLM benchmark replay (offline fixtures, M0 + realworld + java-frameworks wiring)
         run: >
           mvn -B -pl backend test -DfailIfNoTests=false
