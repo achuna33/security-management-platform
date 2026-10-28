@@ -30,7 +30,11 @@ public final class NodeEngineBenchmarkRunner {
     public static final double MAX_DROP = 0.05d;
     static final String WORKER_URL_PROPERTY = "node.benchmark.worker.url";
     static final String DEFAULT_WORKER_URL = "http://127.0.0.1:18089";
-    static final File DATASETS_DIR = new File("../node-analysis-worker/eval/datasets");
+    static final File DATASETS_DIR = new File(System.getProperty("node.benchmark.datasets.dir",
+            "../node-analysis-worker/eval/datasets")); // TODO-188：容器内跑（repo 挂载）经属性注入 /repo 路径
+    /** 提交用制品路径（worker 侧可见路径；repo 挂载容器时注入 /repo/...，缺省同宿主路径）。 */
+    static final String DATASETS_ARTIFACT = System.getProperty("node.benchmark.datasets.artifact",
+            DATASETS_DIR.getAbsolutePath());
 
     private NodeEngineBenchmarkRunner() {
     }
@@ -117,7 +121,7 @@ public final class NodeEngineBenchmarkRunner {
         request.put("engine", "NODE_SAST");
         request.put("language", "javascript");
         request.put("profile", "DEEP");
-        request.put("artifactPath", DATASETS_DIR.getAbsolutePath());
+        request.put("artifactPath", DATASETS_ARTIFACT);
         // Node worker 的规则选择取 body.ruleCodes（server.js: enabledRules = pack.enabledRules || body.ruleCodes）；
         // result 结构为 {facts:{findings}}——与 Go worker 的 {findings} 不同（首跑 0/58 的两处根因）
         request.put("ruleCodes", benchRuleCodes());

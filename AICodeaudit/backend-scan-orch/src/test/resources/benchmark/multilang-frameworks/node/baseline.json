@@ -7,21 +7,21 @@
 	"caseCount":15,
 	"overall":{
 		"precision":1.0,
-		"recall":0.583333,
-		"f1":0.736842,
-		"tp":7,
+		"recall":1.0,
+		"f1":1.0,
+		"tp":12,
 		"fp":0,
-		"fn":5,
+		"fn":0,
 		"tn":3
 	},
 	"perCategory":{
 		"cmdi":{
 			"precision":1.0,
-			"recall":0.666667,
-			"f1":0.8,
-			"tp":2,
+			"recall":1.0,
+			"f1":1.0,
+			"tp":3,
 			"fp":0,
-			"fn":1,
+			"fn":0,
 			"tn":1
 		},
 		"codei":{
@@ -44,49 +44,49 @@
 		},
 		"pathtraver":{
 			"precision":1.0,
-			"recall":0.666667,
-			"f1":0.8,
-			"tp":2,
+			"recall":1.0,
+			"f1":1.0,
+			"tp":3,
 			"fp":0,
-			"fn":1,
+			"fn":0,
 			"tn":0
 		},
 		"sqli":{
-			"precision":0.0,
-			"recall":0.0,
-			"f1":0.0,
-			"tp":0,
+			"precision":1.0,
+			"recall":1.0,
+			"f1":1.0,
+			"tp":3,
 			"fp":0,
-			"fn":3,
+			"fn":0,
 			"tn":1
 		}
 	},
 	"perFramework":{
 		"express":{
 			"precision":1.0,
-			"recall":0.75,
-			"f1":0.857143,
-			"tp":3,
+			"recall":1.0,
+			"f1":1.0,
+			"tp":4,
 			"fp":0,
-			"fn":1,
+			"fn":0,
 			"tn":1
 		},
 		"fastify":{
 			"precision":1.0,
-			"recall":0.25,
-			"f1":0.4,
-			"tp":1,
+			"recall":1.0,
+			"f1":1.0,
+			"tp":4,
 			"fp":0,
-			"fn":3,
+			"fn":0,
 			"tn":1
 		},
 		"koa":{
 			"precision":1.0,
-			"recall":0.75,
-			"f1":0.857143,
-			"tp":3,
+			"recall":1.0,
+			"f1":1.0,
+			"tp":4,
 			"fp":0,
-			"fn":1,
+			"fn":0,
 			"tn":1
 		}
 	}

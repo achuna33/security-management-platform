@@ -164,13 +164,64 @@ public sealed class CompilationTaintEngine
             var tainted = incoming ?? new HashSet<ISymbol>(SymbolEqualityComparer.Default);
             var seeds = SeedSourceParameters(symbol, tainted);
             MarkSeededParameters(collector, method, symbol, seeds);
-            new TaintWalker(_spec, facts, model, relative, remainingDepth, analyzed, state, tainted, this, collector)
+            new TaintWalker(_spec, facts, model, relative, remainingDepth, analyzed, state, tainted, this, collector,
+                    CollectRejectingPathGuards(method))
                 .Visit(operation);
         }
         finally
         {
             collector.Pop();
         }
+    }
+
+    /**
+     * TODO-188③：收集方法体内「拒绝式路径守卫」——if (v.Contains("..")/'/'/'\\' …)
+     * 且分支内含 return/throw 的守卫（符号名→守卫行）。保守双闸与 Java/C# 行级引擎同型：
+     * 常量/字符量须含路径分隔符片段（分支过滤常量不算），且为拒绝语义（早退）。
+     */
+    private static Dictionary<string, int> CollectRejectingPathGuards(MethodDeclarationSyntax method)
+    {
+        var guards = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        foreach (var ifStmt in method.DescendantNodes().OfType<IfStatementSyntax>())
+        {
+            var condition = ifStmt.Condition.ToString();
+            foreach (Microsoft.CodeAnalysis.CSharp.Syntax.InvocationExpressionSyntax call
+                     in ifStmt.Condition.DescendantNodes().OfType<Microsoft.CodeAnalysis.CSharp.Syntax.InvocationExpressionSyntax>())
+            {
+                var name = call.Expression switch
+                {
+                    MemberAccessExpressionSyntax m => m.Name.Identifier.Text,
+                    _ => null
+                };
+                if (name is not ("Contains" or "StartsWith"))
+                {
+                    continue;
+                }
+                var receiver = (call.Expression as MemberAccessExpressionSyntax)?.Expression.ToString();
+                if (string.IsNullOrEmpty(receiver) || !(char.IsLetter(receiver[0]) || receiver[0] == '_' || receiver[0] == '@'))
+                {
+                    continue;
+                }
+                var literal = call.ArgumentList.Arguments
+                    .Select(a => a.Expression is LiteralExpressionSyntax l ? l.Token.ValueText : null)
+                    .FirstOrDefault(v => v != null);
+                if (literal == null || !(literal.Contains("..") || literal.Contains('/') || literal.Contains('\\')))
+                {
+                    continue;
+                }
+                var rejects = ifStmt.Statement != null
+                              && ifStmt.Statement.DescendantNodesAndSelf()
+                                  .Any(n => n is ReturnStatementSyntax or ThrowStatementSyntax);
+                if (!rejects)
+                {
+                    continue;
+                }
+                var line = ifStmt.SyntaxTree.GetLineSpan(ifStmt.Span).StartLinePosition.Line + 1;
+                guards.TryAdd(receiver, line);
+                break;
+            }
+        }
+        return guards;
     }
 
     /** 源参数种子登记为帧内源标记（跨帧链的入口 source 步定位）。 */
@@ -342,6 +393,8 @@ public sealed class CompilationTaintEngine
         private readonly CompilationTaintEngine _owner;
         private readonly TaintPathCollector _path;
         private readonly HashSet<ISymbol> _sanitized = new(SymbolEqualityComparer.Default);
+        // TODO-188③：拒绝式路径守卫（符号名→守卫行），见 CollectRejectingPathGuards
+        private readonly Dictionary<string, int> _rejectGuards;
 
         public TaintWalker(
             AnalysisSpec spec,
@@ -353,7 +406,8 @@ public sealed class CompilationTaintEngine
             AnalysisVisitState state,
             HashSet<ISymbol> tainted,
             CompilationTaintEngine owner,
-            TaintPathCollector path)
+            TaintPathCollector path,
+            Dictionary<string, int>? rejectGuards = null)
         {
             _spec = spec;
             _facts = facts;
@@ -365,6 +419,31 @@ public sealed class CompilationTaintEngine
             _tainted = tainted;
             _owner = owner;
             _path = path;
+            _rejectGuards = rejectGuards ?? new Dictionary<string, int>();
+        }
+
+        /** TODO-188③：sink 处守卫净化——全部污点符号均被「先行拒绝式路径守卫」覆盖
+         *  且 sink 语法文本引用了守卫符号时按净化跳过（与 Java rejectGuarded 同型）；
+         *  存在任何未守卫污点符号则照常判定（不吞真实命中）。 */
+        private bool GuardSuppressed(SyntaxNode sinkSyntax)
+        {
+            if (_rejectGuards.Count == 0 || _tainted.Count == 0)
+            {
+                return false;
+            }
+            var line = _model.SyntaxTree.GetLineSpan(sinkSyntax.Span).StartLinePosition.Line + 1;
+            foreach (var t in _tainted)
+            {
+                if (!_rejectGuards.TryGetValue(t.Name, out var guardLine) || guardLine >= line)
+                {
+                    return false;
+                }
+                if (!sinkSyntax.ToString().Contains(t.Name, StringComparison.OrdinalIgnoreCase))
+                {
+                    return false;
+                }
+            }
+            return true;
         }
 
         public override void VisitSimpleAssignment(ISimpleAssignmentOperation operation)
@@ -378,7 +457,8 @@ public sealed class CompilationTaintEngine
                 var sink = MatchSink(operation.Syntax, null, null);
                 if (sink != null)
                 {
-                    var sanitized = sink.Type == "SQL_INJECTION" && MethodHasSqlParameter(operation.Syntax);
+                    var sanitized = (sink.Type == "SQL_INJECTION" && MethodHasSqlParameter(operation.Syntax))
+                                    || GuardSuppressed(operation.Syntax);
                     Emit(sink, operation.Syntax, AssignmentTargetName(operation.Target), sanitized,
                         operation.Value);
                 }
@@ -430,6 +510,10 @@ public sealed class CompilationTaintEngine
                 }
             }
 
+            if (GuardSuppressed(operation.Syntax))
+            {
+                return;
+            }
             var sink = MatchSink(operation.Syntax, operation.TargetMethod?.ContainingType?.Name,
                 operation.TargetMethod?.Name);
             var argTainted = operation.Arguments.Any(a => IsTainted(a.Value));
@@ -469,7 +553,7 @@ public sealed class CompilationTaintEngine
             }
             var typeName = operation.Type?.Name ?? operation.Constructor?.ContainingType?.Name;
             var sink = MatchSink(operation.Syntax, typeName, operation.Constructor?.Name);
-            if (sink != null && operation.Arguments.Any(a => IsTainted(a.Value)))
+            if (sink != null && operation.Arguments.Any(a => IsTainted(a.Value)) && !GuardSuppressed(operation.Syntax))
             {
                 var sanitized = sink.Type == "SQL_INJECTION" && MethodHasSqlParameter(operation.Syntax);
                 Emit(sink, operation.Syntax, typeName, sanitized,
@@ -531,6 +615,10 @@ public sealed class CompilationTaintEngine
                 }
             }
             if (taintedChild == null)
+            {
+                return;
+            }
+            if (GuardSuppressed(operation.Syntax))
             {
                 return;
             }

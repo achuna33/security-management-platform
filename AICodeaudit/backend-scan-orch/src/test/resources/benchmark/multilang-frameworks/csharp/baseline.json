@@ -6,13 +6,13 @@
 	"manifestSha256":"57adc09be1eacab72008fd33ccffa5b13a0b90b78e0a3947f2592642b73393ff",
 	"caseCount":8,
 	"overall":{
-		"precision":0.8,
+		"precision":1.0,
 		"recall":1.0,
-		"f1":0.888889,
+		"f1":1.0,
 		"tp":4,
-		"fp":1,
+		"fp":0,
 		"fn":0,
-		"tn":3
+		"tn":4
 	},
 	"perCategory":{
 		"cmdi":{
@@ -25,13 +25,13 @@
 			"tn":1
 		},
 		"pathtraver":{
-			"precision":0.5,
+			"precision":1.0,
 			"recall":1.0,
-			"f1":0.666667,
+			"f1":1.0,
 			"tp":1,
-			"fp":1,
+			"fp":0,
 			"fn":0,
-			"tn":0
+			"tn":1
 		},
 		"sqli":{
 			"precision":1.0,
@@ -54,13 +54,13 @@
 	},
 	"perFramework":{
 		"aspnet-core":{
-			"precision":0.8,
+			"precision":1.0,
 			"recall":1.0,
-			"f1":0.888889,
+			"f1":1.0,
 			"tp":4,
-			"fp":1,
+			"fp":0,
 			"fn":0,
-			"tn":3
+			"tn":4
 		}
 	}
 }

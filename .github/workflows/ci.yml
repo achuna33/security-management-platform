@@ -243,6 +243,7 @@ jobs:
           mvn -B -pl backend-scan-orch test -DfailIfNoTests=false
           -Dtest='NodeEngineBenchmarkGateTest'
           -Dnode.benchmark.worker.url=http://127.0.0.1:18089
+          -Dnode.benchmark.datasets.artifact=/repo/node-analysis-worker/eval/datasets
         working-directory: AICodeaudit
 
       - name: Start C# analysis worker
@@ -261,6 +262,7 @@ jobs:
           mvn -B -pl backend-scan-orch test -DfailIfNoTests=false
           -Dtest='CsharpEngineBenchmarkGateTest'
           -Dcsharp.benchmark.worker.url=http://127.0.0.1:18088
+          -Dcsharp.benchmark.datasets.artifact=/repo/csharp-analysis-worker/eval/datasets
         working-directory: AICodeaudit
 
       - name: Multi-lang framework benchmark gate (golden, TODO-187)

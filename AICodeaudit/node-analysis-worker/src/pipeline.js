@@ -233,6 +233,7 @@ function analyzeProject(projectPath, options) {
   //（供项目内 callee 解析），裸包名不进——MongoDB 语境门单独收集，否则语境门恒空
   //（.find() 全被拦死，NoSQL 检测整体失效）
   const pkgImportsByFile = {};
+  const fileTextsForContext = {};
 
   for (let i = 0; i < files.length; i++) {
     const file = files[i];
@@ -249,6 +250,7 @@ function analyzeProject(projectPath, options) {
     const text = fs.readFileSync(file, 'utf8');
     const rel = relFile(root, file);
     pkgImportsByFile[rel] = collectPackageSpecifiers(text);
+    fileTextsForContext[rel] = text;
     if (isLikelyMinifiedText(text)) {
       skippedStats.minified++;
       continue;
@@ -260,13 +262,52 @@ function analyzeProject(projectPath, options) {
     }
   }
   resolveProjectCallees(root, functions, calls, importsByFile);
+  // TODO-188②：闭包捕获建模——Promise/回调嵌套闭包按名播种外层 handler 的污点局部
+  attachClosureSeeds(functions);
   // TODO-T2：imports 收集完毕后计算 MongoDB 语境文件集（.find/aggregate 判 NoSQL 的前置门）
   MONGO_FILES = computeMongoFiles(pkgImportsByFile);
+  SQL_FILES = computeSqlFiles(pkgImportsByFile, fileTextsForContext);
   try {
     return analyzeProjectWithFiles(projectPath, root, files, options, ts, skippedStats,
       symbols, calls, functions, findings, importsByFile, parseErrors);
   } finally {
     MONGO_FILES = null;
+    SQL_FILES = null;
+  }
+}
+
+/**
+ * TODO-188② 闭包捕获：`fastify.get('/x', async (req) => { const h = req.query.h;
+ * return new Promise((resolve) => { exec('...'+h, ...) }); })` 是 Node 惯用形态——
+ * sink 在嵌套闭包内，外层 handler 的污点局部（h）此前不跨闭包传播（多语言框架基准
+ * fastify cmdi/path 漏检实证）。按文本包含关系认定嵌套（flat 函数模型的近似），
+ * 把外层 handler 的污点局部名播种进嵌套函数；被嵌套函数自身形参遮蔽的名字不播。
+ * 语境：M1 两遍分析的 analyzeFunction 经 fn.closureTaintNames 消费。
+ */
+function attachClosureSeeds(functions) {
+  const handlers = functions.filter((f) => f.isHandler && f.text);
+  if (!handlers.length) return;
+  for (let i = 0; i < functions.length; i++) {
+    const fn = functions[i];
+    if (fn.isHandler || !fn.text) continue;
+    const seeds = new Set();
+    for (let h = 0; h < handlers.length; h++) {
+      const handler = handlers[h];
+      if (handler.file !== fn.file || !handler.text.includes(fn.text)) continue;
+      const temp = {};
+      if (handler.params[0]) {
+        temp[handler.params[0]] = { kinds: HTTP_SOURCE_KINDS.slice() };
+      }
+      propagateAssignments(handler.text, temp, null);
+      Object.keys(temp).forEach((key) => {
+        // 纯标识符局部（带点成员键如 req.query 不进闭包种子——闭包按变量名捕获）
+        if (!/^[A-Za-z_$][\w$]*$/.test(key)) return;
+        if (key === handler.params[0]) return;
+        if (fn.params && fn.params.indexOf(key) >= 0) return; // 形参遮蔽
+        seeds.add(key);
+      });
+    }
+    if (seeds.size) fn.closureTaintNames = Array.from(seeds);
   }
 }
 
@@ -310,6 +351,19 @@ function analyzeProjectWithFiles(projectPath, root, files, options, ts, skippedS
       ? 12 : options.maxCallDepth);
   for (let i = 0; i < startIds.length; i++) {
     collectFindings(startIds[i], summaries, functions, findings, 0, [], maxDepth, []);
+  }
+  // TODO-188②：闭包内 sink（Promise/回调嵌套，fastify/async 惯用形态）——闭包种子
+  // 分析过的非 handler 函数其 findings 直接并入：匿名闭包不进调用图 hop，
+  // collectFindings 结构性到不了；种子即外层 handler 污点（来源语义成立），
+  // 重复风险由 dedupeFindings 兜底
+  for (let i = 0; i < functions.length; i++) {
+    const fn = functions[i];
+    if (fn.isHandler || !fn.closureTaintNames || !fn.closureTaintNames.length) continue;
+    const sum = summaries[fn.logicalId];
+    if (!sum) continue;
+    for (let j = 0; j < sum.findings.length; j++) {
+      findings.push(sum.findings[j]);
+    }
   }
   dedupeFindings(findings);
   matchGadgets(functions, findings);
@@ -766,8 +820,11 @@ function extractWithText(root, file, rel, text, symbols, calls, functions, impor
     });
     symbols.push({ kind: 'function', name: name, logicalId: logicalId, file: rel, startLine: start });
   }
-  const arrowRe = /(app|router)\.(get|post|put|delete|patch|use|all)\s*\(\s*(['"`][^'"`]+['"`])\s*,\s*(async\s*)?\(([^)]*)\)\s*=>/g;
+  // TODO-188②：路由挂载接收者去字面量依赖（fastify.get/server.get 等真实框架首跑漏检）——
+  // 形状门控（动词+路由字符串+回调）下放开接收者名；use/all 保留（中间件/全动词）
+  const arrowRe = /([A-Za-z_$][\w$]*)\.(get|post|put|delete|patch|use|all)\s*\(\s*(['"`][^'"`]+['"`])\s*,\s*(async\s*)?\(([^)]*)\)\s*=>/g;
   while ((m = arrowRe.exec(text))) {
+    if (m[1] === 'require' || m[1] === 'exports' || m[1] === 'module') continue;
     const start = text.slice(0, m.index).split('\n').length;
     const params = m[5].split(',').map((s) => s.trim().replace(/=.*$/, '')).filter(Boolean);
     const logicalId = 'js:' + rel + '#file-scope#' + start;
@@ -781,8 +838,9 @@ function extractWithText(root, file, rel, text, symbols, calls, functions, impor
     symbols.push({ kind: 'const-fn', name: 'file-scope', logicalId: logicalId, file: rel, startLine: start });
   }
   // also (req, res) => without app. prefix already captured; catch app.get(..., function
-  const exprRe = /(app|router)\.(get|post|put|delete|patch|use|all)\s*\(\s*(['"`][^'"`]+['"`])\s*,\s*(async\s*)?function\s*\(([^)]*)\)/g;
+  const exprRe = /([A-Za-z_$][\w$]*)\.(get|post|put|delete|patch|all)\s*\(\s*(['"`][^'"`]+['"`])\s*,\s*(async\s*)?function\s*\(([^)]*)\)/g;
   while ((m = exprRe.exec(text))) {
+    if (m[1] === 'require' || m[1] === 'exports' || m[1] === 'module') continue;
     const start = text.slice(0, m.index).split('\n').length;
     const params = m[5].split(',').map((s) => s.trim()).filter(Boolean);
     const logicalId = 'js:' + rel + '#file-scope#' + start;
@@ -887,6 +945,13 @@ function analyzeFunction(fn, sanitizerFnNames, reqProps) {
       taint[k] = reqProps[k];
     });
   }
+  // TODO-188②：闭包捕获种子——外层 handler 的污点局部名（attachClosureSeeds 预计算）
+  if (fn.closureTaintNames) {
+    for (let i = 0; i < fn.closureTaintNames.length; i++) {
+      const name = fn.closureTaintNames[i];
+      if (!taint[name]) taint[name] = { kinds: HTTP_SOURCE_KINDS.slice(), closureCapture: true };
+    }
+  }
   for (let i = 0; i < fn.params.length; i++) {
     const p = fn.params[i];
     if (!p) continue;
@@ -951,9 +1016,29 @@ function propagateAssignments(body, taint, sanitizerFnNames) {
   }
 }
 
+
+/**
+ * TODO-188①：字符串字面量剥离——exprTaint 的污点键文本匹配此前把 SQL 语句里的
+ * 列名（如 where name = ? 的 name，恰为污点变量名）误判为污点（参数化查询安全
+ * 用例误报）。双/单引号字面量整体剔除；模板字面量仅保留 ${...} 插值内容
+ * （污点经插值进入模板是真实通路）。
+ */
+function stripStringLiterals(s) {
+  // 三种引号单趟左到右匹配（多趟分类型替换会跨引号类型交叉吞噬，如
+  // "…= '" + name + "'" 的 name 被单引号规则整段吃掉——参数化/拼接判定的根基）
+  const LITERAL_RE = /"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`(?:[^`\\]|\\.)*`/g;
+  return s.replace(LITERAL_RE, (m) => {
+    if (m.charAt(0) === '`') {
+      const inner = m.match(/\$\{([^}]*)\}/g) || [];
+      return inner.map((x) => x.slice(2, -1)).join(' ');
+    }
+    return '""';
+  });
+}
+
 function exprTaint(expr, taint, sanitizerFnNames) {
   if (!expr) return [];
-  const s = String(expr);
+  const s = stripStringLiterals(String(expr));
   if (isSanitizerExpr(s, sanitizerFnNames)) return [];
   const propKey = reqPropertyKey(s);
   if (propKey && Object.prototype.hasOwnProperty.call(taint, propKey)) {
@@ -970,7 +1055,7 @@ function exprTaint(expr, taint, sanitizerFnNames) {
       taint[k].kinds.forEach((x) => kinds.add(x));
     }
   });
-  if (/\breq\.(query|body|params|headers|cookie|cookies)/.test(s)
+  if (/\b(?:req|request)\.(query|body|params|headers|cookie|cookies)/.test(s)
     || /\bctx\.(query|request|params|headers|header)/.test(s)) {
     HTTP_SOURCE_KINDS.forEach((x) => kinds.add(x));
   }
@@ -1084,6 +1169,7 @@ function isSanitizerExpr(s, sanitizerFnNames) {
 // TODO-T2 MongoDB 语境：`.find()/.findOne()/.aggregate()` 在 DOM/数组（jQuery/lodash/原生）里是
 // 查询/遍历而非 NoSQL 查询——仅当所在文件引入 mongodb/mongoose 才按 NoSQL 判定（同步分析，模块级安全）
 let MONGO_FILES = null;
+let SQL_FILES = null;
 function computeMongoFiles(pkgImportsByFile) {
   const s = new Set();
   const re = /(^|\/)(mongodb|mongoose)(\/|$)/;
@@ -1094,6 +1180,32 @@ function computeMongoFiles(pkgImportsByFile) {
         s.add(rel);
         return;
       }
+    }  });
+  return s;
+}
+
+/**
+ * TODO-188① SQL 语境文件集：js-sql-injection 的语境门此前只查函数体文本的
+ * mysql/knex 字样，而 `require('mysql')`/`createConnection` 在文件顶层——
+ * 三框架 sqli 用例全漏（多语言框架基准实证）。文件级语境（与 MONGO_FILES 同型）：
+ * SQL 驱动 require/连接建立出现在文件任意位置即认定该文件为 SQL 语境。
+ */
+function computeSqlFiles(pkgImportsByFile, fileTexts) {
+  const s = new Set();
+  const re = /(^|\/)(mysql|mysql2|pg|sqlite3?|knex|sequelize|better-sqlite3)(\/|$)/;
+  Object.keys(pkgImportsByFile || {}).forEach((rel) => {
+    const specs = pkgImportsByFile[rel] || [];
+    for (let i = 0; i < specs.length; i++) {
+      if (re.test(String(specs[i]))) {
+        s.add(rel);
+        return;
+      }
+    }
+  });
+  Object.keys(fileTexts || {}).forEach((rel) => {
+    if (s.has(rel)) return;
+    if (/createConnection\s*\(|new\s+Pool\s*\(/.test(fileTexts[rel])) {
+      s.add(rel);
     }
   });
   return s;
@@ -1191,7 +1303,9 @@ function maybeSink(fn, callee, args, argTaint, taint, findings, sinkHits, line, 
   if (/unserialize$/.test(c) || /node-serialize/.test(c)) {
     hit('js-unsafe-deserialize', 'UNSAFE_DESERIALIZATION', 'high', 'CANDIDATE', ['code'], 0);
   }
-  if (/(query|execute|exec)\s*$/.test(c) && /sql|mysql|pg|knex|sequelize/i.test(fn.text + callee)) {
+  // TODO-188①：语境门扩为 文件级 SQL 语境（SQL_FILES）或函数体字样 双路
+  if (/(query|execute|exec)\s*$/.test(c)
+      && ((SQL_FILES && SQL_FILES.has(fn.file)) || /sql|mysql|pg|knex|sequelize/i.test(fn.text + callee))) {
     hit('js-sql-injection', 'SQL_INJECTION', 'high', 'PROVEN', ['sql'], 0);
   }
   if (/\.find$|\.findOne$|\.aggregate$/.test(c)) {

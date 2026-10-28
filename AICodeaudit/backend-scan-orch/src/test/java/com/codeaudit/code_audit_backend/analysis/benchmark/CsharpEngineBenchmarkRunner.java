@@ -30,7 +30,11 @@ public final class CsharpEngineBenchmarkRunner {
     public static final double MAX_DROP = 0.05d;
     static final String WORKER_URL_PROPERTY = "csharp.benchmark.worker.url";
     static final String DEFAULT_WORKER_URL = "http://127.0.0.1:18088";
-    static final File DATASETS_DIR = new File("../csharp-analysis-worker/eval/datasets");
+    static final File DATASETS_DIR = new File(System.getProperty("csharp.benchmark.datasets.dir",
+            "../csharp-analysis-worker/eval/datasets")); // TODO-188：容器内跑（repo 挂载）经属性注入 /repo 路径
+    /** 提交用制品路径（worker 侧可见路径；repo 挂载容器时注入 /repo/...，缺省同宿主路径）。 */
+    static final String DATASETS_ARTIFACT = System.getProperty("csharp.benchmark.datasets.artifact",
+            DATASETS_DIR.getAbsolutePath());
 
     private CsharpEngineBenchmarkRunner() {
     }
@@ -117,7 +121,7 @@ public final class CsharpEngineBenchmarkRunner {
         request.put("engine", "CSHARP_SAST");
         request.put("language", "csharp");
         request.put("profile", "DEEP");
-        request.put("artifactPath", DATASETS_DIR.getAbsolutePath());
+        request.put("artifactPath", DATASETS_ARTIFACT);
         // C# worker：artifactPath 磁盘目录（CSHARP_WORKER_URL 默认 :18088），result 为
         // {facts:{findings}}（与 Node 同构），findings.verdict 为判定字段——不传 ruleCodes 即全规则
 

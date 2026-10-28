@@ -72,6 +72,14 @@
 
 ### 扫描引擎与审计链
 
+- **多语言框架基准驱动提升第一轮**（TODO-188）：三语言框架基准轨道全部升至
+  P/R 双满分。Node worker 四修复——SQL 语境升级为文件级（require('mysql') 在
+  顶层不再漏判 SQL sink）、污点匹配剥离字符串字面量（三引号单趟匹配，SQL
+  列名与污点变量同名不再误报参数化查询）、闭包捕获建模（Promise/回调嵌套内
+  的 sink 此前结构性漏检，fastify 惯用形态）、路由挂载接收者去字面量依赖
+  （fastify.get 等）。C# worker 在编译引擎（含 IOperation 无效化降级路径）
+  与行级引擎双接拒绝式路径守卫。Node/C# 既有引擎基准（52 例）零回退；引擎
+  基准 runner 的容器路径接线缺口顺带修复（CI 此前被 continue-on-error 掩盖）。
 - **多语言框架统计基准与真实项目战役**（TODO-187）：Java 框架统计基线扩展到
   Node/Go/C#——35 例框架维度语料（Express/Koa/Fastify、Gin/Echo/Beego、
   ASP.NET Core）+ 统一 worker 真跑 runner + golden 门禁入 CI。首版基线：

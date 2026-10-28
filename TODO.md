@@ -1568,9 +1568,18 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
 - 边界登记：宿主机 18085/18089 有历史遗留 worker 进程在跑（非容器）——本地基准跑 worker URL 指向时注意区分；node worker 修复已 docker cp 热修进平台容器（重建即失效），正式修复随本批提交入源码。
 - 待办衔接：同批提交；下轮多语言基准驱动靶点：node js-sql-injection sink 面与形参名敏感、csharp 守卫净化面（与 Java TODO-186③ 同型）。
 
+### TODO-188 [x] 多语言框架基线驱动能力提升第一轮——Node sqli/闭包/接收者三修复 + C# 守卫净化（2026-10-28）
+- 负责人：本轮开发（ZCode 会话）；分支：`monthly/2026.10`
+- 背景：TODO-187 登记的下轮靶点（node sqli sink 面与形参名敏感、csharp 守卫净化面），按 Java TODO-186 同型纪律实施。
+- 内容：**①Node sqli sink 面**——`SQL_FILES` 文件级语境集（SQL 驱动 require/createConnection 在文件任意位置即认定语境，修复语境门只查函数体字样而 require 在顶层的缺口）；`exprTaint` 字符串字面量剥离（**三引号单趟左到右**——多趟分类型会跨引号交叉吞噬，插桩实证 `"…= '"+name+"'"` 的 name 被单引号规则吃掉；模板字面量保留 ${} 插值），同时消除"SQL 列名恰为污点变量名"的参数化误报。**②Node 闭包捕获与接收者泛化**——`attachClosureSeeds`（文本包含认定嵌套，外层 handler 污点局部按名播种，形参遮蔽排除）+ 闭包 findings 直并入收集（匿名闭包不进调用图 hop）；路由挂载 `(app|router)` 字面量改形状门控任意接收者（fastify.get）。**③C# 守卫净化**——编译引擎 `CollectRejectingPathGuards`（AST 级 Contains/StartsWith 路径分隔符常量 + return/throw 双闸）接 `GuardSuppressed` 于三 sink 点与 **VisitInvalid 降级路径**（插桩实证 FP 出自宿主无引用程序集的 IOperation 无效化分支）；行级 YAML 引擎同型。**顺带**：Node/Csharp EngineBenchmarkRunner 加 `datasets.dir/artifact` 属性（宿主迭代路径与 worker 提交路径拆分——CI 挂 /repo 时路径错配此前被 continue-on-error 掩盖），CI 步骤补属性。
+- 验收：**三语言轨道全部 P/R=1.0 双满分**（node 0.583→1.0、csharp 0.8→1.0，golden 再生）；三轨门禁 3 测绿；**Node/C# 引擎基准（52 例 golden）零回退**（容器路径探针 52/52 精确匹配 + 门禁绿）；node worker 单测 2/2 绿；平台 node worker 容器已热修（docker cp，重建即失效——正式修复在本批源码）。
+- 边界登记：闭包种子按文本包含近似（同名函数文本巧合包含会误播——文件内粒度可接受）；字面量剥离不处理注释内容（词法近似）；C# 行级引擎守卫的 4 行早退窗口同 Java 口径。
+- 待办衔接：与并行「worker 日志 stdout 镜像」工作流（backend-common/worker clients 等未提交改动）分批提交；多语言轨道下轮候选：node 模板注入/原型污染框架形态扩例、csharp 多框架（WebForms/Blazor）语料扩容。
+
 ## 提交记录
 
 | 日期 | 提交号 | 任务编号 | 本次完成内容 | 验证结果 | 下一步 |
+| 2026-10-28 | 待提交 | TODO-188 | 多语言框架基线驱动提升第一轮：①Node SQL_FILES 文件级语境 + exprTaint 字面量剥离（三引号单趟）②闭包捕获种子+findings 并入+路由接收者泛化 ③C# 编译引擎（含 VisitInvalid）AST 级拒绝式守卫；顺带引擎基准 runner 容器路径属性拆分+CI 补线 | 三语言轨道全 P/R=1.0（node .583→1.0、csharp .8→1.0）；Node/C# 引擎基准 52 例 golden 零回退；三轨门禁+引擎门禁+单测全绿 | 与并行日志镜像工作流分批提交；node 模板注入/csharp 多框架扩例 |
 | 2026-10-28 | 待提交 | TODO-187 | 多语言框架统计基准：`multilang-frameworks` 35 例（node 15/go 12/csharp 8）+ 三契约统一 runner + golden 门禁 + CI；基准驱动双修复（go worker echo/beego 源指示器、node worker prototype 撞名 bug）；浏览器战役 10 系统（NodeGoat~MusicStore）Git拉取全量扫描 | go P/R=1.0、node 1.0/0.583、csharp 0.8/1.0（golden 入库门禁绿）；战役 10/10 成功共 129 发现（fastify 81 条为 bug 修复后新检出）；Laravel polyglot fan-out 自证 | 同批提交；node sqli sink 面与形参名敏感、csharp 守卫净化面为下轮靶点 |
 | 2026-10-28 | 待提交 | TODO-186 | 框架基线驱动能力提升第一轮：①Struts 字段流（收集器访问器伪源播种 + 提取器访问器叶子闭包，dvja 跨方法形态单方法核闭环）②Vert.x response().end 输出面规格（链式脱类型文本模式）③拒绝式守卫净化（路径分隔符常量+早退双闸防过近似）；golden 再生 | taint P .933→.971 / R .778→.917 / F1 .848→.943（R+13.9%）；struts2 R 0→1.0、vertx→1.0、netty P→1.0；定向 33 测 + OWASP 198 零回退 + 模块全量回归全绿 | 同批提交；Java XSS 行级检测器另行排期 |
 | 2026-10-28 | 待提交 | TODO-185 | Java 多框架统计漏洞基准：`java-frameworks-stat` 55 例 × 11 框架 × 8 类目（ssrf/deser 新规格）；`FrameworkTaintBenchmarkRunner` 双口径（taint 单方法核 + line 行级）perFramework/perCategory 分解；golden baseline + 门禁（manifest 哈希/双口径阈值/perFramework 活性）；CI 并入 | 首版 golden：taint P .933/R .778/F1 .848、line P .941/R .640；9/11 框架 taint R=1.0；双口径互补实证（struts/jsp 由 line 补位、dubbo/spring-xml 由 taint 独占）；门禁 2 测 + 模块全量回归绿 | 同批提交；下轮基准驱动能力提升（struts 字段流/Vertx-Solon 输出面/守卫净化面） |
