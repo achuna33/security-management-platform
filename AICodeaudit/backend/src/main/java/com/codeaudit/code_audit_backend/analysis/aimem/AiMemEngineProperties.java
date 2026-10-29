@@ -77,6 +77,10 @@ public class AiMemEngineProperties {
     @Value("${analysis.ai-mem.context-window-tokens:131072}")
     private long contextWindowTokens;
 
+    /** 按模型窗口覆盖表（与审计侧 ai.audit.context-window-model-overrides 同格式），未命中回退 context-window-tokens。 */
+    @Value("${analysis.ai-mem.context-window-model-overrides:}")
+    private String contextWindowModelOverrides;
+
     /** W2/TODO-167：收束轮答案预留（token）。 */
     @Value("${analysis.ai-mem.context-reserve-tokens:8192}")
     private long contextReserveTokens;
@@ -170,6 +174,10 @@ public class AiMemEngineProperties {
 
     public long getContextWindowTokens() {
         return contextWindowTokens > 0 ? contextWindowTokens : 131072L;
+    }
+
+    public String getContextWindowModelOverrides() {
+        return contextWindowModelOverrides;
     }
 
     public long getContextReserveTokens() {

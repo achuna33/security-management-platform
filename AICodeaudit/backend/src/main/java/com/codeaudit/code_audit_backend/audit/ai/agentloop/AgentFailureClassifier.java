@@ -50,6 +50,8 @@ public final class AgentFailureClassifier {
     public static final String CODE_TIMEOUT = "TIMEOUT";
     public static final String CODE_TIMEOUT_PARTIAL = "TIMEOUT_PARTIAL";
     public static final String CODE_EMPTY_RESPONSE = "EMPTY_RESPONSE";
+    /** Provider 权威判定上下文超长的 wire 码（ErrorCode.LLM_CONTEXT_TOO_LONG）。 */
+    public static final String WIRE_CONTEXT_TOO_LONG = "CONTEXT_TOO_LONG";
 
     private static final String[] CONFIG_CODES = {
             "ENGINE_NOT_CONFIGURED", "BAD_REQUEST",
@@ -66,7 +68,8 @@ public final class AgentFailureClassifier {
 
     public static FailureKind classify(String errorCode, String errorText,
                                        boolean timedOut, boolean hasAnswer) {
-        if (ContextGovernor.CONTEXT_OVERFLOW_CODE.equals(errorCode)) {
+        if (ContextGovernor.CONTEXT_OVERFLOW_CODE.equals(errorCode)
+                || WIRE_CONTEXT_TOO_LONG.equalsIgnoreCase(errorCode)) {
             return FailureKind.CONTEXT_OVERFLOW;
         }
         if (CODE_TIMEOUT_PARTIAL.equals(errorCode) || (timedOut && hasAnswer)) {

@@ -134,6 +134,10 @@ public abstract class AbstractSseLlmClient implements AuditLlmClient {
                     if (LlmErrorClassifier.isQuotaExhausted(extracted)
                             || LlmErrorClassifier.isQuotaExhausted(human)) {
                         result.setErrorCode(ErrorCode.LLM_QUOTA_EXHAUSTED.getCode());
+                    } else if (LlmErrorClassifier.isContextTooLong(extracted)
+                            || LlmErrorClassifier.isContextTooLong(human)) {
+                        // Provider 权威判定上下文超长：给明确语义（Agent 循环据此压缩重试），不再落模糊 HTTP_400
+                        result.setErrorCode(ErrorCode.LLM_CONTEXT_TOO_LONG.getCode());
                     } else {
                         result.setErrorCode(ErrorCode.wireForHttpStatus(status));
                     }
@@ -148,8 +152,13 @@ public abstract class AbstractSseLlmClient implements AuditLlmClient {
                 result.setFinishReason(sseCodec.finishReason());
                 if (sseCodec.error() != null) {
                     result.setError(LlmErrorClassifier.humanize(sseCodec.error()));
-                    result.setErrorCode(LlmErrorClassifier.isQuotaExhausted(sseCodec.error())
-                            ? ErrorCode.LLM_QUOTA_EXHAUSTED.getCode() : ErrorCode.LLM_ENGINE_ERROR.getCode());
+                    if (LlmErrorClassifier.isQuotaExhausted(sseCodec.error())) {
+                        result.setErrorCode(ErrorCode.LLM_QUOTA_EXHAUSTED.getCode());
+                    } else if (LlmErrorClassifier.isContextTooLong(sseCodec.error())) {
+                        result.setErrorCode(ErrorCode.LLM_CONTEXT_TOO_LONG.getCode());
+                    } else {
+                        result.setErrorCode(ErrorCode.LLM_ENGINE_ERROR.getCode());
+                    }
                 } else if (!cancelled.get() && answer.toString().trim().isEmpty()
                         && sseCodec.snapshotToolCalls().isEmpty()) {
                     result.setError("模型接口未返回可用内容，请检查协议、接口地址或模型名称");

@@ -69,8 +69,12 @@ public final class LlmErrorClassifier {
         }
         if (lower.contains("model_not_found")
                 || (lower.contains("the model") && lower.contains("does not exist"))
-                || (lower.contains("does not exist") && lower.contains("model"))) {
+                || ((lower.contains("does not exist") && lower.contains("model")))) {
             return "指定的模型不存在或未开通，请在「设置 → AI 模型配置」中更换可用模型。";
+        }
+        if (isContextTooLong(text)) {
+            return "模型上下文长度超限（输入 token 超过所选模型窗口）。请压缩上下文或减少输入后重试，"
+                    + "或在「设置 → AI 模型配置」更换更大窗口的模型。";
         }
         if (isRateLimit(text)) {
             return "模型调用触发限流，请稍后重试或降低并发。";
@@ -128,6 +132,49 @@ public final class LlmErrorClassifier {
     }
 
     /**
+     * 是否为「上下文超长」类错误（Provider 权威判定输入 token 超过模型窗口）。
+     * 覆盖 OpenAI（context_length_exceeded / maximum context length / reduce the length of the messages）、
+     * Anthropic（prompt is too long: N tokens &gt; M maximum）、DashScope/Qwen
+     * （Input length must be less than or equal to…）、GLM（输入超出模型上下文长度限制）等中英文文案。
+     * 命中后按 {@code LLM_CONTEXT_TOO_LONG} 语义处理：Agent 循环压缩后重试，单发路径快失败。
+     */
+    public static boolean isContextTooLong(String raw) {
+        if (raw == null || raw.trim().isEmpty()) {
+            return false;
+        }
+        String lower = raw.trim().toLowerCase(Locale.ROOT);
+        // OpenAI
+        if (lower.contains("context_length_exceeded")
+                || lower.contains("maximum context length")
+                || lower.contains("reduce the length of the messages")
+                || lower.contains("this model's maximum context length")) {
+            return true;
+        }
+        // Anthropic
+        if (lower.contains("prompt is too long")
+                || (lower.contains("tokens") && lower.contains("maximum")
+                        && lower.contains(">") && lower.contains("prompt"))) {
+            return true;
+        }
+        // DashScope / Qwen / 通用兼容站
+        if (lower.contains("exceeds the model's context")
+                || lower.contains("exceeds the context")
+                || lower.contains("exceed context length")
+                || (lower.contains("input length") && lower.contains("tokens"))
+                || (lower.contains("input tokens") && lower.contains("limit"))
+                || (lower.contains("length of input or output tokens"))) {
+            return true;
+        }
+        // 中文供应商文案
+        return raw.contains("上下文长度超")
+                || raw.contains("超出模型上下文")
+                || raw.contains("超过模型上下文")
+                || raw.contains("输入长度超过")
+                || raw.contains("输入token数量超过")
+                || raw.contains("输入 token 数量超过");
+    }
+
+    /**
      * 是否为模型供应商限流类错误（429 / rate limit / RPM 超限）。
      * 余额不足/配额用尽不是瞬时限流：GLM 以 429 返回 1113，重试无意义。
      * 中文供应商文案（如「您的账户已达到速率限制，请您控制请求频率」）同样按限流处理。
@@ -172,6 +219,7 @@ public final class LlmErrorClassifier {
                 || m.contains("模型供应商额度不足")
                 || m.contains("模型供应商余额不足")
                 || m.contains("指定的模型不存在")
+                || m.contains("模型上下文长度超限")
                 || m.contains("模型调用触发限流")
                 || m.contains("模型调用失败")
                 || m.contains("Dify 工作流执行失败")

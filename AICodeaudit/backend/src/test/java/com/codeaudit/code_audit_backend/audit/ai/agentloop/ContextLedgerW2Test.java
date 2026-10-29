@@ -188,6 +188,112 @@ class ContextLedgerW2Test {
     }
 
     // ------------------------------------------------------------------
+    // ⑥ Provider 权威超长（CONTEXT_TOO_LONG）→ 强制压缩后重试
+    // ------------------------------------------------------------------
+
+    @Test
+    void 强制压缩_跳过本地估算门_载体与近窗逐字保留() {
+        ContextCompactor compactor = new ContextCompactor(3);
+        // 大窗口账本（估算永远不超窗）：compactIfNeeded 不动，forceCompact 必须照压
+        ContextBudgetLedger wideLedger = new ContextBudgetLedger(10_000_000, 100);
+        List<AuditLlmMessage> messages = new ArrayList<AuditLlmMessage>();
+        messages.add(AuditLlmMessage.user("载体"));
+        messages.add(AuditLlmMessage.assistant("答1"));
+        messages.add(AuditLlmMessage.user("问2"));
+        messages.add(AuditLlmMessage.assistant("答2"));
+        messages.add(AuditLlmMessage.user("问3"));
+        messages.add(AuditLlmMessage.assistant("答3"));
+        messages.add(AuditLlmMessage.user("问4"));
+        assertFalse(compactor.compactIfNeeded(messages, wideLedger), "窗口内 compactIfNeeded 不压缩");
+        assertTrue(compactor.forceCompact(messages), "forceCompact 跳过估算门强制压缩");
+        assertEquals("载体", messages.get(0).getContent());
+        assertTrue(messages.get(1).getContent().contains("【上下文压缩】"));
+        assertEquals("问4", messages.get(messages.size() - 1).getContent());
+        assertTrue(messages.size() < 7, "消息数应减少");
+        // 无中段可压缩（近窗贴住载体）：返回 false 不炸
+        List<AuditLlmMessage> tight = new ArrayList<AuditLlmMessage>();
+        tight.add(AuditLlmMessage.user("载体"));
+        tight.add(AuditLlmMessage.assistant("答"));
+        tight.add(AuditLlmMessage.user("问"));
+        assertFalse(compactor.forceCompact(tight));
+    }
+
+    @Test
+    void Provider超长_强制压缩后重试一次收束() {
+        // seed 历史（chat 场景形态：多轮 user/assistant）保证存在可压缩中段
+        List<AuditLlmMessage> seed = new ArrayList<AuditLlmMessage>();
+        seed.add(AuditLlmMessage.user("问1"));
+        seed.add(AuditLlmMessage.assistant("答1"));
+        seed.add(AuditLlmMessage.user("问2"));
+        seed.add(AuditLlmMessage.assistant("答2"));
+        seed.add(AuditLlmMessage.user("问3"));
+        seed.add(AuditLlmMessage.assistant("答3"));
+        seed.add(AuditLlmMessage.user("问4"));
+        seed.add(AuditLlmMessage.assistant("答4"));
+        // 第 1 轮 Provider 报上下文超长（wire 码），压缩重试后第 2 轮正常收束
+        PiAgentLoop.TurnRunner scripted = (messages, tools) -> {
+            com.codeaudit.code_audit_backend.audit.ai.engine.AuditLlmResult result =
+                    new com.codeaudit.code_audit_backend.audit.ai.engine.AuditLlmResult();
+            if (messages.size() > 6) { // 未压缩的首轮
+                result.setError("This model's maximum context length is 8192 tokens. "
+                        + "However, you requested 20000 tokens. Please reduce the length of the messages.");
+                result.setErrorCode("CONTEXT_TOO_LONG");
+            } else { // 压缩后的重试轮
+                result.setFullAnswer("{\"isVulnerable\":\"需要人工复核\"}");
+            }
+            return result;
+        };
+        AgentGraphRunner graph = new AgentGraphRunner(scripted, new AgentToolbox());
+        com.codeaudit.code_audit_backend.audit.ai.nativeagent.NativeAgentOutcome outcome =
+                graph.run(null, "当前问题",
+                        PiScenePolicy.forChat(4, java.util.Collections.<String>emptySet(), 8000),
+                        null, null, seed);
+        assertEquals(null, outcome.getError());
+        assertEquals(2, outcome.getLlmCalls(), "压缩后恰好重试一次");
+        assertEquals(1, outcome.getContextCompactions(), "强制压缩计入观测");
+        assertTrue(outcome.getFullAnswer().contains("需要人工复核"));
+    }
+
+    @Test
+    void Provider超长_无中段可压缩_按错误通道终止带明确码() {
+        // 纯工具轮形态（无中段 user/system 边界）：无法压缩 → 终止并透传 CONTEXT_TOO_LONG
+        PiAgentLoop.TurnRunner scripted = new PiAgentLoop.TurnRunner() {
+            private int call;
+
+            @Override
+            public com.codeaudit.code_audit_backend.audit.ai.engine.AuditLlmResult complete(
+                    List<AuditLlmMessage> messages, JSONArray tools) {
+                com.codeaudit.code_audit_backend.audit.ai.engine.AuditLlmResult result =
+                        new com.codeaudit.code_audit_backend.audit.ai.engine.AuditLlmResult();
+                if (++call == 1) {
+                    result.setToolCalls(new ArrayList<>(java.util.Arrays.asList(toolCall("c1"))));
+                    result.setFullAnswer("");
+                } else {
+                    result.setError("prompt is too long: 20000 tokens > 8192 maximum");
+                    result.setErrorCode("CONTEXT_TOO_LONG");
+                }
+                return result;
+            }
+        };
+        AgentGraphRunner graph = new AgentGraphRunner(scripted, new AgentToolbox());
+        com.codeaudit.code_audit_backend.audit.ai.nativeagent.NativeAgentOutcome outcome =
+                graph.run("sys", "载体", PiScenePolicy.forScene(
+                        com.codeaudit.code_audit_backend.audit.ai.nativeagent.NativeAgentRequest.Scene.AUDIT,
+                        2), null, null, null);
+        assertEquals("CONTEXT_TOO_LONG", outcome.getErrorCode(), "无法压缩时透传明确错误码");
+        assertTrue(outcome.getError().contains("prompt is too long"));
+        assertEquals(2, outcome.getLlmCalls());
+    }
+
+    private static AuditLlmToolCall toolCall(String id) {
+        AuditLlmToolCall call = new AuditLlmToolCall();
+        call.setId(id);
+        call.setName("noop");
+        call.setArguments("{}");
+        return call;
+    }
+
+    // ------------------------------------------------------------------
     // helpers
     // ------------------------------------------------------------------
 

@@ -72,6 +72,9 @@ public enum ErrorCode {
     LLM_TRANSIENT(502, true, "模型瞬态错误，可重试", "TRANSIENT"),
     LLM_ENGINE_ERROR(502, false, "模型引擎执行失败", "ENGINE_ERROR"),
     LLM_TIMEOUT(408, true, "模型请求超时", "TIMEOUT"),
+    // 上下文超长（Provider 权威判定 400：context_length_exceeded / prompt is too long 等）：
+    // 不可原样重试——Agent 循环按失败矩阵做载体保护压缩后重试 1 次，单发路径快失败给出明确语义
+    LLM_CONTEXT_TOO_LONG(400, false, "模型上下文长度超限", "CONTEXT_TOO_LONG"),
 
     // ---- AIMEM ----
     AI_MEM_CANCELLED(409, false, "AI 记忆运行已取消"),

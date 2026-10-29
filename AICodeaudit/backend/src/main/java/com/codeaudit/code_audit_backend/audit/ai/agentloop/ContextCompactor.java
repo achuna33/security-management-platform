@@ -22,6 +22,9 @@ public final class ContextCompactor {
     /** 摘要每轮的一行上限（摘要自身不得成为新的膨胀源）。 */
     private static final int DIGEST_LINE_MAX_CHARS = 200;
 
+    /** 默认近窗保留条数（Governor/Runner 共用）。 */
+    public static final int DEFAULT_KEEP_RECENT = 3;
+
     private final int keepRecent;
 
     public ContextCompactor(int keepRecent) {
@@ -40,6 +43,23 @@ public final class ContextCompactor {
         if (!ledger.needsCompaction(messages)) {
             return false;
         }
+        return doCompact(messages, ledger);
+    }
+
+    /**
+     * 强制压缩——Provider 已权威判定上下文超长（CONTEXT_TOO_LONG）时跳过本地估算门：
+     * chars/4 启发式可能低估（校准滞后/新会话首窗），此时仍须做载体保护压缩后重试。
+     *
+     * @return true=发生了压缩（消息数减少）；false=无中段可压缩（近窗已贴住载体）
+     */
+    public boolean forceCompact(List<AuditLlmMessage> messages) {
+        if (messages == null || messages.size() <= keepRecent + 2) {
+            return false;
+        }
+        return doCompact(messages, null);
+    }
+
+    private boolean doCompact(List<AuditLlmMessage> messages, ContextBudgetLedger ledger) {
         int firstUser = indexOfType(messages, AuditLlmMessage.ROLE_USER, 0);
         if (firstUser < 0) {
             return false; // 无载体（异常形态）：不压缩，交由 Provider 报错
@@ -62,7 +82,9 @@ public final class ContextCompactor {
         }
         messages.clear();
         messages.addAll(compacted);
-        ledger.incrementCompaction();
+        if (ledger != null) {
+            ledger.incrementCompaction();
+        }
         return true;
     }
 

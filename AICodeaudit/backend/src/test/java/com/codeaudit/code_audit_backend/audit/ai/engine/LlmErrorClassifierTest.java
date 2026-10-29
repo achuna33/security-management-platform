@@ -54,4 +54,39 @@ class LlmErrorClassifierTest {
         String humanized = LlmErrorClassifier.humanize(raw);
         assertEquals("中转站账户余额不足，请到中转站平台充值或更换 API Key 后重试。", humanized);
     }
+
+    @Test
+    void providerContextTooLongErrorsAreRecognized() {
+        // OpenAI
+        assertTrue(LlmErrorClassifier.isContextTooLong(
+                "Error code: 400 - {'error': {'code': 'context_length_exceeded', "
+                        + "'message': \"This model's maximum context length is 8192 tokens. "
+                        + "However, you requested 20000 tokens...\"}}"));
+        // Anthropic
+        assertTrue(LlmErrorClassifier.isContextTooLong(
+                "Error code: 400 - {'type': 'error', 'error': {'type': 'invalid_request_error', "
+                        + "'message': 'prompt is too long: 20000 tokens > 8192 maximum'}}"));
+        // DashScope / Qwen
+        assertTrue(LlmErrorClassifier.isContextTooLong(
+                "Input length must be less than or equal to 6000 tokens, but 8192 tokens given"));
+        // 中文供应商
+        assertTrue(LlmErrorClassifier.isContextTooLong("输入超出模型上下文长度限制，请缩减输入"));
+        assertTrue(LlmErrorClassifier.isContextTooLong("请求失败：输入token数量超过模型限制"));
+        // 非超长类不误报
+        assertFalse(LlmErrorClassifier.isContextTooLong(
+                "Error code: 429, with error text {'message':'Rate limit reached'}"));
+        assertFalse(LlmErrorClassifier.isContextTooLong("模型供应商余额不足"));
+        assertFalse(LlmErrorClassifier.isContextTooLong("成员余额不足"));
+        assertFalse(LlmErrorClassifier.isContextTooLong(null));
+        assertFalse(LlmErrorClassifier.isContextTooLong(""));
+    }
+
+    @Test
+    void contextTooLongHumanizesToActionableGuidance() {
+        String humanized = LlmErrorClassifier.humanize(
+                "Error code: 400 - {'error': {'code': 'context_length_exceeded'}}");
+        assertTrue(humanized.contains("模型上下文长度超限"));
+        assertTrue(humanized.contains("压缩上下文"));
+        assertTrue(LlmErrorClassifier.isProviderFailure(humanized));
+    }
 }

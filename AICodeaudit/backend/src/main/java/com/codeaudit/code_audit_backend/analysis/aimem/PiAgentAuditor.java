@@ -40,6 +40,26 @@ public class PiAgentAuditor {
     private final AiAuditLogService aiAuditLogService;
     private final AgentExecutionEventService executionEventService;
 
+    /** 共享模型解析器（窗口按模型对齐用；可选注入——缺席时回退全局兜底窗口，测试构造零改动）。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.codeaudit.code_audit_backend.audit.ai.engine.SharedModelConfigResolver modelConfigResolver;
+
+    /** 巡检窗口按生效模型对齐：命中覆盖表用模型实际窗口，解析失败/未命中回退全局兜底。 */
+    private long effectiveContextWindowTokens() {
+        String model = null;
+        if (modelConfigResolver != null) {
+            try {
+                com.codeaudit.code_audit_backend.audit.ai.engine.SharedModelConfig resolved =
+                        modelConfigResolver.resolve(null, null, null);
+                model = resolved != null && resolved.isOk() ? resolved.getModel() : null;
+            } catch (Exception e) {
+                log.debug("巡检窗口按模型对齐：生效模型解析失败，回退兜底窗口：{}", e.getMessage());
+            }
+        }
+        return com.codeaudit.code_audit_backend.audit.ai.agentloop.ContextWindowResolver.resolve(
+                model, properties.getContextWindowModelOverrides(), properties.getContextWindowTokens());
+    }
+
     public List<UnifiedFinding> run(AnalysisRequest request, Path artifactPath,
                                     ScanProgressReporter reporter,
                                     AiMemRunContext runContext) throws IOException {
@@ -130,7 +150,7 @@ public class PiAgentAuditor {
             // W2/TODO-167：巡检循环上下文治理（默认关闭；开启后与审计侧同口径——超窗先压缩再发送）
             if (properties.isContextLedgerEnabled()) {
                 loop.setContextGovernor(new com.codeaudit.code_audit_backend.audit.ai.agentloop.ContextGovernor(
-                        properties.getContextWindowTokens(), properties.getContextReserveTokens()));
+                        effectiveContextWindowTokens(), properties.getContextReserveTokens()));
             }
             PiAgentLoop.RunResult runResult = loop.runWithSummary(request, catalog, tools, reporter, conversation);
             List<UnifiedFinding> findings = runResult.getFindings();

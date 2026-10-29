@@ -147,6 +147,10 @@ public class NativeAgentRuntime {
     @Value("${ai.audit.context-reserve-tokens:8192}")
     private long contextReserveTokens;
 
+    /** 按模型窗口覆盖表：「模型名片段:窗口token」逗号分隔，最长片段匹配优先；未命中回退 context-window-tokens。 */
+    @Value("${ai.audit.context-window-model-overrides:}")
+    private String contextWindowModelOverrides;
+
     /** W3/TODO-168：单轮失败就地恢复（默认 false=现状：错误即终止整 run）。 */
     @Value("${ai.audit.run-resume-enabled:false}")
     private boolean runResumeEnabled;
@@ -184,13 +188,41 @@ public class NativeAgentRuntime {
         this.aiChatSessionService = aiChatSessionService;
     }
 
-    /** W2/TODO-167：治理器工厂（关闭时返回 null——循环内核按「治理关闭」零漂移运行）。 */
-    private com.codeaudit.code_audit_backend.audit.ai.agentloop.ContextGovernor newContextGovernorOrNull() {
+    /**
+     * W2/TODO-167：治理器工厂（关闭时返回 null——循环内核按「治理关闭」零漂移运行）。
+     * 窗口按生效模型对齐：快照模型优先，其次解析当前配置的生效模型
+     * （audit/report 走 AUDIT_LLM 解析，chat 走 RAG_LLM 解析），命中
+     * context-window-model-overrides 覆盖表则用模型实际窗口，未命中回退全局兜底。
+     */
+    private com.codeaudit.code_audit_backend.audit.ai.agentloop.ContextGovernor newContextGovernorOrNull(
+            boolean chatScope, String snapshotModel) {
         if (!contextLedgerEnabled) {
             return null;
         }
+        long window = com.codeaudit.code_audit_backend.audit.ai.agentloop.ContextWindowResolver.resolve(
+                effectiveModelNameOrNull(chatScope, snapshotModel),
+                contextWindowModelOverrides, contextWindowTokens);
         return new com.codeaudit.code_audit_backend.audit.ai.agentloop.ContextGovernor(
-                contextWindowTokens, contextReserveTokens);
+                window, contextReserveTokens);
+    }
+
+    /** 生效模型名（快照优先，其次共享配置解析；解析失败/未配置返回 null——回退兜底窗口）。 */
+    private String effectiveModelNameOrNull(boolean chatScope, String snapshotModel) {
+        if (snapshotModel != null && !snapshotModel.trim().isEmpty()) {
+            return snapshotModel;
+        }
+        if (modelConfigResolver == null) {
+            return null;
+        }
+        try {
+            SharedModelConfig resolved = chatScope
+                    ? modelConfigResolver.resolveForChat(null, null, null)
+                    : modelConfigResolver.resolve(null, null, null);
+            return resolved != null && resolved.isOk() ? resolved.getModel() : null;
+        } catch (Exception e) {
+            log.debug("窗口按模型对齐：生效模型解析失败，回退兜底窗口：{}", e.getMessage());
+            return null;
+        }
     }
 
     /** TODO-121 S5a：可选注入审计日志服务（setter 注入，存量构造/测试零改动）。 */
@@ -361,7 +393,7 @@ public class NativeAgentRuntime {
                         request.getSnapshotModel(), request.getSnapshotProvider(),
                         request.getSnapshotBinding()), auditAgentToolbox);
         runner.setMaxToolOutputChars(policy.effectiveToolOutputChars(AgentGraphRunner.DEFAULT_MAX_TOOL_OUTPUT_CHARS));
-        runner.setContextGovernor(newContextGovernorOrNull()); // W2/TODO-167
+        runner.setContextGovernor(newContextGovernorOrNull(false, request.getSnapshotModel())); // W2/TODO-167
         wireToolContext(runner, ctx);
         // S9 Phase B 会话种子桥：request 已携带 prompt（含历史拼装），此处不重复注入
         return runner.run(request.getPrompt(), request.getPrompt(), policy, listener, null, null);
@@ -404,7 +436,7 @@ public class NativeAgentRuntime {
             // W1/TODO-166：单工具输出上限收进场景策略单源
             runner.setMaxToolOutputChars(policy.effectiveToolOutputChars(AgentGraphRunner.DEFAULT_MAX_TOOL_OUTPUT_CHARS));
             // W2/TODO-167：上下文治理（默认关闭）
-            runner.setContextGovernor(newContextGovernorOrNull());
+            runner.setContextGovernor(newContextGovernorOrNull(false, request.getSnapshotModel()));
             // W3/TODO-168：单轮失败就地恢复（默认关闭）
             runner.setErrorRecoveryEnabled(runResumeEnabled);
             wireToolContext(runner, ctx);
@@ -666,7 +698,7 @@ public class NativeAgentRuntime {
                 request.getSnapshotModel(), request.getSnapshotProvider(), request.getSnapshotBinding());
         AgentGraphRunner runner = new AgentGraphRunner(turnRunner, chatAgentToolbox.scopedView(bridge));
         runner.setMaxToolOutputChars(chatAgentToolOutputMaxChars);
-        runner.setContextGovernor(newContextGovernorOrNull()); // W2/TODO-167：chat 长会话同样过账本
+        runner.setContextGovernor(newContextGovernorOrNull(true, request.getSnapshotModel())); // W2/TODO-167：chat 长会话同样过账本
         // projectId 服务端权威注入：模型传参一律作废（不得允许模型伪造跨项目检索）
         final Long projectId = request.getProjectId();
         // 当前模型信息服务端权威注入（get_current_model 工具事实源）：与 streamOnce 的

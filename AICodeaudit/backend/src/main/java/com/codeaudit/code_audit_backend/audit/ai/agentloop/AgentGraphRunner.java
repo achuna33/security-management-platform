@@ -5,6 +5,7 @@ import com.alibaba.fastjson2.JSONObject;
 import com.codeaudit.code_audit_backend.audit.ai.engine.AuditLlmMessage;
 import com.codeaudit.code_audit_backend.audit.ai.engine.AuditLlmResult;
 import com.codeaudit.code_audit_backend.audit.ai.engine.AuditLlmToolCall;
+import com.codeaudit.code_audit_backend.audit.ai.engine.LlmErrorClassifier;
 import com.codeaudit.code_audit_backend.audit.ai.engine.SkillEngineInvoker.StreamDeltaListener;
 import com.codeaudit.code_audit_backend.audit.ai.nativeagent.NativeAgentOutcome;
 import com.codeaudit.code_audit_backend.audit.ai.nativeagent.NativeAgentRequest;
@@ -91,6 +92,10 @@ public class AgentGraphRunner {
     private ContextGovernor contextGovernor;
     /** W3/TODO-168：单轮失败就地恢复（默认 false=现状：错误即终止整 run，丢弃 N-1 轮）。 */
     private boolean errorRecoveryEnabled;
+    /** Provider 判定上下文超长时的强制压缩器（不依赖账本开关——Provider 已权威超窗）。 */
+    private final ContextCompactor contextCompactor = new ContextCompactor(ContextCompactor.DEFAULT_KEEP_RECENT);
+    /** 压缩后重试已用次数（上限 1——再失败按错误通道终止，不无限烧钱）。 */
+    private int contextCompactRetries;
 
     public AgentGraphRunner(PiAgentLoop.TurnRunner turnRunner, AgentToolbox toolbox) {
         this.turnRunner = turnRunner;
@@ -196,7 +201,7 @@ public class AgentGraphRunner {
                     overflow.setErrorCode(ContextGovernor.CONTEXT_OVERFLOW_CODE);
                     overflow.setError("上下文压缩后仍超过窗口预算（载体+近窗即超限），显式终止");
                     overflow.setTurnBudgetExhausted(false);
-                    overflow.setContextCompactions(contextGovernor.getCompactionCount());
+                    overflow.setContextCompactions(contextGovernor.getCompactionCount() + contextCompactRetries);
                     return overflow;
                 }
             }
@@ -231,6 +236,20 @@ public class AgentGraphRunner {
             // 错误 / 超时：直接终止
             if (result.getError() != null && !result.getError().trim().isEmpty()) {
                 turnBudgetExhausted = false;
+                // Provider 权威判定上下文超长（CONTEXT_TOO_LONG）——失败矩阵 COMPACT_AND_RETRY
+                // 的循环内核接线：载体保护强制压缩（跳过本地估算门）后重试 1 次。账本关闭时
+                // 同样生效；无中段可压缩或重试额度用尽则按错误通道终止（带明确错误码）。
+                boolean contextTooLong = isContextTooLongResult(result);
+                if (contextTooLong && contextCompactRetries < 1
+                        && turn < policy.getMaxTurns()
+                        && contextCompactor.forceCompact(messages)) {
+                    contextCompactRetries++;
+                    continue;
+                }
+                // 超长但无法压缩：不追加恢复指令（只会更长），直接终止——错误码/人读文案已明确
+                if (contextTooLong) {
+                    break;
+                }
                 // W3/TODO-168：单次就地恢复（run-resume-enabled）——致命/超时错误不再
                 // 整 run 报废：已有工具轮的上下文仍在对话里，追加恢复指令继续用剩余轮次
                 // 收束；仅恢复一次，再次失败按既有错误通道终止
@@ -306,10 +325,24 @@ public class AgentGraphRunner {
         outcome.setTokensIn(tokensInTotal);
         outcome.setTokensOut(tokensOutTotal);
         outcome.setTurnBudgetExhausted(turnBudgetExhausted);
-        if (contextGovernor != null) {
-            outcome.setContextCompactions(contextGovernor.getCompactionCount());
+        int totalCompactions = contextCompactRetries
+                + (contextGovernor != null ? contextGovernor.getCompactionCount() : 0);
+        if (totalCompactions > 0) {
+            outcome.setContextCompactions(totalCompactions);
         }
         return outcome;
+    }
+
+    /** Provider 是否权威判定上下文超长（wire 码优先，兼容中转站未透传码时的文案识别）。 */
+    private static boolean isContextTooLongResult(AuditLlmResult result) {
+        if (result == null) {
+            return false;
+        }
+        if (AgentFailureClassifier.WIRE_CONTEXT_TOO_LONG.equalsIgnoreCase(result.getErrorCode())) {
+            return true;
+        }
+        return result.getError() != null
+                && LlmErrorClassifier.isContextTooLong(result.getError());
     }
 
     private AuditLlmResult executeTurn(List<AuditLlmMessage> messages, JSONArray toolDefs,

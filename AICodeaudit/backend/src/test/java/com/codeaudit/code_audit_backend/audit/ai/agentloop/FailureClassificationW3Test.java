@@ -35,6 +35,12 @@ class FailureClassificationW3Test {
     void 分类矩阵_六类判定() {
         assertEquals(AgentFailureClassifier.FailureKind.CONTEXT_OVERFLOW,
                 AgentFailureClassifier.classify("CONTEXT_OVERFLOW", null, false, false));
+        // Provider 权威超长 wire 码（LLM_CONTEXT_TOO_LONG）同样归入超窗类 → 压缩后重试
+        assertEquals(AgentFailureClassifier.FailureKind.CONTEXT_OVERFLOW,
+                AgentFailureClassifier.classify("CONTEXT_TOO_LONG", null, false, false));
+        assertEquals(AgentFailureClassifier.FailureKind.CONTEXT_OVERFLOW,
+                AgentFailureClassifier.classify("context_too_long", null, false, false),
+                "wire 码大小写不敏感");
         assertEquals(AgentFailureClassifier.FailureKind.TIMEOUT_PARTIAL,
                 AgentFailureClassifier.classify("TIMEOUT_PARTIAL", null, false, false));
         assertEquals(AgentFailureClassifier.FailureKind.TIMEOUT_PARTIAL,

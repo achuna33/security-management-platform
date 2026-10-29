@@ -14,15 +14,13 @@ public final class ContextGovernor {
     /** 压缩后仍超窗的错误码（W3 失败分类矩阵消费：转人工复核，不重试不兜底）。 */
     public static final String CONTEXT_OVERFLOW_CODE = "CONTEXT_OVERFLOW";
 
-    private static final int DEFAULT_KEEP_RECENT = 3;
-
     private final ContextBudgetLedger ledger;
     private final ContextCompactor compactor;
     private volatile boolean overflowAfterCompaction;
 
     public ContextGovernor(long windowTokens, long reserveTokens) {
         this.ledger = new ContextBudgetLedger(windowTokens, reserveTokens);
-        this.compactor = new ContextCompactor(DEFAULT_KEEP_RECENT);
+        this.compactor = new ContextCompactor(ContextCompactor.DEFAULT_KEEP_RECENT);
     }
 
     public ContextGovernor(ContextBudgetLedger ledger, ContextCompactor compactor) {
