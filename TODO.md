@@ -159,7 +159,8 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
 - 进度：
   - [x] 核心（2026-09-24，c68fdef）：CallGraphAdjacency 邻接缝 + UnionGraphChainEnumerator（四界如实标注/确定性/INV-4 图侧构造保证预演 7/7）+ Neo4jAdjacencyProvider + UnionGraphEdgeWriter。
   - [x] 深接线（2026-09-24）：finding 污点链物化入 ∪ 图——两条链构建路径统一 materializeIntoUnionGraph（origin=SAST_SEEDED + engine/ruleVersion 溯源，非 UNKNOWN 入口写 EXPOSES，失败只告警；开关 union-graph-materialize-enabled 默认 true）；写入器按 logicalId 合并 + key 回填（与存量图零平行节点）；scripts/neo4j/migrate-union-graph-v1.cypher 存量迁移（key 对齐/溯源回填/索引，幂等）+ 执行器。验证：物化 2 例 + FindingEvidence 9/9 + 候选服务零回归（Php/Csharp）+ 链/图 67/67 + backend 回归 15/15 全绿。
-  - [ ] 真机验收（环境门槛）：迁移脚本在测试库执行并留档校验查询（key 覆盖率/溯源率/零重复）；≥3 个真实项目重扫后图侧 INV-4 预演（SAST 链 ⊆ enumerate(sink)）。
+  - [x] 真机验收·迁移半（2026-11-01 执行并留档）：`migrate-union-graph-v1.cypher` 在本机 docker 栈（aicodeaudit-neo4j-1）执行——**key 覆盖 45,383/45,383=100%（迁移前 5.9%）、边 origin/engine 覆盖 89,981/89,981=100%（迁移前 4.7%）、(projectId,logicalId) 口径零重复=0、四索引全 ONLINE**。口径修正：脚本原校验注释「全图 logicalId 零重复」在多项目共享图下不成立（实证 1,796 组重复全为跨项目同名方法，98/101/107 战役同语料各建各节点属预期），已把校验注释改为项目维度限定。
+  - [~] 真机验收·INV-4 预演半（SHADOW 观察事件消费，按 TODO-153 口径免手工 SQL 对拍）：**4 个项目有真实证据**——项目 115（PYTHON_SAST，11-01 重扫）：13 观察 missing=0 **完美子集**；项目 116（INTERNAL，11-01 批次 job80）：60 观察、stored 167/expected 217/missing 115，**全部归因零静默**（ENUM_BOUNDED 为主 + SINK_NOT_IN_GRAPH 少量，无 IDENTITY_MISMATCH/NO_ENTRY_REACHABLE）；项目 78：missing=0；项目 61（10-20）：missing 5 全归因（旧口径无 terminal_key 历史链，TODO-153 已知形态）。audit_chain terminal_key 覆盖佐证：116/87 100%、68 49%（新旧混合）、61 等 legacy 项目 0（历史行，不回填）。**残留**：严格按方案「≥3 项目各 ≥10 finding」口径仅 115/116 两项达标（61/78 各 1 条抽查）——第三个 ≥10 finding 项目需一次审计批窗口（候选项目 68 若依批量审计即可产生），凭据/窗口就绪后补。116 的 ENUM_BOUNDED 高占比（枚举界紧）登记为 A6/TODO-164 调优输入。
   - TODO-153 关联（2026-10-20）：图侧 INV-4 预演的判定口径已由「构造保证自证」升级为 ChainEnumerationAuditor 后缀对拍（缺失五分类+事件+期望集兜底）；真机预演可直接消费 SHADOW 观察事件与诊断端点数据（TODO-153 PR-B/D/E），不再需要手工 SQL 对拍。
 
 ### TODO-072 [x] S4 修边工具与边级证据守门（INV-5）
@@ -1334,6 +1335,7 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
   - [ ] 未执行：ENFORCE 切换对照与 Neo4j 物理删边演练——本机另有会话并行使用该栈（16:13 起在扫项目 77/78），切 ENFORCE 会影响在途审计，留待独立窗口（ENFORCE 行为等价旧 chain-contract-enabled=true，已有 804 PASSED/292 VIOLATION 历史事件佐证）。
   - 运行面新发现（转后续）：① force 重扫+指纹合并后项目 68 的链-漏洞关联断裂（215 新链中 184 行 vulnerability_id=NULL，其余指向合并中删除的旧漏洞行）——审计批次因此 0 缺陷可对拍，建议立独立 TODO 排查 persistVulnerability 与合并的时序；② 单缺陷 SHADOW 枚举耗时 24s（护栏已有，成本随批内缺陷数线性，灰度时关注 shadow-max-defects-per-batch）。
 - 残留：① ENFORCE 切换对照/删边演练（见上，留独立窗口）；② 旧 `chain-contract-enabled` 键 ENFORCE 稳定后清理删除；③ 链-漏洞关联断裂排查（新发现，建议另立编号）。
+- 运行面更新（2026-11-01 深夜验收窗口）：①ENFORCE 演练**仍被阻**——批次 job 80（项目 116）RUNNING 停摆 8h+（最后活动 16:37，processed 72/131）、job 81 pending 被堵，批次线程疑似死亡（正是 TODO-168 孤儿批次场景，`batch-resume-on-startup` 默认关）——栈占用未解除，切 ENFORCE 继续押后；②SHADOW 观察在 11-01 两批次真实发生 73 次（项目 115/116），INV-4 预演证据已消费至 TODO-071 真机验收（missing 全归因零静默）；③∪ 图迁移脚本已随 TODO-071 验收执行（key/origin 100%）。
 
 ### TODO-159 [x] A1 发现来源三值化与跨引擎合并——HYBRID/链身份合并/下游来源维度（2026-10-21）
 - 负责人：本轮开发（ZCode 会话）；分支：`monthly/2026.10`；方案：`AICodeaudit/开发设计方案-AI能力六项问题整改.md` §5 A1（P1 两条发现路径分治）

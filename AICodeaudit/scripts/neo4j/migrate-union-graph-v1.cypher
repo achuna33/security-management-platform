@@ -39,9 +39,11 @@ CREATE INDEX entry_point_ref IF NOT EXISTS FOR (e:EntryPoint) ON (e.ref);
 //   MATCH ()-[r:CALLS]->() RETURN count(r) AS total,
 //          count(CASE WHEN r.origin IS NOT NULL THEN 1 END) AS withOrigin;
 //
-//   // 逻辑节点零重复（应=0——logicalId 合并策略的结构保证）
+//   // 逻辑节点零重复（应=0——logicalId 合并策略的结构保证）。
+//   // 口径须按项目维度限定：多项目共享图下，不同项目的同名方法节点各自独立属预期
+//   // （2026-11-01 真机验收实证：全图口径 1796 组重复全为跨项目，(projectId,logicalId) 口径 0）。
 //   MATCH (m:Method) WHERE m.logicalId IS NOT NULL
-//   WITH m.logicalId AS lid, count(*) AS n WHERE n > 1 RETURN lid, n;
+//   WITH m.projectId AS pid, m.logicalId AS lid, count(*) AS n WHERE n > 1 RETURN pid, lid, n;
 //
 //   // 迁移后候选零回归对拍（对照迁移前同查询的行数）：
 //   //   按 php:csharp:node 各引擎候选服务的实际 Cypher 各跑一次
