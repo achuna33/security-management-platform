@@ -53,6 +53,63 @@ class MethodReferenceCallEdgeTest {
                 "this::sink 方法引用应建边到 sink 声明，实际 callees=" + handleCallees);
     }
 
+    /**
+     * TODO-125 补丁锁定（2026-11-01 真机验收发现）：AST 指令式生成器是源码项目的
+     * 生产默认算法，其覆写的采集链此前从未调用 recordCallSite——全库 sources=["SOURCE"]
+     * 的 CALLS 边 rel.line 恒空（BYTECODE 路径正常，问题只在源码制品项目暴露；
+     * MethodCallGraphGeneratorRuoYiSourceIT 无扫描包时 Assumption 跳过未拦住）。
+     * 本用例不依赖扫描包：方法调用/构造器/方法引用/lambda 四类边都必须带正确行号。
+     */
+    @Test
+    void astInstructionEdgesCarryCallSiteLines() {
+        // 行号即物理行：4=input.trim() 6=items.toString() 7=new StringBuilder
+        // 8=lambda 9=CallSites::convert
+        String source =
+                "package com.demo;\n"                                    // 1
+                + "import java.util.List;\n"                              // 2
+                + "public class CallSites {\n"                            // 3
+                + "    public String convert(String input) { return input.trim(); }\n" // 4
+                + "    public void handle(List<String> items) {\n"        // 5
+                + "        String joined = items.toString();\n"           // 6
+                + "        StringBuilder sb = new StringBuilder();\n"      // 7
+                + "        Runnable noop = () -> items.size();\n"          // 8
+                + "        items.stream().map(CallSites::convert);\n"      // 9
+                + "    }\n"                                                // 10
+                + "}\n";                                                   // 11
+        Map<String, byte[]> files = new HashMap<String, byte[]>();
+        files.put("CallSites.java", source.getBytes(StandardCharsets.UTF_8));
+        com.codeaudit.code_audit_backend.neo4j.service.MethodCallGraphService parser =
+                new com.codeaudit.code_audit_backend.neo4j.service.MethodCallGraphService(null, null);
+        Map<String, String> sharedIndex = parser.preScanAllDeclarations(files);
+        AstInstructionMethodCallGraphGenerator generator =
+                new AstInstructionMethodCallGraphGenerator(sharedIndex);
+
+        generator.analyzeFile(source.getBytes(StandardCharsets.UTF_8), "CallSites");
+        Map<String, Integer> sites = generator.snapshotEdgeCallSites();
+
+        assertTrue(!sites.isEmpty(), "AST 指令式生成器必须记录调用点行号，实际 sites=" + sites);
+        for (Map.Entry<String, Integer> entry : sites.entrySet()) {
+            assertTrue(entry.getValue() != null && entry.getValue() > 0,
+                    "行号必须为正，实际 " + entry);
+        }
+        assertTrue(hasEdgeAtLine(sites, "toString", 6), "items.toString() 边应带行 6，实际 " + sites);
+        assertTrue(hasEdgeAtLine(sites, "StringBuilder.<init>", 7),
+                "new StringBuilder() 边应带行 7，实际 " + sites);
+        assertTrue(sites.keySet().stream().anyMatch(k -> k.toLowerCase().contains("lambda")),
+                "lambda 边应入行号表，实际 " + sites);
+        assertTrue(hasEdgeAtLine(sites, "convert", 9), "CallSites::convert 边应带行 9，实际 " + sites);
+        assertTrue(hasEdgeAtLine(sites, "trim", 4), "input.trim() 边应带行 4，实际 " + sites);
+    }
+
+    private static boolean hasEdgeAtLine(Map<String, Integer> sites, String calleeFragment, int line) {
+        for (Map.Entry<String, Integer> entry : sites.entrySet()) {
+            if (entry.getKey().contains(calleeFragment) && entry.getValue() == line) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     @Test
     void unresolvableInstanceReferenceIsSkippedSafely() {
         String instanceRef =

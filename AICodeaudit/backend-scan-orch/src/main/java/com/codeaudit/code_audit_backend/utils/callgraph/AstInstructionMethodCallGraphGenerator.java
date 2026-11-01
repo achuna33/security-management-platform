@@ -224,6 +224,11 @@ public class AstInstructionMethodCallGraphGenerator extends MethodCallGraphGener
             String desc  = inferCallDescriptor(callExpr, importMap, localTypeMap);
             String dispatchMethod = owner + "." + callExpr.getNameAsString() + desc;
             callees.add(dispatchMethod);
+            // TODO-125 补丁：AST 指令式算法是源码项目生产默认路径，此前覆写整套分析链
+            // 从未记录调用点行号——全库 sources=["SOURCE"] 的 CALLS 边 rel.line 恒空
+            //（BYTECODE 路径由父类 visitLineNumber 覆盖，本路径须在此补齐）。
+            recordCallSite(callerKey, dispatchMethod,
+                    callExpr.getBegin().map(p -> p.line).orElse(0));
             InjectionBinding binding = resolveCallBinding(callExpr, localTypeMap, bindingMap);
             addImplementationTargets(callerKey, dispatchMethod, owner, callExpr, desc, binding,
                     callees, callGraph);
@@ -234,7 +239,10 @@ public class AstInstructionMethodCallGraphGenerator extends MethodCallGraphGener
             }
             String owner = resolveTypeFqn(ctorExpr.getType().getNameAsString(), importMap);
             String desc  = inferCtorDescriptor(ctorExpr, importMap, localTypeMap);
-            callees.add(owner + ".<init>" + desc);
+            String ctorKey = owner + ".<init>" + desc;
+            callees.add(ctorKey);
+            recordCallSite(callerKey, ctorKey,
+                    ctorExpr.getBegin().map(p -> p.line).orElse(0));
         }
         // 方法引用（Type::name / this::name）调用边（2026-10 lambda/Stream 链断整改）：
         // stream().map(Foo::convert) / forEach(this::sink) 的目标此前无任何边——链在
@@ -257,6 +265,8 @@ public class AstInstructionMethodCallGraphGenerator extends MethodCallGraphGener
             for (String target : MethodCallGraphGenerator.methodReferenceTargets(
                     getGlobalDeclarationIndex(), ownerFqn, identifier)) {
                 callees.add(target);
+                recordCallSite(callerKey, target,
+                        refExpr.getBegin().map(p -> p.line).orElse(0));
             }
         }
         for (LambdaExpr lambdaExpr : node.findAll(LambdaExpr.class)) {
@@ -268,6 +278,8 @@ public class AstInstructionMethodCallGraphGenerator extends MethodCallGraphGener
                     new HashMap<String, InjectionBinding>(bindingMap);
             String lambdaKey = buildLambdaMethodId(currentClass, lambdaExpr, lambdaLocal);
             callees.add(lambdaKey);
+            recordCallSite(callerKey, lambdaKey,
+                    lambdaExpr.getBegin().map(p -> p.line).orElse(0));
             Set<String> lambdaCallees = callGraph.computeIfAbsent(lambdaKey, k -> new HashSet<>());
             collectCallExprs(lambdaExpr.getBody(), lambdaKey, currentClass, importMap, lambdaLocal,
                     lambdaBindings, lambdaCallees, classContext, callGraph, lambdaExpr);
@@ -403,6 +415,9 @@ public class AstInstructionMethodCallGraphGenerator extends MethodCallGraphGener
         for (String target : targets) {
             String implementationMethod = toAstMethodId(target);
             callees.add(implementationMethod);
+            // 动态分派目标边与调用边同调用点行号（对齐父类 addSourceImplementationTargets 口径）
+            recordCallSite(callerKey, implementationMethod,
+                    callExpr.getBegin().map(p -> p.line).orElse(0));
             if (!dispatchMethod.equals(implementationMethod)) {
                 callGraph.computeIfAbsent(dispatchMethod, ignored -> new HashSet<>())
                         .add(implementationMethod);
