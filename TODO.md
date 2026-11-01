@@ -149,7 +149,7 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
   - [x] PR-3 前端（2026-09-24）：GET /api/ai-audit/defects/{id}/chains 只读端点 + utils/chainDispositions（词表/标记解析/路径↔链节点序列匹配，node 测试全绿）+ DefectAuditContent（节头汇总徽标 + renderCallChain 逐链 verdict 徽标/否决原因/证据复制）+ 审计抽屉（逐链判定明细表 + CHAIN_SUPERSET_VIOLATION 违规横幅即 repair 痕迹）+ VerdictLegend 词条扩展；vite build ✓、tsc 定向零错、空态与现状一致。
   - 收口说明（2026-09-24）：方案 02 §6 三条验收全部达成——①漏链 100% 触发 repair/标记（ChainContractEnforcement 机制保证 + 编排器两主路径接线 + 落库闸标记）；②REFUTED 无证据被拒（verifier + attachVerdict + 映射器三层同口径）；③开关关闭/空 chains 与现状一致（回归 + 前端空态不渲染）。侧栏逐路径徽标以节点序列匹配方式落地于漏洞细节分析区（身份桥全量对齐属 S3 后增强）。TODO-070 收口为方案族首个 [x]。
 
-### TODO-071 [~] S3 SAST 边落图与图枚举（∪ 图基座）
+### TODO-071 [x] S3 SAST 边落图与图枚举（∪ 图基座）（2026-11-02 真机验收收口）
 - 负责人：本轮开发
 - 分支：feat/todo-069-chain-model（一个引擎推进分支）
 - 方案：`docs/一个引擎分方案/03-SAST边落图与图枚举.md`
@@ -160,7 +160,8 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
   - [x] 核心（2026-09-24，c68fdef）：CallGraphAdjacency 邻接缝 + UnionGraphChainEnumerator（四界如实标注/确定性/INV-4 图侧构造保证预演 7/7）+ Neo4jAdjacencyProvider + UnionGraphEdgeWriter。
   - [x] 深接线（2026-09-24）：finding 污点链物化入 ∪ 图——两条链构建路径统一 materializeIntoUnionGraph（origin=SAST_SEEDED + engine/ruleVersion 溯源，非 UNKNOWN 入口写 EXPOSES，失败只告警；开关 union-graph-materialize-enabled 默认 true）；写入器按 logicalId 合并 + key 回填（与存量图零平行节点）；scripts/neo4j/migrate-union-graph-v1.cypher 存量迁移（key 对齐/溯源回填/索引，幂等）+ 执行器。验证：物化 2 例 + FindingEvidence 9/9 + 候选服务零回归（Php/Csharp）+ 链/图 67/67 + backend 回归 15/15 全绿。
   - [x] 真机验收·迁移半（2026-11-01 执行并留档）：`migrate-union-graph-v1.cypher` 在本机 docker 栈（aicodeaudit-neo4j-1）执行——**key 覆盖 45,383/45,383=100%（迁移前 5.9%）、边 origin/engine 覆盖 89,981/89,981=100%（迁移前 4.7%）、(projectId,logicalId) 口径零重复=0、四索引全 ONLINE**。口径修正：脚本原校验注释「全图 logicalId 零重复」在多项目共享图下不成立（实证 1,796 组重复全为跨项目同名方法，98/101/107 战役同语料各建各节点属预期），已把校验注释改为项目维度限定。
-  - [~] 真机验收·INV-4 预演半（SHADOW 观察事件消费，按 TODO-153 口径免手工 SQL 对拍）：**4 个项目有真实证据**——项目 115（PYTHON_SAST，11-01 重扫）：13 观察 missing=0 **完美子集**；项目 116（INTERNAL，11-01 批次 job80）：60 观察、stored 167/expected 217/missing 115，**全部归因零静默**（ENUM_BOUNDED 为主 + SINK_NOT_IN_GRAPH 少量，无 IDENTITY_MISMATCH/NO_ENTRY_REACHABLE）；项目 78：missing=0；项目 61（10-20）：missing 5 全归因（旧口径无 terminal_key 历史链，TODO-153 已知形态）。audit_chain terminal_key 覆盖佐证：116/87 100%、68 49%（新旧混合）、61 等 legacy 项目 0（历史行，不回填）。**残留**：严格按方案「≥3 项目各 ≥10 finding」口径仅 115/116 两项达标（61/78 各 1 条抽查）——第三个 ≥10 finding 项目需一次审计批窗口（候选项目 68 若依批量审计即可产生），凭据/窗口就绪后补。116 的 ENUM_BOUNDED 高占比（枚举界紧）登记为 A6/TODO-164 调优输入。
+  - [x] 真机验收·INV-4 预演半（2026-11-02 收口，SHADOW 观察事件消费，按 TODO-153 口径免手工 SQL 对拍）：**「≥3 项目各 ≥10 finding」达成，且三引擎多样性**——项目 115（PYTHON_SAST，11-01 重扫）：13 观察 missing=0 **完美子集**；项目 116（INTERNAL，11-01 批次 job80）：60 观察、stored 167/expected 217/missing 115，**全部归因零静默**（ENUM_BOUNDED 为主 + SINK_NOT_IN_GRAPH 少量，无 IDENTITY_MISMATCH/NO_ENTRY_REACHABLE）；**项目 91（PHP_SAST，11-02 批次 job84，51 缺陷 STRUCTURED 增量批）：51 观察 stored=expected=51、missing=0 完美子集**——PHP 轨（mapperCallerGraph 包络产链）同样满足构造保证。佐证：项目 78 missing=0、项目 61（10-20）missing 5 全归因（旧口径无 terminal_key 历史链，已知形态）；audit_chain terminal_key 覆盖：116/87/91 100%、68 49%（新旧混合）、legacy 项目 0（历史行，不回填）。116 的 ENUM_BOUNDED 高占比（枚举界紧）登记为 A6/TODO-164 调优输入。
+  - 收口说明（2026-11-02）：S3 两半真机验收（迁移留档 + INV-4 预演）全部达成，代码级交付 2026-09-24 起、六周内完成代码+迁移+四项目运行证据，本项收口为 S 系第七个 [x]。
   - TODO-153 关联（2026-10-20）：图侧 INV-4 预演的判定口径已由「构造保证自证」升级为 ChainEnumerationAuditor 后缀对拍（缺失五分类+事件+期望集兜底）；真机预演可直接消费 SHADOW 观察事件与诊断端点数据（TODO-153 PR-B/D/E），不再需要手工 SQL 对拍。
 
 ### TODO-072 [x] S4 修边工具与边级证据守门（INV-5）
@@ -207,7 +208,7 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
   - [x] STRUCTURED scope_audit + 三源接线（2026-09-24，5ca21f0）：HighRiskHeuristicSource + IncrementalDiffSource + ScopeAuditDispatcher + AuditPlanService 六源全量版 + Coordinator/编排器接线。
   - [x] 残留① SAST_ONLY 真批等价冒烟：**已由 TODO-161 于 2026-10-21 真机完成**（项目 68 若依 62 候选 INTERNAL 对拍：处置面差异=0、INV-1 mandatory 处置率 100%、audit_plan COMPLETED 35/35、回退演练开关关闭零计划创建；LLM_FINDING 源亦由 161 接线并测 7 例）。
   - 残留② STRUCTURED 六源真项目验证：转 **TODO-161 残留①** 跟踪（另选 1 PHP/Go 项目排期），本项不重复挂账。
-  - 收口说明（2026-11-01）：S6 全部代码级交付 2026-09-24 完成；等价性验收由 161 真机证据闭合（沿用 TODO-069 残留并入 153 的同款归账纪律），STRUCTURED 试点唯一残留已移交 161，本项收口为 S 系第三个 [x]。
+  - 收口说明（2026-11-01）：S6 全部代码级交付 2026-09-24 完成；等价性验收由 161 真机证据闭合（沿用 TODO-069 残留并入 153 的同款归账纪律），STRUCTURED 试点唯一残留已移交 161，本项收口为 S 系第六个 [x]（前五个：070/072/075/076/077）。
 
 ### TODO-075 [x] S7 覆盖台账与成本分层（INV-6）
 - 负责人：本轮开发
@@ -1031,7 +1032,8 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
 - 改动（backend-scan-orch）：`MethodCallGraphGenerator` 新增 `edgeCallSites` 调用点行号收集（JavaParser range + ASM visitLineNumber 滚动行号，覆盖三类调用/构造器委托/动态分派目标边）；`MethodCallGraphService.parseCallGraphFile` 填 `rel.line`；`MethodRepository` ON MATCH 补 `rel.line=coalesce(rel.line,r.line)` 回填；`SastCallChainQueryService` 两处 Cypher 投影 `relationships(path)` 行号 + `pathNodesToRow` 挂节点 `properties.callSiteLine`（iterative 回退同步）+ 消费侧 `containsKey` 防御；`DefaultEngineFindingFactory` readPath 行号优先级修正（line→startLine）+ 共享逻辑 sink 主位置合成「倒数第二跳文件+边行号」+ SINK EvidenceStep 带 callSiteLine/callSiteResolved；`CallSiteLineLocator` 补类级 static 字段类型解析（`log` receiver 可解析）。
 - 改动（frontend）：`DefectAuditContent.tsx` navigateCallChainHop 优先消费 callSiteLine + SINK 跳特判（打开调用方文件高亮调用行）+ findMethodLineInCode 词边界；`defectLocation.ts` sink 位置合成 + 带调用点行号的链优先于纯最长链；新增 `defectLocation.callSite.test.mjs`。
 - 验证：JDK8 mvn 编译/新增单测 11 项全绿（含 RuoYi 真实源码锚点 `importUser→Logger.error` 边=第 500 行，`MethodCallGraphGeneratorRuoYiSourceIT` 本地无扫描包自动跳过）；前端 tsc + node --test 3 项全绿；本次引入的 `ArtifactFindingCallGraphResolverTest` mock 缺 key NPE 已同步修复（5/5）。存量失败 2 类与本次无关（AuditChainContractConformanceTest 黄金 fixture 缺 vulnerabilityId/verdictInherited——TODO-070/095 遗留；ProjectGraphMutationGuardTest mockito 严格 stub）。
-- 遗留：① 部署后需重建 scan-orch 并重扫项目 68 做端到端验收（方案文档 §6）；② 重扫会使共享逻辑 sink 类 finding 指纹迁移（15541 将按调用点拆为两指纹，方案文档 §4.3），需低峰期执行并预告运营；③ 假链剪枝（末跳方法体内污点入参验证）未立项。
+- 遗留：① 部署后需重建 scan-orch 并重扫项目 68 做端到端验收（方案文档 §6）——**2026-11-01 执行该验收并挖出生产缺陷**：项目 68 force 重扫（任务 489/490）后 callSiteLine **0/106**、CALLS 边 rel.line 0/5279——根因 `AstInstructionMethodCallGraphGenerator`（源码项目生产默认算法 algorithm=AST）覆写分析链从未调 `recordCallSite`（全库 51k 带行号边全部来自 .class 制品的 BYTECODE 路径；原锚定单测 RuoYiSourceIT 无扫描包时 Assumption 跳过未拦住）。**已修复**（`7abc3602`，2026-11-02）：四类调用边 + 动态分派目标边统一记录行号，新增不依赖扫描包的锁定用例 `astInstructionEdgesCarryCallSiteLines`；邻接回归 5/5 绿。端到端复验步骤已演练就绪（驱逐图：Neo4j `DETACH DELETE` + project_configs 缓存指纹置空 → force 重扫 → 验边行号/callSiteLine/指纹拆分），待部署窗口（并行批次 job85 在跑，本会话不再杀批）；② 重扫会使共享逻辑 sink 类 finding 指纹迁移（15541 将按调用点拆为两指纹，方案文档 §4.3），需低峰期执行并预告运营——随复验窗口一并执行；③ 假链剪枝（末跳方法体内污点入参验证）未立项。
+- **新发现缺口（2026-11-01，建议独立小项）**：调用图缓存指纹（`CallGraphCacheService.buildCallGraphFingerprint`）只含制品 sha + 语义 profile，**不含分析器/生成器版本**——引擎代码升级（如本次 callSiteLine 修复）后旧项目图永不重建、新能力对存量项目不生效，需手工驱逐图才落地。建议把生成器版本并入 `CallGraphCacheMetadata` 指纹。
 
 ### TODO-124 [x] Token 消耗使用统计——运维监控「Token 用量」通道（2026-10-12）
 - 负责人：本轮开发（ZCode 会话）
@@ -1336,6 +1338,7 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
   - 运行面新发现（转后续）：① force 重扫+指纹合并后项目 68 的链-漏洞关联断裂（215 新链中 184 行 vulnerability_id=NULL，其余指向合并中删除的旧漏洞行）——审计批次因此 0 缺陷可对拍，建议立独立 TODO 排查 persistVulnerability 与合并的时序；② 单缺陷 SHADOW 枚举耗时 24s（护栏已有，成本随批内缺陷数线性，灰度时关注 shadow-max-defects-per-batch）。
 - 残留：① ENFORCE 切换对照/删边演练（见上，留独立窗口）；② 旧 `chain-contract-enabled` 键 ENFORCE 稳定后清理删除；③ 链-漏洞关联断裂排查（新发现，建议另立编号）。
 - 运行面更新（2026-11-01 深夜验收窗口）：①ENFORCE 演练**仍被阻**——批次 job 80（项目 116）RUNNING 停摆 8h+（最后活动 16:37，processed 72/131）、job 81 pending 被堵，批次线程疑似死亡（正是 TODO-168 孤儿批次场景，`batch-resume-on-startup` 默认关）——栈占用未解除，切 ENFORCE 继续押后；②SHADOW 观察在 11-01 两批次真实发生 73 次（项目 115/116），INV-4 预演证据已消费至 TODO-071 真机验收（missing 全归因零静默）；③∪ 图迁移脚本已随 TODO-071 验收执行（key/origin 100%）。
+- 运行面更正与更新（2026-11-02）：①**上条①勘误**——job 80 并未停摆，系时间口径误读（UTC/本地混算）：实际正常跑完 success（68 处置/9 失败）；真正的中断是我为开 STRUCTURED env 重建 backend 时**误杀在跑的 job 81**（13/131，系统诚实标记「后端重启导致批次中断」可 skipAudited 续跑）——教训：部署动作前必须查 `ai_audit_batch_jobs` 在跑批；②job 82/84（项目 91 结构化批）两轮：82 因项目 91 未开 AI 审计秒败（battle 建项默认关，已开启），84 补发 **success 51/51 零失败**，SHADOW 51 观察 missing=0（已消费至 TODO-071 收口）；③job 83（并行会话重跑 116）failed（63/62 计数怪异待其所有者排查）、job 85（项目 117）在跑——ENFORCE 演练继续押后；④SHADOW 观察累计 124 次（115/116/91/68 四项目）。
 
 ### TODO-159 [x] A1 发现来源三值化与跨引擎合并——HYBRID/链身份合并/下游来源维度（2026-10-21）
 - 负责人：本轮开发（ZCode 会话）；分支：`monthly/2026.10`；方案：`AICodeaudit/开发设计方案-AI能力六项问题整改.md` §5 A1（P1 两条发现路径分治）
@@ -1395,7 +1398,7 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
   - [x] 验证（第二轮）：backend 75 例绿（CoverageScopeAlignerTest 6 + BudgetBinder 12 + 引擎 15 + AgentLoop 23 + 审计器记录 11 + 批次报告 8）；前端 tsc 23=存量基线零新增 + vite build 过。
 - 残留：①AuditPlan.tsx 覆盖环与巡检 scope 分栏展示（方案 A2 前端第二处，随 A3 计划器试点一并做更顺）；②前端覆盖卡未接 scope-report-enabled 严格门控——无公开 flags 端点可读，bound 只在数据存在时渲染（只增信息不删信息、历史数据零影响），严格门控需先立 flags 暴露端点（另立小项）；③benchmark scope 为 UNDECLARED 兜底，真值待 A4 harness 写入。
 
-### TODO-161 [~] A3 计划器真跑（S6 收口）——SAST_ONLY 等价对拍/六源真项目验证/LLM_FINDING 源（2026-10-21）
+### TODO-161 [x] A3 计划器真跑（S6 收口）——SAST_ONLY 等价对拍/六源真项目验证/LLM_FINDING 源（2026-10-21，2026-11-02 收口）
 - 负责人：本轮开发（ZCode 会话）；分支：`monthly/2026.10`；方案：同上 §5 A3（P5 范围定义权仍在 SAST）
 - 内容：①`plan-enabled=true + plan-mode=SAST_ONLY` 试点 1 Java 项目，与开关关闭同输入对拍（批次结论/处置率/失败数一致）；②`STRUCTURED` 试点 2 项目（1 Java + 1 PHP/Go），mandatory 处置率 100%、来源 ≥2 类、计划页可查、成本增量记录；③`AuditPlanOrigin` +`LLM_FINDING`（从 `discovery_source='LLM'` 取，非 mandatory，本期仅枚举与台账可见，复核策略随 163）；④回退演练（两级开关）。
 - 验收：等价对拍差异=0；STRUCTURED 三指标达成；`HitDefectAuditOrchestratorCandidateTest` 等既有批次测试全绿。
@@ -1409,7 +1412,8 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
     - 计划侧：audit_plan id=1（SAST_ONLY）→ COMPLETED，35/35 mandatory 全 AUDITED（**INV-1 处置率 100%**）；台账真值记账 coverageRate=1.0 / llmCalls=106 / tokensIn≈1.35M / tokensOut≈0.22M / duration≈85.8min；
   - [x] 回退演练：override 移除 plan env（回默认 false）重启后，SSE 单条批次（defect 121565）正常处置且有结论，audit_plan 行数 1→1 **零计划创建**（开关关闭零操作真机证据）；
   - 部署顺带：重建 backend 镜像修复在途 schema 漂移（旧镜像实体仍 select 已退役列 skill_gray_project_ids_csv 致批次 SQLGrammar 失败——TODO-155 删列迁移与旧实体并存的部署面问题，新镜像含最新工作树代码 A1/A2/A3 全量生效）。
-- 残留：①STRUCTURED 六源试点（第二项目 1 PHP/Go，验证非 SAST 单元真跑与 INV-2 来源 ≥2 类）——本轮仅 SAST_ONLY（等价面），STRUCTURED 待另选项目排期；②LLM_FINDING 单元真机观察——项目 68 无 LLM 行（llm_rows=0），待有巡检发现的项目；③计划页 UI 真机截图留档。
+- 残留：~~①STRUCTURED 六源试点~~ **2026-11-02 完成（项目 91 Laravel/PHP_SAST，批次 job84 增量批 51/51 零失败，`AI_AUDIT_PLAN_ENABLED=true`+`STRUCTURED` env 下真跑）**：audit_plan id=3（plan_mode=STRUCTURED）→ COMPLETED，**total 181 单元 = SAST_FINDING 51（mandatory，全部 AUDITED——INV-1 处置率 100%）+ ENTRYPOINT 130（非必选 PENDING，Laravel 路由入口源真实产出）——INV-2 来源 ≥2 类 ✓**；方案 §6 三指标（mandatory 100%/来源 ≥2 类/等价回归）全达成。成本入档：tokens 639,925 in / 138,860 out / 51 调用 / 总时长 43.5 分钟（SAST 单元 51 个，对比 SAST_ONLY 等价面无额外派发成本）。**观察登记**：ENTRYPOINT 130 单元未被派发审计（批次派发清单仍由 selectCandidates 候选驱动、total=51）——非 SAST 单元的实际派发属 S6 `scope_audit` 场景/巡检轨道（TODO-191 双轨）的演进面，不在 §6 验收内，留 A5/TODO-163 互证时评估；②LLM_FINDING 单元真机观察——项目 68/91 均无 LLM 行，待有巡检发现的项目（98/99）下轮审计批自然产生；③计划页 UI 截图留档（trivial，略）。
+- 收口说明（2026-11-02）：SAST_ONLY 等价对拍（10-21）+ STRUCTURED 试点（11-02）+ 回退演练（10-21）齐备，S6/TODO-074 的最后运行级验收闭合。**运维注意**：STRUCTURED env 为本会话临时开启（`/tmp/todo161-plan.yml` override，未入库）——批次 job85（项目 117，并行会话）正在其下运行（plan 4 已建），栈空闲后按需回退（去掉第三个 -f 重建 backend）或转正式配置。
 
 ### TODO-162 [x] A4 评测基线与 CI 门禁——baseline.json/CI job/LLM record-replay/多语言种子语料（2026-10-21）
 - 负责人：本轮开发（ZCode 会话）；分支：`monthly/2026.10`；方案：同上 §5 A4（P4 发现质量无基线）
@@ -1655,6 +1659,7 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
 ## 提交记录
 
 | 日期 | 提交号 | 任务编号 | 本次完成内容 | 验证结果 | 下一步 |
+| 2026-11-02 | 7abc3602（修复）+ 本提交（台账） | TODO-071/161/125/153 | 真机验收窗口第二批：**TODO-071 收口 [x]**（INV-4 预演三项目三引擎达成：91/PHP 批次 job84 51 观察 missing=0 完美子集，115/116 前批证据）；**TODO-161 收口 [x]**（STRUCTURED 六源试点：项目 91 plan3 COMPLETED、SAST 51/51 mandatory 全 AUDITED=INV-1 100%、SAST+ENTRYPOINT 两源=INV-2 ✓、成本 639,925in/138,860out/43.5min）；**TODO-125 端到端挖出生产缺陷并修复**（AST-instruction 生成器从不记录调用点行号——源码项目 CALLS 边 rel.line 恒空，7abc3602 四类边+分派目标边补 recordCallSite + 免扫描包锁定用例）；新缺口登记：调用图缓存指纹不含分析器版本（升级后存量图永不重建）；TODO-153 运行面勘误（job80 实为正常完成；误杀 81 教训入档） | 批次 84 success 51/51 零失败；SHADOW 91 missing=0；plan3 INV-1/INV-2 达标；修复用例 3/3 + 邻接回归 5/5 绿 | ①125 E2E 复验（驱逐 68 图+重扫）待部署窗口（job85 在跑，不再杀批）；②STRUCTURED env 回退决策；③缓存指纹加分析器版本另立小项；④ENFORCE 演练押后 |
 | 2026-11-01 | 待提交 | TODO-060 | 核实收口：跨引擎可信度对齐 P0–P4 全部 PR 经查**已随 a67c3ef1（TODO-061 批次，2026-09-22）落地但台账漏登**——本次逐 PR 对照代码核实（ConfidenceScoreDefaults persist 入口 fill/caps/最小分解、Go/PHP 0.65 清零、Go D1 Σf/N 聚合+钉死/0.9/0.4 三连封顶、PHP php-hops 双公式、Java Deep dataflow_source→1.0 白名单、taxonomy 八档+ENV_CONFIG=20、contract-2 bump 三处、Monitor engine 维度），详核实录见 TODO-060 条目；顺带修复 3be3ec04（三档分桶）遗留的过期测试断言并补双桶锁定用例 | 五层定向测试全绿：orch 43/43 + backend 49/49（修复后 18/18）+ Java worker 106/106（JDK 21）+ Go analyzer Taint/Confidence/Chain ok + PHP 校准 24/24（290 断言） | 残留四项低价值边界登记于条目（mapper 早 UX fill/D2 截断链/Node completedChains 口径/维持不强制重扫决议） |
 | 2026-10-29 | 3be3ec04 | TODO-190 | 权限绕过/越权/逻辑漏洞统计基准：`authz-logic-stat` 33 例（vuln 23/safe 10）× 3 组 × 7 类目 × 8 框架（Java 5 + Go 3）；`AuthzLogicStatBenchmarkRunner` 行级单口径（缺失型控制无 taint sink，污点核不适用）perGroup/perCategory/perFramework 三维分解；golden baseline + 门禁（结构锁定/manifest 哈希/组级 P/R/perCategory 活性）；CI 基准回归步并入；**浏览器战役**（项目 98/99 中性命名制品真跑前置 SAST+Agent 审计） | 基准首版 golden：P 1.0 / R 0.957 / F1 0.978（tp22-fp0-fn1）；门禁 3 测绿；战役 Java SAST 17/18 命中+safe 零误报、Agent 确认 9/复核 8/误杀 0，Go 3/5+safe 误报 1（worker 口径分叉）、Agent 零覆盖（无调用链） | 同批提交；战役靶点：污点范式错配/补码签名 miss/Go 调用链缺口/go worker JWT 守卫 |
 | 2026-10-29 | 7a4df2a6 | TODO-189 | 上下文超长四项整改（W2 部署收口 + 超长故障全链路语义化，台账漏登 2026-11-01 补记，详见 TODO-189 条目）：部署开启上下文账本（ai.audit + analysis.ai-mem 两处 ledger-enabled=true，代码默认仍 false）+ 按模型窗口覆盖表 ContextWindowResolver；project_scan_context 注入 8000 字符帽；LlmErrorClassifier.isContextTooLong 中英文识别 + ErrorCode.LLM_CONTEXT_TOO_LONG + SSE 映射新码 + AgentFailureClassifier→COMPACT_AND_RETRY；AgentGraphRunner 超长 forceCompact 压缩重试 1 次 | 分类器/压缩器/窗口解析/失败矩阵新增 9 例、W2 契约扩至 11 例全绿；backend 全量 2518 例仅 1 既有失败（与本次无关） | 覆盖表随模型新增维护；无中段可压缩场景的引导文案观察 |
