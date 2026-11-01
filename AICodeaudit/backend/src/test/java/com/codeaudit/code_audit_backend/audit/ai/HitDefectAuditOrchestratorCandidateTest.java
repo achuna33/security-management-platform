@@ -323,8 +323,18 @@ class HitDefectAuditOrchestratorCandidateTest {
         CallChainAuditContext incomplete = CallChainAuditContext.builder()
                 .auditEvidence(AuditEvidenceContext.unavailable("INCONCLUSIVE", "CALL_TARGET_UNRESOLVED"))
                 .build();
-        assertEquals("FINDING_EVIDENCE_MISSING",
+        // 三档分桶（2026-11-01）：无 frames（零调用方上下文）→ 需补数据桶
+        assertEquals("TAINT_SOURCE_NOT_DISCOVERED",
                 HitDefectAuditOrchestrator.forcedReviewReason(incomplete, "不是漏洞！", true));
+        // frames>1（sink 之外还有调用方/上游帧）→ 需补链路桶
+        CallChainAuditContext withCallerFrames = CallChainAuditContext.builder()
+                .auditEvidence(AuditEvidenceContext.unavailable("INCONCLUSIVE", "CALL_TARGET_UNRESOLVED"))
+                .frames(java.util.Arrays.asList(
+                        CallChainFrame.builder().logicalSignature("com.foo.Bar.baz(I)V").build(),
+                        CallChainFrame.builder().logicalSignature("com.foo.Web.handle(Ljakarta/servlet/http/HttpServletRequest;)V").build()))
+                .build();
+        assertEquals("TAINT_SOURCE_UNCONFIRMABLE",
+                HitDefectAuditOrchestrator.forcedReviewReason(withCallerFrames, "不是漏洞！", true));
     }
 
     @Test
