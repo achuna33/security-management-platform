@@ -64,6 +64,8 @@ class FindingMergeServiceTest {
     private VulnNumberAssignService vulnNumberAssignService;
     @Mock
     private FindingDiffResultCache findingDiffResultCache;
+    @Mock
+    private CrossStreamMergeService crossStreamMergeService;
 
     private FindingFingerprintService fingerprintService;
     private FindingMergeService findingMergeService;
@@ -83,7 +85,8 @@ class FindingMergeServiceTest {
                 findingActivityService,
                 findingSnapshotSyncService,
                 vulnNumberAssignService,
-                findingDiffResultCache);
+                findingDiffResultCache,
+                crossStreamMergeService);
         lenient().when(vulnNumberAssignService.ensureAssigned(any())).thenAnswer(invocation -> invocation.getArgument(0));
         lenient().when(properties.isRegistryEnabled()).thenReturn(true);
         lenient().when(properties.isMergeOnPersist()).thenReturn(true);

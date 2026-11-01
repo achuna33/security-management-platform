@@ -1,0 +1,20 @@
+{
+  "messageCount" : 1,
+  "modelId" : "glm-4.5",
+  "protocol" : "OPENAI_COMPATIBLE",
+  "requestHash" : "4e9527a1d0f9e54908384d10932246ea04d6d342d6983ead1b46b002456b8d61",
+  "result" : {
+    "fullAnswer" : "{\"is_vulnerable\": false, \"reason\": \"代码已通过jwt.WithValidMethods([]string{\\\"HS256\\\"})显式白名单限制算法，none及RS256等算法将被拒绝，不存在算法伪造风险。\", \"propagation_path\": \"\", \"fix_suggestions\": [\"无需修复，当前已正确限制签名算法为HS256。可考虑为密钥长度增加校验以确保HS256安全性。\"]}",
+    "fullThinking" : "The code uses `jwt.WithValidMethods([]string{\"HS256\"})` which explicitly restricts the allowed signing methods to HS256 only. This means the \"none\" algorithm attack is prevented because the parser will reject tokens with algorithms not in the valid methods list.\n\nThis is a false positive - the code properly validates the algorithm by restricting to HS256 only.\n\nLet me output the JSON response.",
+    "finishReason" : "stop",
+    "timedOut" : false,
+    "error" : null,
+    "errorCode" : null,
+    "model" : "glm-4.5",
+    "promptTokens" : 208,
+    "completionTokens" : 168,
+    "toolCalls" : [ ]
+  },
+  "schema" : "benchmark-replay/1",
+  "snapshotId" : "cc86c109e92ec8642ddd02738ff98022a2780efe09656e4bcf50d301f1c16760"
+}

@@ -11,6 +11,7 @@ const PREVIEW_LANGUAGES: Readonly<Record<string, string>> = {
   ts: 'typescript',
   tsx: 'tsx',
   cs: 'csharp',
+  py: 'python',
   tmpl: 'go',
   xml: 'xml',
   properties: 'properties',

@@ -1,0 +1,40 @@
+{
+ "artifact": "deep-chain-python-benchmark-20261031.zip",
+ "engineHint": "INTERNAL",
+ "cases": [
+  {
+   "name": "py-admin-gap",
+   "language": "python",
+   "framework": "flask",
+   "group": "authz-bypass",
+   "category": "AUTH_BYPASS",
+   "chainHops": 3,
+   "realVulnerability": true,
+   "dir": "python/AdminPanelChain",
+   "files": [
+    "admin_service.py",
+    "app.py"
+   ],
+   "entryFile": "app.py",
+   "sinkFile": "app.py",
+   "sinkHint": "Flask decorator 只护 /api/admin/*"
+  },
+  {
+   "name": "py-user-idor",
+   "language": "python",
+   "framework": "flask",
+   "group": "idor",
+   "category": "IDOR",
+   "chainHops": 2,
+   "realVulnerability": true,
+   "dir": "python/UserDataChain",
+   "files": [
+    "app.py",
+    "user_service.py"
+   ],
+   "entryFile": "app.py",
+   "sinkFile": "user_service.py",
+   "sinkHint": "user_id 无属主校验"
+  }
+ ]
+}

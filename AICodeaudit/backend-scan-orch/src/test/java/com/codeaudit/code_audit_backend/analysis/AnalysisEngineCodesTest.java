@@ -21,6 +21,7 @@ class AnalysisEngineCodesTest {
         assertTrue(AnalysisEngineCodes.isSastEngine(AnalysisEngineCodes.PHP_SAST));
         assertTrue(AnalysisEngineCodes.isSastEngine(AnalysisEngineCodes.NODE_SAST));
         assertTrue(AnalysisEngineCodes.isSastEngine(AnalysisEngineCodes.CSHARP_SAST));
+        assertTrue(AnalysisEngineCodes.isSastEngine(AnalysisEngineCodes.PYTHON_SAST));
     }
 
     @Test
@@ -43,6 +44,9 @@ class AnalysisEngineCodesTest {
         assertTrue(AnalysisEngineCodes.isSastEngine("php"));
         assertTrue(AnalysisEngineCodes.isSastEngine("node-sast"));
         assertTrue(AnalysisEngineCodes.isSastEngine("csharp_sast"));
+        assertTrue(AnalysisEngineCodes.isSastEngine("python-sast"));
+        assertTrue(AnalysisEngineCodes.isSastEngine("python"));
+        assertTrue(AnalysisEngineCodes.isSastEngine("Python 内置引擎"));
         assertTrue(AnalysisEngineCodes.isSastEngine("codeql"));
     }
 

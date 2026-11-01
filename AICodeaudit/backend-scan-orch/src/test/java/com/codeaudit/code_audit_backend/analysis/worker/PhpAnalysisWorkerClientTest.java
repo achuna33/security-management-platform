@@ -313,7 +313,10 @@ class PhpAnalysisWorkerClientTest {
             org.junit.jupiter.api.Assertions.assertTrue(PhpAnalysisWorkerClient.isAcceptableCliArtifact(phar));
             org.junit.jupiter.api.Assertions.assertFalse(PhpAnalysisWorkerClient.isAcceptableCliArtifact(txt));
             properties.setEnabled(true);
-            properties.setScriptPath("/opt/php-analyze");
+            // 脚本必须真实存在（localAvailable 校验），制品类型校验才能到达
+            java.nio.file.Path script = dir.resolve("php-analyze");
+            java.nio.file.Files.write(script, new byte[] { 1 });
+            properties.setScriptPath(script.toString());
             PhpAnalysisWorkerClient local = new PhpAnalysisWorkerClient(properties, new ObjectMapper(),
                 WorkerLogStore.forDirectory(tempDir.resolve("php-worker-logs-test").toString()));
             IllegalArgumentException thrown = assertThrows(IllegalArgumentException.class,

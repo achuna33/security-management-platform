@@ -24,6 +24,8 @@ function tokenEquals(provided, expected) {
   return crypto.timingSafeEqual(a, b);
 }
 
+// run 日志双写：内存环形缓冲（/logs 端点）+ stdout 镜像。
+// 此前仅内存——worker 重启即失忆，docker logs 里扫描全程零痕迹，排障无从下手。
 function appendLog(runId, line) {
   let ring = runLogs.get(runId);
   if (!ring) {
@@ -31,6 +33,7 @@ function appendLog(runId, line) {
     runLogs.set(runId, ring);
   }
   const stamped = '[' + new Date().toISOString().slice(11, 23) + '] ' + line;
+  process.stdout.write('[' + runId + '] ' + stamped + '\n');
   ring.lines.push(stamped);
   ring.bytes += Buffer.byteLength(stamped);
   while ((ring.lines.length > MAX_LOG_LINES || ring.bytes > MAX_LOG_BYTES) && ring.lines.length > 1) {

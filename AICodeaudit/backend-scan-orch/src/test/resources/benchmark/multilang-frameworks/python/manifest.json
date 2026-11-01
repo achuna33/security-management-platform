@@ -1,0 +1,29 @@
+{
+  "language": "python",
+  "engine": "PYTHON_SAST",
+  "corpusVersion": "python-frameworks-stat/v1",
+  "description": "Python 多框架统计基准：flask/django/fastapi × {sqli,cmdi,codei,pathtraver,deser,ssrf,safe}，21 例（漏洞 18/safe 3），worker HTTP 目录真跑（node/csharp 同契约 + ruleCodes 白名单）。",
+  "cases": [
+    { "name": "FlaskSqlVuln", "framework": "flask", "category": "sqli", "ruleCode": "python-sql-injection-raw-execute", "file": "cases/FlaskSqlVuln.py", "vulnerable": true },
+    { "name": "FlaskCmdiVuln", "framework": "flask", "category": "cmdi", "ruleCode": "python-command-injection", "file": "cases/FlaskCmdiVuln.py", "vulnerable": true },
+    { "name": "FlaskCodeiVuln", "framework": "flask", "category": "codei", "ruleCode": "python-code-execution", "file": "cases/FlaskCodeiVuln.py", "vulnerable": true },
+    { "name": "FlaskPathVuln", "framework": "flask", "category": "pathtraver", "ruleCode": "python-path-traversal", "file": "cases/FlaskPathVuln.py", "vulnerable": true },
+    { "name": "FlaskDeserVuln", "framework": "flask", "category": "deser", "ruleCode": "python-pickle-deserialization", "file": "cases/FlaskDeserVuln.py", "vulnerable": true },
+    { "name": "FlaskSsrfVuln", "framework": "flask", "category": "ssrf", "ruleCode": "python-ssrf", "file": "cases/FlaskSsrfVuln.py", "vulnerable": true },
+    { "name": "FlaskSafe", "framework": "flask", "category": "mixed", "ruleCode": "python-sql-injection-raw-execute", "file": "cases/FlaskSafe.py", "vulnerable": false },
+    { "name": "DjangoSqlVuln", "framework": "django", "category": "sqli", "ruleCode": "python-sql-injection-raw-execute", "file": "cases/DjangoSqlVuln.py", "vulnerable": true },
+    { "name": "DjangoCmdiVuln", "framework": "django", "category": "cmdi", "ruleCode": "python-command-injection", "file": "cases/DjangoCmdiVuln.py", "vulnerable": true },
+    { "name": "DjangoCodeiVuln", "framework": "django", "category": "codei", "ruleCode": "python-code-execution", "file": "cases/DjangoCodeiVuln.py", "vulnerable": true },
+    { "name": "DjangoPathVuln", "framework": "django", "category": "pathtraver", "ruleCode": "python-path-traversal", "file": "cases/DjangoPathVuln.py", "vulnerable": true },
+    { "name": "DjangoDeserVuln", "framework": "django", "category": "deser", "ruleCode": "python-pickle-deserialization", "file": "cases/DjangoDeserVuln.py", "vulnerable": true },
+    { "name": "DjangoSsrfVuln", "framework": "django", "category": "ssrf", "ruleCode": "python-ssrf", "file": "cases/DjangoSsrfVuln.py", "vulnerable": true },
+    { "name": "DjangoSafe", "framework": "django", "category": "mixed", "ruleCode": "python-sql-injection-raw-execute", "file": "cases/DjangoSafe.py", "vulnerable": false },
+    { "name": "FastApiSqlVuln", "framework": "fastapi", "category": "sqli", "ruleCode": "python-sql-injection-raw-execute", "file": "cases/FastApiSqlVuln.py", "vulnerable": true },
+    { "name": "FastApiCmdiVuln", "framework": "fastapi", "category": "cmdi", "ruleCode": "python-command-injection", "file": "cases/FastApiCmdiVuln.py", "vulnerable": true },
+    { "name": "FastApiCodeiVuln", "framework": "fastapi", "category": "codei", "ruleCode": "python-code-execution", "file": "cases/FastApiCodeiVuln.py", "vulnerable": true },
+    { "name": "FastApiPathVuln", "framework": "fastapi", "category": "pathtraver", "ruleCode": "python-path-traversal", "file": "cases/FastApiPathVuln.py", "vulnerable": true },
+    { "name": "FastApiDeserVuln", "framework": "fastapi", "category": "deser", "ruleCode": "python-pickle-deserialization", "file": "cases/FastApiDeserVuln.py", "vulnerable": true },
+    { "name": "FastApiSsrfVuln", "framework": "fastapi", "category": "ssrf", "ruleCode": "python-ssrf", "file": "cases/FastApiSsrfVuln.py", "vulnerable": true },
+    { "name": "FastApiSafe", "framework": "fastapi", "category": "mixed", "ruleCode": "python-sql-injection-raw-execute", "file": "cases/FastApiSafe.py", "vulnerable": false }
+  ]
+}

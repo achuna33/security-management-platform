@@ -1,0 +1,690 @@
+package com.codeaudit.code_audit_backend.audit.patrol;
+
+import com.alibaba.fastjson2.JSON;
+import com.alibaba.fastjson2.JSONObject;
+import com.codeaudit.code_audit_backend.audit.ai.EntryPatrolAnswerParser;
+import com.codeaudit.code_audit_backend.audit.ai.ProjectArchiveSession;
+import com.codeaudit.code_audit_backend.audit.ai.agentloop.AgentGraphRunner;
+import com.codeaudit.code_audit_backend.audit.ai.agentloop.AgentToolbox;
+import com.codeaudit.code_audit_backend.audit.ai.agentloop.PiScenePolicy;
+import com.codeaudit.code_audit_backend.audit.ai.agentloop.SkillEngineStreamingTurnRunner;
+import com.codeaudit.code_audit_backend.audit.ai.engine.SkillEngineInvoker;
+import com.codeaudit.code_audit_backend.audit.ai.nativeagent.NativeAgentOutcome;
+import com.codeaudit.code_audit_backend.audit.parser.CodeParser;
+import com.codeaudit.code_audit_backend.audit.parser.DefaultCodeParser;
+import com.codeaudit.code_audit_backend.analysis.AnalysisEngineCodes;
+import com.codeaudit.code_audit_backend.analysis.FindingEvidencePersistenceService;
+import com.codeaudit.code_audit_backend.analysis.FindingVerdict;
+import com.codeaudit.code_audit_backend.analysis.UnifiedFinding;
+import com.codeaudit.code_audit_backend.dto.ProjectConfigDTO;
+import com.codeaudit.code_audit_backend.model.EntryPatrolResult;
+import com.codeaudit.code_audit_backend.model.Vulnerability;
+import com.codeaudit.code_audit_backend.repository.EntryPatrolResultRepository;
+import com.codeaudit.code_audit_backend.repository.VulnerabilityRepository;
+import com.codeaudit.code_audit_backend.scan.inventory.EntryInventoryService;
+import com.codeaudit.code_audit_backend.scan.inventory.EntryRecord;
+import com.codeaudit.code_audit_backend.service.ProjectConfigService;
+import lombok.Builder;
+import lombok.Getter;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Service;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+
+/**
+ * 入口巡检编排器（TODO-191 PR-B/PR-C）——双轨道架构第二轨：以入口清单条目为审计单元，
+ * 访问控制领域智能体（控制存在性论证范式）逐入口自主发现缺失型控制漏洞。
+ *
+ * <p>与 {@code HitDefectAuditOrchestrator}（轨道①命中缺陷审计）的骨架对应与差异：
+ * 镜像——有界并发、批次进度、取消、动态会话记录、证据护栏；差异——审计单元是
+ * {@link EntryRecord}（自带源码定位，无 AUDIT_NO_CALL_GRAPH 门，结构性覆盖无调用链发现）、
+ * 走 {@code AgentGraphRunner} 公共循环 + 巡检场景策略（{@link PiScenePolicy#forInspection}）、
+ * 产物为新建漏洞行（engine={@code AI_PATROL} → discovery_source=LLM，
+ * {@code FindingEvidencePersistenceService} 白名单反转）。守门语义比轨道①更保守：
+ * 轨道①证据不足强制复核（有 SAST 命中需保留）；轨道②纯 LLM 发现，证据不足
+ * （PATROL_EVIDENCE_GAP）仅计数不落库——防 LLM 误报洪水进台账。</p>
+ */
+@Service
+@RequiredArgsConstructor
+@Slf4j
+public class EntryPatrolOrchestrator {
+
+    private final EntryInventoryService entryInventoryService;
+    private final ProjectConfigService projectConfigService;
+    private final FindingEvidencePersistenceService findingPersistenceService;
+    private final SkillEngineInvoker skillEngineInvoker;
+    private final EntryPatrolResultRepository patrolResultRepository;
+    private final VulnerabilityRepository vulnerabilityRepository;
+
+    @Value("${uploadFilePath}")
+    private String uploadFilePath;
+
+    @Value("${ai.audit.entry-patrol.enabled:false}")
+    private boolean enabled;
+
+    @Value("${ai.audit.entry-patrol.max-turns:8}")
+    private int maxTurns;
+
+    @Value("${ai.audit.entry-patrol.max-entries-per-batch:200}")
+    private int maxEntriesPerBatch;
+
+    @Value("${ai.audit.entry-patrol.priority-floor:3}")
+    private int defaultPriorityFloor;
+
+    @Value("${ai.audit.entry-patrol.max-total-tokens:3000000}")
+    private long maxTotalTokens;
+
+    @Value("${ai.audit.entry-patrol.default-concurrency:3}")
+    private int defaultConcurrency;
+
+    /** TODO-191 PR-G：方法论技能热绑定（P1 消费点）——config/skills/{id}/SKILL.md 正文
+     *  覆盖内置 system prompt；为空回落内置（不依赖技能可运行）。完整 audit-skill
+     *  manifest 契约（工具白名单/schema 声明）见方案 OQ-5。 */
+    @Value("${ai.audit.entry-patrol.skill-id:}")
+    private String skillId;
+
+    private static final int MAX_ENTRY_SOURCE_CHARS = 24 * 1024;
+
+    @Getter
+    @Builder
+    public static class EntryPatrolOptions {
+        private final Long projectId;
+        private final Long jobId;
+        private final Long chatSessionId;
+        private final Integer concurrency;
+        private final Integer priorityFloor;
+        private final Integer maxEntries;
+        @Builder.Default
+        private final AtomicBoolean cancelFlag = new AtomicBoolean(false);
+    }
+
+    /** 批次进度回调（jobService 的落库实现 + 会话记录桥消费）。 */
+    public interface ProgressReporter {
+        void onStart(int total);
+
+        void onEntryDone(String logicalId, String verdict, String detail);
+
+        void onProgress(int processed, int total);
+
+        void onError(String message);
+
+        void onComplete(String summaryJson);
+    }
+
+    /** 逐入口巡检结果。 */
+    public static class PatrolEntryResult {
+        public final String logicalId;
+        public final String verdict;
+        public final String detail;
+        public final long tokens;
+        public final long durationMs;
+        /** PR-H1：结构化论证随行携带（rejected/review/confirmed 有值；skipped/failed 为空）。 */
+        public final EntryPatrolAnswerParser.Parsed parsed;
+        /** confirmed 行回链 vulnerabilities。 */
+        public final Long vulnerabilityId;
+
+        PatrolEntryResult(String logicalId, String verdict, String detail, long tokens) {
+            this(logicalId, verdict, detail, tokens, 0L, null, null);
+        }
+
+        PatrolEntryResult(String logicalId, String verdict, String detail, long tokens,
+                          long durationMs, EntryPatrolAnswerParser.Parsed parsed, Long vulnerabilityId) {
+            this.logicalId = logicalId;
+            this.verdict = verdict;
+            this.detail = detail;
+            this.tokens = tokens;
+            this.durationMs = durationMs;
+            this.parsed = parsed;
+            this.vulnerabilityId = vulnerabilityId;
+        }
+    }
+
+    public void patrolBatch(EntryPatrolOptions options, ProgressReporter reporter) {
+        Long projectId = options.getProjectId();
+        if (!enabled) {
+            reporter.onError("入口巡检开关未开启（ai.audit.entry-patrol.enabled）");
+            return;
+        }
+        ProjectConfigDTO config = projectConfigService.getProjectConfigByProjectId(projectId);
+        if (config == null || config.getFileUuid() == null || config.getFileUuid().trim().isEmpty()) {
+            reporter.onError("项目未配置制品（fileUuid 为空），无法巡检——请先完成上传扫描");
+            return;
+        }
+        int floor = options.getPriorityFloor() != null ? options.getPriorityFloor() : defaultPriorityFloor;
+        int cap = options.getMaxEntries() != null ? options.getMaxEntries() : maxEntriesPerBatch;
+        List<EntryRecord> entries = new ArrayList<EntryRecord>();
+        for (EntryRecord record : entryInventoryService.loadEntries(projectId)) {
+            if (record.getPriorityScore() < floor) {
+                continue;
+            }
+            if (entries.size() >= cap) {
+                break;
+            }
+            entries.add(record);
+        }
+        reporter.onStart(entries.size());
+        if (entries.isEmpty()) {
+            reporter.onComplete(summary(0, 0, 0, 0, 0, 0, "无满足优先级的入口（floor=" + floor + "）"));
+            return;
+        }
+
+        String systemPrompt = resolveSystemPrompt();
+        int concurrency = Math.max(1, Math.min(
+                options.getConcurrency() != null ? options.getConcurrency() : defaultConcurrency,
+                entries.size()));
+        AtomicLong tokensUsed = new AtomicLong(0);
+        AtomicInteger processed = new AtomicInteger(0);
+        AtomicInteger confirmed = new AtomicInteger(0);
+        AtomicInteger rejected = new AtomicInteger(0);
+        AtomicInteger review = new AtomicInteger(0);
+        AtomicInteger skipped = new AtomicInteger(0);
+        AtomicInteger failed = new AtomicInteger(0);
+        CodeParser parser = new DefaultCodeParser();
+
+        List<Future<?>> futures = new ArrayList<Future<?>>();
+        ExecutorService executor = Executors.newFixedThreadPool(concurrency);
+        try {
+            for (EntryRecord entry : entries) {
+                if (options.getCancelFlag().get() || tokensUsed.get() >= maxTotalTokens) {
+                    break;
+                }
+                futures.add(executor.submit(() -> {
+                    if (options.getCancelFlag().get()) {
+                        skipped.incrementAndGet();
+                        int done = processed.incrementAndGet();
+                        reporter.onEntryDone(entry.getLogicalId(), "skipped", "已取消");
+                        reporter.onProgress(done, entries.size());
+                        return;
+                    }
+                    PatrolEntryResult result;
+                    try {
+                        result = patrolOne(parser, config, projectId, entry, systemPrompt);
+                    } catch (Exception e) {
+                        log.warn("[EntryPatrol] 单入口巡检异常 projectId={} entry={} reason={}",
+                                projectId, entry.getLogicalId(), e.getMessage());
+                        result = new PatrolEntryResult(entry.getLogicalId(), "failed", e.getMessage(), 0);
+                    }
+                    tokensUsed.addAndGet(result.tokens);
+                    // PR-H1：每入口一行结果（全 verdict，含 safe/skipped/failed）——覆盖漏斗与
+                    // safe 对照组的数据源；写失败只告警不阻断批次
+                    persistResult(options.getJobId(), projectId, entry, result);
+                    int done = processed.incrementAndGet();
+                    if ("confirmed".equals(result.verdict)) {
+                        confirmed.incrementAndGet();
+                    } else if ("rejected".equals(result.verdict)) {
+                        rejected.incrementAndGet();
+                    } else if ("review".equals(result.verdict)) {
+                        review.incrementAndGet();
+                    } else if ("skipped".equals(result.verdict)) {
+                        skipped.incrementAndGet();
+                    } else {
+                        failed.incrementAndGet();
+                    }
+                    reporter.onEntryDone(result.logicalId, result.verdict, result.detail);
+                    reporter.onProgress(done, entries.size());
+                }));
+            }
+            for (Future<?> future : futures) {
+                try {
+                    future.get();
+                } catch (Exception ignored) {
+                    // 单任务异常已在任务内计数
+                }
+            }
+        } finally {
+            executor.shutdown();
+        }
+
+        String summary = summary(entries.size(), confirmed.get(), rejected.get(),
+                review.get(), skipped.get(), failed.get(),
+                options.getCancelFlag().get() ? "已取消"
+                        : (tokensUsed.get() >= maxTotalTokens ? "token 预算熔断收尾" : "完成"));
+        reporter.onComplete(summary);
+    }
+
+    /** 方法论来源：技能绑定优先（SKILL.md 正文），回落内置 prompt。 */
+    String resolveSystemPrompt() {
+        if (skillId == null || skillId.trim().isEmpty()) {
+            return EntryPatrolPrompts.SYSTEM_PROMPT;
+        }
+        if (!skillId.trim().matches("[A-Za-z0-9][A-Za-z0-9._-]{0,63}")) {
+            log.warn("[EntryPatrol] skill-id 非法（路径段语法），回落内置 prompt: {}", skillId);
+            return EntryPatrolPrompts.SYSTEM_PROMPT;
+        }
+        try {
+            java.nio.file.Path skillMd = com.codeaudit.code_audit_backend.utils.SkillPackagePaths
+                    .resolveRuntimeDir().resolve(skillId.trim())
+                    .resolve(com.codeaudit.code_audit_backend.utils.SkillPackagePaths.SKILL_MD_FILE_NAME);
+            if (!java.nio.file.Files.isRegularFile(skillMd)) {
+                log.warn("[EntryPatrol] 技能未找到 SKILL.md，回落内置 prompt: {}", skillId);
+                return EntryPatrolPrompts.SYSTEM_PROMPT;
+            }
+            String content = new String(java.nio.file.Files.readAllBytes(skillMd),
+                    java.nio.charset.StandardCharsets.UTF_8);
+            String body = stripFrontmatter(content).trim();
+            if (body.length() < 100) {
+                log.warn("[EntryPatrol] 技能正文过短（{} 字符），回落内置 prompt: {}", body.length(), skillId);
+                return EntryPatrolPrompts.SYSTEM_PROMPT;
+            }
+            return body;
+        } catch (Exception e) {
+            log.warn("[EntryPatrol] 技能加载失败，回落内置 prompt skill={} reason={}", skillId, e.getMessage());
+            return EntryPatrolPrompts.SYSTEM_PROMPT;
+        }
+    }
+
+    private static String stripFrontmatter(String content) {
+        if (content.startsWith("---")) {
+            int end = content.indexOf("\n---", 3);
+            if (end > 0) {
+                return content.substring(end + 4);
+            }
+        }
+        return content;
+    }
+
+    /** 单入口巡检：独立归档会话（ZipFile 读取串行化）→ Agent 循环 → 守门 → 落库。 */
+    private PatrolEntryResult patrolOne(CodeParser parser, ProjectConfigDTO config,
+                                        Long projectId, EntryRecord entry, String systemPrompt) {
+        long startedAt = System.currentTimeMillis();
+        try (ProjectArchiveSession session = ProjectArchiveSession.open(
+                uploadFilePath, config.getFileUuid(), parser)) {
+            String source = session.readEntryText(entry.getFilePath(), MAX_ENTRY_SOURCE_CHARS);
+            if (source == null) {
+                return new PatrolEntryResult(entry.getLogicalId(), "skipped",
+                        "入口源码不可得: " + entry.getFilePath(), 0);
+            }
+            // 预加载关联 Service 源码（在 runner.run 之前——Agent 首轮即可看到 Service 层）
+            String serviceText = preloadCalledServices(session, source);
+            // 外部 ID / 角色参数入口需要更多追链轮次——动态提升 maxTurns（8→14）
+            int effectiveMaxTurns = maxTurns;
+            if (entry.getParamProfile() != null
+                    && (entry.getParamProfile().isTakesExternalId()
+                        || entry.getParamProfile().isTakesRoleParam())) {
+                effectiveMaxTurns = Math.max(maxTurns, 14);
+            }
+            AgentToolbox toolbox = new AgentToolbox()
+                    .register(PatrolArchiveTools.searchSecurityConfig(session))
+                    .register(PatrolArchiveTools.readSourceFile(session));
+            AgentGraphRunner runner = new AgentGraphRunner(
+                    new SkillEngineStreamingTurnRunner(skillEngineInvoker), toolbox);
+            runner.setMaxToolOutputChars(PiScenePolicy.INSPECTION_TOOL_OUTPUT_MAX_CHARS);
+            NativeAgentOutcome outcome = null;
+            for (int attempt = 0; attempt < 3 && outcome == null; attempt++) {
+                try {
+                    outcome = runner.run(systemPrompt,
+                            EntryPatrolPrompts.buildUserPrompt(entry, source, serviceText),
+                            PiScenePolicy.forInspection(effectiveMaxTurns), null, null, null);
+                } catch (Exception llmEx) {
+                    if (attempt == 0) {
+                        log.warn("[EntryPatrol] LLM 调用失败将重试一次 entry={} reason={}",
+                                entry.getLogicalId(), llmEx.getMessage());
+                        try {
+                            Thread.sleep(5000L);
+                        } catch (InterruptedException ie) {
+                            Thread.currentThread().interrupt();
+                            break;
+                        }
+                    } else {
+                        log.warn("[EntryPatrol] LLM 调用重试仍失败 entry={} reason={}",
+                                entry.getLogicalId(), llmEx.getMessage());
+                    }
+                }
+            }
+            return conclude(projectId, entry, outcome, System.currentTimeMillis() - startedAt);
+        } catch (Exception e) {
+            return new PatrolEntryResult(entry.getLogicalId(), "failed", e.getMessage(), 0);
+        }
+    }
+
+    /**
+     * 预加载入口调用的 Service/DAO 源码（基准评测 v2 差距修复，2026-10-31）。
+     * 从入口源码中提取被调用的类名（xxxService.loadDetail() → XxxService），
+     * 在归档中查找对应文件并返回源码——借鉴 deepseek-harness 的 agent-injections
+     * 预注入模式：Agent 不必消耗工具轮次去发现/读取 Service 层。
+     */
+    private String preloadCalledServices(ProjectArchiveSession session, String entrySource) {
+        try {
+            java.util.Set<String> calledClasses = new java.util.HashSet<String>();
+            java.util.regex.Matcher m = SERVICE_CALL_PATTERN.matcher(entrySource);
+            while (m.find() && calledClasses.size() < 3) { // 最多预加载 3 个 Service
+                calledClasses.add(m.group(1));
+            }
+            if (calledClasses.isEmpty()) {
+                return null;
+            }
+            StringBuilder sb = new StringBuilder();
+            for (String className : calledClasses) {
+                String implName = className.replace("Service", "ServiceImpl");
+                // 先找 Impl 再找接口同名的实现类
+                String source = session.readEntryText(
+                        findServiceFile(session, implName, className), MAX_SERVICE_SOURCE_CHARS);
+                if (source != null) {
+                    sb.append("// ── ").append(className).append(" 实现 ──\n")
+                      .append(source).append("\n\n");
+                }
+            }
+            return sb.length() > 0 ? sb.toString() : null;
+        } catch (Exception e) {
+            log.debug("[EntryPatrol] Service 预加载失败（不影响巡检）: {}", e.getMessage());
+            return null;
+        }
+    }
+
+    /** 从入口源码中提取被调用的 Service 类名（如 xxxService.method() → XxxService）。 */
+    private static final java.util.regex.Pattern SERVICE_CALL_PATTERN =
+            java.util.regex.Pattern.compile("\\b(\\w+Service)\\.(\\w+)\\(");
+
+    private static final int MAX_SERVICE_SOURCE_CHARS = 8 * 1024;
+
+    /** 在归档中查找 Service 实现文件（先找 Impl 再找同名）——用 fuzzyFindClassSourceEntries。 */
+    private String findServiceFile(ProjectArchiveSession session, String implName, String interfaceName) {
+        // 遍历 zip 条目匹配文件名
+        try {
+            java.util.Enumeration<? extends java.util.zip.ZipEntry> entries = session.zipEntries();
+            for (String candidate : new String[]{implName, interfaceName}) {
+                entries = session.zipEntries(); // 重置枚举
+                while (entries.hasMoreElements()) {
+                    java.util.zip.ZipEntry e = entries.nextElement();
+                    String name = e.getName();
+                    if (name.endsWith("/" + candidate + ".java") || name.equals(candidate + ".java")) {
+                        return name;
+                    }
+                }
+            }
+        } catch (Exception ex) {
+            log.debug("[EntryPatrol] Service 文件查找失败: {}", ex.getMessage());
+        }
+        return null;
+    }
+
+    private PatrolEntryResult conclude(Long projectId, EntryRecord entry, NativeAgentOutcome outcome,
+                                       long durationMs) {
+        long tokens = outcome != null ? Math.max(0, outcome.getTokensIn()) + Math.max(0, outcome.getTokensOut()) : 0;
+        if (outcome == null || !outcome.hasAnswer() || outcome.getFullAnswer() == null) {
+            return new PatrolEntryResult(entry.getLogicalId(), "failed",
+                    outcome != null ? outcome.getError() : "无返回", tokens, durationMs, null, null);
+        }
+        EntryPatrolAnswerParser.Parsed parsed = EntryPatrolAnswerParser.parse(outcome.getFullAnswer());
+        if (parsed.isParseFailed()) {
+            return new PatrolEntryResult(entry.getLogicalId(), "failed", "CONCLUSION_UNPARSEABLE",
+                    tokens, durationMs, null, null);
+        }
+        String verdict = parsed.getVerdict();
+        if (EntryPatrolAnswerParser.VERDICT_NOT_VULNERABLE.equals(verdict)) {
+            // rejected = safe：控制完备的对照入口，覆盖漏斗与 safe 对照组的数据来源
+            return new PatrolEntryResult(entry.getLogicalId(), "rejected", "不是漏洞",
+                    tokens, durationMs, parsed, null);
+        }
+        if (EntryPatrolAnswerParser.VERDICT_NEEDS_REVIEW.equals(verdict)) {
+            return new PatrolEntryResult(entry.getLogicalId(), "review", "智能体请求人工复核",
+                    tokens, durationMs, parsed, null);
+        }
+        // 存在漏洞 → 证据护栏（PATROL_EVIDENCE_GAP：论证不足不落库，防 LLM 误报洪水）
+        String guardReason = evidenceGuard(parsed);
+        if (guardReason != null) {
+            return new PatrolEntryResult(entry.getLogicalId(), "review",
+                    "PATROL_EVIDENCE_GAP: " + guardReason, tokens, durationMs, parsed, null);
+        }
+        Long vulnerabilityId = persistFinding(projectId, entry, parsed);
+        return new PatrolEntryResult(entry.getLogicalId(), "confirmed",
+                parsed.getCategory() + " " + firstLine(parsed.getRiskEvidence()),
+                tokens, durationMs, parsed, vulnerabilityId);
+    }
+
+    /**
+     * PR-H1：逐入口结果行落库（entry_patrol_results）。全 verdict 都写——safe/review
+     * 不是 finding（防误报洪泛不落漏洞表）但覆盖漏斗必须可查。结构化论证字段随行存储。
+     */
+    private void persistResult(Long jobId, Long projectId, EntryRecord entry, PatrolEntryResult result) {
+        if (jobId == null) {
+            return;
+        }
+        try {
+            EntryPatrolResult row = new EntryPatrolResult();
+            row.setJobId(jobId);
+            row.setProjectId(projectId);
+            row.setLogicalId(entry.getLogicalId());
+            row.setFilePath(entry.getFilePath());
+            row.setClassName(entry.getClassName());
+            row.setMethodName(entry.getMethodName());
+            row.setLineNumber(entry.getLine());
+            row.setRoute(entry.getRoute());
+            row.setHttpMethod(entry.getHttpMethod());
+            row.setFramework(entry.getFramework());
+            row.setEntryKind(entry.getEntryKind() != null ? entry.getEntryKind().name() : null);
+            EntryRecord.ParamProfile profile = entry.getParamProfile();
+            if (profile != null) {
+                row.setTakesExternalId(profile.isTakesExternalId());
+                row.setTakesRoleParam(profile.isTakesRoleParam());
+                row.setWriteOperation(profile.isWriteOperation());
+                row.setAdminFlavored(profile.isAdminFlavored());
+            }
+            row.setPriorityScore(entry.getPriorityScore());
+            row.setVerdict(result.verdict);
+            row.setDetail(truncate(result.detail, 4000));
+            EntryPatrolAnswerParser.Parsed parsed = result.parsed;
+            if (parsed != null) {
+                row.setCategory(emptyToNull(parsed.getCategory()));
+                row.setSeverity(emptyToNull(severityOf(parsed.getCategory())));
+                row.setAuthzPresent(emptyToNull(parsed.getAuthzPresent()));
+                row.setLayersJson(parsed.getLayers().isEmpty() ? null : JSON.toJSONString(parsed.getLayers()));
+                row.setAuthzDetail(truncate(parsed.getAuthzDetail(), 4000));
+                row.setOwnershipBinding(emptyToNull(parsed.getOwnershipBinding()));
+                row.setClientTrust(emptyToNull(parsed.getClientTrustViolation()));
+                row.setRiskEvidence(truncate(parsed.getRiskEvidence(), 60000));
+                row.setFixSuggestions(truncate(parsed.getFixSuggestions(), 60000));
+                if (!parsed.getComponents().isEmpty()) {
+                    row.setComponentsJson(JSON.toJSONString(parsed.getComponents()));
+                }
+                if (!parsed.getEvidenceRefs().isEmpty()) {
+                    row.setEvidenceRefsJson(JSON.toJSONString(parsed.getEvidenceRefs()));
+                }
+            }
+            row.setVulnerabilityId(result.vulnerabilityId);
+            row.setTokens(result.tokens);
+            row.setDurationMs(result.durationMs);
+            patrolResultRepository.save(row);
+        } catch (Exception e) {
+            log.warn("[EntryPatrol] 结果行落库失败 jobId={} entry={} reason={}",
+                    jobId, entry.getLogicalId(), e.getMessage());
+        }
+    }
+
+    private static String truncate(String value, int max) {
+        if (value == null || value.length() <= max) {
+            return value;
+        }
+        return value.substring(0, max) + "…(truncated)";
+    }
+
+    private static String emptyToNull(String value) {
+        return value == null || value.trim().isEmpty() ? null : value;
+    }
+
+    /**
+     * 鉴权族（AUTH_BYPASS/JWT）要求「鉴权不存在 + 层级证据」；
+     * IDOR 要求「属主绑定缺失」——鉴权可以存在（用户已登录），但资源属主校验缺失即可确认为漏洞
+     * （基准评测 v2 五轮驱动：Agent 有完整证据链但被 authz_present=否 错误拦截）。
+     */
+    static String evidenceGuard(EntryPatrolAnswerParser.Parsed parsed) {
+        if (parsed.getRiskEvidence() == null || parsed.getRiskEvidence().trim().length() < 30) {
+            return "risk_evidence 缺失或过短";
+        }
+        boolean isIdor = "IDOR".equals(parsed.getCategory());
+        boolean isAuthzBypass = Arrays.asList("AUTH_BYPASS", "JWT_AUTH_BYPASS")
+                .contains(parsed.getCategory());
+        if (isIdor) {
+            // IDOR：鉴权可能存在（用户已登录），关键是属主绑定缺失
+            if (!"否".equals(parsed.getOwnershipBinding())) {
+                return "IDOR 要求 ownership_binding=否（属主绑定缺失，实际: "
+                        + parsed.getOwnershipBinding() + "）";
+            }
+            // 需有实质证据（risk_evidence 已由上方 ≥30 字检查覆盖）
+        } else if (isAuthzBypass) {
+            // 两条通过路径：① 鉴权不存在（authz_present=否）② 鉴权存在但信任客户端输入
+            //（client_trust_violation=是，如角色从请求头取——控制存在但可被伪造=绕过）
+            boolean authzAbsent = "否".equals(parsed.getAuthzPresent());
+            boolean trustViolation = "是".equals(parsed.getClientTrustViolation());
+            if (!authzAbsent && !trustViolation) {
+                return "鉴权绕过要求 authz_present=否 或 client_trust=是（实际: authz="
+                        + parsed.getAuthzPresent() + ", trust=" + parsed.getClientTrustViolation() + "）";
+            }
+            // 层级证据仅在 authzAbsent 路径要求（trustViolation 路径的控制存在、
+            // 问题在信任面——如角色从请求头取——不需要 SecurityConfig 检索证据）
+            if (authzAbsent) {
+                if (parsed.getLayers().isEmpty()) {
+                    return "鉴权绕过类目要求 authz_evidence.layers 非空";
+                }
+                if (parsed.getLayers().size() == 1 && parsed.getLayers().contains("NOT_FOUND")
+                        && parsed.getAuthzDetail().trim().isEmpty()) {
+                    return "仅 NOT_FOUND 层且无检索明细（未证明已检索）";
+                }
+            }
+        } else {
+            // 非鉴权族（WEAK_PASSWORD/BUSINESS_LOGIC/SESSION_FIXATION/INFORMATION_LEAK）：
+            // 三元组信号面（ownership/client_trust/authz）设计时只覆盖鉴权族语义——
+            // 口令比较缺陷/竞态条件/金额篡改等逻辑漏洞的信号不在其中。
+            // 修正（第9轮）：risk_evidence 已由上方 ≥30 字检查确保实质论证，
+            // 非鉴权族不再额外要求三元组信号（Agent 的语义判定即足够）
+            boolean hasSignal = "是".equals(parsed.getOwnershipBinding())
+                    || "是".equals(parsed.getClientTrustViolation())
+                    || "是".equals(parsed.getAuthzPresent());
+            if (!hasSignal && parsed.getRiskEvidence().trim().length() < 80) {
+                return "非鉴权族且信号不足且论证过短（<80字）——需更强的语义证据";
+            }
+        }
+        return null;
+    }
+
+    /** 落库并回传 vulnerabilityId；结构化论证写入 finding.patrolEvidence（随 evidence envelope 持久化）。 */
+    private Long persistFinding(Long projectId, EntryRecord entry, EntryPatrolAnswerParser.Parsed parsed) {
+        UnifiedFinding finding = new UnifiedFinding();
+        finding.setFindingKey("ai-patrol|" + entry.getLogicalId() + "|" + parsed.getCategory());
+        finding.setProjectId(projectId);
+        finding.setEngine(AnalysisEngineCodes.AI_PATROL);
+        finding.setAlgorithmVersion("entry-patrol/1");
+        finding.setRuleCode("entry-patrol-" + parsed.getCategory().toLowerCase(Locale.ROOT));
+        finding.setType(parsed.getCategory());
+        finding.setSeverity(severityOf(parsed.getCategory()));
+        finding.setTitle("入口巡检: " + parsed.getCategory() + " @ " + entry.getMethodName());
+        finding.setDescription(parsed.getRiskEvidence());
+        finding.setRecommendation(parsed.getFixSuggestions());
+        finding.setFile(entry.getFilePath());
+        finding.setLine(entry.getLine());
+        finding.setMethodName(entry.getMethodName());
+        finding.setProofStatus(FindingVerdict.CANDIDATE);
+        finding.setConfidenceScore(0.6d);
+        finding.setPatrolEvidence(patrolEvidenceOf(entry, parsed));
+        try {
+            Long vulnerabilityId = findingPersistenceService.persist("entry-patrol", finding, null, true);
+            writeBackConclusion(vulnerabilityId);
+            return vulnerabilityId;
+        } catch (Exception e) {
+            log.warn("[EntryPatrol] 巡检发现落库失败 entry={} reason={}", entry.getLogicalId(), e.getMessage());
+            return null;
+        }
+    }
+
+    /**
+     * PR-H3 列映射前置：巡检行落库即回写 ai_audit_conclusion（扫描漏洞页 AI 结论列
+     * 对 LLM 行显示「Agent 确认」而非恒「未审查」——该行本身是 AI 发现，空结论语义不成立）。
+     */
+    private void writeBackConclusion(Long vulnerabilityId) {
+        if (vulnerabilityId == null) {
+            return;
+        }
+        try {
+            vulnerabilityRepository.findById(vulnerabilityId).ifPresent(v -> {
+                v.setAiAuditConclusion("存在漏洞（入口巡检 Agent 确认）");
+                vulnerabilityRepository.save(v);
+            });
+        } catch (Exception e) {
+            log.warn("[EntryPatrol] 结论回写失败 vulnerabilityId={} reason={}", vulnerabilityId, e.getMessage());
+        }
+    }
+
+    /** §三/§9.2：结构化论证（三元组+层级+缺陷构成+证据引用）——不再折叠进 description。 */
+    private static java.util.Map<String, Object> patrolEvidenceOf(EntryRecord entry,
+                                                                  EntryPatrolAnswerParser.Parsed parsed) {
+        java.util.Map<String, Object> ev = new java.util.LinkedHashMap<String, Object>();
+        ev.put("logicalId", entry.getLogicalId());
+        ev.put("route", entry.getRoute());
+        ev.put("framework", entry.getFramework());
+        ev.put("authzPresent", parsed.getAuthzPresent());
+        ev.put("layers", parsed.getLayers());
+        ev.put("authzDetail", parsed.getAuthzDetail());
+        ev.put("ownershipBinding", parsed.getOwnershipBinding());
+        ev.put("clientTrustViolation", parsed.getClientTrustViolation());
+        if (!parsed.getComponents().isEmpty()) {
+            java.util.List<java.util.Map<String, String>> comps =
+                    new ArrayList<java.util.Map<String, String>>();
+            for (EntryPatrolAnswerParser.DefectComponent c : parsed.getComponents()) {
+                java.util.Map<String, String> m = new java.util.LinkedHashMap<String, String>();
+                m.put("title", c.getTitle());
+                m.put("codeRef", c.getCodeRef());
+                m.put("why", c.getWhy());
+                comps.add(m);
+            }
+            ev.put("defectComponents", comps);
+        }
+        if (!parsed.getEvidenceRefs().isEmpty()) {
+            java.util.List<java.util.Map<String, String>> refs =
+                    new ArrayList<java.util.Map<String, String>>();
+            for (EntryPatrolAnswerParser.EvidenceRef r : parsed.getEvidenceRefs()) {
+                java.util.Map<String, String> m = new java.util.LinkedHashMap<String, String>();
+                m.put("kind", r.getKind());
+                m.put("ref", r.getRef());
+                m.put("quote", r.getQuote());
+                m.put("note", r.getNote());
+                refs.add(m);
+            }
+            ev.put("evidenceRefs", refs);
+        }
+        return ev;
+    }
+
+    private static String severityOf(String category) {
+        if ("AUTH_BYPASS".equals(category) || "JWT_AUTH_BYPASS".equals(category) || "IDOR".equals(category)) {
+            return "HIGH";
+        }
+        if ("INFORMATION_LEAK".equals(category)) {
+            return "LOW";
+        }
+        return "MEDIUM";
+    }
+
+    private static String firstLine(String text) {
+        if (text == null) {
+            return "";
+        }
+        String trimmed = text.trim();
+        int nl = trimmed.indexOf('\n');
+        int end = nl > 0 ? Math.min(nl, 80) : Math.min(trimmed.length(), 80);
+        return trimmed.substring(0, end);
+    }
+
+    private static String summary(int total, int confirmed, int rejected, int review,
+                                  int skipped, int failed, String state) {
+        JSONObject json = new JSONObject();
+        json.put("total", total);
+        json.put("confirmed", confirmed);
+        json.put("rejected", rejected);
+        json.put("review", review);
+        json.put("skipped", skipped);
+        json.put("failed", failed);
+        json.put("state", state);
+        return json.toJSONString();
+    }
+}

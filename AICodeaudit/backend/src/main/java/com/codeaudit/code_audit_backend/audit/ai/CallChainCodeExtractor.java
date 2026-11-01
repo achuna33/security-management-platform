@@ -135,6 +135,12 @@ public class CallChainCodeExtractor {
                         evidenceContext, controlFrames, relatedFrames, unresolvedRelatedMethods, session);
             }
             discoverLocalRelatedFrames(controlFrames, relatedFrames, unresolvedRelatedMethods, session);
+            // ── 调用方上下文发现（与入口巡检 preloadCalledServices 同思路，2026-11-01）──
+            // 调用图薄（entry=UNKNOWN 或 ≤2 节点）时 AI 无法判断输入可控性 → 主动搜索制品中
+            // 引用该方法名的文件作为调用方上下文（标注来源为 AI 检索而非调用图）
+            if (isThinChain(pathFrames, controlFrames)) {
+                discoverCallerFrames(vulnerability, controlFrames, session);
+            }
             List<CallChainFrame> chainFrames = mergeFrames(controlFrames, relatedFrames);
             boolean hasEvidence = evidenceContext != null && evidenceContext.isAvailable();
             if (chainFrames.isEmpty() && !hasEvidence) {
@@ -1417,4 +1423,155 @@ public class CallChainCodeExtractor {
         }
         return paramTypes;
     }
+
+    /** 调用图是否"薄"：无路径 或 主路径 ≤2 节点（sink 孤岛——无上游调用信息）。 */
+    private boolean isThinChain(List<List<CallChainFrame>> pathFrames, List<CallChainFrame> controlFrames) {
+        if (controlFrames == null || controlFrames.size() <= 1) {
+            return true;
+        }
+        // 有路径但最短只有 1-2 个节点 → entry 到 sink 无中间传播
+        int minNodes = Integer.MAX_VALUE;
+        for (List<CallChainFrame> path : pathFrames) {
+            minNodes = Math.min(minNodes, path.size());
+        }
+        return minNodes <= 2;
+    }
+
+    /**
+     * 调用方上下文发现：在归档中搜索引用 finding 方法名的文件（排除自身文件），
+     * 将匹配文件作为额外 CallChainFrame 注入 controlFrames——AI 从此能看到谁调用了
+     * 该方法（如中间件调用 ParseToken），补齐污点源判定所需的上下游信息。
+     */
+    private void discoverCallerFrames(VulnerabilityDTO vulnerability,
+                                        List<CallChainFrame> controlFrames,
+                                        ProjectArchiveSession session) {
+        String methodName = vulnerability.getMethodName();
+        String selfFile = vulnerability.getFile();
+        if (session == null) {
+            return;
+        }
+        // ── 控制面文件预加载（2026-11-01）：认证类发现需要看到 SecurityConfig/Filter/Interceptor
+        // 才能回答「鉴权存在于哪一层」——与轨道②的控制面提取同思路
+        String vulnType = vulnerability.getType() != null ? vulnerability.getType().toUpperCase() : "";
+        boolean isControlParadigmType = vulnType.contains("AUTH_BYPASS") || vulnType.contains("IDOR")
+                || vulnType.contains("BUSINESS_LOGIC") || vulnType.contains("WEAK_PASSWORD")
+                || vulnType.contains("SESSION_FIXATION") || vulnType.contains("SENSITIVE_DATA");
+        if (isControlParadigmType) {
+            discoverControlPlaneFrames(controlFrames, session);
+        }
+        // ── 调用方文件发现（原有逻辑）──
+        if (methodName == null || methodName.trim().isEmpty()) {
+            return;
+        }
+        // 去掉闭包后缀：AuthRequired$closure → AuthRequired
+        String baseName = methodName.contains("$") ? methodName.substring(0, methodName.indexOf('$')) : methodName;
+        try {
+            java.util.List<String> callerFiles = new ArrayList<>();
+            java.util.Enumeration<? extends java.util.zip.ZipEntry> entries = session.zipEntries();
+            while (entries.hasMoreElements()) {
+                java.util.zip.ZipEntry e = entries.nextElement();
+                String name = e.getName();
+                if (name.equals(selfFile) || !(name.endsWith(".go") || name.endsWith(".java") || name.endsWith(".js"))) {
+                    continue;
+                }
+                String source = session.readEntryText(name, 32 * 1024);
+                if (source != null && source.contains(baseName + "(")) {
+                    callerFiles.add(name);
+                }
+                if (callerFiles.size() >= 3) break; // 最多 3 个调用方文件
+            }
+            for (String file : callerFiles) {
+                String source = session.readEntryText(file, 16 * 1024);
+                if (source == null) continue;
+                controlFrames.add(CallChainFrame.builder()
+                        .file(file)
+                        .methodName("caller-context: " + file)
+                        .methodBlock(source)
+                        .role(CallChainFrame.FrameRole.INTERMEDIATE)
+                        .codeSource(CallChainFrame.CodeSource.PROJECT)
+                        .fullCode(true)
+                        .index(controlFrames.size())
+                        .build());
+            }
+            if (!callerFiles.isEmpty()) {
+                log.info("[CallerContext] 为 {} 发现 {} 个调用方文件: {}",
+                        methodName, callerFiles.size(), callerFiles);
+            }
+        } catch (Exception ex) {
+            log.debug("[CallerContext] 调用方搜索失败（不阻断审计）: {}", ex.getMessage());
+        }
+    }
+
+    /** 控制面关键词——用于识别 SecurityConfig/Filter/Interceptor 等文件 */
+    private static final String[] CONTROL_PLANE_KEYWORDS = {
+            "SecurityConfig", "WebSecurityConfigurerAdapter", "SecurityFilterChain",
+            "HandlerInterceptor", "ContainerRequestFilter", "OncePerRequestFilter",
+            "implements Filter", "@PreAuthorize", "@RolesAllowed", "addInterceptors",
+            "permitAll", "hasRole", "hasAuthority", "antMatchers"
+    };
+
+    /**
+     * 控制面文件预加载：在归档中搜索含安全配置关键词的文件，将其源码作为帧注入——
+     * AI 从此能看到「鉴权存在于哪一层」的物理证据，而不需要猜。
+     */
+    private void discoverControlPlaneFrames(List<CallChainFrame> controlFrames,
+                                              ProjectArchiveSession session) {
+        try {
+            java.util.List<String> controlFiles = new ArrayList<>();
+            java.util.Enumeration<? extends java.util.zip.ZipEntry> entries = session.zipEntries();
+            while (entries.hasMoreElements()) {
+                java.util.zip.ZipEntry e = entries.nextElement();
+                String name = e.getName();
+                if (!(name.endsWith(".java") || name.endsWith(".go") || name.endsWith(".xml"))) {
+                    continue;
+                }
+                // 文件名匹配（快速）
+                String baseName = name.substring(name.lastIndexOf('/') + 1);
+                boolean nameMatch = baseName.contains("SecurityConfig") || baseName.contains("Interceptor")
+                        || baseName.contains("Filter") || baseName.contains("WebConfig")
+                        || baseName.contains("AuthConfig") || baseName.contains("SecurityConfiguration");
+                if (nameMatch) {
+                    controlFiles.add(name);
+                    if (controlFiles.size() >= 3) break;
+                    continue;
+                }
+                // 内容匹配（关键词扫描，仅 .java）
+                if (name.endsWith(".java") && controlFiles.size() < 3) {
+                    String source = session.readEntryText(name, 16 * 1024);
+                    if (source != null) {
+                        for (String kw : CONTROL_PLANE_KEYWORDS) {
+                            if (source.contains(kw)) {
+                                controlFiles.add(name);
+                                break;
+                            }
+                        }
+                    }
+                }
+                if (controlFiles.size() >= 3) break;
+            }
+            for (String file : controlFiles) {
+                String source = session.readEntryText(file, 16 * 1024);
+                if (source == null) continue;
+                // 跳过已存在的同名帧
+                boolean alreadyAdded = controlFrames.stream()
+                        .anyMatch(f -> file.equals(f.getFile()));
+                if (alreadyAdded) continue;
+                controlFrames.add(CallChainFrame.builder()
+                        .file(file)
+                        .methodName("control-plane: " + file)
+                        .methodBlock(source)
+                        .role(CallChainFrame.FrameRole.INTERMEDIATE)
+                        .codeSource(CallChainFrame.CodeSource.PROJECT)
+                        .fullCode(true)
+                        .index(controlFrames.size())
+                        .build());
+            }
+            if (!controlFiles.isEmpty()) {
+                log.info("[ControlPlane] 发现 {} 个控制面文件: {}", controlFiles.size(), controlFiles);
+            }
+        } catch (Exception ex) {
+            log.debug("[ControlPlane] 控制面搜索失败（不阻断审计）: {}", ex.getMessage());
+        }
+    }
+
 }

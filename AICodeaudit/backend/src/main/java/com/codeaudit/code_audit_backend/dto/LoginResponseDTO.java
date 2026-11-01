@@ -14,6 +14,8 @@ public class LoginResponseDTO {
     private String status;
     private LocalDateTime loginTime;
     private String token;
+    /** Token 有效期（秒），供前端展示/到期预判。 */
+    private Long expiresInSeconds;
     private List<String> menus;
     private List<String> permissions;
 }

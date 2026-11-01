@@ -1,0 +1,9 @@
+{
+  "sampleId": "cmdi-v01-s2",
+  "countsTowardMetrics": true,
+  "category": "cmdi",
+  "vulnerable": true,
+  "expectedRule": "csharp-command-injection",
+  "expectedFinding": "csharp-command-injection",
+  "generatedBy": "csharp-generate-datasets@v1"
+}

@@ -39,6 +39,7 @@ public class LanguageInspectService {
     private final ProjectConfigService projectConfigService;
     private final GoDeepWorkerClient goDeepWorkerClient;
     private final PhpAnalysisWorkerClient phpAnalysisWorkerClient;
+    private final com.codeaudit.code_audit_backend.analysis.worker.PythonAnalysisWorkerClient pythonAnalysisWorkerClient;
     private final JavaDeepWorkerClient javaDeepWorkerClient;
 
     public Map<String, Object> resolve(Long projectId, String languageHint) {
@@ -95,6 +96,21 @@ public class LanguageInspectService {
                 mergeCapabilities(capabilities, workerCaps);
             }
             capabilities.add(CAP_CALLGRAPH_FILE_READ);
+        } else if (LanguageCodes.isPython(language)) {
+            // PYTHON_SAST：worker ast.dump/symbol.at 同步检视（EngineInspectService python 分支）+
+            // Method/CALLS 已按文件落 Neo4j（callGraph by-file 图读不依赖 Worker 可达）
+            WorkerCapabilitiesResponse workerCaps = pythonAnalysisWorkerClient.capabilities();
+            if (workerCaps != null) {
+                workerReachable = true;
+                if (StringUtils.hasText(workerCaps.getEngine())) {
+                    workerEngine = workerCaps.getEngine();
+                }
+                if (StringUtils.hasText(workerCaps.getLanguage())) {
+                    workerLanguage = workerCaps.getLanguage();
+                }
+                mergeCapabilities(capabilities, workerCaps);
+            }
+            capabilities.add(CAP_CALLGRAPH_FILE_READ);
         } else if (LanguageCodes.isJavaScript(language)) {
             capabilities.add(CAP_CALLGRAPH_FILE_READ);
         } else if (LanguageCodes.isCsharp(language)) {
@@ -112,7 +128,7 @@ public class LanguageInspectService {
         }
 
         boolean php = LanguageCodes.isPhp(language);
-        boolean ast = LanguageCodes.isGo(language)
+        boolean ast = (LanguageCodes.isGo(language) || LanguageCodes.isPython(language))
                 ? (workerReachable && capabilities.contains(CAP_AST_DUMP))
                 : php
                 ? (workerReachable && capabilities.contains(CAP_INSPECT_AST))
@@ -127,7 +143,7 @@ public class LanguageInspectService {
                 ? (workerReachable && capabilities.contains(CAP_INSPECT_CPG))
                 : LanguageCodes.isJavaFamily(language);
         // 跳转到定义：Java 走既有 javaSymbolNavigate；Go 需 Worker symbol.at + Server 图消歧
-        boolean goToDefinition = LanguageCodes.isGo(language)
+        boolean goToDefinition = (LanguageCodes.isGo(language) || LanguageCodes.isPython(language))
                 ? (workerReachable && capabilities.contains(CAP_SYMBOL_AT))
                 : LanguageCodes.isJavaFamily(language);
 

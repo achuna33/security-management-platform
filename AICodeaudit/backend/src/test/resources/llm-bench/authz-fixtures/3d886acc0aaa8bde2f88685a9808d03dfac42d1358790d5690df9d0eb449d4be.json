@@ -1,0 +1,20 @@
+{
+  "messageCount" : 1,
+  "modelId" : "glm-4.5",
+  "protocol" : "OPENAI_COMPATIBLE",
+  "requestHash" : "3d886acc0aaa8bde2f88685a9808d03dfac42d1358790d5690df9d0eb449d4be",
+  "result" : {
+    "fullAnswer" : "{\"is_vulnerable\": true, \"reason\": \"以alg=none签发无签名令牌，任何人可伪造任意claims，真实存在（CWE-347）\", \"propagation_path\": \"claims → jwt.NewWithClaims(SigningMethodNone) → SignedString(UnsafeAllowNoneSignatureType) → 无签名token返回调用方\", \"fix_suggestions\": [\"改用HS256/RS256等强算法并用密钥签发\", \"校验端强制算法白名单，显式拒绝alg=none\", \"移除UnsafeAllowNoneSignatureType用法\"]}",
+    "fullThinking" : "The task: I'm a code audit gatekeeper. Static engine reported: IssueToken uses jwt.SigningMethodNone unsigned token issuance, anyone can forge.\n\nThe code:\n```go\npackage auth\n\nimport \"github.com/golang-jwt/jwt/v5\"\n\nfunc IssueToken(claims jwt.MapClaims) (string, error) {\n\ttoken := jwt.NewWithClaims(jwt.SigningMethodNone, claims)\n\treturn token.SignedString(jwt.UnsafeAllowNoneSignatureType)\n}\n```\n\nThis is a real vulnerability: alg=none. The `UnsafeAllowNoneSignatureType` is explicitly the unsafe sentinel to allow \"none\" algorithm signing. Any tokens issued can have empty signatures, and if the verifier doesn't enforce a secure method, anyone can forge tokens. The function itself issues unsigned tokens — that's a true positive (CWE-347: Improper Verification of Cryptographic Signature / use of none algorithm). Even if verification elsewhere is strict, issuing \"none\" tokens is inherently insecure; standard practice is to flag it as vulnerable.\n\nPropagation path: claims → jwt.NewWithClaims(SigningMethodNone) → SignedString(UnsafeAllowNoneSignatureType) → 返回无签名token → 客户端可伪造。\n\nFix: use HS256/RS256 with proper key; reject none at verification.\n\nOutput strictly JSON per contract. Reason within 60 chars (Chinese). Keep concise.\n\nJSON:\n{\"is_vulnerable\": true, \"reason\": \"使用SigningMethodNone与UnsafeAllowNoneSignatureType签发alg=none无签名令牌，签名可被剥离伪造（CWE-347）\", \"propagation_path\": \"claims → jwt.NewWithClaims(SigningMethodNone) → SignedString(UnsafeAllowNoneSignatureType) → 无签名token返回调用方\", \"fix_suggestions\": [\"改用HS256/RS256等强算法并使用密钥签名\", \"校验端强制白名单算法，拒绝alg=none\", \"删除UnsafeAllowNoneSignatureType的使用\"]}\n\nReason must be within 60 characters. Let me count: \"使用SigningMethodNone与UnsafeAllowNoneSignatureType签发alg=none无签名令牌，签名可被剥离伪造（CWE-347）\" — that's fairly long. Count roughly: 使用(2)SigningMethodNone(17)与(1)UnsafeAllowNoneSignatureType(28)签发(2)alg=none(8)无签名令牌(5)，(1)签名可被剥离伪造(8)（CWE-347）(9) ≈ 81. Too long. Shorten: \"以alg=none签发无签名令牌，任何人可伪造任意claims，真实存在（CWE-347）\" — count: 以(1)alg=none(8)签发(2)无签名令牌(5)，(1)任何人可伪造任意claims(13)，(1)真实存在(4)（CWE-347）(9) = ~45. OK.\n\nOutput only JSON.",
+    "finishReason" : "stop",
+    "timedOut" : false,
+    "error" : null,
+    "errorCode" : null,
+    "model" : "glm-4.5",
+    "promptTokens" : 194,
+    "completionTokens" : 756,
+    "toolCalls" : [ ]
+  },
+  "schema" : "benchmark-replay/1",
+  "snapshotId" : "cc86c109e92ec8642ddd02738ff98022a2780efe09656e4bcf50d301f1c16760"
+}

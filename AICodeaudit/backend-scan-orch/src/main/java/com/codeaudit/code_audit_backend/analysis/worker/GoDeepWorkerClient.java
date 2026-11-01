@@ -87,7 +87,19 @@ public class GoDeepWorkerClient {
         long deadline = System.currentTimeMillis()
                 + Math.max(1, properties.getPollTimeoutSeconds()) * 1000L;
         while (System.currentTimeMillis() <= deadline) {
-            AnalysisStatus status = query(analysisRunId);
+            AnalysisStatus status;
+            try {
+                status = query(analysisRunId);
+            } catch (RuntimeException pollError) {
+                // 轮询失败必须落盘：worker 崩溃重启（conn refused）或重启后 run 状态
+                // 丢失（404 NOT_FOUND）曾完全不留痕，任务日志抽屉呈"无日志"空态。
+                workerLogStore.saveChannelFailure(WorkerLogStore.OWNER_TASK, WorkerLogStore.taskLogId(request),
+                        "GO_DEEP", WorkerLogStore.SOURCE_POLL_FAILED,
+                        "HTTP worker 轮询失败 runId=" + analysisRunId
+                                + " endpoint=" + properties.normalizedEndpoint() + RUNS_PATH + "/" + analysisRunId
+                                + "\n" + pollError);
+                throw pollError;
+            }
             AnalysisState state = status != null ? status.getState() : null;
             if (state == AnalysisState.COMPLETED) {
                 pullAndSaveWorkerLogs(request, analysisRunId);

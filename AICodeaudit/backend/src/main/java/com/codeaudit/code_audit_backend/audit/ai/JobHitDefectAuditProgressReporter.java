@@ -1,6 +1,7 @@
 package com.codeaudit.code_audit_backend.audit.ai;
 
 import com.alibaba.fastjson2.JSON;
+import com.alibaba.fastjson2.JSONObject;
 import com.codeaudit.code_audit_backend.model.AiAuditBatchJob;
 import com.codeaudit.code_audit_backend.repository.AiAuditBatchJobRepository;
 import lombok.extern.slf4j.Slf4j;
@@ -23,6 +24,13 @@ public class JobHitDefectAuditProgressReporter implements HitDefectAuditProgress
     private final AiAuditBatchJobRepository jobRepository;
     private final AtomicBoolean cancelled;
     private final CopyOnWriteArrayList<HitDefectAuditProgressReporter> delegates = new CopyOnWriteArrayList<>();
+    /** §8.2c 三态计数（与巡检批表对齐）：onSaved 逐条累计，onDone 进 resultSummary。 */
+    private final java.util.concurrent.atomic.AtomicInteger confirmedCount =
+            new java.util.concurrent.atomic.AtomicInteger();
+    private final java.util.concurrent.atomic.AtomicInteger reviewCount =
+            new java.util.concurrent.atomic.AtomicInteger();
+    private final java.util.concurrent.atomic.AtomicInteger falsePositiveCount =
+            new java.util.concurrent.atomic.AtomicInteger();
 
     public JobHitDefectAuditProgressReporter(Long jobId,
                                              AiAuditBatchJobRepository jobRepository,
@@ -128,7 +136,25 @@ public class JobHitDefectAuditProgressReporter implements HitDefectAuditProgress
     @Override
     public void onSaved(HitDefectAuditSavedPayload payload) {
         updateJob(j -> j.setProcessedCount(safe(j.getProcessedCount()) + 1));
+        countConclusion(payload != null ? payload.getAiAuditConclusion() : null);
         broadcast(r -> r.onSaved(payload));
+    }
+
+    /**
+     * 三态分桶（与报告期 BatchReportModal.conclusionBucketOf 同口径）：
+     * 「不是漏洞/误报」→ 误报；「人工复核」→ 复核；其余非空 → 确认。
+     */
+    private void countConclusion(String conclusion) {
+        if (conclusion == null || conclusion.trim().isEmpty()) {
+            return;
+        }
+        if (conclusion.contains("不是漏洞") || conclusion.contains("误报")) {
+            falsePositiveCount.incrementAndGet();
+        } else if (conclusion.contains("人工复核")) {
+            reviewCount.incrementAndGet();
+        } else {
+            confirmedCount.incrementAndGet();
+        }
     }
 
     @Override
@@ -166,7 +192,6 @@ public class JobHitDefectAuditProgressReporter implements HitDefectAuditProgress
         });
         broadcast(r -> r.onDone(result));
     }
-
     @Override
     public void onError(String message) {
         updateJob(j -> {
@@ -196,11 +221,17 @@ public class JobHitDefectAuditProgressReporter implements HitDefectAuditProgress
     /**
      * 摘要序列化的降级底线：超长时先丢 defects 明细（计数与状态保真），仍超长再截断——
      * 收尾留痕不得因摘要写库失败而把"全部完成"的批次标成 failed。
+     * §8.2c：附加三态计数（confirmed/review/falsePositiveCount）——页面级双轨摘要带
+     * 不必等报告期现算（原口径只在 BatchAuditReportService.buildHeader 逐条扫结论）。
      */
-    private static String safeSummaryJson(HitDefectAuditBatchResult result) {
-        String json = JSON.toJSONString(result);
-        if (json.length() <= SUMMARY_SAFE_LIMIT) {
-            return json;
+    private String safeSummaryJson(HitDefectAuditBatchResult result) {
+        JSONObject json = JSON.parseObject(JSON.toJSONString(result));
+        json.put("confirmedCount", confirmedCount.get());
+        json.put("reviewCount", reviewCount.get());
+        json.put("falsePositiveCount", falsePositiveCount.get());
+        String withCounts = json.toJSONString();
+        if (withCounts.length() <= SUMMARY_SAFE_LIMIT) {
+            return withCounts;
         }
         String slimJson = JSON.toJSONString(HitDefectAuditBatchResult.builder()
                 .sessionId(result.getSessionId())
@@ -214,6 +245,12 @@ public class JobHitDefectAuditProgressReporter implements HitDefectAuditProgress
                 .streamErrorRecovered(result.getStreamErrorRecovered())
                 .status(result.getStatus())
                 .build());
+        JSONObject slim = JSON.parseObject(slimJson);
+        slim.put("confirmedCount", confirmedCount.get());
+        slim.put("reviewCount", reviewCount.get());
+        slim.put("falsePositiveCount", falsePositiveCount.get());
+        slim.put("defectsDropped", true);
+        slimJson = slim.toJSONString();
         return slimJson.length() <= SUMMARY_SAFE_LIMIT
                 ? slimJson
                 : slimJson.substring(0, SUMMARY_SAFE_LIMIT) + "…(truncated)";

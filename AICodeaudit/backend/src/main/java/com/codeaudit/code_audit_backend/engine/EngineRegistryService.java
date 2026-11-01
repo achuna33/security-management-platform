@@ -33,6 +33,7 @@ public class EngineRegistryService {
         names.put("PHP_SAST", "PHP 静态分析引擎");
         names.put("NODE_SAST", "Node 静态分析引擎");
         names.put("CSHARP_SAST", "C# 静态分析引擎");
+        names.put("PYTHON_SAST", "Python 静态分析引擎");
         names.put("AI_MEM", "AI 技能引擎");
         ENGINE_NAMES = Collections.unmodifiableMap(names);
     }
@@ -259,6 +260,23 @@ public class EngineRegistryService {
         instance.setActiveRuns(payload.getActiveRuns());
         instance.setQueueDepth(payload.getQueueDepth());
         instance.setLastHeartbeatAt(now);
+        instance.setMetaJson(serializeMeta(payload.getMeta()));
+    }
+
+    /** 心跳 meta 落库（心跳通道健康统计等）：JSON 序列化 + 长度保护（截断保尾部不抛错）。 */
+    private static String serializeMeta(java.util.Map<String, Object> meta) {
+        if (meta == null || meta.isEmpty()) {
+            return null;
+        }
+        try {
+            String json = com.alibaba.fastjson2.JSON.toJSONString(meta);
+            if (json != null && json.length() > 1024) {
+                json = json.substring(0, 1024);
+            }
+            return json;
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     private void writeEvent(EngineInstance instance, String type, Instant now, String detail) {
@@ -297,9 +315,21 @@ public class EngineRegistryService {
         view.put("queueDepth", instance.getQueueDepth());
         view.put("lastHeartbeatAt", formatTime(instance.getLastHeartbeatAt()));
         view.put("heartbeatAgeSeconds", ageSeconds(instance.getLastHeartbeatAt(), now));
+        view.put("meta", parseMeta(instance.getMetaJson()));
         view.put("startedAt", formatTime(instance.getStartedAt()));
         view.put("firstSeenAt", formatTime(instance.getFirstSeenAt()));
         return view;
+    }
+
+    private static java.util.Map<String, Object> parseMeta(String metaJson) {
+        if (metaJson == null || metaJson.isEmpty()) {
+            return null;
+        }
+        try {
+            return com.alibaba.fastjson2.JSON.parseObject(metaJson);
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     private static long ageSeconds(Instant last, Instant now) {

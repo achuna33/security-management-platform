@@ -46,6 +46,7 @@ public final class PiSkillCatalog {
         refs.put("/skills/language-profiles/references/java.md", "ai-audit-engine/language-profiles/java.md");
         refs.put("/skills/language-profiles/references/php.md", "ai-audit-engine/language-profiles/php.md");
         refs.put("/skills/language-profiles/references/csharp.md", "ai-audit-engine/language-profiles/csharp.md");
+        refs.put("/skills/language-profiles/references/python.md", "ai-audit-engine/language-profiles/python.md");
         refs.put("/skills/audit-tactics/references/audit-tactics.md", "ai-audit-engine/audit-tactics.md");
         REFERENCES = Collections.unmodifiableMap(refs);
     }

@@ -36,7 +36,8 @@ public class ArtifactLanguageDetectionService {
     static final int FILE_COUNT_THRESHOLD = 5;
 
     private static final Set<String> SKIP_DIR_SEGMENTS = new LinkedHashSet<String>(java.util.Arrays.asList(
-            "node_modules", "vendor", "dist", "target", "build", "out", ".git", ".idea", "__pycache__"));
+            "node_modules", "vendor", "dist", "target", "build", "out", ".git", ".idea", "__pycache__",
+            "venv", ".venv"));
 
     /** 语言 → manifest 文件名（命中即认定语言）。 */
     private static final Map<String, Set<String>> LANGUAGE_MANIFESTS;
@@ -50,6 +51,7 @@ public class ArtifactLanguageDetectionService {
         LANGUAGE_MANIFESTS.put("go", setOf("go.mod", "go.sum"));
         LANGUAGE_MANIFESTS.put("java", setOf("pom.xml", "build.gradle", "build.gradle.kts"));
         LANGUAGE_MANIFESTS.put("csharp", setOf());
+        LANGUAGE_MANIFESTS.put("python", setOf("requirements.txt", "pyproject.toml", "setup.py", "Pipfile"));
 
         LANGUAGE_EXTENSIONS = new LinkedHashMap<String, Set<String>>();
         LANGUAGE_EXTENSIONS.put("php", setOf(".php"));
@@ -57,6 +59,7 @@ public class ArtifactLanguageDetectionService {
         LANGUAGE_EXTENSIONS.put("go", setOf(".go"));
         LANGUAGE_EXTENSIONS.put("java", setOf(".java"));
         LANGUAGE_EXTENSIONS.put("csharp", setOf(".cs"));
+        LANGUAGE_EXTENSIONS.put("python", setOf(".py"));
     }
 
     private static Set<String> setOf(String... values) {

@@ -1,0 +1,88 @@
+{
+ "artifact": "authz-go-benchmark-20261031.zip",
+ "source": "benchmark/authz-logic-stat go cases (renamed, deterministic map)",
+ "renameMap": {
+  "GinAuthMiddlewareContinueVuln.go": "middleware/gatekeeper.go",
+  "GinAuthMiddlewareAbortSafe.go": "middleware/gatekeeper_strict.go",
+  "NethttpAuthMiddlewareContinueVuln.go": "middleware/entrypass.go",
+  "NethttpAuthMiddlewareReturnSafe.go": "middleware/entrypass_strict.go",
+  "EchoAuthMiddlewareContinueVuln.go": "middleware/handlepass.go",
+  "GoJwtParseNoWhitelistVuln.go": "auth/tokenparse.go",
+  "GoJwtParseWhitelistSafe.go": "auth/tokenparse_strict.go",
+  "GoJwtSigningNoneVuln.go": "auth/tokenissue.go"
+ },
+ "cases": [
+  {
+   "sampleId": "GinAuthMiddlewareContinueVuln",
+   "original": "GinAuthMiddlewareContinueVuln.go",
+   "file": "middleware/gatekeeper.go",
+   "framework": "gin",
+   "group": "authz-bypass",
+   "category": "AUTH_BYPASS",
+   "vulnerable": true
+  },
+  {
+   "sampleId": "GinAuthMiddlewareAbortSafe",
+   "original": "GinAuthMiddlewareAbortSafe.go",
+   "file": "middleware/gatekeeper_strict.go",
+   "framework": "gin",
+   "group": "authz-bypass",
+   "category": "AUTH_BYPASS",
+   "vulnerable": false
+  },
+  {
+   "sampleId": "NethttpAuthMiddlewareContinueVuln",
+   "original": "NethttpAuthMiddlewareContinueVuln.go",
+   "file": "middleware/entrypass.go",
+   "framework": "nethttp",
+   "group": "authz-bypass",
+   "category": "AUTH_BYPASS",
+   "vulnerable": true
+  },
+  {
+   "sampleId": "NethttpAuthMiddlewareReturnSafe",
+   "original": "NethttpAuthMiddlewareReturnSafe.go",
+   "file": "middleware/entrypass_strict.go",
+   "framework": "nethttp",
+   "group": "authz-bypass",
+   "category": "AUTH_BYPASS",
+   "vulnerable": false
+  },
+  {
+   "sampleId": "EchoAuthMiddlewareContinueVuln",
+   "original": "EchoAuthMiddlewareContinueVuln.go",
+   "file": "middleware/handlepass.go",
+   "framework": "echo",
+   "group": "authz-bypass",
+   "category": "AUTH_BYPASS",
+   "vulnerable": true
+  },
+  {
+   "sampleId": "GoJwtParseNoWhitelistVuln",
+   "original": "GoJwtParseNoWhitelistVuln.go",
+   "file": "auth/tokenparse.go",
+   "framework": "nethttp",
+   "group": "authz-bypass",
+   "category": "JWT_AUTH_BYPASS",
+   "vulnerable": true
+  },
+  {
+   "sampleId": "GoJwtParseWhitelistSafe",
+   "original": "GoJwtParseWhitelistSafe.go",
+   "file": "auth/tokenparse_strict.go",
+   "framework": "nethttp",
+   "group": "authz-bypass",
+   "category": "JWT_AUTH_BYPASS",
+   "vulnerable": false
+  },
+  {
+   "sampleId": "GoJwtSigningNoneVuln",
+   "original": "GoJwtSigningNoneVuln.go",
+   "file": "auth/tokenissue.go",
+   "framework": "nethttp",
+   "group": "authz-bypass",
+   "category": "JWT_AUTH_BYPASS",
+   "vulnerable": true
+  }
+ ]
+}

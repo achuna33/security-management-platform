@@ -1,0 +1,20 @@
+{
+  "messageCount" : 1,
+  "modelId" : "glm-4.5",
+  "protocol" : "OPENAI_COMPATIBLE",
+  "requestHash" : "1e32bb2d855b079594349693e32ea9bd06a882b97b92b88fde5c8f437007ef29",
+  "result" : {
+    "fullAnswer" : "{\"is_vulnerable\": true, \"findings\": [{\"type\": \"加密误用/JWT未签名（alg:none攻击）\", \"location\": \"IssueToken 函数：jwt.NewWithClaims(jwt.SigningMethodNone, claims) 及 token.SignedString(jwt.UnsafeAllowNoneSignatureType)\", \"reason\": \"使用 SigningMethodNone 生成完全不签名的 JWT，并通过 jwt.UnsafeAllowNoneSignatureType 显式绕过 golang-jwt 库的安全防护。任何持有该 token 的人都可以伪造、篡改 payload 中的任意声明（如用户ID、角色、过期时间）且服务端若以同样宽松方式解析将被直接绕过鉴权，属于严重身份伪造漏洞。\"}, {\"type\": \"业务逻辑缺陷（声明未校验）\", \"location\": \"IssueToken 函数参数 claims jwt.MapClaims\", \"reason\": \"函数对传入的 claims 不做任何校验（不强制 exp 过期时间、iat、sub 等），也未限制可写入的字段。若上游传入不可信数据或遗漏过期声明，将导致 token 永久有效或权限字段可被注入，形成越权风险。\"}, {\"type\": \"配置缺陷（无密钥管理）\", \"location\": \"整个 IssueToken 函数\", \"reason\": \"签发流程完全不依赖任何密钥/密钥管理设施，违背最小安全配置要求；即使后续校验端使用 HMAC/RSA，签发与校验算法也将不一致（none vs 有签名算法），导致 token 无法被正确校验或被迫降级。\"}], \"fix_suggestions\": [\"改用带签名的算法，如 jwt.SigningMethodHS256 配合足够强度的随机密钥（≥256位），或非对称算法 RS256/ES256，私钥仅保存在签发端\", \"通过 KMS/密钥管理服务或环境变量安全加载密钥，禁止硬编码，并支持密钥轮换\", \"签发时强制写入并校验标准声明：exp（短有效期）、iat、nbf、iss、aud，拒绝缺少 exp 的 claims\", \"对传入 claims 做白名单校验，禁止调用方注入敏感字段（如 role/is_admin）或对敏感字段来源做服务端强制覆盖\", \"校验端（解析 token 处）显式指定期望的签名算法，拒绝 alg:none 及算法混淆攻击\"]}",
+    "fullThinking" : "The user wants me to audit this Go code for security vulnerabilities. Let me analyze:\n\n```go\npackage auth\n\nimport \"github.com/golang-jwt/jwt/v5\"\n\nfunc IssueToken(claims jwt.MapClaims) (string, error) {\n\ttoken := jwt.NewWithClaims(jwt.SigningMethodNone, claims)\n\treturn token.SignedString(jwt.UnsafeAllowNoneSignatureType)\n}\n```\n\nThis code:\n1. Uses `jwt.SigningMethodNone` - the \"none\" algorithm in JWT, which means tokens are unsigned\n2. Uses `jwt.UnsafeAllowNoneSignatureType` - explicitly bypassing the library's safety check that prevents signing with \"none\"\n\nSecurity issues:\n1. **Use of unsigned JWT (alg: none)**: Anyone can forge tokens with arbitrary claims. This is a critical vulnerability (CVE-like patterns, JWT \"none algorithm\" attack). Tokens can be modified by anyone - attacker can change user ID, role, expiration, etc.\n2. **No signature verification**: Token integrity is not protected.\n3. Caller-controlled claims: claims come from caller as jwt.MapClaims - no validation of claims content (e.g., could allow privilege escalation if callers pass untrusted data). But the main issue is the none algorithm.\n4. No expiration enforcement - depends on caller, but the function doesn't enforce exp claim.\n\nAlso worth noting: `jwt.UnsafeAllowNoneSignatureType` is intentionally named \"Unsafe\" - the library guards against accidental use, and this code deliberately opts in.\n\nFix suggestions:\n- Use HMAC (HS256) with a strong secret or RSA/ECDSA (RS256/ES256)\n- Set expiration (exp), issued-at (iat), not-before (nbf) claims\n- Validate claims before issuing\n- Keep secrets in secure configuration/KMS\n\nOutput JSON only.",
+    "finishReason" : "stop",
+    "timedOut" : false,
+    "error" : null,
+    "errorCode" : null,
+    "model" : "glm-4.5",
+    "promptTokens" : 183,
+    "completionTokens" : 876,
+    "toolCalls" : [ ]
+  },
+  "schema" : "benchmark-replay/1",
+  "snapshotId" : "cc86c109e92ec8642ddd02738ff98022a2780efe09656e4bcf50d301f1c16760"
+}

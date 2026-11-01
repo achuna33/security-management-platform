@@ -1,0 +1,20 @@
+{
+  "messageCount" : 1,
+  "modelId" : "glm-4.5",
+  "protocol" : "OPENAI_COMPATIBLE",
+  "requestHash" : "7d1d606f34284e2b2f63d275ece56c0840dab2f842eea97146e404059edc8d75",
+  "result" : {
+    "fullAnswer" : "{\"is_vulnerable\": false, \"reason\": \"代码已通过 jwt.WithValidMethods([]string{\\\"HS256\\\"}) 白名单限制算法，none 及 alg 混淆攻击均被 v5 解析器拒绝，属误报。\", \"propagation_path\": \"\", \"fix_suggestions\": [\"可选加固：在 keyfunc 中显式断言 t.Method.Alg()==\\\"HS256\\\"，形成纵深防御\", \"确保 secret 长度足够（≥256位）以抵抗 HS256 暴力破解\"]}",
+    "fullThinking" : "Let me analyze this code carefully.\n\nThe code is:\n```go\npackage auth\n\nimport \"github.com/golang-jwt/jwt/v5\"\n\nfunc ParseTokenStrict(tokenString string, secret []byte) (*jwt.Token, error) {\n\treturn jwt.Parse(tokenString, func(t *jwt.Token) (interface{}, error) {\n\t\treturn secret, nil\n\t}, jwt.WithValidMethods([]string{\"HS256\"}))\n}\n```\n\nThe candidate defect claims: ParseTokenStrict parses JWT without validating the signature algorithm (there is a \"none\" algorithm forgery risk).\n\nLet me check:\n1. The code uses `jwt.Parse` from `github.com/golang-jwt/jwt/v5` - the v5 library is the maintained version.\n2. Critically, the code passes `jwt.WithValidMethods([]string{\"HS256\"})` as a parser option. This explicitly restricts the accepted signing methods to only HS256. This means the \"none\" algorithm would be rejected, and other algorithms like RS256, ES256, etc., would also be rejected.\n3. The key function returns the secret directly, which is appropriate for HMAC-based validation (HS256).\n\nSo the claim that the code doesn't validate the signature algorithm is FALSE. The `jwt.WithValidMethods([]string{\"HS256\"})` option explicitly mitigates the algorithm confusion and \"none\" algorithm attacks.\n\nOne could note that the keyfunc doesn't verify `t.Method.Alg()` manually, but that's redundant because `WithValidMethods` already handles it in jwt/v5. In jwt/v5, when `WithValidMethods` is specified, the parser checks the token's \"alg\" header against the allowed list before verification, and rejects \"none\" unless explicitly allowed (and \"none\" requires `jwt.UnsafeAllowNoneSignatureType` as the key).\n\nSo the verdict: is_vulnerable = false.\n\nReason: The code already uses `jwt.WithValidMethods([]string{\"HS256\"})` to restrict the algorithm, so \"none\" and other algorithms are rejected; the candidate defect is a false positive.\n\nPropagation path: N/A (empty or \"无\").\n\nFix suggestions: Could suggest optional improvements like verifying `t.Method.Alg()` in keyfunc defensively, but since it's not vulnerable, maybe minimal suggestions. The contract asks for fix_suggestions array - for a non-vulnerable finding, I can either provide empty array or defensive suggestions. Let me provide a brief defensive hardening note.\n\nJSON output only, reason within 60 characters (Chinese characters). Let me count:\n\n\"代码已通过 jwt.WithValidMethods 仅允许 HS256，none 及其他算法均被解析器拒绝，候选缺陷为误报。\"\n\nThat's roughly: 代码已通过jwt.WithValidMethods仅允许HS256，none及其他算法均被解析器拒绝，候选缺陷为误报 — about 50 chars. Fine.\n\nOutput format: JSON only, no other content.",
+    "finishReason" : "stop",
+    "timedOut" : false,
+    "error" : null,
+    "errorCode" : null,
+    "model" : "glm-4.5",
+    "promptTokens" : 208,
+    "completionTokens" : 714,
+    "toolCalls" : [ ]
+  },
+  "schema" : "benchmark-replay/1",
+  "snapshotId" : "cc86c109e92ec8642ddd02738ff98022a2780efe09656e4bcf50d301f1c16760"
+}

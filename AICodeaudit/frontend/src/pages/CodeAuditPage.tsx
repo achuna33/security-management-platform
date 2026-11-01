@@ -8,6 +8,7 @@ import {
   Card,
   Dropdown,
   Input,
+  Modal,
   Popconfirm,
   Progress,
   Space,
@@ -287,6 +288,10 @@ function isCsharpSourceFile(path: string): boolean {
   return p.endsWith('.cs') || p.endsWith('.cshtml') || p.endsWith('.aspx');
 }
 
+function isPythonSourceFile(path: string): boolean {
+  return path.toLowerCase().endsWith('.py');
+}
+
 /** 属性图端点实际能出图的条目：.class / .php（归档 .java 不行） */
 function fileAllowsCpg(path: string, inspect?: InspectCapabilitiesResponse | null): boolean {
   if (isClassEntry(path) || isPhpSourceFile(path)) {
@@ -342,7 +347,8 @@ function fallbackSupportedTabs(path: string): Required<InspectSupportedTabs> {
   if (isGoSourceFile(path)) {
     return { code: true, ast: false, antlr: false, cpg: false, callGraph: true, goToDefinition: false };
   }
-  if (isPhpSourceFile(path) || isJsSourceFile(path) || isCsharpSourceFile(path)) {
+  if (isPhpSourceFile(path) || isJsSourceFile(path) || isCsharpSourceFile(path)
+    || isPythonSourceFile(path)) {
     return { code: true, ast: false, antlr: false, cpg: false, callGraph: true, goToDefinition: false };
   }
   return { code: true, ast: false, antlr: false, cpg: false, callGraph: false, goToDefinition: false };
@@ -1896,7 +1902,9 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled, onView
       setNeo4jCallGraphError(null);
     }
     try {
-      const language = isGoSourceFile(entryName) ? 'go' : isPhpSourceFile(entryName) ? 'php' : 'java';
+      const language = isGoSourceFile(entryName) ? 'go'
+        : isPhpSourceFile(entryName) ? 'php'
+        : isPythonSourceFile(entryName) ? 'python' : 'java';
       const data = (await get(
         `/api/code-inspect/call-graph?projectId=${projectId}&filename=${encodeURIComponent(
           uploadedFile.filename
@@ -2050,11 +2058,22 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled, onView
 
       let overwrite = false;
       if (checkData.success && checkData.exists) {
-        const confirmOverride = window.confirm(
-          engineKind === 'ai-mem'
-            ? '该项目已存在审计结果，是否重新全量审计？\n\n系统将删除同一项目的旧漏洞快照后，重新执行 AI 巡检（不构建调用图、不执行 SAST 规则）。'
-            : '该项目已存在扫描结果（代码漏洞或组件快照），是否重新全量扫描？\n\n系统将删除同一项目的旧漏洞快照、组件依赖与组件风险快照，以及 Neo4j 中的调用图、CPG 与污点图数据，然后重新解析与扫描。'
-        );
+        // 覆盖扫描确认：antd 异步确认框（勿用 window.confirm——原生对话框会阻塞页面
+        // 主线程，自动化/E2E/无头环境无人应答时整页冻结，所有浏览器控制命令超时）
+        const confirmOverride = await new Promise<boolean>((resolve) => {
+          Modal.confirm({
+            title: engineKind === 'ai-mem' ? '该项目已存在审计结果，是否重新全量审计？' : '该项目已存在扫描结果（代码漏洞或组件快照），是否重新全量扫描？',
+            content:
+              engineKind === 'ai-mem'
+                ? '系统将删除同一项目的旧漏洞快照后，重新执行 AI 巡检（不构建调用图、不执行 SAST 规则）。'
+                : '系统将删除同一项目的旧漏洞快照、组件依赖与组件风险快照，以及 Neo4j 中的调用图、CPG 与污点图数据，然后重新解析与扫描。',
+            okText: '重新全量扫描',
+            okButtonProps: { danger: true },
+            cancelText: '取消',
+            onOk: () => resolve(true),
+            onCancel: () => resolve(false),
+          });
+        });
         if (!confirmOverride) {
           return;
         }
@@ -2693,12 +2712,16 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled, onView
                             ? inspectCapabilities?.workerReachable === false
                               ? 'PHP 结构树需要 php-analysis-worker（inspect.ast）可用；当前 Worker 不可达。'
                               : '当前项目未声明 PHP AST 能力（Inspect SPI）。请确认 php-analysis-worker 已启用。'
+                          : isPythonSourceFile(selectedFile)
+                            ? inspectCapabilities?.workerReachable === false
+                              ? 'Python 结构树需要 python-analysis-worker（ast.dump）可用；当前 Worker 不可达。'
+                              : '当前项目未声明 Python AST 能力（Inspect SPI）。请确认 python-analysis-worker 已启用。'
                             : isJsSourceFile(selectedFile) || isCsharpSourceFile(selectedFile)
                               ? '当前语言未提供结构树检视（无 worker inspect 端点）。'
                               : '当前文件未声明 AST 能力。'}
                       </Text>
                     ) : (
-                      <Text type="secondary">请从左侧选择一个 .php / .go / .java / .class 文件</Text>
+                      <Text type="secondary">请从左侧选择一个 .php / .py / .go / .java / .class 文件</Text>
                     )}
                   </>
                 )}
@@ -2921,7 +2944,7 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled, onView
                     <Text type="secondary" style={{ display: 'block', marginBottom: 8, fontSize: 12 }}>
                       {selectedFile && isGoSourceFile(selectedFile)
                         ? '选中 .go 后按文件路径查询；需已完成 GO_DEEP 扫描（Worker 正常执行，非降级）。'
-                        : '在左侧选中文件后查询：go / php 按文件路径，java（.class / .java）按类名；需 URL 带 projectId。'}
+                        : '在左侧选中文件后查询：go / php / python 按文件路径，java（.class / .java）按类名；需 URL 带 projectId。'}
                     </Text>
                     {!projectId && (
                       <Alert

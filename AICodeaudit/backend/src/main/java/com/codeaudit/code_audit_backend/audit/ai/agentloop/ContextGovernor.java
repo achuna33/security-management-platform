@@ -28,10 +28,11 @@ public final class ContextGovernor {
         this.compactor = compactor;
     }
 
-    /** 发送前治理：超窗则原地压缩；随后刷新「压缩后仍超窗」判定。 */
+    /** 发送前治理：超窗则原地压缩；随后刷新「压缩后仍超窗」判定，并锚定实际发送估算。 */
     public boolean beforeSend(List<AuditLlmMessage> messages) {
         boolean compacted = compactor.compactIfNeeded(messages, ledger);
         overflowAfterCompaction = ledger.needsCompaction(messages);
+        ledger.noteSendEstimate(messages);
         return compacted;
     }
 
@@ -41,6 +42,11 @@ public final class ContextGovernor {
             return;
         }
         ledger.recordPromptTokens(promptTokens);
+    }
+
+    /** 请求侧输出预留计入（如 skillMaxTokens）：阈值给模型输出留足空间。 */
+    public void reserveCompletionTokens(long completionTokens) {
+        ledger.reserveCompletionTokens(completionTokens);
     }
 
     /** 压缩后估算仍超窗（载体+近窗本身就大于窗口预算）——调用方应显式终止。 */

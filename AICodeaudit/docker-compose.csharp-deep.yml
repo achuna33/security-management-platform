@@ -18,6 +18,9 @@ services:
       - "18088"
     environment:
       ASPNETCORE_URLS: http://0.0.0.0:18088
+      # 日志降噪：healthz/心跳探活每 15s 产生 Hosting/Routing/JsonResult 三条 info，
+      # 一天 ~6k 行淹没真实输出；压到 Warning（worker 自身 warn/error 不受影响）
+      Logging__LogLevel__Microsoft.AspNetCore: Warning
       # worker 日志通道鉴权（fail-closed：未配置时 /worker/v1/analysis-runs/{id}/logs 一律 401；
       # 须与 backend 的 ANALYSIS_CSHARP_WORKER_HTTPTOKEN 一致）
       CSHARP_WORKER_TOKEN: ${CSHARP_WORKER_TOKEN:-}

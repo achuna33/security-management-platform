@@ -1,0 +1,109 @@
+package com.codeaudit.code_audit_backend.controller;
+
+import com.codeaudit.common.error.ErrorResponses;
+import com.codeaudit.code_audit_backend.audit.patrol.EntryPatrolJobService;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
+
+import java.util.List;
+import java.util.Map;
+
+/**
+ * 入口巡检轨道端点（TODO-191 PR-B）——与 hit-defects 批量审计端点族同形：
+ * 发起/状态/列表/取消/入口清单。SSE 进度流走既有批表轮询与会话通道（P4 体验集成再补流式）。
+ */
+@RestController
+@RequestMapping("/api/ai-audit/entry-patrol")
+@RequiredArgsConstructor
+@Slf4j
+public class EntryPatrolController {
+
+    private final EntryPatrolJobService entryPatrolJobService;
+
+    @PostMapping("/jobs")
+    public ResponseEntity<?> startJob(@RequestParam Long projectId,
+                                      @RequestParam(required = false) Integer concurrency,
+                                      @RequestParam(required = false) Integer priorityFloor,
+                                      @RequestParam(required = false) Integer maxEntries) {
+        try {
+            EntryPatrolJobService.PatrolJobStartResult result =
+                    entryPatrolJobService.createAndStart(projectId, concurrency, priorityFloor, maxEntries);
+            Map<String, Object> body = new java.util.HashMap<String, Object>();
+            body.put("jobId", result.getJobId());
+            body.put("chatSessionId", result.getChatSessionId() != null ? result.getChatSessionId() : "");
+            return ResponseEntity.ok(body);
+        } catch (Exception e) {
+            log.error("发起入口巡检失败 projectId={}: {}", projectId, e.getMessage(), e);
+            return ResponseEntity.badRequest().body(ErrorResponses.of(
+                    com.codeaudit.common.error.ErrorCode.BAD_REQUEST, "发起入口巡检失败: " + e.getMessage()));
+        }
+    }
+
+    @GetMapping("/jobs/{jobId}")
+    public ResponseEntity<?> getJob(@PathVariable Long jobId) {
+        try {
+            return ResponseEntity.ok(entryPatrolJobService.getJobStatus(jobId));
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.status(404).body(ErrorResponses.of(
+                    com.codeaudit.common.error.ErrorCode.NOT_FOUND, e.getMessage()));
+        }
+    }
+
+    @GetMapping("/jobs")
+    public ResponseEntity<List<Map<String, Object>>> listJobs(@RequestParam Long projectId,
+                                                              @RequestParam(defaultValue = "3") int limit) {
+        return ResponseEntity.ok(entryPatrolJobService.recentJobs(projectId, limit));
+    }
+
+    @PostMapping("/jobs/{jobId}/cancel")
+    public ResponseEntity<?> cancel(@PathVariable Long jobId) {
+        boolean ok = entryPatrolJobService.requestCancel(jobId);
+        if (!ok) {
+            return ResponseEntity.status(404).body(ErrorResponses.of(
+                    com.codeaudit.common.error.ErrorCode.NOT_FOUND, "job not found: " + jobId));
+        }
+        Map<String, Object> body = new java.util.HashMap<String, Object>();
+        body.put("cancelled", true);
+        return ResponseEntity.ok(body);
+    }
+
+    @GetMapping("/entries")
+    public ResponseEntity<List<com.codeaudit.code_audit_backend.scan.inventory.EntryRecord>> entries(
+            @RequestParam Long projectId) {
+        return ResponseEntity.ok(entryPatrolJobService.listEntries(projectId));
+    }
+
+    /** PR-H1：批次逐入口结果全集（覆盖视图：漏斗/入口表/论证卡/同形态聚类数据源）。 */
+    @GetMapping("/jobs/{jobId}/results")
+    public ResponseEntity<?> jobResults(@PathVariable Long jobId) {
+        try {
+            return ResponseEntity.ok(entryPatrolJobService.getJobResults(jobId));
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.status(404).body(ErrorResponses.of(
+                    com.codeaudit.common.error.ErrorCode.NOT_FOUND, e.getMessage()));
+        }
+    }
+
+    /** PR-H1：项目最新批次结果（覆盖视图无 jobId 直达时的兜底）。 */
+    @GetMapping("/results")
+    public ResponseEntity<?> latestResults(@RequestParam Long projectId,
+                                           @RequestParam(required = false) String file,
+                                           @RequestParam(required = false) String method) {
+        // 跨页反查：file+method 前缀匹配逻辑键取单行（扫描漏洞页 LLM 行论证卡）
+        if (file != null && !file.trim().isEmpty() && method != null && !method.trim().isEmpty()) {
+            Map<String, Object> row = entryPatrolJobService.findResult(projectId, file, method);
+            return row != null ? ResponseEntity.ok(row)
+                    : ResponseEntity.status(404).body(ErrorResponses.of(
+                            com.codeaudit.common.error.ErrorCode.NOT_FOUND,
+                            "无巡检结果: " + file + "#" + method));
+        }
+        return ResponseEntity.ok(entryPatrolJobService.getLatestResults(projectId));
+    }
+}

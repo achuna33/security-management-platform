@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
@@ -8,7 +9,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
+	"path/filepath"
 	"os"
 	"sort"
 	"strconv"
@@ -65,6 +68,12 @@ type Server struct {
 	maxRuns   int
 	stop      chan struct{}
 	stopOnce  sync.Once
+	// journalPath 运行前写日志（write-ahead）：崩溃重启后据此区分"从未存在"（404）
+	// 与"崩溃时在途"（合成 FAILED 终态），调度端不再拿到不可解释的 404
+	// （线上事故：worker 栈溢出崩溃→重启→轮询 404 NOT_FOUND→静默降级）。
+	journalPath string
+	// lostRuns 上次进程崩溃时在途、重启后无法恢复状态的 runID → 发现时间。
+	lostRuns map[string]time.Time
 }
 
 type run struct {
@@ -102,19 +111,91 @@ func NewWithConfig(engine analyzer.Analyzer, token string, maxConcurrent, queueC
 	maxRuns := envPositive("GO_ANALYSIS_WORKER_MAX_RETAINED_RUNS", defaultMaxRuns)
 	dumpConcurrency := envPositive("GO_ANALYSIS_WORKER_AST_DUMP_CONCURRENCY", defaultAstDumpConcurrency)
 	server := &Server{
-		analyzer:  engine,
-		token:     strings.TrimSpace(token),
-		slots:     make(chan struct{}, maxConcurrent),
-		dumpSlots: make(chan struct{}, dumpConcurrency),
-		queueCap:  queueCapacity,
-		runs:      make(map[string]*run),
-		expired:   make(map[string]time.Time),
-		ttl:       ttl,
-		maxRuns:   maxRuns,
-		stop:      make(chan struct{}),
+		analyzer:    engine,
+		token:       strings.TrimSpace(token),
+		slots:       make(chan struct{}, maxConcurrent),
+		dumpSlots:   make(chan struct{}, dumpConcurrency),
+		queueCap:    queueCapacity,
+		runs:        make(map[string]*run),
+		expired:     make(map[string]time.Time),
+		ttl:         ttl,
+		maxRuns:     maxRuns,
+		stop:        make(chan struct{}),
+		journalPath: runJournalPathFromEnv(),
+		lostRuns:    make(map[string]time.Time),
 	}
+	server.loadJournal()
 	go server.janitor()
 	return server
+}
+
+// runJournalPathFromEnv 运行日志路径（默认临时目录；设为 "off" 关闭崩溃恢复）。
+func runJournalPathFromEnv() string {
+	if value := strings.TrimSpace(os.Getenv("GO_ANALYSIS_WORKER_RUN_JOURNAL")); value != "" {
+		if strings.EqualFold(value, "off") {
+			return ""
+		}
+		return value
+	}
+	return filepath.Join(os.TempDir(), "go-analysis-worker-runs.journal")
+}
+
+// loadJournal 启动时读回上次崩溃时在途的 run（"A <id>" 行），记入 lostRuns 并
+// 重置日志文件。后续对这些 run 的状态查询合成 FAILED 终态（含丢失原因）。
+func (s *Server) loadJournal() {
+	if s.journalPath == "" {
+		return
+	}
+	data, err := os.ReadFile(s.journalPath)
+	if err != nil {
+		return // 首次启动无文件，正常
+	}
+	now := time.Now().UTC()
+	for _, line := range strings.Split(string(data), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 2 && fields[0] == "A" {
+			s.lostRuns[fields[1]] = now
+		}
+	}
+	// 已消费，重置（本进程内 submit/终态会全量重写）
+	_ = os.WriteFile(s.journalPath, nil, 0o600)
+	if len(s.lostRuns) > 0 {
+		ids := make([]string, 0, len(s.lostRuns))
+		for id := range s.lostRuns {
+			ids = append(ids, id)
+		}
+		sort.Strings(ids)
+		log.Printf("run journal: %d 个在途运行因进程重启丢失（状态查询将以 FAILED 应答）: %s",
+			len(ids), strings.Join(ids, ","))
+	}
+}
+
+// journalSyncLocked 全量重写运行日志为当前在途（非终态）run 集合。
+// 调用点：submit 受理与任何终态迁移（须持有 s.mu）。集合 ≤ 并发+队列容量，重写成本可忽略。
+func (s *Server) journalSyncLocked() {
+	if s.journalPath == "" {
+		return
+	}
+	var buf bytes.Buffer
+	ids := make([]string, 0, len(s.runs))
+	for id, current := range s.runs {
+		if !current.status.State.IsTerminal() {
+			ids = append(ids, id)
+		}
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
+		buf.WriteString("A " + id + "\n")
+	}
+	_ = os.WriteFile(s.journalPath, buf.Bytes(), 0o600)
+}
+
+// lostRunAt 崩溃丢失的 runID → 发现时间。
+func (s *Server) lostRunAt(id string) (time.Time, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	at, ok := s.lostRuns[id]
+	return at, ok
 }
 
 // Stop 终止后台清理协程（测试与优雅退出用）。
@@ -181,6 +262,11 @@ func (s *Server) sweep(now time.Time) {
 	}
 	for _, item := range evictions {
 		delete(s.runs, item.id)
+	}
+	for id, foundAt := range s.lostRuns {
+		if now.Sub(foundAt) > s.ttl {
+			delete(s.lostRuns, id)
+		}
 	}
 	s.mu.Unlock()
 	for _, item := range evictions {
@@ -505,6 +591,7 @@ func (s *Server) submit(request model.AnalysisRequest) (model.AnalysisHandle, er
 			"worker queued", now, time.Time{}, time.Time{}),
 	}
 	s.runs[request.AnalysisRunID] = current
+	s.journalSyncLocked()
 	s.mu.Unlock()
 	s.appendLog(request.AnalysisRunID, "运行已受理 制品="+request.ArtifactPath+
 		" 内联制品="+strconv.FormatBool(hasInlineArtifacts(request.AnalyzerOptions)))
@@ -547,6 +634,7 @@ func (s *Server) execute(ctx context.Context, runID string) {
 		current.status = statusFor(request, model.StateFailed, 100, "FAILED", err.Error(),
 			current.submitted, current.started, current.completed)
 		appendLogLocked(current, "分析失败："+err.Error())
+		s.journalSyncLocked()
 		return
 	}
 	current.result = result
@@ -556,6 +644,7 @@ func (s *Server) execute(ctx context.Context, runID string) {
 	current.status.Metrics = &result.Metrics
 	current.status.Warnings = result.Warnings
 	appendLogLocked(current, "分析完成 完整度="+result.Completeness)
+	s.journalSyncLocked()
 	current.status.EffectiveEngine = defaultString(result.EffectiveEngine, request.Engine)
 	current.status.Engine = current.status.EffectiveEngine
 }
@@ -565,6 +654,14 @@ func (s *Server) status(writer http.ResponseWriter, runID string) {
 	current := s.runs[runID]
 	s.mu.RUnlock()
 	if current == nil {
+		if lostAt, lost := s.lostRunAt(runID); lost {
+			// 崩溃丢失的 run：合成 FAILED 终态（可解释、带原因），替代裸 404——
+			// 调度端据此走正常失败路径（落盘+回落），不再出现 NOT_FOUND 静默降级。
+			request := model.AnalysisRequest{AnalysisRunID: runID}
+			writeJSON(writer, http.StatusOK, statusFor(request, model.StateFailed, 100, "FAILED",
+				"worker 进程重启，运行状态丢失（崩溃时在途）", lostAt, lostAt, lostAt))
+			return
+		}
 		s.writeMissingRun(writer, runID)
 		return
 	}
@@ -641,8 +738,11 @@ func (s *Server) appendLog(runID, line string) {
 }
 
 // appendLogLocked 在已持有 s.mu 时追加（execute 终态段落内直接调用，避免重入死锁）。
+// 同步镜像到 stdout：容器/进程日志里保留 run 生命周期痕迹（此前仅在内存环形缓冲，
+// worker 崩溃重启即失忆，排障时无从得知崩溃时在扫哪个制品）。
 func appendLogLocked(current *run, line string) {
-	stamped := "[" + time.Now().UTC().Format("15:04:05.000") + "] " + line
+	stamped := "[" + time.Now().UTC().Format("15:04:05.000") + "] [" + current.request.AnalysisRunID + "] " + line
+	log.Print(stamped)
 	current.logs = append(current.logs, stamped)
 	current.logBytes += len(stamped)
 	for (len(current.logs) > runLogMaxLines || current.logBytes > runLogMaxBytes) && len(current.logs) > 1 {

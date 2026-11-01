@@ -106,7 +106,7 @@ public class FindingTriageService {
                                                  String operator) {
         ProjectFinding finding = findingQueryService.loadFinding(projectId, findingId);
         String normalized = FindingStatus.normalize(request.getStatus());
-        applyStatusChange(finding, normalized, operator, request.getRemark());
+        applyStatusChange(finding, normalized, operator, request.getRemark(), request.getResolutionType());
         syncSnapshots(finding);
         scheduleVulnOpsSyncAfterCommit(finding.getId(), true);
         return findingQueryService.toDto(finding);
@@ -198,7 +198,7 @@ public class FindingTriageService {
             throw new FindingTriageException(400, "当前无 AI 建议状态");
         }
         String suggested = FindingStatus.normalize(finding.getAiSuggestedStatus());
-        applyStatusChange(finding, suggested, operator, "接受 AI 建议");
+        applyStatusChange(finding, suggested, operator, "接受 AI 建议", null);
         finding.setAiSuggestedStatus(null);
         finding.setUpdatedAt(LocalDateTime.now());
         projectFindingRepository.save(finding);
@@ -264,7 +264,7 @@ public class FindingTriageService {
         if (!FindingResolutionTypes.PENDING_CODE_FIXED.equals(finding.getResolutionType())) {
             throw new FindingTriageException(400, "该台账不在自动关闭复核队列中");
         }
-        applyStatusChange(finding, FindingStatus.OPEN.getValue(), operator, "驳回自动关闭");
+        applyStatusChange(finding, FindingStatus.OPEN.getValue(), operator, "驳回自动关闭", null);
         finding.setResolutionType(null);
         finding.setFixedCandidateAt(null);
         finding.setLastAbsentTaskId(null);
@@ -369,6 +369,17 @@ public class FindingTriageService {
     }
 
     private void applyStatusChange(ProjectFinding finding, String status, String operator, String remark) {
+        applyStatusChange(finding, status, operator, remark, null);
+    }
+
+    /**
+     * 带处置归因的状态变更（呈现设计 §4.4 处置三选）：resolutionType 透传
+     * control_added / upstream_covered / risk_accepted 时覆盖默认归因（其余值忽略走默认），
+     * 与 status 联动校验——control_added/upstream_covered 要求 fixed，risk_accepted 要求
+     * risk_accepted 状态，防归因与状态错配。
+     */
+    private void applyStatusChange(ProjectFinding finding, String status, String operator,
+                                   String remark, String resolutionType) {
         String oldStatus = finding.getStatus();
         if (status.equals(oldStatus) && !StringUtils.hasText(remark)) {
             return;
@@ -393,6 +404,7 @@ public class FindingTriageService {
                 finding.setVerifiedFixedAt(null);
             }
         }
+        applyResolutionType(finding, status, resolutionType);
         if (StringUtils.hasText(remark)) {
             finding.setRemark(remark.trim());
         }
@@ -403,6 +415,26 @@ public class FindingTriageService {
         if (!status.equals(oldStatus)) {
             findingEventPublisher.statusChanged(finding, oldStatus, status, operator);
             scheduleFindingConfirmedEventAfterCommit(finding.getId(), oldStatus, status);
+        }
+    }
+
+    /** 处置三选归因覆盖（§4.4）：仅接受与 status 联动的白名单值，其余走默认归因不报错。 */
+    private void applyResolutionType(ProjectFinding finding, String status, String resolutionType) {
+        if (!StringUtils.hasText(resolutionType)) {
+            return;
+        }
+        String normalized = resolutionType.trim().toLowerCase(java.util.Locale.ROOT);
+        if (FindingResolutionTypes.CONTROL_ADDED.equals(normalized)
+                || FindingResolutionTypes.UPSTREAM_COVERED.equals(normalized)) {
+            if (!FindingStatus.FIXED.getValue().equals(status)) {
+                return;
+            }
+            finding.setResolutionType(normalized);
+        } else if (FindingResolutionTypes.RISK_ACCEPTED.equals(normalized)) {
+            if (!FindingStatus.RISK_ACCEPTED.getValue().equals(status)) {
+                return;
+            }
+            finding.setResolutionType(normalized);
         }
     }
 

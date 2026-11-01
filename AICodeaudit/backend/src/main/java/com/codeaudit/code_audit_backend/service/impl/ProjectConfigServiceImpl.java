@@ -157,6 +157,7 @@ public class ProjectConfigServiceImpl implements ProjectConfigService {
         dto.setDepFetchFailures(projectConfig.getDepFetchFailures());
         dto.setAiAuditConfidenceThreshold(normalizeAiAuditThreshold(projectConfig.getAiAuditConfidenceThreshold()));
         dto.setAiAuditEnabled(!Boolean.FALSE.equals(projectConfig.getAiAuditEnabled()));
+        dto.setAiAuditEntryPatrolEnabled(Boolean.TRUE.equals(projectConfig.getAiAuditEntryPatrolEnabled()));
         dto.setAiAuditModel(projectConfig.getAiAuditModel());
         dto.setAiRagModel(projectConfig.getAiRagModel());
         dto.setAiEmbeddingModel(projectConfig.getAiEmbeddingModel());
@@ -299,6 +300,10 @@ public class ProjectConfigServiceImpl implements ProjectConfigService {
         }
         if (projectConfigDTO.getAiAuditEnabled() != null) {
             projectConfig.setAiAuditEnabled(Boolean.TRUE.equals(projectConfigDTO.getAiAuditEnabled()));
+        }
+        if (projectConfigDTO.getAiAuditEntryPatrolEnabled() != null) {
+            projectConfig.setAiAuditEntryPatrolEnabled(
+                    Boolean.TRUE.equals(projectConfigDTO.getAiAuditEntryPatrolEnabled()));
         }
         // null = 请求未携带该字段（不重置）；空串 = 显式清除覆盖（回到跟随系统）
         if (projectConfigDTO.getAiAuditModel() != null) {

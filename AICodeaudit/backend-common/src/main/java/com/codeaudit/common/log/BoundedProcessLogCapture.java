@@ -11,6 +11,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.List;
@@ -24,6 +25,8 @@ import java.util.List;
  *   <li>文件有界：分段滚动（每段 maxFileBytes/maxSegments 字节），仅保留最近
  *       maxSegments 个文件（active + .1 … .N-1），更早内容删除并置 truncated
  *       （丢头部保尾部——排障最有价值的尾部始终在）；</li>
+ *   <li>追加不清空：目标文件已存在（如 HTTP 通道已落的 worker 日志分段）时追加写，
+ *       预存在字节数计入当前段限容（超限照常滚动）——CLI 通道不得抹掉其它通道分段；</li>
  *   <li>脱敏单点：所有入盘内容经 {@link RedactingWriter}；{@link #tail()} 同样脱敏；</li>
  *   <li>降级不毁任务：文件 IO 异常只置 {@link #isFileDegraded()}（尾部缓冲继续工作），
  *       捕获器任何路径不向上抛异常；子进程持续排水，防止管道写阻塞伪超时。</li>
@@ -100,7 +103,9 @@ public final class BoundedProcessLogCapture implements AutoCloseable {
     private void openWriter() {
         try {
             Files.createDirectories(file.getParent());
+            long existingBytes = Files.exists(file) ? Files.size(file) : 0L;
             writer = newWriter();
+            currentSegmentBytes = Math.min(existingBytes, segmentBytes);
         } catch (IOException e) {
             // 降级：文件不可写时仅保留内存尾部，任务不受影响
             writer = null;
@@ -110,7 +115,8 @@ public final class BoundedProcessLogCapture implements AutoCloseable {
 
     private RedactingWriter newWriter() throws IOException {
         return new RedactingWriter(
-                new BufferedWriter(Files.newBufferedWriter(file, StandardCharsets.UTF_8)),
+                new BufferedWriter(Files.newBufferedWriter(file, StandardCharsets.UTF_8,
+                        StandardOpenOption.CREATE, StandardOpenOption.APPEND)),
                 extraRedactionRules);
     }
 

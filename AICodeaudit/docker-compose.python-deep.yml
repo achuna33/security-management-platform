@@ -1,0 +1,35 @@
+# PYTHON_SAST worker overlay. HTTP :18090 (18083-18089 已被 java/verifier/go/ai/php/csharp/node 占用).
+#
+# 用法（叠加即开启、撤掉即回退 CLI）：
+#   docker compose -f docker-compose.yml -f docker-compose.python-deep.yml up -d
+# 行为：ANALYSIS_PYTHON_WORKER_HTTPENABLED=true，base-url=http://python-analysis-worker:18090
+# 出厂 application.properties 中 http-enabled=false（O-01）。
+#
+services:
+  python-analysis-worker:
+    build:
+      context: ./python-analysis-worker
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    expose:
+      - "18090"
+    environment:
+      PYTHON_WORKER_TOKEN: ${PYTHON_ANALYSIS_WORKER_TOKEN:-change-me-python-worker}
+      ENGINE_HEARTBEAT_SERVER_URL: ${ENGINE_HEARTBEAT_SERVER_URL:-http://backend:8082}
+      ENGINE_HEARTBEAT_TOKEN: ${ENGINE_HEARTBEAT_TOKEN:-}
+      ENGINE_HEARTBEAT_INTERVAL_SECONDS: ${ENGINE_HEARTBEAT_INTERVAL_SECONDS:-15}
+    volumes:
+      - uploads_data:/app/uploads:ro
+    deploy:
+      resources:
+        limits:
+          memory: 1536m
+          cpus: '1'
+
+  backend:
+    environment:
+      ANALYSIS_PYTHON_WORKER_HTTPENABLED: "true"
+      ANALYSIS_PYTHON_WORKER_HTTPBASEURL: http://python-analysis-worker:18090
+      # 日志/提交通道鉴权（宽松绑定 analysis.python.worker.http-token）
+      ANALYSIS_PYTHON_WORKER_HTTPTOKEN: ${PYTHON_ANALYSIS_WORKER_TOKEN:-change-me-python-worker}
+      ANALYSIS_PYTHON_WORKER_FALLBACK_TO_COMPAT: "false"

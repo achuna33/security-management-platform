@@ -6,6 +6,10 @@ namespace AICodeaudit\PhpAnalysisWorker\Heartbeat;
 
 final class HeartbeatClient
 {
+    private int $failsStreak = 0;
+    private int $failsTotal = 0;
+    private int $lastOkEpochMs = 0;
+
     public function __construct(
         private string $serverUrl,
         private string $token,
@@ -36,6 +40,30 @@ final class HeartbeatClient
         return $this->intervalSeconds;
     }
 
+    public function failsStreak(): int
+    {
+        return $this->failsStreak;
+    }
+
+    /** 累计口径（存活监控盲区修复）：随 payload.meta 上报，服务端可见通道抖动。 */
+    private function recordOutcome(bool $ok): void
+    {
+        if ($ok) {
+            $this->failsStreak = 0;
+            $this->lastOkEpochMs = (int) (microtime(true) * 1000);
+            return;
+        }
+        $this->failsStreak++;
+        $this->failsTotal++;
+        if ($this->failsStreak === 1 || $this->failsStreak % 10 === 0) {
+            $lastOk = $this->lastOkEpochMs === 0
+                ? 'never'
+                : (int) ((microtime(true) * 1000 - $this->lastOkEpochMs) / 1000) . 's ago';
+            fwrite(STDERR, "engine heartbeat failed (streak={$this->failsStreak} total={$this->failsTotal} lastOk={$lastOk})
+");
+        }
+    }
+
     /** @return array<string, mixed> */
     public function buildPayload(bool $shuttingDown = false): array
     {
@@ -52,6 +80,11 @@ final class HeartbeatClient
             'activeRuns' => 0,
             'queueDepth' => 0,
             'shuttingDown' => $shuttingDown,
+            'meta' => [
+                'hbFailsStreak' => $this->failsStreak,
+                'hbFailsTotal' => $this->failsTotal,
+                'hbLastOkEpochMs' => $this->lastOkEpochMs,
+            ],
         ];
     }
 
@@ -81,8 +114,11 @@ final class HeartbeatClient
         $result = @file_get_contents($url, false, $ctx);
         $statusLine = $http_response_header[0] ?? '';
         if (is_string($result) && preg_match('#HTTP/\S+\s+2\d\d#', $statusLine) === 1) {
+            $this->recordOutcome(true);
             return true;
         }
-        return is_string($result) && str_contains((string) $result, '"accepted":true');
+        $ok = is_string($result) && str_contains((string) $result, '"accepted":true');
+        $this->recordOutcome($ok);
+        return $ok;
     }
 }

@@ -192,6 +192,11 @@ type analysisState struct {
 	packageVars   map[string]bool
 	partial       bool
 	unresolved    int
+	// varTypeInFlight 正在经 typeOfAssignedCall 推断类型的变量（key=caller.id+"#"+name）。
+	// `x := x.M(...)` 自引用与 a/b 互引赋值会让
+	// typeOfAssignedCall→resolveCall→resolveMethodCall→typeOfAssignedCall 成环，
+	// 无此防护将栈溢出（fatal error 拖垮整个 worker 进程）。
+	varTypeInFlight map[string]bool
 }
 
 // closureRange 闭包 [start, end) token 区间与所属合成函数。
@@ -279,6 +284,7 @@ func (a *astAnalyzer) Analyze(ctx context.Context, request model.AnalysisRequest
 		sinkCatalog:      sinks,
 		sanitizers:       sanitizers,
 		packageVars:      make(map[string]bool),
+		varTypeInFlight: make(map[string]bool),
 		modulePaths:      findModulePaths(files),
 	}
 	if len(files) == 0 {
@@ -932,10 +938,22 @@ func (s *analysisState) selectorChainType(caller *function, expr ast.Expr) strin
 // typeOfAssignedCall 推断 `name := <call>(...)` / `var name = <call>(...)` 中
 // name 的类型：调用唯一解析到项目函数时取其首个返回值类型
 // （覆盖 `svc := NewVulnerableService()` 这类构造函数惯用法）。
+//
+// 环防护：推断过程中解析 RHS 调用可能再次进入本函数（`x := x.M()` 自引用、
+// a/b 互引），同名/同函数在飞即返回空串，断开递归环防栈溢出。
 func (s *analysisState) typeOfAssignedCall(caller *function, name string) string {
 	if caller == nil || caller.decl == nil || caller.decl.Body == nil {
 		return ""
 	}
+	key := caller.id + "#" + name
+	if s.varTypeInFlight[key] {
+		return ""
+	}
+	if s.varTypeInFlight == nil {
+		s.varTypeInFlight = make(map[string]bool)
+	}
+	s.varTypeInFlight[key] = true
+	defer delete(s.varTypeInFlight, key)
 	typeName := ""
 	ast.Inspect(caller.decl.Body, func(node ast.Node) bool {
 		if typeName != "" {

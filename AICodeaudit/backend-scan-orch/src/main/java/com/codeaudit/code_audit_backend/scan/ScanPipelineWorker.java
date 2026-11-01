@@ -109,6 +109,7 @@ public class ScanPipelineWorker {
     private final HygieneRuleScanService hygieneRuleScanService;
     /** M5/TODO-100：项目全局状态上下文采集（安装锁/调试开关/lockfile 完整性），供 AI 复核注入。 */
     private final ProjectGlobalContextService projectGlobalContextService;
+    private final com.codeaudit.code_audit_backend.scan.inventory.EntryInventoryService entryInventoryService;
     private final VulnerabilityService vulnerabilityService;
     private final UploadArtifactIntegrityService uploadArtifactIntegrityService;
     private final ScanResourceGovernor scanResourceGovernor;
@@ -482,6 +483,17 @@ public class ScanPipelineWorker {
                     executionCtx.getProjectId(), contextEx.getMessage());
         }
 
+        // TODO-191 PR-A：项目级入口清单采集（入口巡检轨道的审计单元面），覆盖写 entry_inventory
+        try {
+            int entryCount = entryInventoryService.collectAndPersist(
+                    executionCtx.getProjectId(), executionCtx.getTaskId(), artifactPath);
+            log.info("[ScanPipeline] 入口清单采集完成 projectId={} taskId={} entries={}",
+                    executionCtx.getProjectId(), executionCtx.getTaskId(), entryCount);
+        } catch (Exception inventoryEx) {
+            log.warn("[ScanPipeline] 入口清单采集失败（不阻塞管线）projectId={} reason={}",
+                    executionCtx.getProjectId(), inventoryEx.getMessage());
+        }
+
         reporter.update(94, ScanStage.PERSIST, "汇总扫描结果...");
         projectService.updateProjectAuditCompleted(executionCtx.getProjectId(), true);
 
@@ -714,7 +726,8 @@ public class ScanPipelineWorker {
         }
         if (LanguageCodes.isGo(ctx.getLanguage())
                 || LanguageCodes.isPhp(ctx.getLanguage())
-                || LanguageCodes.isJavaScript(ctx.getLanguage())) {
+                || LanguageCodes.isJavaScript(ctx.getLanguage())
+                || LanguageCodes.isPython(ctx.getLanguage())) {
             return false;
         }
         if (ctx.isCodeQlEngine() || ctx.isAiMemEngine() || ctx.isPhpSastEngine()) {

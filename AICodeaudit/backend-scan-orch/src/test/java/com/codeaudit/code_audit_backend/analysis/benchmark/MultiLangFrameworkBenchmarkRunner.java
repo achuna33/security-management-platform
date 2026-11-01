@@ -43,7 +43,9 @@ public final class MultiLangFrameworkBenchmarkRunner {
         GO("go", "go.benchmark.worker.url", "http://127.0.0.1:18085",
                 "go.benchmark.worker.token", "GO_DEEP", "go", "code.go", "/worker/v1/analysis-runs"),
         CSHARP("csharp", "csharp.benchmark.worker.url", "http://127.0.0.1:18088",
-                "csharp.benchmark.worker.token", "CSHARP_SAST", "csharp", "code.cs", "/worker/v1/analysis-runs");
+                "csharp.benchmark.worker.token", "CSHARP_SAST", "csharp", "code.cs", "/worker/v1/analysis-runs"),
+        PYTHON("python", "python.benchmark.worker.url", "http://127.0.0.1:18090",
+                "python.benchmark.worker.token", "PYTHON_SAST", "python", "code.py", "/worker/v1/analysis-runs");
 
         final String dir;
         final String urlProperty;
@@ -80,7 +82,7 @@ public final class MultiLangFrameworkBenchmarkRunner {
     }
 
     static List<String> trackNames() {
-        return Arrays.asList("node", "go", "csharp");
+        return Arrays.asList("node", "go", "csharp", "python");
     }
 
     static String workerUrl(Track track) {
@@ -155,7 +157,7 @@ public final class MultiLangFrameworkBenchmarkRunner {
         report.caseCount = cases.size();
         report.manifestSha256 = sha256(manifestFile);
         if (track != Track.GO) {
-            // node/csharp worker 契约：artifactPath 磁盘目录整目录一次 + findings.file 归因
+            // node/csharp/python worker 契约：artifactPath 磁盘目录整目录一次 + findings.file 归因
             //（NodeEngineBenchmarkRunner/CsharpEngineBenchmarkRunner 同模式；容器侧路径经
             // <lang>.benchmark.artifact.path 注入——CI/本地起容器时挂载 repo 到 /repo）
             String artifactPath = System.getProperty(track.dir + ".benchmark.artifact.path",
@@ -203,10 +205,14 @@ public final class MultiLangFrameworkBenchmarkRunner {
             // node worker 规则白名单经 body.ruleCodes 下发（server.js 契约，目录模式同）
             request.put("ruleCodes", nodeBenchRuleCodes());
         }
+        if (track == Track.PYTHON) {
+            // python worker 规则白名单经 body.ruleCodes 下发（排除模式规则，防 safe 例误触）
+            request.put("ruleCodes", pythonBenchRuleCodes());
+        }
         JSONObject handle = httpJson(track, "POST", track.runsPath, request);
         String runId = handle != null ? handle.getString("analysisRunId") : null;
         if (runId == null || runId.isEmpty()) {
-            throw new IllegalStateException("csharp worker 未返回 analysisRunId");
+            throw new IllegalStateException(track.dir + " worker 未返回 analysisRunId");
         }
         long deadline = System.currentTimeMillis() + 300_000L;
         while (System.currentTimeMillis() < deadline) {
@@ -337,6 +343,9 @@ public final class MultiLangFrameworkBenchmarkRunner {
             // node worker 规则白名单经 body.ruleCodes 下发（server.js 契约）
             request.put("ruleCodes", nodeBenchRuleCodes());
         }
+        if (track == Track.PYTHON) {
+            request.put("ruleCodes", pythonBenchRuleCodes());
+        }
         if (track == Track.CSHARP) {
             request.put("profile", "DEEP");
         }
@@ -383,6 +392,15 @@ public final class MultiLangFrameworkBenchmarkRunner {
                 "js-sql-injection", "js-command-injection", "js-code-execution", "js-path-traversal",
                 "js-ssrf", "js-open-redirect", "js-nosql-injection", "js-unsafe-deserialize",
                 "js-template-injection", "js-prototype-pollution"));
+    }
+
+    /** Python 基准规则码白名单：污点规则全集（模式规则不入列，防 safe 例意外触发）。 */
+    private static JSONArray pythonBenchRuleCodes() {
+        return new JSONArray(Arrays.asList(
+                "python-sql-injection-raw-execute", "python-sql-injection-sqlalchemy-text",
+                "python-command-injection", "python-code-execution", "python-path-traversal",
+                "python-pickle-deserialization", "python-yaml-deserialization", "python-ssrf",
+                "python-xss-template", "python-xxe", "python-open-redirect"));
     }
 
     /** Go 基准规则包（GoEngineBenchmarkRunner 同款：8 内建检测器码）。 */

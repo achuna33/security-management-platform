@@ -15,6 +15,7 @@ import com.codeaudit.code_audit_backend.audit.detector.GoWeakCryptoRandomDetecto
 import com.codeaudit.code_audit_backend.audit.detector.JavaDangerousApiDetector;
 import com.codeaudit.code_audit_backend.audit.detector.JavaWebAccessControlDetector;
 import com.codeaudit.code_audit_backend.audit.detector.MyBatisSqlInjectionDetector;
+import com.codeaudit.code_audit_backend.audit.detector.JavaXssOutputSinkDetector;
 import com.codeaudit.code_audit_backend.audit.detector.PhpTaintPatternDetector;
 import com.codeaudit.code_audit_backend.audit.detector.SqlInjectionDetector;
 import com.codeaudit.code_audit_backend.dto.VulnerabilityDTO;
@@ -73,7 +74,8 @@ public class SimpleAuditEngine implements AuditEngine {
                 new GoWeakCryptoRandomDetector(),
                 new GoJwtAuthMisuseDetector(),
                 new GoAuthMiddlewareBypassDetector(),
-                new PhpTaintPatternDetector()
+                new PhpTaintPatternDetector(),
+                new JavaXssOutputSinkDetector()
         );
     }
 

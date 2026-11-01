@@ -1,0 +1,349 @@
+package com.codeaudit.code_audit_backend.audit.patrol;
+
+import com.codeaudit.code_audit_backend.audit.ai.AiChatSessionService;
+import com.codeaudit.code_audit_backend.entity.AiChatSession;
+import com.codeaudit.code_audit_backend.model.EntryPatrolJob;
+import com.codeaudit.code_audit_backend.model.EntryPatrolResult;
+import com.codeaudit.code_audit_backend.repository.EntryPatrolJobRepository;
+import com.codeaudit.code_audit_backend.repository.EntryPatrolResultRepository;
+import com.codeaudit.code_audit_backend.scan.inventory.EntryInventoryService;
+import com.codeaudit.code_audit_backend.scan.inventory.EntryRecord;
+import com.codeaudit.code_audit_backend.utils.LogUtils;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.stereotype.Service;
+
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+/**
+ * 入口巡检批次服务（TODO-191 PR-B）——镜像 {@code AiAuditBatchJobService}：
+ * 批表落库 + 动态会话（scene=entry_patrol:{jobId}，工作台可见思考过程）+
+ * 后台执行 + 进度落库 + 取消（DB cancelRequested 标记 + 内存 flag 双通道）。
+ */
+@Service
+@Slf4j
+@RequiredArgsConstructor
+public class EntryPatrolJobService {
+
+    private final EntryPatrolJobRepository jobRepository;
+    private final EntryPatrolResultRepository resultRepository;
+    private final EntryPatrolOrchestrator entryPatrolOrchestrator;
+    private final AiChatSessionService aiChatSessionService;
+    private final EntryInventoryService entryInventoryService;
+    private final com.codeaudit.code_audit_backend.finding.CrossStreamMergeService crossStreamMergeService;
+    private final com.codeaudit.code_audit_backend.finding.FindingMergeService findingMergeService;
+
+    private final ConcurrentHashMap<Long, AtomicBoolean> activeCancels = new ConcurrentHashMap<Long, AtomicBoolean>();
+
+    private final ExecutorService jobExecutor = new ThreadPoolExecutor(
+            1, 2, 60L, TimeUnit.SECONDS,
+            new LinkedBlockingQueue<Runnable>(16),
+            new ThreadPoolExecutor.CallerRunsPolicy());
+
+    public static final class PatrolJobStartResult {
+        private final Long jobId;
+        private final Long chatSessionId;
+
+        PatrolJobStartResult(Long jobId, Long chatSessionId) {
+            this.jobId = jobId;
+            this.chatSessionId = chatSessionId;
+        }
+
+        public Long getJobId() { return jobId; }
+
+        public Long getChatSessionId() { return chatSessionId; }
+    }
+
+    public PatrolJobStartResult createAndStart(Long projectId, Integer concurrency,
+                                               Integer priorityFloor, Integer maxEntries) {
+        EntryPatrolJob job = new EntryPatrolJob();
+        job.setProjectId(projectId);
+        job.setStatus(EntryPatrolJob.JobStatus.pending);
+        com.alibaba.fastjson2.JSONObject opts = new com.alibaba.fastjson2.JSONObject();
+        opts.put("concurrency", concurrency);
+        opts.put("priorityFloor", priorityFloor);
+        opts.put("maxEntries", maxEntries);
+        job.setOptionsJson(opts.toJSONString());
+        job = jobRepository.save(job);
+        final Long jobId = job.getId();
+
+        AiChatSession batchSession = null;
+        try {
+            long systemId = aiChatSessionService.resolveSystemIdByProject(projectId);
+            String title = "入口巡检 · " + new SimpleDateFormat("MM-dd HH:mm").format(new Date());
+            batchSession = aiChatSessionService.createChatSession(systemId, projectId,
+                    "entry_patrol:" + jobId, title, "entry-patrol");
+        } catch (Exception e) {
+            log.warn("[EntryPatrol] 动态会话创建失败 jobId={}: {}", jobId, e.getMessage());
+        }
+        AtomicBoolean cancelFlag = new AtomicBoolean(false);
+        activeCancels.put(jobId, cancelFlag);
+        final AiChatSession session = batchSession;
+        EntryPatrolOrchestrator.ProgressReporter reporter = new JobEntryPatrolProgressReporter(
+                jobId, jobRepository, cancelFlag, aiChatSessionService, session);
+
+        EntryPatrolOrchestrator.EntryPatrolOptions options = EntryPatrolOrchestrator.EntryPatrolOptions.builder()
+                .projectId(projectId)
+                .jobId(jobId)
+                .chatSessionId(session != null ? session.getId() : null)
+                .concurrency(concurrency)
+                .priorityFloor(priorityFloor)
+                .maxEntries(maxEntries)
+                .cancelFlag(cancelFlag)
+                .build();
+
+        jobExecutor.submit(() -> {
+            try {
+                entryPatrolOrchestrator.patrolBatch(options, reporter);
+            } catch (Exception e) {
+                log.error("[EntryPatrol] 批次执行失败 jobId={}: {}", jobId, e.getMessage(), e);
+                reporter.onError(e.getMessage());
+            } finally {
+                activeCancels.remove(jobId);
+                // TODO-191 PR-D：巡检发现（LLM）与 SAST 命中同 sink 收敛 HYBRID（合并开关尊重全局配置）
+                try {
+                    if (crossStreamMergeService.isEnabled()) {
+                        crossStreamMergeService.mergeProject(projectId);
+                        log.info("[EntryPatrol] 巡检后跨流合并完成 projectId={}", projectId);
+                    }
+                } catch (Exception mergeEx) {
+                    log.warn("[EntryPatrol] 巡检后跨流合并失败（不阻断批次）projectId={} reason={}",
+                            projectId, mergeEx.getMessage());
+                }
+                // TODO-192：巡检行合入 kind='llm' 台账（覆盖视图/看板可见，vuln_no 分配）
+                try {
+                    com.codeaudit.code_audit_backend.finding.FindingMergeResult merged =
+                            findingMergeService.mergePatrolFindings(projectId);
+                    log.info("[EntryPatrol] 巡检后台账合并完成 projectId={} created={} linked={}",
+                            projectId, merged.getCreated(), merged.getLinked());
+                } catch (Exception mergeEx) {
+                    log.warn("[EntryPatrol] 巡检后台账合并失败（不阻断批次）projectId={} reason={}",
+                            projectId, mergeEx.getMessage());
+                }
+            }
+        });
+        return new PatrolJobStartResult(jobId, session != null ? session.getId() : null);
+    }
+
+    public Map<String, Object> getJobStatus(Long jobId) {
+        EntryPatrolJob job = jobRepository.findById(jobId)
+                .orElseThrow(() -> new IllegalArgumentException("job not found: " + jobId));
+        Map<String, Object> m = new HashMap<String, Object>();
+        m.put("jobId", job.getId());
+        m.put("projectId", job.getProjectId());
+        m.put("status", job.getStatus() != null ? job.getStatus().name() : null);
+        m.put("progressPercent", job.getProgressPercent());
+        m.put("totalCount", job.getTotalCount());
+        m.put("confirmedCount", job.getConfirmedCount());
+        m.put("rejectedCount", job.getRejectedCount());
+        m.put("reviewCount", job.getReviewCount());
+        m.put("skippedCount", job.getSkippedCount());
+        m.put("failedCount", job.getFailedCount());
+        m.put("cancelRequested", job.getCancelRequested());
+        m.put("resultSummary", job.getResultSummary());
+        m.put("errorMessage", job.getErrorMessage());
+        m.put("createdAt", job.getCreatedAt());
+        m.put("updatedAt", job.getUpdatedAt());
+        return m;
+    }
+
+    public List<Map<String, Object>> recentJobs(Long projectId, int limit) {
+        List<Map<String, Object>> out = new java.util.ArrayList<Map<String, Object>>();
+        List<EntryPatrolJob> jobs = jobRepository.findTop3ByProjectIdOrderByCreatedAtDesc(projectId);
+        for (EntryPatrolJob job : jobs) {
+            if (out.size() >= Math.max(1, limit)) {
+                break;
+            }
+            Map<String, Object> m = new HashMap<String, Object>();
+            m.put("jobId", job.getId());
+            m.put("status", job.getStatus() != null ? job.getStatus().name() : null);
+            m.put("progressPercent", job.getProgressPercent());
+            m.put("confirmedCount", job.getConfirmedCount());
+            m.put("reviewCount", job.getReviewCount());
+            m.put("rejectedCount", job.getRejectedCount());
+            m.put("totalCount", job.getTotalCount());
+            m.put("createdAt", job.getCreatedAt());
+            out.add(m);
+        }
+        return out;
+    }
+
+    public boolean requestCancel(Long jobId) {
+        EntryPatrolJob job = jobRepository.findById(jobId).orElse(null);
+        if (job == null) {
+            return false;
+        }
+        job.setCancelRequested(true);
+        jobRepository.save(job);
+        AtomicBoolean flag = activeCancels.get(jobId);
+        if (flag != null) {
+            flag.set(true);
+        }
+        log.info("[EntryPatrol] 取消请求 jobId={} operator={}", jobId, LogUtils.resolveUsername());
+        return true;
+    }
+
+    /** 巡检入口清单查询（分页前的全量 + 优先级降序，前端/编排消费）。 */
+    public List<EntryRecord> listEntries(Long projectId) {
+        return entryInventoryService.loadEntries(projectId);
+    }
+
+    // ── PR-H1：逐入口结果查询（呈现设计 §7.4） ──────────────────────────────────
+
+    /** 批次结果全集：逐入口行 + 同形态跨入口聚类（覆盖视图数据源）。 */
+    public Map<String, Object> getJobResults(Long jobId) {
+        EntryPatrolJob job = jobRepository.findById(jobId)
+                .orElseThrow(() -> new IllegalArgumentException("job not found: " + jobId));
+        List<EntryPatrolResult> rows = resultRepository.findByJobIdOrderByIdAsc(jobId);
+        Map<String, Object> m = new HashMap<String, Object>();
+        m.put("jobId", jobId);
+        m.put("projectId", job.getProjectId());
+        m.put("status", job.getStatus() != null ? job.getStatus().name() : null);
+        m.put("summary", job.getResultSummary());
+        m.put("results", resultRows(rows));
+        m.put("patternGroups", derivePatternGroups(rows));
+        return m;
+    }
+
+    /** 项目最新批次结果（无 jobId 直达时的覆盖视图兜底）。 */
+    public Map<String, Object> getLatestResults(Long projectId) {
+        List<EntryPatrolResult> rows = resultRepository.findLatestJobResultsByProject(projectId);
+        Map<String, Object> m = new HashMap<String, Object>();
+        m.put("projectId", projectId);
+        m.put("results", resultRows(rows));
+        m.put("patternGroups", derivePatternGroups(rows));
+        return m;
+    }
+
+    /**
+     * 跨页反查（扫描漏洞页 LLM 行论证卡）：按项目 + 文件 + 方法前缀匹配逻辑键
+     * 取最新一行（行号以巡检时入口清单为准，用前缀而非全键精确匹配）。
+     */
+    public Map<String, Object> findResult(Long projectId, String file, String method) {
+        if (file == null || file.trim().isEmpty() || method == null || method.trim().isEmpty()) {
+            throw new IllegalArgumentException("file 与 method 必填");
+        }
+        String prefix = file.trim() + "#" + method.trim() + "#";
+        EntryPatrolResult row = resultRepository.findLatestByProjectAndPrefix(projectId, prefix);
+        return row != null ? resultRow(row) : null;
+    }
+
+    /** 实体 → 响应行（JSON 列还原为结构）。 */
+    private List<Map<String, Object>> resultRows(List<EntryPatrolResult> rows) {
+        List<Map<String, Object>> out = new java.util.ArrayList<Map<String, Object>>(rows.size());
+        for (EntryPatrolResult r : rows) {
+            out.add(resultRow(r));
+        }
+        return out;
+    }
+
+    private Map<String, Object> resultRow(EntryPatrolResult r) {
+        Map<String, Object> m = new HashMap<String, Object>();
+        m.put("id", r.getId());
+        m.put("jobId", r.getJobId());
+        m.put("projectId", r.getProjectId());
+        m.put("logicalId", r.getLogicalId());
+        m.put("filePath", r.getFilePath());
+        m.put("className", r.getClassName());
+        m.put("methodName", r.getMethodName());
+        m.put("line", r.getLineNumber());
+        m.put("route", r.getRoute());
+        m.put("httpMethod", r.getHttpMethod());
+        m.put("framework", r.getFramework());
+        m.put("entryKind", r.getEntryKind());
+        m.put("takesExternalId", r.getTakesExternalId());
+        m.put("takesRoleParam", r.getTakesRoleParam());
+        m.put("writeOperation", r.getWriteOperation());
+        m.put("adminFlavored", r.getAdminFlavored());
+        m.put("priorityScore", r.getPriorityScore());
+        m.put("verdict", r.getVerdict());
+        m.put("category", r.getCategory());
+        m.put("severity", r.getSeverity());
+        m.put("detail", r.getDetail());
+        m.put("authzPresent", r.getAuthzPresent());
+        m.put("layers", parseJsonArray(r.getLayersJson()));
+        m.put("authzDetail", r.getAuthzDetail());
+        m.put("ownershipBinding", r.getOwnershipBinding());
+        m.put("clientTrustViolation", r.getClientTrust());
+        m.put("riskEvidence", r.getRiskEvidence());
+        m.put("fixSuggestions", r.getFixSuggestions());
+        m.put("defectComponents", parseJsonArray(r.getComponentsJson()));
+        m.put("evidenceRefs", parseJsonArray(r.getEvidenceRefsJson()));
+        m.put("vulnerabilityId", r.getVulnerabilityId());
+        m.put("tokens", r.getTokens());
+        m.put("durationMs", r.getDurationMs());
+        m.put("createdAt", r.getCreatedAt());
+        return m;
+    }
+
+    private static List<Object> parseJsonArray(String json) {
+        if (json == null || json.trim().isEmpty()) {
+            return java.util.Collections.emptyList();
+        }
+        try {
+            return com.alibaba.fastjson2.JSON.parseArray(json);
+        } catch (Exception e) {
+            return java.util.Collections.emptyList();
+        }
+    }
+
+    /**
+     * 同形态跨入口聚类（呈现设计 §9.3）——由结果行即时派生（patternKey = 类目|层级集合，
+     * 确定性函数无需落表；文档落地注记记偏离）。只聚 confirmed/review 行，组内 ≥2 才输出。
+     */
+    static List<Map<String, Object>> derivePatternGroups(List<EntryPatrolResult> rows) {
+        Map<String, List<Map<String, Object>>> groups = new LinkedHashMap<String, List<Map<String, Object>>>();
+        for (EntryPatrolResult r : rows) {
+            if (!"confirmed".equals(r.getVerdict()) && !"review".equals(r.getVerdict())) {
+                continue;
+            }
+            if (r.getCategory() == null || r.getCategory().trim().isEmpty()) {
+                continue;
+            }
+            String key = r.getCategory() + "|" + (r.getLayersJson() != null ? r.getLayersJson() : "[]");
+            List<Map<String, Object>> members = groups.get(key);
+            if (members == null) {
+                members = new java.util.ArrayList<Map<String, Object>>();
+                groups.put(key, members);
+            }
+            Map<String, Object> member = new LinkedHashMap<String, Object>();
+            member.put("logicalId", r.getLogicalId());
+            member.put("methodName", r.getMethodName());
+            member.put("filePath", r.getFilePath());
+            member.put("route", r.getRoute());
+            member.put("verdict", r.getVerdict());
+            member.put("severity", r.getSeverity());
+            members.add(member);
+        }
+        List<Map<String, Object>> out = new java.util.ArrayList<Map<String, Object>>();
+        for (Map.Entry<String, List<Map<String, Object>>> e : groups.entrySet()) {
+            if (e.getValue().size() < 2) {
+                continue;
+            }
+            Map<String, Object> g = new LinkedHashMap<String, Object>();
+            g.put("patternKey", e.getKey());
+            g.put("category", categoryOfPatternKey(e.getKey()));
+            g.put("entryCount", e.getValue().size());
+            g.put("entries", e.getValue());
+            out.add(g);
+        }
+        out.sort((a, b) -> Integer.compare((Integer) b.get("entryCount"), (Integer) a.get("entryCount")));
+        return out;
+    }
+
+    private static String categoryOfPatternKey(String patternKey) {
+        int sep = patternKey.indexOf('|');
+        return sep > 0 ? patternKey.substring(0, sep) : patternKey;
+    }
+}

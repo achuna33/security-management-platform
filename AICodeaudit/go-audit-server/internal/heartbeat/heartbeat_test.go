@@ -26,8 +26,8 @@ func TestSendOncePostsTokenAndRequiredFields(t *testing.T) {
 		ServerURL:  srv.URL,
 		Token:      "hb-secret",
 		Interval:   15e9,
-		EngineCode: "AI_MEM",
-		Port:       8081,
+		EngineCode: "GO_DEEP",
+		Port:       18085,
 		Version:    "go-analysis-worker",
 		Contract:   "worker-v1",
 		Load: func() (int, int, int) {
@@ -44,13 +44,13 @@ func TestSendOncePostsTokenAndRequiredFields(t *testing.T) {
 	if err := json.Unmarshal(body, &payload); err != nil {
 		t.Fatal(err)
 	}
-	if payload.EngineCode != "AI_MEM" {
+	if payload.EngineCode != "GO_DEEP" {
 		t.Fatalf("engineCode=%s", payload.EngineCode)
 	}
 	if payload.BootID == "" || payload.Hostname == "" || payload.InstanceKey == "" {
 		t.Fatalf("missing required fields %+v", payload)
 	}
-	if payload.Port != 8081 {
+	if payload.Port != 18085 {
 		t.Fatalf("port=%d", payload.Port)
 	}
 	if hits.Load() != 1 {
@@ -65,7 +65,7 @@ func TestEmptyURLDoesNotPost(t *testing.T) {
 		w.WriteHeader(200)
 	}))
 	defer srv.Close()
-	client := New(Config{ServerURL: "", Token: "tok", EngineCode: "AI_MEM", Port: 8081})
+	client := New(Config{ServerURL: "", Token: "tok", EngineCode: "GO_DEEP", Port: 18085})
 	if err := client.SendOnce(false); err != nil {
 		t.Fatal(err)
 	}
@@ -79,8 +79,43 @@ func TestStub5xxDoesNotPanic(t *testing.T) {
 		w.WriteHeader(http.StatusInternalServerError)
 	}))
 	defer srv.Close()
-	client := New(Config{ServerURL: srv.URL, Token: "tok", EngineCode: "AI_MEM", Port: 8081})
+	client := New(Config{ServerURL: srv.URL, Token: "tok", EngineCode: "GO_DEEP", Port: 18085})
 	if err := client.SendOnce(false); err == nil {
 		t.Fatal("expected error")
+	}
+}
+
+// 心跳通道健康统计（存活监控盲区修复）：散发性失败成功即清零连续计数，
+// 累计数与最近成功时间必须随 payload.meta 上报，服务端才能感知通道抖动。
+func TestPayloadMetaCarriesHeartbeatHealthStats(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+	client := New(Config{ServerURL: srv.URL, Token: "tok", EngineCode: "GO_DEEP", Port: 18085})
+
+	// 两次失败（不同错误路径）→ total=2、streak=2、lastOk=0（从未成功）
+	_ = client.SendOnce(false)
+	_ = client.SendOnce(false)
+	meta := client.BuildPayload(false).Meta
+	if meta == nil || meta["hbFailsTotal"] != 2 || meta["hbFailsStreak"] != 2 || meta["hbLastOkEpochMs"] != 0 {
+		t.Fatalf("failed-state meta = %#v", meta)
+	}
+
+	// 成功一次 → streak 清零、lastOk 记录、total 保留累计
+	ok := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(200)
+	}))
+	defer ok.Close()
+	client.cfg.ServerURL = ok.URL
+	if err := client.SendOnce(false); err != nil {
+		t.Fatal(err)
+	}
+	meta = client.BuildPayload(false).Meta
+	if meta["hbFailsStreak"] != 0 || meta["hbFailsTotal"] != 2 {
+		t.Fatalf("recovered-state meta = %#v", meta)
+	}
+	if meta["hbLastOkEpochMs"] <= 0 {
+		t.Fatalf("lastOk must be recorded: %#v", meta)
 	}
 }

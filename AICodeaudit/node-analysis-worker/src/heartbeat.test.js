@@ -12,6 +12,7 @@ async function run() {
   await testPosts();
   await testEmptyUrl();
   await test5xx();
+  await testMetaCarriesHealthStats();
   console.log('heartbeat tests ok');
 }
 
@@ -79,6 +80,47 @@ async function test5xx() {
     assert.strictEqual(ok, false);
   } finally {
     stub.close();
+  }
+}
+
+// 心跳通道健康统计（存活监控盲区修复）：散发性失败成功即清零连续计数，
+// 累计数与最近成功时间必须随 payload.meta 上报，服务端才能感知通道抖动。
+async function testMetaCarriesHealthStats() {
+  const bad = http.createServer((_req, res) => {
+    res.writeHead(503);
+    res.end();
+  });
+  const badPort = await listen(bad);
+  let lastBody = '';
+  const good = http.createServer((req, res) => {
+    const chunks = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', () => {
+      lastBody = Buffer.concat(chunks).toString('utf8');
+      res.writeHead(200);
+      res.end();
+    });
+  });
+  const goodPort = await listen(good);
+  try {
+    const hb = createHeartbeat({ serverUrl: 'http://127.0.0.1:' + badPort, token: 'tok', port: 18089 });
+    await hb.sendOnce(false);
+    await hb.sendOnce(false);
+    // 失败态：streak=2、total=2、lastOk=0（从未成功）
+    let meta = hb.meta();
+    assert.deepStrictEqual(meta, { hbFailsStreak: 2, hbFailsTotal: 2, hbLastOkEpochMs: 0 });
+
+    hb.retarget('http://127.0.0.1:' + goodPort);
+    const ok = await hb.sendOnce(false);
+    assert.strictEqual(ok, true);
+    meta = hb.meta();
+    // 恢复态：streak 清零、total 保留累计、lastOk 已记录
+    assert.strictEqual(meta.hbFailsStreak, 0);
+    assert.strictEqual(meta.hbFailsTotal, 2);
+    assert.ok(meta.hbLastOkEpochMs > 0);
+  } finally {
+    bad.close();
+    good.close();
   }
 }
 

@@ -76,11 +76,14 @@ class CsharpAnalysisWorkerClientTest {
     }
 
     @Test
-    void cliSpawnFailureStillWritesChannelFailureLog(@TempDir Path project) {
+    void cliSpawnFailureStillWritesChannelFailureLog(@TempDir Path project) throws java.io.IOException {
         CsharpWorkerProperties properties = new CsharpWorkerProperties();
         properties.setEnabled(true);
         properties.setCommand("/nonexistent/csharp-worker-bin");
-        properties.setScriptPath("/nonexistent/CsharpAnalysisWorker.dll");
+        // 脚本必须真实存在（localAvailable 校验），失败点保留在不存在的 command 上
+        Path script = tempDir.resolve("CsharpAnalysisWorker.dll");
+        java.nio.file.Files.write(script, new byte[] { 1 });
+        properties.setScriptPath(script.toString());
         WorkerLogStore store = WorkerLogStore.forDirectory(
                 tempDir.resolve("csharp-worker-logs-test").toString());
         CsharpAnalysisWorkerClient client = new CsharpAnalysisWorkerClient(properties, new ObjectMapper(), store);

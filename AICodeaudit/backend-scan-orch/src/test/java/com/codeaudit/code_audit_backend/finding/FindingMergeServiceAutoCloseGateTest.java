@@ -1,5 +1,6 @@
 package com.codeaudit.code_audit_backend.finding;
 
+import com.codeaudit.code_audit_backend.finding.CrossStreamMergeService;
 import com.codeaudit.code_audit_backend.model.AuditTask;
 import com.codeaudit.code_audit_backend.model.Project;
 import com.codeaudit.code_audit_backend.model.ProjectFinding;
@@ -67,7 +68,8 @@ class FindingMergeServiceAutoCloseGateTest {
                 mock(FindingActivityService.class),
                 mock(FindingSnapshotSyncService.class),
                 mock(VulnNumberAssignService.class),
-                mock(FindingDiffResultCache.class));
+                mock(FindingDiffResultCache.class),
+                mock(CrossStreamMergeService.class));
 
         AuditTask current = new AuditTask();
         current.setId(2L);

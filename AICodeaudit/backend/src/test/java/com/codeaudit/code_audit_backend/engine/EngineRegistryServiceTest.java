@@ -15,6 +15,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -146,6 +147,40 @@ class EngineRegistryServiceTest {
             }
         }
         assertEquals(1, offlineEvents);
+    }
+
+    @Test
+    void heartbeatMetaHealthStatsPersistedAndExposed() {
+        // 心跳通道健康统计（存活监控盲区修复）：worker 随 meta 上报的
+        // hbFailsStreak/hbFailsTotal/hbLastOkEpochMs 必须落库并在 engines 视图透出
+        EngineHeartbeatPayload first = payload("boot-1", false);
+        first.setMeta(mapOf("hbFailsStreak", Integer.valueOf(0), "hbFailsTotal", Integer.valueOf(0),
+                "hbLastOkEpochMs", Integer.valueOf(0)));
+        service.ingest(first, "10.0.0.1");
+        EngineHeartbeatPayload flaky = payload("boot-1", false);
+        flaky.setMeta(mapOf("hbFailsStreak", Integer.valueOf(0), "hbFailsTotal", Integer.valueOf(37),
+                "hbLastOkEpochMs", Long.valueOf(1774646400000L)));
+        clock.plusSeconds(15);
+        service.ingest(flaky, "10.0.0.1");
+
+        Map<String, Object> view = service.queryEngines();
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> groups = (List<Map<String, Object>>) view.get("groups");
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> instances = (List<Map<String, Object>>) groups.get(0).get("instances");
+        @SuppressWarnings("unchecked")
+        Map<String, Object> meta = (Map<String, Object>) instances.get(0).get("meta");
+        assertNotNull(meta, "meta 必须透出");
+        assertEquals(Integer.valueOf(37), ((Number) meta.get("hbFailsTotal")).intValue());
+        assertEquals(Long.valueOf(1774646400000L), ((Number) meta.get("hbLastOkEpochMs")).longValue());
+    }
+
+    private static Map<String, Object> mapOf(Object... pairs) {
+        Map<String, Object> map = new java.util.LinkedHashMap<String, Object>();
+        for (int i = 0; i + 1 < pairs.length; i += 2) {
+            map.put(String.valueOf(pairs[i]), pairs[i + 1]);
+        }
+        return map;
     }
 
     private static EngineHeartbeatPayload payload(String bootId, boolean shuttingDown) {

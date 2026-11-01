@@ -177,11 +177,23 @@ public class NodeAnalysisWorkerClient {
         String runId = String.valueOf(handle.get("analysisRunId"));
         long deadline = System.currentTimeMillis() + Math.max(1, properties.getHttpPollTimeoutSeconds()) * 1000L;
         while (System.currentTimeMillis() <= deadline) {
-            ResponseEntity<Map<String, Object>> statusResp = remoteRestTemplate().exchange(
-                    properties.normalizedEndpoint() + RUNS_PATH + "/" + runId,
-                    HttpMethod.GET,
-                    new HttpEntity<Void>(null, headers),
-                    new ParameterizedTypeReference<Map<String, Object>>() { });
+            ResponseEntity<Map<String, Object>> statusResp;
+            try {
+                statusResp = remoteRestTemplate().exchange(
+                        properties.normalizedEndpoint() + RUNS_PATH + "/" + runId,
+                        HttpMethod.GET,
+                        new HttpEntity<Void>(null, headers),
+                        new ParameterizedTypeReference<Map<String, Object>>() { });
+            } catch (RuntimeException pollError) {
+                // 轮询失败必须落盘：worker 崩溃/重启造成的 GET 失败不留痕时，
+                // 任务日志抽屉只剩误导性空态
+                workerLogStore.saveChannelFailure(WorkerLogStore.OWNER_TASK, WorkerLogStore.taskLogId(request),
+                        "NODE_SAST", WorkerLogStore.SOURCE_POLL_FAILED,
+                        "HTTP worker 轮询失败 runId=" + runId
+                                + " endpoint=" + properties.normalizedEndpoint() + RUNS_PATH + "/" + runId
+                                + "\n" + pollError);
+                throw pollError;
+            }
             Map<String, Object> status = statusResp.getBody();
             String state = status == null ? null : String.valueOf(status.get("state"));
             if ("COMPLETED".equals(state)) {
@@ -195,7 +207,7 @@ public class NodeAnalysisWorkerClient {
             }
             if ("FAILED".equals(state) || "CANCELLED".equals(state) || "TIMEOUT".equals(state)) {
                 pullAndSaveWorkerLogs(request, runId);
-                throw new IOException("NODE worker " + state);
+                throw new IOException("NODE worker " + state + failureDetail(runId));
             }
             try {
                 Thread.sleep(Math.max(100, properties.getHttpPollIntervalMillis()));
@@ -206,6 +218,35 @@ public class NodeAnalysisWorkerClient {
         }
         pullAndSaveWorkerLogs(request, runId);
         throw new IOException("NODE worker poll timeout");
+    }
+
+    /**
+     * FAILED 终态取 result.warnings 首条消息并入异常文本——worker 侧真实失败原因
+     * （"分析失败：…"）直达调度日志与 error_message，不再只剩 "NODE worker FAILED"。
+     * 取不到 detail 时返回空串，不影响原失败语义。
+     */
+    private String failureDetail(String runId) {
+        try {
+            ResponseEntity<Map<String, Object>> resultResp = remoteRestTemplate().exchange(
+                    properties.normalizedEndpoint() + RUNS_PATH + "/" + runId + "/result",
+                    HttpMethod.GET,
+                    new HttpEntity<Void>(null, headers()),
+                    new ParameterizedTypeReference<Map<String, Object>>() { });
+            Map<String, Object> result = resultResp.getBody();
+            Object warnings = result == null ? null : result.get("warnings");
+            if (warnings instanceof List && !((List<?>) warnings).isEmpty()) {
+                Object first = ((List<?>) warnings).get(0);
+                if (first instanceof Map) {
+                    Object message = ((Map<?, ?>) first).get("message");
+                    if (message != null && !String.valueOf(message).trim().isEmpty()) {
+                        return ": " + message;
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+            // 详情尽力而为：失败本身已由状态轮询确定
+        }
+        return "";
     }
 
     /**

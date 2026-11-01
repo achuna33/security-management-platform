@@ -42,6 +42,7 @@ public final class LlmBenchmarkHarness {
     static final File SEEDS_DIR = new File("../eval/benchmark-seeds");
     static final File REALWORLD_DIR = new File("../eval/realworld-corpus"); // TODO-173
     static final File FRAMEWORKS_DIR = new File("../eval/java-frameworks-corpus"); // TODO-183
+    static final File AUTHZ_LOGIC_DIR = new File("../eval/authz-logic-llm"); // TODO-191 PR-E
     static final File OUTPUT_DIR = new File("outputs/benchmark");
 
     /** 平台答案契约关键词表（对齐 AiAuditAnswerParser 的否定词判定语义）。 */
@@ -690,6 +691,97 @@ public final class LlmBenchmarkHarness {
                 + "JAX-RS/Struts2/web.xml Servlet/JSP/Netty/Vert.x/Solon/JFinal/Spring XML/"
                 + "Dubbo XML 入口形态的判断；GATEKEEPER safe 样本走 gatekeeperCandidate"
                 + "错误候选（防标注泄漏）");
+        root.put("scope", scope);
+        return new JSONObject(root);
+    }
+
+    // ------------------------------------------------------------------
+    // TODO-191 PR-E authz-logic 语料（authz-logic-llm）：第四条独立轨道
+    // ------------------------------------------------------------------
+
+    /**
+     * 加载 {@code eval/authz-logic-llm} 标注：project 字段承载组名
+     * （authz-bypass/idor/logic）进入 byGroup 聚合——本轨道独特维度；
+     * caseFile ← cases/entryFile（auditOneSeed 走 realworld 专用提示词，
+     * safe 样本 gatekeeperCandidate 错误候选 + 真实 language 围栏）。
+     */
+    static List<JSONObject> loadAuthzSeeds() throws Exception {
+        List<JSONObject> out = new ArrayList<JSONObject>();
+        File labels = new File(AUTHZ_LOGIC_DIR, "labels.json");
+        if (!labels.isFile()) {
+            return out;
+        }
+        for (Object item : JSONArray.parseArray(
+                new String(Files.readAllBytes(labels.toPath()), StandardCharsets.UTF_8))) {
+            JSONObject label = (JSONObject) item;
+            if (!Boolean.TRUE.equals(label.getBoolean("countsTowardMetrics"))) {
+                continue;
+            }
+            JSONObject mapped = new JSONObject(new LinkedHashMap<String, Object>());
+            mapped.putAll(label);
+            mapped.put("caseFile", new File(new File(AUTHZ_LOGIC_DIR, "cases"),
+                    label.getString("entryFile")).getPath());
+            out.add(mapped);
+        }
+        return out;
+    }
+
+    /**
+     * authz-logic 四指标主流程：GATEKEEPER（复核候选）/PLAN_ROAM（自由巡检）双模式，
+     * project=组名 → byGroup 聚合，G5 Δ 如实落档（负结果也落档）。
+     */
+    public static JSONObject runAuthz(AuditLlmClient client, int runs, Integer limit)
+            throws Exception {
+        List<JSONObject> seeds = loadAuthzSeeds();
+        if (limit != null && seeds.size() > limit) {
+            seeds = seeds.subList(0, limit);
+        }
+        BenchmarkMetrics.ModeRun gatekeeper = new BenchmarkMetrics.ModeRun();
+        gatekeeper.setMode("GATEKEEPER");
+        BenchmarkMetrics.ModeRun planRoam = new BenchmarkMetrics.ModeRun();
+        planRoam.setMode("PLAN_ROAM");
+        List<String> varianceLog = new ArrayList<String>();
+
+        for (JSONObject seed : seeds) {
+            auditOneSeed(client, seed, gatekeeper, planRoam, runs, varianceLog);
+        }
+
+        BenchmarkMetrics.Summary gkSummary = BenchmarkMetrics.summarize(gatekeeper);
+        BenchmarkMetrics.Summary roamSummary = BenchmarkMetrics.summarize(planRoam);
+
+        int vulnerableSeeds = 0;
+        for (JSONObject seed : seeds) {
+            if (Boolean.TRUE.equals(seed.getBoolean("vulnerable"))) {
+                vulnerableSeeds++;
+            }
+        }
+        Map<String, Object> root = new LinkedHashMap<String, Object>();
+        root.put("schema", "llm-benchmark-authz/1");
+        root.put("mode", "llm-record-replay@v1");
+        root.put("corpus", "authz-logic（TODO-191 PR-E：TODO-190 SAST 门禁语料零泄漏转制，"
+                + "缺失型控制类 3 组 × Java/Go）");
+        root.put("sampleVersion", "authz-logic" + seeds.size() + "@" + MODEL);
+        root.put("equivalence", "STRUCTURAL（结论级——同 seeds60 预检裁决）");
+        root.put("seedCount", seeds.size());
+        root.put("vulnerableSeeds", vulnerableSeeds);
+        root.put("safeSeeds", seeds.size() - vulnerableSeeds);
+        root.put("runs", runs);
+        root.put("varianceSeeds", varianceLog);
+        JSONObject byMode = new JSONObject(new LinkedHashMap<String, Object>());
+        byMode.put("GATEKEEPER", JSONObject.parseObject(com.alibaba.fastjson2.JSON.toJSONString(gkSummary)));
+        byMode.put("PLAN_ROAM", JSONObject.parseObject(com.alibaba.fastjson2.JSON.toJSONString(roamSummary)));
+        byMode.put("recallDelta_G5", BenchmarkMetrics.recallDelta(roamSummary, gkSummary));
+        root.put("modes", byMode);
+        JSONObject byGroup = new JSONObject(new LinkedHashMap<String, Object>());
+        byGroup.put("GATEKEEPER", projectBreakdown(seeds, gatekeeper));
+        byGroup.put("PLAN_ROAM", projectBreakdown(seeds, planRoam));
+        root.put("byGroup", byGroup);
+        Map<String, Object> scope = new LinkedHashMap<String, Object>();
+        scope.put("declared", Boolean.TRUE);
+        scope.put("displayStatus", "COMPLETE_AUTHZ_LOGIC");
+        scope.put("note", "LLM 双模式四指标·权限绕过/越权/逻辑漏洞语料（TODO-191）——"
+                + "衡量 LLM 对缺失型控制漏洞的自主判断（G5 口径：自由巡检 − 守门人召回差，"
+                + "负结果也落档）；与 SAST 行级门禁（authz-logic-stat golden）双口径互补");
         root.put("scope", scope);
         return new JSONObject(root);
     }

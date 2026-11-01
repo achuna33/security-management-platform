@@ -3337,6 +3337,12 @@ public class HitDefectAuditOrchestrator {
                 log.warn("SUPPLEMENT_STATS 事件记录失败 defectId={}：{}", defectId, e.getMessage());
             }
         }
+        // ── 三档分桶（2026-11-01）：AI 判「需要复核」时，按上下文可用性改写 review_reason ──
+        // 区分「无法发现」（零调用方数据）与「无法确认」（有调用方但未到达 HTTP 入口）
+        if (AiAuditAnswerParser.CONCLUSION_NEEDS_REVIEW.equals(
+                AiAuditAnswerParser.normalizeConclusion(conclusion))) {
+            toSave = enhanceReviewReasonWithContext(auditContext, toSave);
+        }
         String guardReason = forcedReviewReason(auditContext, conclusion, evidenceGuardEnabled, parsed, supplementOutcome);
         if (guardReason != null) {
             log.warn("漏洞 AI 审计结论被强制改为人工复核 defectId={} reason={} originalConclusion={} "
@@ -3446,6 +3452,12 @@ public class HitDefectAuditOrchestrator {
             return false;
         }
         if (context == null || !isNegativeConclusion(conclusion)) {
+            return false;
+        }
+        // JWT 族发现（2026-11-01）：函数自身逻辑可判定，AI 否定结论是有据的——
+        // prompt 中已含 JWT 范式提示，不因调用链证据不完整而强制复核
+        String findingType = context.getType();
+        if (findingType != null && findingType.toUpperCase().contains("JWT")) {
             return false;
         }
         AuditEvidenceContext evidence = context.getAuditEvidence();
@@ -3637,7 +3649,16 @@ public class HitDefectAuditOrchestrator {
         List<String> reasons = new ArrayList<String>();
         AuditEvidenceContext evidence = context != null ? context.getAuditEvidence() : null;
         if (evidence == null || !evidence.isAvailable()) {
-            reasons.add("FINDING_EVIDENCE_MISSING");
+            // 三档分桶（2026-11-01）：区分「无法发现」（零数据）与「无法确认」（有数据但不够）
+            // 前者需补数据（调用方上下文），后者需补链路（HTTP 入口到工具函数的完整路径）
+            boolean hasCallerContext = context != null
+                    && context.getFrames() != null
+                    && context.getFrames().size() > 1; // >1 = sink 之外还有帧（调用方/上游）
+            if (hasCallerContext) {
+                reasons.add("TAINT_SOURCE_UNCONFIRMABLE");
+            } else {
+                reasons.add("TAINT_SOURCE_NOT_DISCOVERED");
+            }
         } else {
             if (!evidence.isEvidenceComplete()) {
                 reasons.add(StringUtils.hasText(evidence.getDegradationReason())
@@ -5043,4 +5064,22 @@ public class HitDefectAuditOrchestrator {
                     sendMode, sendReason, segmentBatches, frameCount, totalCodeChars, in, out);
         }
     }
+
+    /**
+     * 三档分桶（2026-11-01）：AI 判「需要人工复核」且 reason 含 FINDING_EVIDENCE_MISSING 时，
+     * 按调用方帧可用性改写为更精确的分桶码：
+     * ① TAINT_SOURCE_NOT_DISCOVERED — frames ≤1（只有 sink 自身，零调用方上下文）→ 需补数据
+     * ② TAINT_SOURCE_UNCONFIRMABLE — frames >1（有调用方/上游帧）→ 需补链路到 HTTP 入口
+     */
+    static String enhanceReviewReasonWithContext(CallChainAuditContext context, String answer) {
+        if (answer == null || !answer.contains("FINDING_EVIDENCE_MISSING")) {
+            return answer;
+        }
+        int frameCount = context != null && context.getFrames() != null
+                ? context.getFrames().size() : 0;
+        String bucket = frameCount > 1
+                ? "TAINT_SOURCE_UNCONFIRMABLE" : "TAINT_SOURCE_NOT_DISCOVERED";
+        return answer.replace("FINDING_EVIDENCE_MISSING", bucket);
+    }
+
 }

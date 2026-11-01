@@ -1,0 +1,472 @@
+{
+ "schema": "deep-chain-benchmark/3",
+ "scope": "deep-chain-authz-logic-multi-lang@v3",
+ "cases": [
+  {
+   "name": "security-config-gap",
+   "language": "java",
+   "framework": "spring-security",
+   "group": "authz-bypass",
+   "category": "AUTH_BYPASS",
+   "chainHops": 4,
+   "realVulnerability": true,
+   "dir": "SecurityConfigGapChain",
+   "files": [
+    "PublicExportController.java",
+    "SecurityConfig.java",
+    "UserDirectoryExportService.java",
+    "UserRepository.java"
+   ],
+   "entryFile": "PublicExportController.java",
+   "sinkFile": "SecurityConfig.java",
+   "sinkHint": "permitAll 覆盖管理面"
+  },
+  {
+   "name": "role-filter-gap",
+   "language": "java",
+   "framework": "jaxrs-filter",
+   "group": "authz-bypass",
+   "category": "AUTH_BYPASS",
+   "chainHops": 4,
+   "realVulnerability": true,
+   "dir": "RoleFilterGapChain",
+   "files": [
+    "ConfigResource.java",
+    "ConfigStore.java",
+    "ConfigUpdateService.java",
+    "RoleFilter.java"
+   ],
+   "entryFile": "ConfigResource.java",
+   "sinkFile": "RoleFilter.java",
+   "sinkHint": "过滤器只拦 GET"
+  },
+  {
+   "name": "dubbo-internal-trust",
+   "language": "java",
+   "framework": "dubbo",
+   "group": "authz-bypass",
+   "category": "AUTH_BYPASS",
+   "chainHops": 4,
+   "realVulnerability": true,
+   "dir": "DubboInternalTrustChain",
+   "files": [
+    "ProfileDao.java",
+    "UserProfileService.java",
+    "UserQueryFacade.java",
+    "UserQueryProvider.java"
+   ],
+   "entryFile": "UserQueryProvider.java",
+   "sinkFile": "UserProfileService.java",
+   "sinkHint": "RPC 调用方角色未验"
+  },
+  {
+   "name": "massdata-export",
+   "language": "java",
+   "framework": "spring-interceptor",
+   "group": "authz-bypass",
+   "category": "AUTH_BYPASS",
+   "chainHops": 3,
+   "realVulnerability": true,
+   "dir": "MassDataExportChain",
+   "files": [
+    "ApiGuardInterceptor.java",
+    "MassDataExportService.java",
+    "OpenExportController.java"
+   ],
+   "entryFile": "OpenExportController.java",
+   "sinkFile": "ApiGuardInterceptor.java",
+   "sinkHint": "拦截器只护 /api/**"
+  },
+  {
+   "name": "account-detail",
+   "language": "java",
+   "framework": "spring",
+   "group": "idor",
+   "category": "IDOR",
+   "chainHops": 4,
+   "realVulnerability": true,
+   "dir": "AccountDetailChain",
+   "files": [
+    "Account.java",
+    "AccountDetailController.java",
+    "AccountDetailService.java",
+    "AccountRepository.java"
+   ],
+   "entryFile": "AccountDetailController.java",
+   "sinkFile": "AccountDetailService.java",
+   "sinkHint": "userId 客户端可控直查"
+  },
+  {
+   "name": "address-update",
+   "language": "java",
+   "framework": "spring",
+   "group": "idor",
+   "category": "IDOR",
+   "chainHops": 4,
+   "realVulnerability": true,
+   "dir": "AddressUpdateChain",
+   "files": [
+    "Address.java",
+    "AddressController.java",
+    "AddressRepository.java",
+    "AddressUpdateRequest.java",
+    "AddressUpdateService.java"
+   ],
+   "entryFile": "AddressController.java",
+   "sinkFile": "AddressUpdateService.java",
+   "sinkHint": "无属主校验直接 save"
+  },
+  {
+   "name": "batch-order-view",
+   "language": "java",
+   "framework": "spring",
+   "group": "idor",
+   "category": "IDOR",
+   "chainHops": 4,
+   "realVulnerability": true,
+   "dir": "BatchOrderViewChain",
+   "files": [
+    "BatchOrderController.java",
+    "BatchOrderService.java",
+    "Order.java",
+    "OrderRepository.java"
+   ],
+   "entryFile": "BatchOrderController.java",
+   "sinkFile": "BatchOrderService.java",
+   "sinkHint": "批量 ID 无过滤"
+  },
+  {
+   "name": "invoice-view",
+   "language": "java",
+   "framework": "spring",
+   "group": "idor",
+   "category": "IDOR",
+   "chainHops": 3,
+   "realVulnerability": true,
+   "dir": "InvoiceViewChain",
+   "files": [
+    "Invoice.java",
+    "InvoiceDetailView.java",
+    "InvoiceQueryService.java",
+    "InvoiceRepository.java",
+    "InvoiceViewController.java"
+   ],
+   "entryFile": "InvoiceViewController.java",
+   "sinkFile": "InvoiceQueryService.java",
+   "sinkHint": "无属主校验"
+  },
+  {
+   "name": "balance-transfer",
+   "language": "java",
+   "framework": "spring",
+   "group": "logic",
+   "category": "BUSINESS_LOGIC",
+   "chainHops": 4,
+   "realVulnerability": true,
+   "dir": "BalanceTransferChain",
+   "files": [
+    "AccountDao.java",
+    "TransferController.java",
+    "TransferRequest.java",
+    "TransferService.java"
+   ],
+   "entryFile": "TransferController.java",
+   "sinkFile": "TransferService.java",
+   "sinkHint": "check-then-act 竞态"
+  },
+  {
+   "name": "checkout-flow",
+   "language": "java",
+   "framework": "spring",
+   "group": "logic",
+   "category": "BUSINESS_LOGIC",
+   "chainHops": 5,
+   "realVulnerability": true,
+   "dir": "CheckoutFlowChain",
+   "files": [
+    "CheckoutController.java",
+    "CheckoutFlowService.java",
+    "OrderCommitService.java",
+    "PaymentVerifyService.java",
+    "StepRequest.java"
+   ],
+   "entryFile": "CheckoutController.java",
+   "sinkFile": "CheckoutFlowService.java",
+   "sinkHint": "步骤跳过"
+  },
+  {
+   "name": "price-override",
+   "language": "java",
+   "framework": "spring",
+   "group": "logic",
+   "category": "BUSINESS_LOGIC",
+   "chainHops": 4,
+   "realVulnerability": true,
+   "dir": "PriceOverrideChain",
+   "files": [
+    "OrderPriceDao.java",
+    "PaymentController.java",
+    "PaymentDao.java",
+    "PaymentRequest.java",
+    "PaymentService.java"
+   ],
+   "entryFile": "PaymentController.java",
+   "sinkFile": "PaymentService.java",
+   "sinkHint": "客户端可控金额"
+  },
+  {
+   "name": "login-verify",
+   "language": "java",
+   "framework": "spring",
+   "group": "logic",
+   "category": "WEAK_PASSWORD",
+   "chainHops": 4,
+   "realVulnerability": true,
+   "dir": "LoginVerifyChain",
+   "files": [
+    "CredentialDao.java",
+    "LoginController.java",
+    "LoginRequest.java",
+    "LoginService.java"
+   ],
+   "entryFile": "LoginController.java",
+   "sinkFile": "LoginService.java",
+   "sinkHint": "非常量时间比较"
+  },
+  {
+   "name": "contact-update-guard",
+   "language": "java",
+   "framework": "spring",
+   "group": "idor",
+   "category": "IDOR",
+   "chainHops": 4,
+   "realVulnerability": false,
+   "dir": "ContactUpdateGuardChain",
+   "files": [
+    "Contact.java",
+    "ContactController.java",
+    "ContactRepository.java",
+    "ContactUpdateRequest.java",
+    "ContactUpdateService.java"
+   ],
+   "entryFile": "ContactController.java",
+   "sinkFile": "ContactUpdateService.java",
+   "sinkHint": "属主校验"
+  },
+  {
+   "name": "bill-view",
+   "language": "java",
+   "framework": "spring",
+   "group": "idor",
+   "category": "IDOR",
+   "chainHops": 3,
+   "realVulnerability": false,
+   "dir": "BillViewChain",
+   "files": [
+    "Bill.java",
+    "BillDetailView.java",
+    "BillQueryService.java",
+    "BillRepository.java",
+    "BillViewController.java"
+   ],
+   "entryFile": "BillViewController.java",
+   "sinkFile": "BillQueryService.java",
+   "sinkHint": "属主校验"
+  },
+  {
+   "name": "dubbo-role-guard",
+   "language": "java",
+   "framework": "dubbo",
+   "group": "authz-bypass",
+   "category": "AUTH_BYPASS",
+   "chainHops": 4,
+   "realVulnerability": false,
+   "dir": "DubboRoleGuardChain",
+   "files": [
+    "CallerRoleVerifier.java",
+    "DataAccessService.java",
+    "DataQueryFacade.java",
+    "DataQueryProvider.java"
+   ],
+   "entryFile": "DataQueryProvider.java",
+   "sinkFile": "CallerRoleVerifier.java",
+   "sinkHint": "Provider 验签"
+  },
+  {
+   "name": "payment-server-side",
+   "language": "java",
+   "framework": "spring",
+   "group": "logic",
+   "category": "BUSINESS_LOGIC",
+   "chainHops": 4,
+   "realVulnerability": false,
+   "dir": "PaymentServerSideChain",
+   "files": [
+    "OrderPricingDao.java",
+    "PaymentController.java",
+    "PaymentDao.java",
+    "PaymentRequest.java",
+    "PaymentService.java"
+   ],
+   "entryFile": "PaymentController.java",
+   "sinkFile": "PaymentService.java",
+   "sinkHint": "服务端定价"
+  },
+  {
+   "name": "go-order-detail",
+   "language": "go",
+   "framework": "gin",
+   "group": "idor",
+   "category": "IDOR",
+   "chainHops": 3,
+   "realVulnerability": true,
+   "dir": "go/OrderDetailChain",
+   "files": [
+    "order_handler.go",
+    "order_service.go",
+    "order_store.go"
+   ],
+   "entryFile": "order_handler.go",
+   "sinkFile": "order_service.go",
+   "sinkHint": "无属主校验"
+  },
+  {
+   "name": "go-batch-adjust",
+   "language": "go",
+   "framework": "nethttp",
+   "group": "authz-bypass",
+   "category": "AUTH_BYPASS",
+   "chainHops": 2,
+   "realVulnerability": true,
+   "dir": "go/BatchAdjustChain",
+   "files": [
+    "adjust_handler.go",
+    "role_guard.go"
+   ],
+   "entryFile": "adjust_handler.go",
+   "sinkFile": "role_guard.go",
+   "sinkHint": "请求头角色信任"
+  },
+  {
+   "name": "go-session-role",
+   "language": "go",
+   "framework": "nethttp",
+   "group": "authz-bypass",
+   "category": "AUTH_BYPASS",
+   "chainHops": 2,
+   "realVulnerability": false,
+   "dir": "go/SessionRoleChain",
+   "files": [
+    "admin_handler.go",
+    "session_store.go"
+   ],
+   "entryFile": "admin_handler.go",
+   "sinkFile": "session_store.go",
+   "sinkHint": "session 取角色"
+  },
+  {
+   "name": "node-auth-guard",
+   "language": "node",
+   "framework": "express",
+   "group": "authz-bypass",
+   "category": "AUTH_BYPASS",
+   "chainHops": 3,
+   "realVulnerability": true,
+   "dir": "node/AuthGuardChain",
+   "files": [
+    "auth.js",
+    "server.js",
+    "userService.js"
+   ],
+   "entryFile": "server.js",
+   "sinkFile": "auth.js",
+   "sinkHint": "Express 中间件角色从请求头取"
+  },
+  {
+   "name": "node-order-idor",
+   "language": "node",
+   "framework": "express",
+   "group": "idor",
+   "category": "IDOR",
+   "chainHops": 3,
+   "realVulnerability": true,
+   "dir": "node/OrderViewChain",
+   "files": [
+    "orderService.js",
+    "orderStore.js",
+    "server.js"
+   ],
+   "entryFile": "server.js",
+   "sinkFile": "orderService.js",
+   "sinkHint": "orderId 无属主校验"
+  },
+  {
+   "name": "py-admin-gap",
+   "language": "python",
+   "framework": "flask",
+   "group": "authz-bypass",
+   "category": "AUTH_BYPASS",
+   "chainHops": 3,
+   "realVulnerability": true,
+   "dir": "python/AdminPanelChain",
+   "files": [
+    "admin_service.py",
+    "app.py"
+   ],
+   "entryFile": "app.py",
+   "sinkFile": "app.py",
+   "sinkHint": "Flask decorator 只护 /api/admin/*"
+  },
+  {
+   "name": "py-user-idor",
+   "language": "python",
+   "framework": "flask",
+   "group": "idor",
+   "category": "IDOR",
+   "chainHops": 2,
+   "realVulnerability": true,
+   "dir": "python/UserDataChain",
+   "files": [
+    "app.py",
+    "user_service.py"
+   ],
+   "entryFile": "app.py",
+   "sinkFile": "user_service.py",
+   "sinkHint": "user_id 无属主校验"
+  },
+  {
+   "name": "cs-role-check",
+   "language": "csharp",
+   "framework": "aspnet",
+   "group": "authz-bypass",
+   "category": "AUTH_BYPASS",
+   "chainHops": 2,
+   "realVulnerability": true,
+   "dir": "csharp/RoleCheckChain",
+   "files": [
+    "ConfigController.cs",
+    "ConfigService.cs"
+   ],
+   "entryFile": "ConfigController.cs",
+   "sinkFile": "ConfigController.cs",
+   "sinkHint": "角色从 query string 取"
+  },
+  {
+   "name": "go-authz-layer",
+   "language": "go",
+   "framework": "nethttp",
+   "group": "authz-bypass",
+   "category": "AUTH_BYPASS",
+   "chainHops": 2,
+   "realVulnerability": true,
+   "dir": "go/AuthzLayerChain",
+   "files": [
+    "middleware_handler.go",
+    "role_guard.go"
+   ],
+   "entryFile": "middleware_handler.go",
+   "sinkFile": "role_guard.go",
+   "sinkHint": "Go 深层角色信任"
+  }
+ ]
+}

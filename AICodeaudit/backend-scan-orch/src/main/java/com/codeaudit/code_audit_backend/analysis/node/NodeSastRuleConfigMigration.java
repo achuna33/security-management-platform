@@ -51,8 +51,8 @@ public class NodeSastRuleConfigMigration implements ApplicationRunner {
                     continue;
                 }
                 try (PreparedStatement ps = conn.prepareStatement(
-                        "INSERT INTO sast_rules (rule_name, rule_description, language, severity, rule_type, pattern, enabled) "
-                                + "VALUES (?, ?, 'javascript', ?, ?, ?, 1)")) {
+                        "INSERT INTO sast_rules (rule_name, rule_description, language, severity, rule_type, pattern, enabled, rule_schema_version, create_time, update_time) "
+                                + "VALUES (?, ?, 'javascript', ?, ?, ?, 1, 2, CURRENT_TIMESTAMP(6), CURRENT_TIMESTAMP(6))")) {
                     ps.setString(1, rule[0]);
                     ps.setString(2, rule[4]);
                     ps.setString(3, rule[1]);

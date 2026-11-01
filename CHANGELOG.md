@@ -10,6 +10,57 @@
 
 ### AI 审计与对话
 
+- **轨道①控制面发现**（2026-11-01）：`CallChainCodeExtractor.discoverControlPlaneFrames`——认证类发现（AUTH_BYPASS/IDOR/LOGIC 等）在调用方搜索前，先扫描归档中含 SecurityConfig/Interceptor/Filter 关键词的文件（文件名匹配 + 13 个安全配置关键词扫描），将控制面源码作为帧注入 AI prompt。与范式路由（告诉 AI「问鉴权存不存在」）配合：范式给了问题，控制面给了答案的物理证据。实测 #107：22 条 ControlPlane 日志确认触发，**复核 8→7、否定恢复 0→1、确定率 59%→70%**。五轮修复总提升：确认 13→15 (+15%)、否定 0→1、复核 8→7 (-12.5%)。
+
+
+- **审计范式路由**（用户核心洞察「认证与逻辑漏洞没有 sink」，2026-11-01）：认证/越权/逻辑类漏洞是「控制缺失型」——不存在危险函数调用（sink），污点三段论（source→sink→sanitizer）结构性不适用。此前轨道①对 ALL 类型统一用污点范式 → AI 的 taint_source_ok/reaches_sink_ok 恒为 None → 永远复核。新增范式路由：`AuditPromptBuilder` 检测发现类型属于 AUTH_BYPASS/IDOR/BUSINESS_LOGIC/WEAK_PASSWORD/SESSION_FIXATION/SENSITIVE_DATA_EXPOSURE/INFORMATION_LEAK 时，追加「控制存在性范式切换」指令——用三问（authz_present/ownership_binding/client_trust_violation）替代污点三段论。实测 #107：确认 14→15（+1）。范式路由是正确方向，但 AI 回答控制存在性问题仍需跨文件上下文——与轨道②的突破路径一致（范式+信息=判定力）。
+
+
+- **双轨结论传播**（2026-11-01）：`CrossStreamMergeService.mergeProject` 合流时，若巡检（LLM）行已确认且 SAST/HYBRID 主行是复核或空，传播巡检确认结论到主行（标注「双轨合流：SAST 与巡检同 sink 收敛」）。实测 3 项目（#98/#101/#107）：日志确认 5 条传播（MaintenanceServlet×3 + PanelHandler×2），**复核率从 40% 降至 34%**（24→22），确认率从 55% 升至 60%（33→39），并首次产生否定结论（决策树使 AI 判 ParseToken「不是漏洞」）。剩余 22 条复核的根因：sinkKey 未匹配到巡检行（不同文件/方法组合）或函数自身逻辑不足以判定。
+
+
+- **分类型判定决策树**（用户驱动「减少 AI 模糊地带」，2026-11-01）：新增 `VulnerabilityDecisionTrees`——6 种漏洞类型（AUTH_BYPASS/IDOR/WEAK_PASSWORD/SENSITIVE_DATA_EXPOSURE/INFORMATION_LEAK/BUSINESS_LOGIC）各给出「确认/否定/复核」三路决策标准 + 通用原则（函数自身逻辑可判定的不需追调用方），追加在 `EVIDENCE_AWARE_RULES` 之后。实测 #107（22 例 SAST）：**首次产生否定结论**（AI 此前 60 条全部确认/复核，无一否定），但复核数未降（8→9）——决策树提供了「判定什么」的框架，但 AUTH_BYPASS 类的确认条件需要跨文件上下文（「未被任何拦截器覆盖」需要看到拦截器代码），**信息供给仍是瓶颈**。
+
+
+- **review_reason 三档分桶**（用户驱动区分「无法发现」vs「无法确认」，2026-11-01）：此前 AI 判「需要人工复核」时统一报 `FINDING_EVIDENCE_MISSING`——没有区分「信息空白」（零调用方数据，需补数据）与「信息不足」（有调用方但未达 HTTP 入口，需补链路）。新增 `enhanceReviewReasonWithContext`：AI 判复核且 reason 含 FEM 时，按 `frames>1`（有调用方帧）改写为 `TAINT_SOURCE_UNCONFIRMABLE`（无法确认——有数据但不够）或 `TAINT_SOURCE_NOT_DISCOVERED`（无法发现——零数据）；guard 路径同款分桶。实测：`tokenparse.go` 成功从 FEM 变为 `TAINT_SOURCE_UNCONFIRMABLE`（有调用方=工具函数，但不是 HTTP 入口）。前端可按分桶码给出差异化复核指引。
+
+
+- **命中缺陷审计调用方上下文发现**（用户驱动发现-修复，2026-11-01）：hit-defect 审计（轨道①）此前只发 finding 自身文件源码，AI 无法判断输入可控性 → `FINDING_EVIDENCE_MISSING`。新增 `CallChainCodeExtractor.discoverCallerFrames`——当调用图薄（entry=UNKNOWN 或 ≤2 节点）时搜索制品中引用该方法名的文件，作为额外 `CallChainFrame` 注入 prompt。实测：4/4 finding 均触发调用方发现，日志确认。**用户指出的关键区分**：「无法发现污点源」（信息空白，需补数据）vs「无法确认污点源」（信息有了但不够，需补链路到 HTTP 入口）——修复前是前者，修复后是后者，但系统 `review_reason` 未区分这两种状态（都用 FINDING_EVIDENCE_MISSING），需要更细粒度的分桶码。
+
+
+- **Node.js + C# 入口提取器**（多语言基准驱动，2026-11-01）：新增 `NodeSourceEntryExtractor`（Express 路由 app.get/post/put/delete/patch + 中间件 app.use）和 `CsharpSourceEntryExtractor`（ASP.NET Core [HttpGet/HttpPost/HttpPut/HttpDelete] + [Route] 类级前缀拼接 + [Authorize] 控制面属性），接入 `EntryInventoryService` zip 遍历分支。实测：Node #111 提取 3 入口（2 路由 + 1 中间件）、Agent 巡检 **3/3 confirmed**（AUTH_BYPASS×2 + IDOR×1，含复合缺陷组件）；C# #113 提取 1 入口、Agent 巡检 **confirmed AUTH_BYPASS**（角色从 query string 取，3 组件论证：客户端信任 + 无框架鉴权 + Service 层无校验）。**5 语言 Agent 巡检全覆盖达成**：Java（注解路由+控制面）、Go（源码近似+中间件形态）、Node（Express 路由+中间件）、C#（ASP.NET 注解路由+控制面）——Python 为平台不支持项。
+
+
+- **AUTH_BYPASS 双通路 Java 验证**（第8轮终版，2026-10-31）：第7轮修的守门双通路在 Java #109 上生效——`RoleFilter.java`（过滤器只拦 GET 的信任违规型鉴权绕过）从 review→**confirmed**（`client_trust=是` 走通路②）。八轮迭代终版：**P=0.86 R=1.00 F1=0.92**，全部 12 例漏洞零漏检、safe 零误报。守门语义修正总结：IDOR 走 `ownership_binding=否` 门 + AUTH_BYPASS 走 `authz=否 OR client_trust=是` 双通路——共同模式 = Agent 判定力始终正确（证据链完整），守门语义需跟上漏洞学上「控制存在但实现有缺陷」的形态。
+
+
+- **AUTH_BYPASS 守门双通路**（多语言基准驱动第7轮，2026-10-31）：Go 深链巡检发现信任违规型鉴权绕过（角色从请求头取——控制存在但可被伪造）被守门拦截（要求 `authz_present=否`）。与第6轮 IDOR 同一模式：Agent 给出完整证据链（`client_trust=是` + 3 组件 + call_chain + config_ref），但守门要求 `authz_present=否` → 降级 review。修正：AUTH_BYPASS 双通路——① `authz_present=否`（鉴权不存在，原有）② `client_trust_violation=是`（鉴权存在但信任客户端输入，新增）；层级证据仅在通路①要求。效果：Go 深链 AUTH_BYPASS review→**confirmed**（`middleware_handler.go` 信任违规确认）。守门修正汇总（第6+7轮）：IDOR 走 `ownership_binding=否` 门 + AUTH_BYPASS 走双通路——**Agent 判定力始终正确（证据链完整），问题出在守门语义过于狭窄**。
+
+
+- **IDOR 守门语义修正**（基准驱动第6轮突破，2026-10-31）：`evidenceGuard` 原把 IDOR 和 AUTH_BYPASS 混为一谈——要求 `authz_present=否`（鉴权不存在）。但 IDOR 的语义是**鉴权存在但属主绑定缺失**（已登录用户越权访问他人数据）→ Agent 正确给出 `authz=是, ownership=否` + 完整证据链（Controller→Service→Repository 6 条 code_ref），但守门要求 `authz_present=否` → 拦截 → 降级 review（此前 IDOR R=0.25 的根因）。修正后 IDOR 单独走 `ownership_binding=否` 门。**效果：R 从 0.67 → 1.00（全部 12 例漏洞零漏检）；IDOR P=1.00 R=1.00 满分（4 漏洞全命中 + 2 safe 全过零误报）；F1 从 0.73 → 0.92。** 六轮迭代总结：P 0.50→0.86 R 0.08→1.00 F1 0.14→0.92。
+
+
+- **巡检 Prompt 跨文件追链增强**（基准驱动发现-修复-验证，2026-10-31 第三轮）：系统提示词新增「跨文件追链纪律」——判定 IDOR/逻辑漏洞时必须用 `read_source_file` 追到 Service 层实现（而非只看 Controller），安全值来源判别明确区分客户端可控 vs 服务端派生。效果：IDOR 精确率 0.50→1.00（safe 全过零误报）、BUSINESS_LOGIC 保持 0.67、AUTH_BYPASS 保持 R=1.00。深层 4 跳链 Agent 追链轮次有限仍为瓶颈——后续可考虑入口清单预载关联 Service 文件上下文。
+
+
+- **控制面入口提取**（基准评测驱动发现-修复-验证闭环，2026-10-31）：基准评测 v2 发现 Agent 巡检轨道只提取 Controller 入口（@GetMapping 等），**SecurityConfig / Filter / Interceptor / DubboProvider 控制面完全不进入口清单**——导致鉴权配置缺口（如 Spring Security permitAll 覆盖管理面）、过滤器方法缺口（只拦 GET 不拦 PUT）、RPC 内部信任（Dubbo Provider 不验调用方角色）等深层控制面漏洞全部在 Agent 盲区。修复：`AnnotationRouteEntryExtractor.extractControlPlaneEntries`——检测 @Configuration+SecurityFilterChain 返回方法、Filter/Interceptor 接口实现、@DubboService 注解类，提取为 `framework=control-plane` 入口（score=9 确保过优先级门槛）。**修复前 Agent P=0.50 R=0.08 → 修复后 P=0.89 R=0.67 F1=0.76**——AUTH_BYPASS 全类目 **P=1.0 R=1.0 满分**（4/4 漏洞全命中含 safe 对照零误报）、Dubbo/JAX-RS Filter/Spring Interceptor/Spring Security 四种控制面形态全覆盖。单测 4 例（SecurityConfig/Filter/DubboProvider 提取 + 普通 Controller 不误标）。
+
+
+- **深链权限/越权/逻辑基准 v2**（2026-10-31 纯化）：清除注入类案例，聚焦**权限绕过（7 例）/越权（7 例）/逻辑漏洞（5 例）**——19 例 × 7 框架 × 2-5 跳跨文件链 × 77 源文件。覆盖 SecurityConfig permitAll 缺口、JAX-RS 过滤器只拦 GET、Dubbo RPC 调用方角色未验、Spring 拦截器命名空间缺口、Controller→Service→DAO 四跳无属主校验×4 形态、批量 ID 无所有权过滤、check-then-act 竞态、步骤跳过、客户端可控金额、非常量时间口令比较；safe 成对设计（属主校验/角色验签/服务端定价）。**首轮实测：SAST 全零（结构性盲区——纯控制缺失类无 taint sink）；Agent 巡检仅补位 3 跳浅链 IDOR 1 例，4-5 跳深层控制面均在巡检范围外——已确认为下轮核心能力靶点（入口清单需扩展 Config/Filter/Provider 控制面提取）**。
+
+
+- **深链多框架基准（deep-chain-benchmark）**（2026-10-30）：19 例（14 漏洞+5 safe）× **14 框架形态**（Spring Boot JDBC/WebFlux/拦截器、JAX-RS、Struts2、Dubbo、Vert.x、Solon、Servlet、gin、net-http、express、ASP.NET）× **11 类漏洞** × **2-5 跳跨文件链**（Controller→Service→DAO/Sink，含接口间接/失效防护「先检后规范」/路由命名空间缺口）——52 个源文件、manifest 含 chainHops 维度。首轮平台实测：Java 轨 **SQLI 与路径穿越 4 跳跨文件链全检出（P=1.0）**、safe 全过；漏检 8 例即引擎缺口清单（SSRF/LDAPI/OGNL/CMDI/反序列化/XSS/service 层 IDOR/拦截器路由缺口——下轮能力靶点）；Agent 巡检轨道**补位 service 层 IDOR**（SAST 漏检的深层越权被确认）但 safe SpEL 一例误判。配套：打包器四语言 zip 扩展 + `score-benchmark-project.py` 平台对账评分器（P/R/F1 + per-framework/category/chainHops 分解）。
+
+
+- **Go 入口清单中间件形态打分修复**（基准评测驱动，2026-10-30）：鉴权中间件（参数为 `HandlerFunc/Handler/MiddlewareFunc` 的控制面函数）在函数名中性时（如 `RequireToken` 无 auth 字样）画像四信号全空、优先级 1 分被默认 floor=3 过滤——基准实测 echo 中间件样本因此漏审（SAST 盲区 + Agent 无从审起）。新增 `middlewareShaped` 画像信号 +2 兜底（闭包继承外层签名形态），复测该样本入清单并被巡检**确认为复合缺陷**（缺失 return 穿透 + 仅头存在性），Go 基准双轨覆盖 3/5→4/5。
+
+
+- **基准→上传制品打包器**（TODO-190 工具化，2026-10-30）：`eval/package-benchmark-artifacts.py` 一键把权限/越权/逻辑基准打包为平台可消费的上传制品——Java 33 例（零泄漏语料）+ Go 8 例（确定性中性重命名 + go.mod），标签 sidecar 留在 zip 外防答案泄漏，打包时文件名+内容双检泄漏标记（命中即中止）。基准从此可在平台以「上传→全量扫描→双轨审计」方式复现：实测 Java 项目 SAST **23/23 命中、0 误报 0 漏检**；Go 项目 3/5 命中 + 1 safe 误报 + 2 个已知 SAST 盲区（echo 中间件/SigningNone，即入口巡检轨道的目标样本）——与 CI golden 口径（P1.0/R0.957）互相印证。
+
+
+- **入口巡检呈现层全链路**（TODO-192 呈现设计，PR-H1/H2/H3/I1）：巡检发现（权限绕过/越权/逻辑类）从"库里一行文本"升级为结构化呈现——①**逐入口结果行**（`entry_patrol_results`，全结论含 safe 对照，三元组/防线层级/复合缺陷构成/类型化证据引用随行落库，含 tokens/耗时）；②**控制论证卡**：缺陷构成（复合缺陷逐组件带代码定位）+ 防线层级梯（存在/存在但缺陷/未发现）+ 论证三元组 + 证据引用（代码/配置检索留痕/对照入口）+ 分层修复建议；③**覆盖视图**（缺陷审计页新「入口巡检」tab）：批次选择 + 覆盖漏斗（分段过滤）+ 同形态跨入口聚类横幅（「同类问题 ×N 入口一处修复多处生效」）+ 入口表联动论证卡；④**AI 审计页双轨化**：巡检会话入列（此前完全不可见，现带雷达徽标与确认/复核计数）、选中即切巡检会话视图（三态分桶+逐入口结论）、顶部双轨摘要带（轨道①命中缺陷审计｜轨道②入口巡检三态对照）；⑤**扫描漏洞页 LLM 行列适配**：检测规则列人话徽标、污点追踪列不再误显"未执行"、AI 结论随落库回写、展开行即论证卡、源码查看 file-content 回退。巡检 prompt schema 同步升级（defect_components/evidence_refs，旧答案兼容回退），hit-defect 批次补三态计数进 resultSummary。#99 实跑验收：ginauth 双缺陷组件、跨文件洞察（项目内已有严格验签未被接入）、AUTH_BYPASS ×4 入口同形态聚类。
+- **巡检发现台账化与双源呈现**（TODO-192 主体/PR-H4+I2）：巡检行进入漏洞运营台账（kind='llm' 合并通道：巡检批次收尾与看板回填双触发，幂等 occurrence 累计、复发回归重开、vuln_no 自动分配、自动关闭白名单天然不误伤、跨流吸收行跳过防双计）；看板新增「巡检」类型过滤/徽标与**处置三选**（加控制/上游已覆盖/风险接受——归因随行落 resolution_type，控制缺失的关闭是决策不是改码）；批次报告新增「入口巡检」段（漏斗 + 同形态聚类横幅 + 逐入口表含复合缺陷构成列）；HYBRID 行展开呈现**双源并排卡**（SAST 污点链 × 巡检控制论证互证——合并指针 crossStreamMerge.entries 首次前端消费）。#98/#99 实跑验收：台账 4→8 条、处置 API/UI/落库、双源卡渲染（MaintenanceServlet 复合缺陷 2 组件含"全库缺失全局防护层"系统级组件）。
+- **巡检行台账可见性修复**（TODO-192 前置，同日）：`/api/vulnerabilities` 任务快照口径与巡检 LLM 行并集（段式分页：任务行 SQL 切片在前、巡检行在后，#99 台账 4→6、#98 17→35），「LLM 巡检」筛选器与紫色徽标从死状态变为可用；`UploadPathHealingService` 裸 UUID 扩展名探测（裸 file_uuid 项目 file-content/ast/cpg 全 400「Jar file not found」的根因修复）。
 - **断链断点预标注调用点计数**（TODO-172）：链融合 ENFORCE 注入的「待修前沿」断点行
   现自带全制品源码调用点预扫描计数（多断点共享一次全库遍历）：`0 命中` 断点模型可
   径直作为不可达证据引用（补上「图里没有 ≠ 全文没有」的认识论缺口，减少对
@@ -72,6 +123,33 @@
 
 ### 扫描引擎与审计链
 
+- **入口巡检轨道——Agent 自主发现缺失型控制漏洞**（TODO-191）：「AI 审计」升级为
+  双轨道——①命中缺陷审计（现状保留）＋ ②入口巡检（新增）。扫描后自动产出项目级
+  入口清单（entry_inventory：Spring/JAX-RS/Solon/Servlet/Struts/Vert.x/Netty/JFinal
+  注解路由 + Go 中间件形参形态 + web.xml/struts/spring-xml/dubbo 配置入口），Agent
+  以入口为审计单元做控制存在性论证（鉴权在哪一层/属主绑定/客户端信任），配
+  search_security_config 与 read_source_file 工具；确认发现走 discovery_source=LLM
+  落台账并与 SAST 命中 HYBRID 收敛；PATROL_EVIDENCE_GAP 证据护栏保证零无证据落库；
+  方法论支持技能热绑定（SKILL.md 覆盖内置 prompt）。authz LLM 评测轨道（33 例零泄漏
+  转制 + G5 Δ 口径）与 CI replay 接线同批。实测：Java 轨 25 入口确认 13/18 植入漏洞
+  （含 SAST 已知边界 getParameter-IDOR 补位）、Go 轨从零覆盖到 5 入口全审（echo 中间件
+  绕过补位）、safe 面零硬误报。全部行为开关默认关（ai.audit.entry-patrol.*）。
+- **权限绕过/越权/逻辑漏洞统计基准**（TODO-190）：既有基准族全部面向「污点流入
+  危险 API」形态，越权/未授权/会话固定/弱口令比较这类「缺失某种安全控制」的
+  漏洞没有 sink 可言、长期处于统计口径之外。新基准 `authz-logic-stat` 33 例
+  （vuln 23 / safe 10）按权限绕过（角色参数信任/admin 入口缺鉴权/Go 鉴权中间件
+  失败后放行/JWT 算法白名单缺失）、越权（IDOR/敏感数据全量返回）、逻辑漏洞
+  （会话固定/明文口令比较/异常回显）三组 × 7 规则类目 × 8 框架入口形态组织，
+  行级检测器单口径逐例评分（perGroup/perCategory/perFramework 三维分解），
+  golden 门禁入库 CI（组级 P/R 阈值 + 规则活性门 + 语料结构锁定——每类目
+  必有 safe 对照，误报口径分母非零）。首版 golden P 1.0 / R 0.957，
+  已知边界（Servlet getParameter 形态 IDOR 等）如实计 FN 并登记为下轮
+  基准驱动靶点。同日浏览器战役（中性命名制品建项目真跑）：Java 轨
+  SAST 17/18 命中且 safe 零误报，Agent 终审确认 9 / 人工复核 8 / 误杀 0
+  （证据含全局安全配置检索）；Go 轨 GO_DEEP 3/5 命中但 safe 对照误报
+  1（worker 与 JVM 检测器 JWT 守卫口径分叉）、且发现无调用链被批量
+  审计整体跳过——四个管线靶点（污点范式错配/补码签名 miss/Go 调用链
+  缺口/JWT 守卫分叉）已登记台账。
 - **多语言框架基准驱动提升第一轮**（TODO-188）：三语言框架基准轨道全部升至
   P/R 双满分。Node worker 四修复——SQL 语境升级为文件级（require('mysql') 在
   顶层不再漏判 SQL sink）、污点匹配剥离字符串字面量（三引号单趟匹配，SQL

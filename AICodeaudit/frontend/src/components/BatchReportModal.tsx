@@ -12,6 +12,7 @@
 import React, { useState } from 'react';
 import { Alert, Button, Modal, Spin, Table, Tag, Tooltip, Typography } from 'antd';
 import HoverExpandAlert from './HoverExpandAlert';
+import PatrolReportSection from './entryPatrol/PatrolReportSection';
 import { FileTextOutlined, DownloadOutlined } from '@ant-design/icons';
 import { get } from '../utils/api';
 import { getVulnerabilityTypeLabel } from '../utils/vulnerabilityTypeDisplay';
@@ -624,6 +625,9 @@ const BatchReportModal: React.FC<BatchReportModalProps> = ({
             ) : (
               <Alert type="info" showIcon message="暂无已审缺陷" style={{ marginBottom: 12 }} />
             )}
+
+            {/* 二.五、入口巡检段（PR-H4）：漏斗 + 同形态聚类 + 逐入口结果（复杂漏洞载体） */}
+            {projectId ? <PatrolReportSection projectId={projectId} /> : null}
 
             {/* 三、系统性发现（两段式：事实段先行渲染，复盘段推理到达后插入） */}
             {debriefLoading && !report.debrief && (

@@ -2,7 +2,7 @@ import React, { useRef, useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Form, Input, Button, Typography, Alert } from 'antd';
 import { UserOutlined, LockOutlined, EyeInvisibleOutlined, EyeTwoTone, UploadOutlined, ScanOutlined, BugOutlined, ArrowRightOutlined, SafetyCertificateOutlined } from '@ant-design/icons';
-import { saveStoredUser, clearAuthContext } from '../utils/authz';
+import { saveStoredUser, saveTokenExpiry, clearAuthContext } from '../utils/authz';
 import { redirectToLicenseIfRequired } from '../utils/licenseGuard';
 import { popLoginRedirect } from '../utils/authRedirect';
 import { useThemeTokens } from '../hooks/useThemeTokens';
@@ -51,6 +51,7 @@ const Login: React.FC<LoginProps> = ({ onLoginSuccess }) => {
       if (res.ok) {
         const data = await res.json();
         localStorage.setItem('token', data.token);
+        saveTokenExpiry(data.expiresInSeconds);
         saveStoredUser(data);
         window.dispatchEvent(new Event('auth-login'));
         onLoginSuccess?.();

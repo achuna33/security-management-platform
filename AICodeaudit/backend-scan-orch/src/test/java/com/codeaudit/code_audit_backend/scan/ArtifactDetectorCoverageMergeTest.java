@@ -93,6 +93,20 @@ class ArtifactDetectorCoverageMergeTest {
         assertFalse(hasCode(decision, ArtifactDetectorCoverageMerge.NOT_MAIN_ENGINE_TAINT));
     }
 
+    @Test
+    void pythonSastKeepsMainEngineCompleteness() {
+        // PYTHON_SAST 落地后 python 与 javascript 同口径：主引擎执行时不再按 detector-only 降级
+        ArtifactDetectorCoverageMerge.Decision decision = ArtifactDetectorCoverageMerge.merge(
+                AnalysisCompleteness.COMPLETE,
+                AnalysisEngineCodes.PYTHON_SAST,
+                "python",
+                0,
+                false);
+        assertEquals(AnalysisCompleteness.COMPLETE, decision.getCompleteness());
+        assertTrue(decision.isSastCompleteForMerge());
+        assertFalse(hasCode(decision, ArtifactDetectorCoverageMerge.NOT_MAIN_ENGINE_TAINT));
+    }
+
     private static boolean hasCode(ArtifactDetectorCoverageMerge.Decision decision, String code) {
         for (AnalysisWarning warning : decision.getWarnings()) {
             if (code.equals(warning.getCode())) {

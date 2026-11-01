@@ -403,6 +403,20 @@ public final class AuditPromptDefaults {
                     + "可直接请求 `.js` / `.ts` / `.mjs` 源文件路径（如 `src/services/userService.js`），系统回传文件全文；"
                     + "每轮最多 8 个，按优先级排序：传播断点 > sanitizer > helper / 源文件。\n";
 
+    /**
+     * 供 LanguageSpecComposer 的 Python 段(签名规范)。
+     * 逻辑签名与 PYTHON_SAST 引擎 logicalId 对齐:{@code python:相对路径#函数或类.方法}。
+     */
+    public static final String SIGNATURE_SPEC_PYTHON =
+            "- **requested_methods 规范**：优先从调用栈「签名:」行原样复制完整逻辑串，例如 "
+                    + "`python:app/views.py#list_users` 或 `python:app/services/user_service.py#UserService.query`；"
+                    + "退化格式填 `文件路径#函数名`、`模块.函数名`（如 `views.list_users`）或链上唯一的函数名；"
+                    + "链上存在多个同名函数或方法时禁止只填函数名。\n"
+                    + "签名格式：Python 逻辑签名以 `python:相对路径#函数或类.方法` 表示，"
+                    + "标识符区分大小写，请按源码原样填写。"
+                    + "可直接请求 `.py` 源文件路径（如 `app/views.py`），系统回传文件全文；"
+                    + "每轮最多 8 个，按优先级排序：传播断点 > sanitizer > helper / 源文件。\n";
+
     /** 供 LanguageSpecComposer 的 default 段(未知语言的中立通则)。 */
     public static final String SIGNATURE_SPEC_DEFAULT =
             "- **requested_methods 规范**：优先从调用栈「签名:」行原样复制完整签名；"

@@ -62,6 +62,54 @@ class BoundedProcessLogCaptureTest {
         assertFalse(capture.tail().contains("line-0"));
     }
 
+    // 回归：CLI 通道打开已含 HTTP 通道 worker 日志分段的 task-<id>.log 时，
+    // 曾默认 TRUNCATE_EXISTING 清空整文件——worker 侧失败原因（"分析失败：…"）
+    // 被 CLI 回落输出抹掉，违反"分段追加、互不覆盖"契约。追加写必须保留已有分段。
+    @Test
+    void appendKeepsExistingHttpPullSegment() throws Exception {
+        Path file = tempDir.resolve("task-4.log");
+        String httpSegment = "=== engine=NODE_SAST source=http ===\n"
+                + "# collectedAt=2026-10-28T21:34:00 truncated=false\n"
+                + "[21:33:55.101] 分析失败：boom\n";
+        Files.write(file, httpSegment.getBytes(StandardCharsets.UTF_8));
+        BoundedProcessLogCapture capture = captureOf("cli stderr line\n", file, 1024 * 1024, 2, 4096);
+        capture.start();
+        assertTrue(capture.awaitDrain(5000));
+
+        String content = new String(Files.readAllBytes(file), StandardCharsets.UTF_8);
+        assertTrue(content.contains("分析失败：boom"), "HTTP 通道分段不得被 CLI 通道清空");
+        assertTrue(content.contains("cli stderr line"));
+        assertTrue(content.indexOf("分析失败：boom") < content.indexOf("cli stderr line"),
+                "CLI 输出应追加在已有分段之后");
+        assertFalse(capture.isFileDegraded());
+        assertFalse(capture.isTruncated());
+    }
+
+    // 追加遇上预存在超限文件：预存在字节数计入当前段，首写即滚动到旧段，
+    // 不无限增长也不清空。
+    @Test
+    void appendRotatesWhenExistingFileExceedsSegment() throws Exception {
+        Path file = tempDir.resolve("task-5.log");
+        StringBuilder existing = new StringBuilder();
+        for (int i = 0; i < 400; i++) {
+            existing.append("http-line-").append(i).append("\n");
+        }
+        Files.write(file, existing.toString().getBytes(StandardCharsets.UTF_8));
+        long existingBytes = Files.size(file);
+        BoundedProcessLogCapture capture = captureOf("cli tail line\n", file, 4096, 2, 4096);
+        capture.start();
+        assertTrue(capture.awaitDrain(5000));
+
+        assertTrue(capture.isTruncated(), "预存在超限应触发滚动");
+        Path older = file.resolveSibling(file.getFileName() + ".1");
+        String olderContent = new String(Files.readAllBytes(older), StandardCharsets.UTF_8);
+        String activeContent = new String(Files.readAllBytes(file), StandardCharsets.UTF_8);
+        assertTrue(olderContent.contains("http-line-0"), "旧段保留预存在内容");
+        assertTrue(activeContent.contains("cli tail line"), "新写内容落在 active 段");
+        long totalKept = Files.size(file) + Files.size(older);
+        assertTrue(totalKept <= existingBytes + 4096, "保留总量不超过预存在量+单次上限");
+    }
+
     @Test
     void rotationKeepsRecentSegmentsAndDropsHead() throws Exception {
         Path file = tempDir.resolve("task-3.log");

@@ -20,6 +20,7 @@ public final class LanguageCodes {
     /** JavaScript/TypeScript/Node.js 归一短码（多语言 AI 审计阶段五）。 */
     public static final String JAVASCRIPT = "javascript";
     public static final String CSHARP = "csharp";
+    public static final String PYTHON = "python";
 
     private static final List<String> JAVA_RULE_LANGUAGES = Collections.unmodifiableList(Arrays.asList(
             JAVA,
@@ -43,6 +44,9 @@ public final class LanguageCodes {
     ));
     private static final List<String> CSHARP_RULE_LANGUAGES = Collections.unmodifiableList(Arrays.asList(
             CSHARP, "cs", "c#", "csharp语言", "c#语言", ".net", "dotnet", "aspnet", "all"
+    ));
+    private static final List<String> PYTHON_RULE_LANGUAGES = Collections.unmodifiableList(Arrays.asList(
+            PYTHON, "py", "python语言", "all"
     ));
 
     private LanguageCodes() {
@@ -70,6 +74,9 @@ public final class LanguageCodes {
                 || "csharp语言".equals(lower) || "c#语言".equals(lower)
                 || ".net".equals(lower) || "dotnet".equals(lower) || "aspnet".equals(lower)) {
             return CSHARP;
+        }
+        if ("python".equals(lower) || "py".equals(lower) || "python语言".equals(lower)) {
+            return PYTHON;
         }
         if ("java源码".equals(raw) || "java source".equals(lower) || "java-source".equals(lower)) {
             return JAVA_SOURCE;
@@ -99,6 +106,10 @@ public final class LanguageCodes {
         return CSHARP.equals(normalize(language));
     }
 
+    public static boolean isPython(String language) {
+        return PYTHON.equals(normalize(language));
+    }
+
     public static boolean isJavaFamily(String language) {
         String normalized = normalize(language);
         return JAVA.equals(normalized)
@@ -126,6 +137,9 @@ public final class LanguageCodes {
         if (CSHARP.equals(normalized)) {
             return CSHARP_RULE_LANGUAGES;
         }
+        if (PYTHON.equals(normalized)) {
+            return PYTHON_RULE_LANGUAGES;
+        }
         return Collections.unmodifiableList(Arrays.asList(normalized, "all"));
     }
 
@@ -142,6 +156,9 @@ public final class LanguageCodes {
         }
         if (CSHARP.equals(normalized)) {
             return "C#";
+        }
+        if (PYTHON.equals(normalized)) {
+            return "Python";
         }
         if (JAVA_SOURCE.equals(normalized)) {
             return "Java源码";

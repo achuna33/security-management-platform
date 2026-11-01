@@ -26,8 +26,17 @@ public final class ContextBudgetLedger {
 
     private final long windowTokens;
     private final long reserveTokens;
+    /** 请求侧输出预留（如 skillMaxTokens）：有效预留 = max(配置预留, 输出预留)，单调不降。 */
+    private volatile long completionReserveTokens = 0L;
     /** 最近一次权威 promptTokens（null=尚未回填，仅用启发式）。 */
     private final AtomicReference<Long> lastActualPromptTokens = new AtomicReference<Long>();
+    /**
+     * 最近一次发送前锚定的未校准估算（raw，chars/4 启发式）。
+     * 校准必须用 raw 配对：若用已乘旧系数的估算，ratio = actual/(raw×ratioOld)
+     * 会与旧系数复合，相同消息的后续估算收敛到 actual/ratioOld 而非 actual。
+     * 发送后由 {@link #recordPromptTokens} 一次性消费，防止跨请求错位配对。
+     */
+    private final AtomicReference<Long> pendingSendEstimateRaw = new AtomicReference<Long>();
     private volatile double calibrationRatio = 1.0d;
     private int compactionCount = 0;
 
@@ -62,6 +71,16 @@ public final class ContextBudgetLedger {
 
     /** 消息列表估算（校准系数修正后）。 */
     public long estimateMessages(List<AuditLlmMessage> messages) {
+        return Math.round(rawEstimate(messages) * calibrationRatio);
+    }
+
+    /** 发送前锚定：记录即将发送消息集的未校准估算，供发送后与权威 promptTokens 配对校准。 */
+    public void noteSendEstimate(List<AuditLlmMessage> messages) {
+        pendingSendEstimateRaw.set(rawEstimate(messages));
+    }
+
+    /** 未校准估算：chars/4 启发式 + 每工具调用 16 token 结构开销。 */
+    private long rawEstimate(List<AuditLlmMessage> messages) {
         if (messages == null || messages.isEmpty()) {
             return 0L;
         }
@@ -75,23 +94,39 @@ public final class ContextBudgetLedger {
                 }
             }
         }
-        return Math.round(raw * calibrationRatio);
+        return raw;
     }
 
-    /** 发送前判定：估算超「窗口 − 预留」即需要压缩（预留为收束轮答案空间）。 */
+    /** 请求侧输出预留计入（如 skillMaxTokens）——压缩阈值须给模型输出留足空间。 */
+    public void reserveCompletionTokens(long completionTokens) {
+        if (completionTokens > completionReserveTokens) {
+            completionReserveTokens = completionTokens;
+        }
+    }
+
+    /** 有效预留：max(配置预留, 输出预留)。 */
+    public long getEffectiveReserveTokens() {
+        return Math.max(reserveTokens, completionReserveTokens);
+    }
+
+    /** 发送前判定：估算超「窗口 − 有效预留」即需要压缩（有效预留含输出预算）。 */
     public boolean needsCompaction(List<AuditLlmMessage> messages) {
-        return estimateMessages(messages) > windowTokens - reserveTokens;
+        return estimateMessages(messages) > windowTokens - getEffectiveReserveTokens();
     }
 
-    /** 发送后权威回填：以 Provider 返回的 promptTokens 校准估算系数。 */
+    /** 发送后权威回填：与发送前锚定的 raw 估算一次性配对，校准估算系数（无锚定则只回填）。 */
     public void recordPromptTokens(Long actualPromptTokens) {
         if (actualPromptTokens == null || actualPromptTokens <= 0) {
             return;
         }
         lastActualPromptTokens.set(actualPromptTokens);
+        Long raw = pendingSendEstimateRaw.getAndSet(null);
+        if (raw != null && raw.longValue() > 0) {
+            calibrate(raw.longValue(), actualPromptTokens.longValue());
+        }
     }
 
-    /** 用已知 actual/estimate 对校准比例（供测试与诊断；运行期由 Governor 调用）。 */
+    /** 用已知 actual/estimate 对校准比例（estimate 须为未校准的 raw 估算，防系数复合）。 */
     public void calibrate(long estimated, long actual) {
         if (estimated <= 0 || actual <= 0) {
             return;

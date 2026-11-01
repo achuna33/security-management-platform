@@ -40,6 +40,7 @@ import {
   LANGUAGE_PHP,
   LANGUAGE_JAVASCRIPT,
   LANGUAGE_CSHARP,
+  LANGUAGE_PYTHON,
   analysisEngineLabel,
   getDefaultEngineForLanguage,
   normalizeEngineLabel,
@@ -282,7 +283,7 @@ const ProjectConfig: React.FC = () => {
     }
     setVulnTypesLoading(true);
     try {
-      const languages: SastRuleLanguage[] = ['java', 'go', 'php', 'javascript', 'csharp'];
+      const languages: SastRuleLanguage[] = ['java', 'go', 'php', 'javascript', 'csharp', 'python'];
       const [sastLists, codeQlRules] = await Promise.all([
         Promise.all(languages.map((language) =>
           fetchSastRules(language).catch(() => [] as SastRule[]))),
@@ -368,6 +369,7 @@ const ProjectConfig: React.FC = () => {
     { value: LANGUAGE_PHP, label: 'PHP' },
     { value: LANGUAGE_JAVASCRIPT, label: 'JavaScript' },
     { value: LANGUAGE_CSHARP, label: 'C#' },
+    { value: LANGUAGE_PYTHON, label: 'Python' },
   ];
 
   const labelStyle: React.CSSProperties = {

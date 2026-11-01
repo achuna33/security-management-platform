@@ -1,7 +1,21 @@
 import { theme as antdThemeAlgorithm, type ThemeConfig } from 'antd';
 import type { ThemeTokens } from '../types';
 
+/** hex → rgba；深色皮肤的 rgba() 值原样透传 */
+function hexToRgba(hex: string, alpha: number): string {
+  if (!hex.startsWith('#')) return hex;
+  const normalized = hex.slice(1);
+  if (normalized.length !== 6) return hex;
+  const r = parseInt(normalized.slice(0, 2), 16);
+  const g = parseInt(normalized.slice(2, 4), 16);
+  const b = parseInt(normalized.slice(4, 6), 16);
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
+
 export function toAntdTheme(tokens: ThemeTokens): ThemeConfig {
+  const isDark = tokens.mode === 'dark';
+  // 按钮双层阴影 = 环境投影 + 品牌色柔光（纯色体系，不用渐变）
+  const buttonAmbient = isDark ? '0 1px 2px rgba(0, 0, 0, 0.45)' : '0 1px 2px rgba(16, 24, 40, 0.08)';
   return {
     algorithm:
       tokens.mode === 'dark'
@@ -36,7 +50,16 @@ export function toAntdTheme(tokens: ThemeTokens): ThemeConfig {
       fontFamily: '"Inter", -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif',
     },
     components: {
-      Button: { fontWeight: 500, primaryShadow: '0 2px 3px rgba(37, 99, 235, 0.12)' },
+      Button: {
+        fontWeight: 500,
+        paddingInline: 16,
+        paddingInlineSM: 9,
+        defaultShadow: 'none',
+        defaultHoverBg: tokens.color.interactive.hoverBg,
+        defaultActiveBg: tokens.color.interactive.selectedBg,
+        primaryShadow: `${buttonAmbient}, 0 4px 12px -2px ${hexToRgba(tokens.color.primary, isDark ? 0.38 : 0.28)}`,
+        dangerShadow: `${buttonAmbient}, 0 4px 12px -2px ${hexToRgba(tokens.color.status.error, isDark ? 0.38 : 0.28)}`,
+      },
       Tabs: { titleFontSize: 14, horizontalItemGutter: 28 },
       Layout: {
         bodyBg: tokens.color.bg.page,

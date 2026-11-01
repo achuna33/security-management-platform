@@ -44,6 +44,7 @@ class EngineInspectServiceTest {
 
     private FileUploadController fileUploadController;
     private PhpAnalysisWorkerClient phpAnalysisWorkerClient;
+    private com.codeaudit.code_audit_backend.analysis.worker.PythonAnalysisWorkerClient pythonAnalysisWorkerClient;
     private JavaDeepWorkerClient javaDeepWorkerClient;
     private UploadPathHealingService uploadPathHealingService;
     private CPGParserEngine cpgParserEngine;
@@ -64,8 +65,11 @@ class EngineInspectServiceTest {
         cpgParserEngine = mock(CPGParserEngine.class);
         neo4jService = mock(Neo4jService.class);
         graphGuard = new ProjectGraphMutationGuard(mock(AuditTaskRepository.class));
+        pythonAnalysisWorkerClient = mock(com.codeaudit.code_audit_backend.analysis.worker
+                .PythonAnalysisWorkerClient.class);
         service = new EngineInspectService(fileUploadController, phpAnalysisWorkerClient,
-                javaDeepWorkerClient, uploadPathHealingService, cpgParserEngine, graphGuard, neo4jService);
+                pythonAnalysisWorkerClient, javaDeepWorkerClient, uploadPathHealingService,
+                cpgParserEngine, graphGuard, neo4jService);
     }
 
     private Path zipWithPhpEntry() throws Exception {

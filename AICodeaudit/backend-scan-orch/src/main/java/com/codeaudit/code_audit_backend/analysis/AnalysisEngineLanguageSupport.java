@@ -23,6 +23,9 @@ public final class AnalysisEngineLanguageSupport {
         if (LanguageCodes.isCsharp(language)) {
             return AnalysisEngineCodes.CSHARP_SAST;
         }
+        if (LanguageCodes.isPython(language)) {
+            return AnalysisEngineCodes.PYTHON_SAST;
+        }
         return AnalysisEngineCodes.INTERNAL;
     }
 
@@ -40,6 +43,9 @@ public final class AnalysisEngineLanguageSupport {
         }
         if (AnalysisEngineCodes.CSHARP_SAST.equals(normalizedEngine)) {
             return LanguageCodes.CSHARP;
+        }
+        if (AnalysisEngineCodes.PYTHON_SAST.equals(normalizedEngine)) {
+            return LanguageCodes.PYTHON;
         }
         if (AnalysisEngineCodes.GO_DEEP.equals(normalizedEngine)) {
             return LanguageCodes.GO;
@@ -59,6 +65,9 @@ public final class AnalysisEngineLanguageSupport {
         }
         if (LanguageCodes.isCsharp(language) && AnalysisEngineCodes.isInternalFast(normalizedEngine)) {
             return AnalysisEngineCodes.CSHARP_SAST;
+        }
+        if (LanguageCodes.isPython(language) && AnalysisEngineCodes.isInternalFast(normalizedEngine)) {
+            return AnalysisEngineCodes.PYTHON_SAST;
         }
         assertSupported(normalizedEngine, language);
         return normalizedEngine;
@@ -91,6 +100,10 @@ public final class AnalysisEngineLanguageSupport {
         if (LanguageCodes.isCsharp(language)) {
             return AnalysisEngineCodes.CSHARP_SAST.equals(normalizedEngine);
         }
+        if (LanguageCodes.isPython(language)) {
+            return AnalysisEngineCodes.PYTHON_SAST.equals(normalizedEngine)
+                    || AnalysisEngineCodes.CODEQL.equals(normalizedEngine);
+        }
         if (LanguageCodes.isJavaFamily(language)) {
             return AnalysisEngineCodes.INTERNAL.equals(normalizedEngine)
                     || AnalysisEngineCodes.INTERNAL_FAST.equals(normalizedEngine)
@@ -119,6 +132,9 @@ public final class AnalysisEngineLanguageSupport {
         }
         if (AnalysisEngineCodes.CSHARP_SAST.equals(normalizedEngine)) {
             return "C# 内置引擎";
+        }
+        if (AnalysisEngineCodes.PYTHON_SAST.equals(normalizedEngine)) {
+            return "Python 内置引擎";
         }
         if (AnalysisEngineCodes.AI_MEM.equals(normalizedEngine)) {
             return "AI 技能引擎";

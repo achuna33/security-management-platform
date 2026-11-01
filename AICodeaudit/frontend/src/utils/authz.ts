@@ -23,6 +23,23 @@ export const saveStoredUser = (user: UserAuthContext) => {
 export const clearAuthContext = () => {
   localStorage.removeItem('token');
   localStorage.removeItem('user');
+  localStorage.removeItem('tokenExpiresAt');
+};
+
+/** Token 到期时间戳（ms）：登录响应 expiresInSeconds 换算，供到期预判/展示。 */
+export const saveTokenExpiry = (expiresInSeconds?: number | null) => {
+  if (typeof expiresInSeconds === 'number' && expiresInSeconds > 0) {
+    localStorage.setItem('tokenExpiresAt', String(Date.now() + expiresInSeconds * 1000));
+  } else {
+    localStorage.removeItem('tokenExpiresAt');
+  }
+};
+
+export const getTokenExpiresAt = (): number | null => {
+  const raw = localStorage.getItem('tokenExpiresAt');
+  if (!raw) return null;
+  const value = Number(raw);
+  return Number.isFinite(value) ? value : null;
 };
 
 export const getMenus = (): string[] => {

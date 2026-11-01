@@ -66,6 +66,7 @@ public class EngineInspectService {
 
     private final FileUploadController fileUploadController;
     private final PhpAnalysisWorkerClient phpAnalysisWorkerClient;
+    private final com.codeaudit.code_audit_backend.analysis.worker.PythonAnalysisWorkerClient pythonAnalysisWorkerClient;
     private final JavaDeepWorkerClient javaDeepWorkerClient;
     private final UploadPathHealingService uploadPathHealingService;
     private final CPGParserEngine cpgParserEngine;
@@ -79,6 +80,10 @@ public class EngineInspectService {
             return phpTextInspect(filename, entryName, "ast", "PHP AST",
                     (entry, source) -> phpAnalysisWorkerClient.inspectAst(entry, source).getAstText());
         }
+        if (isPythonEntry(entryName) && pythonAnalysisWorkerClient != null
+                && pythonAnalysisWorkerClient.inspectAvailable()) {
+            return pythonWorkerAst(filename, entryName);
+        }
         if (javaDeepWorkerClient != null && javaDeepWorkerClient.inspectAvailable()) {
             if (isJavaSourceEntry(entryName)) {
                 return javaWorkerAst(filename, entryName);
@@ -90,6 +95,41 @@ public class EngineInspectService {
         // go ast-dump；java worker 不可用 → JVM 门面
         return withSource(fileUploadController.getJarFileAST(filename, entryName),
                 isGoEntry(entryName) ? SOURCE_ENGINE : SOURCE_JVM_FACADE);
+    }
+
+    /** Python：worker ast-dump 同步导出；不可达时 200 + 可读降级文本（对齐 go 失败语义）。 */
+    private ResponseEntity<?> pythonWorkerAst(String filename, String entryName) {
+        EntrySource source = readEntryText(filename, entryName);
+        if (source.errorResponse != null) {
+            return source.errorResponse;
+        }
+        try {
+            com.codeaudit.code_audit_backend.analysis.worker.PythonAstDumpResponse dump =
+                    pythonAnalysisWorkerClient.astDump(entryName, source.text);
+            Map<String, Object> body = new LinkedHashMap<String, Object>();
+            body.put("success", !dump.isParseError());
+            body.put("message", dump.isParseError() ? "Python 源码语法错误" : "成功");
+            // content 为前端 fetchAstContent 的统一取值字段（FileContentResponse 契约）；astText 保留供诊断
+            body.put("content", dump.getAstText());
+            body.put("astText", dump.getAstText());
+            body.put("source", SOURCE_ENGINE);
+            body.put("engine", "PYTHON_SAST");
+            body.put("parseError", dump.isParseError());
+            return ResponseEntity.ok(body);
+        } catch (Exception workerFailure) {
+            log.warn("[code-inspect/ast] python worker 不可达 entry={} reason={}", entryName,
+                    workerFailure.getMessage());
+            Map<String, Object> body = new LinkedHashMap<String, Object>();
+            body.put("success", false);
+            body.put("message", "Python AST 暂不可用（python-analysis-worker 未启用或不可达）："
+                    + workerFailure.getMessage());
+            body.put("content", "// Python AST 暂不可用：worker 未启用或不可达");
+            body.put("astText", "// Python AST 暂不可用：worker 未启用或不可达");
+            body.put("source", SOURCE_ENGINE);
+            body.put("engine", "PYTHON_SAST");
+            body.put("engineUnavailable", true);
+            return ResponseEntity.ok(body);
+        }
     }
 
     // ------------------------------------------------------------ 语法树 Tab（具体语法树）
@@ -228,9 +268,10 @@ public class EngineInspectService {
         if ("java".equals(resolvedLanguage)) {
             return callGraphByClass(projectId, normalizedFile);
         }
-        if (!"go".equals(resolvedLanguage) && !"php".equals(resolvedLanguage)) {
+        if (!"go".equals(resolvedLanguage) && !"php".equals(resolvedLanguage)
+                && !"python".equals(resolvedLanguage)) {
             return ResponseEntity.badRequest().body(
-                    "调用链路仅支持 go / java / php，无法按扩展名推断: " + normalizedFile);
+                    "调用链路仅支持 go / java / php / python，无法按扩展名推断: " + normalizedFile);
         }
         try {
             List<Map<String, Object>> results = queryByFile(projectId, normalizedFile, resolvedLanguage);
@@ -720,6 +761,10 @@ public class EngineInspectService {
 
     private static boolean isPhpEntry(String entryName) {
         return entryName != null && entryName.toLowerCase(Locale.ROOT).endsWith(".php");
+    }
+
+    private static boolean isPythonEntry(String entryName) {
+        return entryName != null && entryName.toLowerCase(Locale.ROOT).endsWith(".py");
     }
 
     private static boolean isGoEntry(String entryName) {

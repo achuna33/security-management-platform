@@ -45,7 +45,31 @@ public class SqlInjectionDetector implements SecurityIssueDetector {
                     + "|flask\\s*\\.\\s*request\\b"
                     + "|self\\s*\\.\\s*get_argument\\s*\\("
                     + "|\\b(searchParams|urlSearchParams)\\s*\\.\\s*get\\s*\\("
+                    // J04-1 对齐：JFinal getPara 系（无接收者）与任意接收者 getParam/getFormAttribute
+                    + "|\\bgetPara(?:Map|Values|ToInt|ToLong|ToBoolean)?\\s*\\("
+                    + "|\\.\\s*getParam\\s*\\("
+                    + "|\\.\\s*getFormAttribute\\s*\\("
                     + ")"
+    );
+
+    /** Solon @Param 绑定注解（org.noear.solon 文件内启用；与 MyBatis @Param 同名须 FQN 防护）。 */
+    private static final Pattern ANNOTATED_SOLON_PARAM_PATTERN = Pattern.compile(
+            "(?i)@(?:[A-Za-z_$][A-Za-z0-9_$]*\\.)*(RequestParam|PathVariable|RequestHeader|CookieValue|RequestBody|RequestPart|ModelAttribute"
+                    + "|QueryParam|FormParam|PathParam|HeaderParam|BeanParam|Param)\\b"
+                    + "(?:\\s*\\([^)]*\\))?\\s+(?:final\\s+)?"
+                    + "((?:[A-Za-z_$][A-Za-z0-9_$.<>\\[\\],?]*\\s+)+)"
+                    + "([A-Za-z_$][A-Za-z0-9_$]*)"
+    );
+    /** 框架表单绑定类（Struts ActionSupport / Spring XML SimpleFormController）：POJO getter 即远端输入。 */
+    private static final Pattern FORM_BINDING_CLASS_PATTERN = Pattern.compile(
+            "extends\\s+(?:[A-Za-z_$][A-Za-z0-9_$]*\\.)*(?:ActionSupport|SimpleFormController)\\b"
+    );
+    /** 表单绑定 getter 调用（getKeyword() / form.getKeyword()）；技术 getter 黑名单防 getConnection 等误染。 */
+    private static final Pattern FORM_BINDING_GETTER_PATTERN = Pattern.compile(
+            "(?:(?:[A-Za-z_$][A-Za-z0-9_$]*)\\s*\\.\\s*)?get(?!Connection|Session|Context|DataSource|Logger|Writer|Reader"
+                    + "|Service|Factory|Manager|Mapper|Repository|Bean|Class|Time|Date|Resource"
+                    + "|Environment|Properties|Init|Parent|Component|Adapter|Handler|Channel|Socket|Stream"
+                    + "|Entity|Model|Meta|Object|Local|Remote)[A-Z]\\w*\\s*\\(\\s*\\)"
     );
     private static final Pattern ANNOTATED_REQUEST_PARAMETER_PATTERN = Pattern.compile(
             "(?i)@(RequestParam|PathVariable|RequestBody|RequestHeader|CookieValue|RequestPart|ModelAttribute"
@@ -152,10 +176,13 @@ public class SqlInjectionDetector implements SecurityIssueDetector {
         String[] codeLines = stripComments(originalLines, normalizedLanguage);
         List<LogicalStatement> statements = buildLogicalStatements(codeLines, normalizedLanguage);
         assignScopes(statements, normalizedLanguage);
+        // 文件级源上下文：Solon @Param 绑定 / 框架表单绑定类（Struts、Spring XML）
+        boolean solonFile = code.contains("org.noear.solon");
+        boolean formBindingClass = FORM_BINDING_CLASS_PATTERN.matcher(code).find();
 
         List<VulnerabilityDTO> findings = new ArrayList<VulnerabilityDTO>();
         Set<String> fingerprints = new HashSet<String>();
-        Map<String, FlowState> states = initializeFlowStates(statements);
+        Map<String, FlowState> states = initializeFlowStates(statements, solonFile);
 
         for (LogicalStatement statement : statements) {
             FlowState state = getOrCreateFlowState(states, statement.scopeId);
@@ -166,7 +193,9 @@ public class SqlInjectionDetector implements SecurityIssueDetector {
                     if (executed != null) {
                         addFinding(findings, fingerprints, filePath,
                                 executed.evidenceLine, executed.methodName, "污点动态SQL进入数据库执行API");
-                    } else if (isTaintedExpression(firstArgument, state.taintedVariables)
+                    } else if ((isTaintedExpression(firstArgument, state.taintedVariables)
+                            || (formBindingClass && FORM_BINDING_GETTER_PATTERN.matcher(
+                                    textWithInterpolationExpressions(firstArgument)).find()))
                             && (isPotentialRawSqlArgument(firstArgument)
                             || containsAnyIdentifier(textWithInterpolationExpressions(firstArgument), state.sqlCandidates))) {
                         addFinding(findings, fingerprints, filePath,
@@ -174,16 +203,19 @@ public class SqlInjectionDetector implements SecurityIssueDetector {
                     }
                 }
             }
-            updateFlowState(statement, state);
+            updateFlowState(statement, state, formBindingClass);
         }
         return findings;
     }
 
-    private Map<String, FlowState> initializeFlowStates(List<LogicalStatement> statements) {
+    private Map<String, FlowState> initializeFlowStates(List<LogicalStatement> statements, boolean solonFile) {
         Map<String, FlowState> states = new HashMap<String, FlowState>();
         for (LogicalStatement statement : statements) {
             FlowState state = getOrCreateFlowState(states, statement.scopeId);
             state.taintedVariables.addAll(extractAnnotatedRequestVariables(statement.text));
+            if (solonFile) {
+                state.taintedVariables.addAll(extractAnnotatedVariables(statement.text, ANNOTATED_SOLON_PARAM_PATTERN));
+            }
             String semanticText = textWithInterpolationExpressions(statement.text);
             if (WEB_HANDLER_PATTERN.matcher(semanticText).find()) {
                 state.taintedVariables.addAll(extractHandlerParameters(statement.text));
@@ -192,12 +224,14 @@ public class SqlInjectionDetector implements SecurityIssueDetector {
         return states;
     }
 
-    private void updateFlowState(LogicalStatement statement, FlowState state) {
+    private void updateFlowState(LogicalStatement statement, FlowState state, boolean formBindingClass) {
         Assignment assignment = parseAssignment(statement.text);
         if (assignment != null) {
             boolean additive = "+=".equals(assignment.operator);
             boolean sourceReach = REQUEST_SOURCE_PATTERN.matcher(
-                    textWithInterpolationExpressions(assignment.expression)).find();
+                    textWithInterpolationExpressions(assignment.expression)).find()
+                    || (formBindingClass && FORM_BINDING_GETTER_PATTERN.matcher(
+                            textWithInterpolationExpressions(assignment.expression)).find());
             boolean taintedReach = containsAnyIdentifier(
                     textWithInterpolationExpressions(assignment.expression), state.taintedVariables);
             boolean referencesCandidate = containsAnyIdentifier(
@@ -405,16 +439,60 @@ public class SqlInjectionDetector implements SecurityIssueDetector {
     }
 
     private Set<String> extractAnnotatedRequestVariables(String statement) {
+        return extractAnnotatedVariables(statement, ANNOTATED_REQUEST_PARAMETER_PATTERN);
+    }
+
+    private Set<String> extractAnnotatedVariables(String statement, Pattern pattern) {
         Set<String> variables = new HashSet<String>();
         String semanticText = textWithInterpolationExpressions(statement);
-        Matcher matcher = ANNOTATED_REQUEST_PARAMETER_PATTERN.matcher(semanticText);
+        Matcher matcher = pattern.matcher(semanticText);
         while (matcher.find()) {
-            if (!isSqlSafeBoundType(matcher.group(2))
+            // type 组字符类含逗号（泛型用），会贪婪吞过参数分隔符（@QueryParam(...) String name, Connection c
+            // → group(3) 误取 connection）。剥泛型后若仍含逗号，按最后一段重解析真实绑定变量。
+            String typeText = matcher.group(2);
+            String variableName = matcher.group(3);
+            int comma = firstCommaOutsideGenerics(typeText);
+            if (comma >= 0) {
+                String head = typeText.substring(0, comma).trim();
+                String name = lastIdentifierOf(head);
+                if (name != null && !name.isEmpty()) {
+                    variableName = name;
+                }
+            }
+            if (!isSqlSafeBoundType(typeText)
                     && !hasSqlSafeValidationAnnotation(parameterSlice(statement, matcher.start(), matcher.end()))) {
-                variables.add(matcher.group(3));
+                variables.add(variableName);
             }
         }
         return variables;
+    }
+
+    /** 泛型外的第一个逗号位置（跨参数分隔）；无则 -1。 */
+    private static int firstCommaOutsideGenerics(String text) {
+        int depth = 0;
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c == '<') {
+                depth++;
+            } else if (c == '>') {
+                depth--;
+            } else if (c == ',' && depth == 0) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private String lastIdentifierOf(String text) {
+        if (text == null || text.trim().isEmpty()) {
+            return null;
+        }
+        String trimmed = text.trim();
+        int end = trimmed.length();
+        while (end > 0 && Character.isJavaIdentifierPart(trimmed.charAt(end - 1))) {
+            end--;
+        }
+        return end < trimmed.length() ? trimmed.substring(end) : null;
     }
 
     private Set<String> extractHandlerParameters(String statement) {

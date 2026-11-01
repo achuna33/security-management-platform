@@ -1,0 +1,315 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { Alert, Empty, Select, Space, Spin, Table, Tag, Typography } from 'antd';
+import { FunnelPlotOutlined, RadarChartOutlined } from '@ant-design/icons';
+import {
+  getEntryInventory, getLatestPatrolResults, getPatrolJobResults, getPatrolJobs,
+} from './api';
+import ControlArgumentCard from './ControlArgumentCard';
+import {
+  CATEGORY_ZH, type EntryInventoryRow, type PatrolJobBrief, type PatrolResultRow,
+  type PatrolVerdict,
+} from './types';
+
+/**
+ * 入口巡检覆盖视图（呈现设计 §4.3/§7.3）——master-detail：
+ * 批次选择 + 覆盖漏斗（分段过滤）+ 同形态聚类横幅 + 入口表 + 控制论证卡。
+ * 挂缺陷审计页「入口巡检」tab；数据 = entry_inventory × entry_patrol_results。
+ */
+
+const VERDICT_TAG: Record<PatrolVerdict, { color: string; label: string }> = {
+  confirmed: { color: 'red', label: 'Agent 确认' },
+  rejected: { color: 'green', label: 'safe' },
+  review: { color: 'orange', label: '需人工复核' },
+  skipped: { color: 'default', label: '跳过' },
+  failed: { color: 'default', label: '失败' },
+};
+
+type Props = {
+  projectId: number | string;
+  /** 深链预选入口（扫描漏洞页 LLM 行跳入） */
+  initialLogicalId?: string | null;
+};
+
+const EntryPatrolCoveragePanel: React.FC<Props> = ({ projectId, initialLogicalId }) => {
+  const [jobs, setJobs] = useState<PatrolJobBrief[]>([]);
+  const [selectedJobId, setSelectedJobId] = useState<number | null>(null);
+  const [rows, setRows] = useState<PatrolResultRow[] | null>(null);
+  const [inventory, setInventory] = useState<EntryInventoryRow[]>([]);
+  const [patternGroups, setPatternGroups] = useState<{}[] | null>(null);
+  const [filter, setFilter] = useState<'all' | PatrolVerdict>('all');
+  const [selectedLogicalId, setSelectedLogicalId] = useState<string | null>(initialLogicalId ?? null);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
+
+  // 批次列表 → 默认选最新
+  useEffect(() => {
+    let alive = true;
+    setLoading(true);
+    setLoadError('');
+    void (async () => {
+      try {
+        const [jobList, inv] = await Promise.all([
+          getPatrolJobs(projectId, 5),
+          getEntryInventory(projectId).catch(() => [] as EntryInventoryRow[]),
+        ]);
+        if (!alive) return;
+        setJobs(jobList);
+        setInventory(inv);
+        if (jobList.length > 0) {
+          setSelectedJobId(jobList[0].jobId);
+        } else {
+          setSelectedJobId(null);
+          setRows([]);
+          setPatternGroups([]);
+        }
+      } catch (e) {
+        if (alive) setLoadError(e instanceof Error ? e.message : '加载巡检批次失败');
+      } finally {
+        if (alive) setLoading(false);
+      }
+    })();
+    return () => { alive = false; };
+  }, [projectId]);
+
+  // 选中批次 → 结果全集（含聚类）
+  useEffect(() => {
+    if (selectedJobId == null) return;
+    let alive = true;
+    void (async () => {
+      try {
+        const data = selectedJobId != null
+          ? await getPatrolJobResults(selectedJobId)
+          : await getLatestPatrolResults(projectId);
+        if (!alive) return;
+        setRows(data.results ?? []);
+        setPatternGroups((data.patternGroups ?? []) as {}[]);
+      } catch {
+        if (alive) {
+          // 旧批次无结果行（PR-H1 之前的批次）→ 降级：空结果 + 提示
+          setRows([]);
+          setPatternGroups([]);
+        }
+      }
+    })();
+    return () => { alive = false; };
+  }, [selectedJobId, projectId]);
+
+  const counts = useMemo(() => {
+    const base: Record<string, number> = { confirmed: 0, rejected: 0, review: 0, skipped: 0, failed: 0 };
+    (rows ?? []).forEach((r) => {
+      if (base[r.verdict] != null) base[r.verdict] += 1;
+    });
+    return base;
+  }, [rows]);
+
+  const filtered = useMemo(() => {
+    const list = rows ?? [];
+    return filter === 'all' ? list : list.filter((r) => r.verdict === filter);
+  }, [rows, filter]);
+
+  const selectedRow = useMemo(() => {
+    const list = rows ?? [];
+    if (selectedLogicalId != null) {
+      const hit = list.find((r) => r.logicalId === selectedLogicalId);
+      if (hit) return hit;
+    }
+    // 默认选首条非 safe 行（确认优先，其次复核）
+    return list.find((r) => r.verdict === 'confirmed')
+      ?? list.find((r) => r.verdict === 'review')
+      ?? list[0]
+      ?? null;
+  }, [rows, selectedLogicalId]);
+
+  const funnelSegments = useCallback(() => {
+    const segs: Array<{ key: PatrolVerdict; label: string; n: number; color: string }> = [
+      { key: 'confirmed', label: '确认', n: counts.confirmed, color: '#cf1322' },
+      { key: 'review', label: '需复核', n: counts.review, color: '#d46b08' },
+      { key: 'rejected', label: 'safe', n: counts.rejected, color: '#389e0d' },
+    ];
+    return segs;
+  }, [counts]);
+
+  if (loading) {
+    return <div style={{ padding: 40, textAlign: 'center' }}><Spin tip="加载巡检覆盖…" /></div>;
+  }
+
+  if (loadError) {
+    return <Alert type="error" showIcon message={`加载巡检覆盖失败：${loadError}`} style={{ margin: 16 }} />;
+  }
+
+  if (jobs.length === 0) {
+    return (
+      <Empty
+        image={Empty.PRESENTED_IMAGE_SIMPLE}
+        description={(
+          <span>
+            该项目还没有入口巡检批次<br />
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+              在 AI 审计页「批量审计」勾选「同时发起入口巡检」，或开启项目配置的扫描后自动巡检
+            </Typography.Text>
+          </span>
+        )}
+        style={{ marginTop: 48 }}
+      />
+    );
+  }
+
+  const totalAudited = (rows ?? []).length;
+  const groups = (patternGroups ?? []) as Array<{
+    patternKey: string; category: string; entryCount: number;
+    entries: Array<{ logicalId: string; methodName?: string | null; verdict: string }>;
+  }>;
+
+  return (
+    <div style={{ padding: '12px 4px', display: 'flex', flexDirection: 'column', gap: 12 }}>
+      {/* 批次选择 */}
+      <Space>
+        <RadarChartOutlined />
+        <Typography.Text strong>巡检批次</Typography.Text>
+        <Select
+          size="small"
+          value={selectedJobId ?? undefined}
+          style={{ minWidth: 220 }}
+          onChange={(v) => { setSelectedJobId(Number(v)); setFilter('all'); }}
+          options={jobs.map((j) => ({
+            value: j.jobId,
+            label: `#${j.jobId} · ${j.status ?? ''} · 确认 ${j.confirmedCount ?? 0} / 复核 ${j.reviewCount ?? 0} / 共 ${j.totalCount ?? 0}`
+              + (j.createdAt ? ` · ${String(j.createdAt).slice(5, 16)}` : ''),
+          }))}
+        />
+        <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+          入口清单 {inventory.length} · 已巡检 {totalAudited}
+        </Typography.Text>
+      </Space>
+
+      {/* 覆盖漏斗 */}
+      <div>
+        <Typography.Title level={5} style={{ marginBottom: 6 }}>
+          <FunnelPlotOutlined style={{ marginRight: 6 }} />覆盖漏斗
+        </Typography.Title>
+        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+          <Tag.CheckableTag
+            checked={filter === 'all'}
+            onChange={() => setFilter('all')}
+          >
+            全部 {totalAudited}
+          </Tag.CheckableTag>
+          {funnelSegments().map((s) => (
+            <Tag.CheckableTag
+              key={s.key}
+              checked={filter === s.key}
+              onChange={() => setFilter(filter === s.key ? 'all' : s.key)}
+            >
+              {s.label} {s.n}
+            </Tag.CheckableTag>
+          ))}
+          <Tag.CheckableTag
+            checked={filter === 'skipped'}
+            onChange={() => setFilter(filter === 'skipped' ? 'all' : 'skipped')}
+          >
+            跳过 {counts.skipped}
+          </Tag.CheckableTag>
+          <Tag.CheckableTag
+            checked={filter === 'failed'}
+            onChange={() => setFilter(filter === 'failed' ? 'all' : 'failed')}
+          >
+            失败 {counts.failed}
+          </Tag.CheckableTag>
+        </div>
+        {totalAudited === 0 && (
+          <Alert
+            type="info"
+            showIcon
+            style={{ marginTop: 8 }}
+            message="该批次没有逐入口结果行（旧版本批次）——重新发起巡检后可查看覆盖视图"
+          />
+        )}
+      </div>
+
+      {/* 同形态跨入口聚类横幅（§9.3） */}
+      {groups.length > 0 && (
+        <Alert
+          type="warning"
+          showIcon
+          message={(
+            <span>
+              {groups.map((g) => (
+                <span key={g.patternKey} style={{ marginRight: 14 }}>
+                  同形态 <b>{CATEGORY_ZH[g.category] ?? g.category}</b> ×{g.entryCount} 入口
+                  （{g.entries.slice(0, 3).map((e) => e.methodName || e.logicalId).join('、')}
+                  {g.entries.length > 3 ? ' 等' : ''}）——一处修复多处生效
+                </span>
+              ))}
+            </span>
+          )}
+        />
+      )}
+
+      {/* master-detail */}
+      <div style={{ display: 'grid', gridTemplateColumns: 'minmax(360px, 44%) minmax(0, 1fr)', gap: 12, alignItems: 'start' }}>
+        <Table<PatrolResultRow>
+          size="small"
+          rowKey="logicalId"
+          dataSource={filtered}
+          pagination={{ pageSize: 20, size: 'small', showSizeChanger: false, hideOnSinglePage: true }}
+          onRow={(r) => ({
+            onClick: () => setSelectedLogicalId(r.logicalId),
+            style: { cursor: 'pointer', background: selectedRow?.logicalId === r.logicalId ? 'rgba(22,119,255,0.08)' : undefined },
+          })}
+          columns={[
+            {
+              title: '入口',
+              dataIndex: 'methodName',
+              render: (_, r) => (
+                <div>
+                  <div style={{ fontFamily: 'monospace', fontSize: 12 }}>{r.methodName || '—'}()</div>
+                  <Typography.Text type="secondary" style={{ fontSize: 11 }}>
+                    {r.filePath}{r.route ? ` · ${r.route}` : ''}
+                  </Typography.Text>
+                </div>
+              ),
+            },
+            {
+              title: '画像',
+              width: 110,
+              render: (_, r) => (
+                <Space size={2} wrap>
+                  {r.adminFlavored ? <Tag style={{ fontSize: 10, lineHeight: '16px' }}>admin</Tag> : null}
+                  {r.takesExternalId ? <Tag style={{ fontSize: 10, lineHeight: '16px' }}>外部ID</Tag> : null}
+                  {r.writeOperation ? <Tag style={{ fontSize: 10, lineHeight: '16px' }}>写</Tag> : null}
+                  {!r.adminFlavored && !r.takesExternalId && !r.writeOperation
+                    ? <Typography.Text type="secondary" style={{ fontSize: 11 }}>—</Typography.Text> : null}
+                </Space>
+              ),
+            },
+            {
+              title: '结论',
+              width: 120,
+              dataIndex: 'verdict',
+              filters: [
+                { text: '确认', value: 'confirmed' },
+                { text: '需复核', value: 'review' },
+                { text: 'safe', value: 'rejected' },
+              ],
+              onFilter: (v, r) => r.verdict === v,
+              render: (v: PatrolVerdict) => {
+                const meta = VERDICT_TAG[v] ?? { color: 'default', label: v };
+                return <Tag color={meta.color}>{meta.label}</Tag>;
+              },
+            },
+          ]}
+        />
+
+        <div style={{ border: '1px solid rgba(128,128,128,0.25)', borderRadius: 10, padding: 14, minHeight: 220 }}>
+          {selectedRow ? (
+            <ControlArgumentCard row={selectedRow} />
+          ) : (
+            <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="选择左侧入口查看控制论证" style={{ marginTop: 40 }} />
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};
+
+export default EntryPatrolCoveragePanel;

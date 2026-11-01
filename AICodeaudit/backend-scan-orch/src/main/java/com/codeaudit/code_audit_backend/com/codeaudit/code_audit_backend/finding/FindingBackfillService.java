@@ -26,6 +26,18 @@ public class FindingBackfillService {
         FindingMergeResult result = resolvedTaskId != null
                 ? findingMergeService.mergeTask(projectId, resolvedTaskId)
                 : FindingMergeResult.builder().build();
+        // TODO-192：巡检行（kind='llm'）与扫描任务无关，随回填一并合并——
+        // 看板手动「同步」不漏巡检发现
+        FindingMergeResult patrol = findingMergeService.mergePatrolFindings(projectId);
+        if (patrol != null && (patrol.getCreated() > 0 || patrol.getLinked() > 0)) {
+            result = FindingMergeResult.builder()
+                    .created(result.getCreated() + patrol.getCreated())
+                    .linked(result.getLinked() + patrol.getLinked())
+                    .regressed(result.getRegressed() + patrol.getRegressed())
+                    .sastCount(result.getSastCount())
+                    .scaCount(result.getScaCount())
+                    .build();
+        }
         vulnNumberAssignService.backfillProject(projectId);
         return result;
     }

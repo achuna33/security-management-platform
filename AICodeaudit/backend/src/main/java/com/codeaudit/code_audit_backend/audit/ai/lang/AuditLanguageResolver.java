@@ -20,6 +20,7 @@ public final class AuditLanguageResolver {
     public static final String PHP = "php";
     public static final String JAVASCRIPT = "javascript";
     public static final String CSHARP = "csharp";
+    public static final String PYTHON = "python";
     /** Go worker 投影的调用图 schema 标记(go-call-graph/v1)。 */
     public static final String GO_CALL_GRAPH_SCHEMA_MARKER = "go-call-graph/";
     /** PHP 引擎逻辑 ID 前缀(php:相对路径#符号#行号)。 */
@@ -27,6 +28,8 @@ public final class AuditLanguageResolver {
     /** JS 逻辑签名前缀(js:相对路径#导出名或Class.method[#行号])。 */
     public static final String JS_SIGNATURE_PREFIX = "js:";
     public static final String CSHARP_SIGNATURE_PREFIX = "csharp:";
+    /** PYTHON_SAST 引擎逻辑 ID 前缀(python:相对路径#函数或类.方法)。 */
+    public static final String PYTHON_SIGNATURE_PREFIX = "python:";
 
     private AuditLanguageResolver() {
     }
@@ -51,6 +54,11 @@ public final class AuditLanguageResolver {
                 && (logicalSignature.startsWith(CSHARP_SIGNATURE_PREFIX)
                 || logicalSignature.startsWith("csharp-il:")
                 || logicalSignature.startsWith("asp:"));
+    }
+
+    /** PYTHON_SAST 逻辑签名固定以 "python:" 开头(python:file#func 或 python:file#Class.method)。 */
+    public static boolean isPythonSignature(String logicalSignature) {
+        return logicalSignature != null && logicalSignature.startsWith(PYTHON_SIGNATURE_PREFIX);
     }
 
     /**
@@ -91,12 +99,22 @@ public final class AuditLanguageResolver {
                 }
             }
         }
+        if (chainFrames != null) {
+            for (CallChainFrame frame : chainFrames) {
+                if (frame != null && isPythonSignature(frame.getLogicalSignature())) {
+                    return PYTHON;
+                }
+            }
+        }
         if (callGraphJson != null && callGraphJson.contains(GO_CALL_GRAPH_SCHEMA_MARKER)) {
             return GO;
         }
         String normalized = LanguageCodes.normalize(projectLanguage);
         if (LanguageCodes.isGo(normalized)) {
             return GO;
+        }
+        if (LanguageCodes.isPython(normalized)) {
+            return PYTHON;
         }
         if (LanguageCodes.isJavaScript(normalized)) {
             return JAVASCRIPT;

@@ -5,6 +5,7 @@
  * 已有进行中的批次时不再允许叠加发起（对齐旧弹窗的恢复保护语义），提示前往会话列表查看。
  */
 import React, { useCallback, useEffect, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { Alert, Button, Checkbox, Modal, Space, Tag, Typography, message } from 'antd';
 import { PlayCircleOutlined } from '@ant-design/icons';
 import HoverExpandAlert from './HoverExpandAlert';
@@ -55,6 +56,11 @@ const BatchExecutionPanel: React.FC<BatchExecutionPanelProps> = ({
   const [neverScanned, setNeverScanned] = useState(false);
   /** 代码已更新场景的显式重扫：先重新扫描最新制品再进审计批次 */
   const [rescanFirst, setRescanFirst] = useState(false);
+  /** TODO-191 双轨道：批量审计发起后并行发起「入口巡检」（Agent 自主发现权限/越权/逻辑类） */
+  const [alsoPatrol, setAlsoPatrol] = useState(true);
+  /** 最近一次并行发起的巡检批次 id（到达链路 ②：运行态卡片给「查看巡检覆盖」入口） */
+  const [patrolJobId, setPatrolJobId] = useState<number | null>(null);
+  const navigate = useNavigate();
 
   // 打开时检查进行中的批次（防重复发起；进行中的批次在会话列表里有实时会话）
   useEffect(() => {
@@ -94,6 +100,34 @@ const BatchExecutionPanel: React.FC<BatchExecutionPanelProps> = ({
       {}
     );
     if (res?.jobId) {
+      if (alsoPatrol) {
+        // TODO-191：入口巡检轨道并行发起——后端未开巡检开关/无入口清单时 400，toast 提示不阻断
+        post<{ jobId?: number }>(`/api/ai-audit/entry-patrol/jobs?projectId=${projectId}`, {})
+          .then((patrol) => {
+            if (patrol?.jobId) {
+              setPatrolJobId(patrol.jobId);
+              message.info({
+                content: (
+                  <span>
+                    入口巡检批次 #{patrol.jobId} 已并行发起
+                    <Button
+                      size="small"
+                      type="link"
+                      style={{ padding: 0, marginLeft: 6 }}
+                      onClick={() => navigate(`/defect-audit?projectId=${projectId}&tab=entry-patrol`)}
+                    >
+                      查看巡检覆盖 →
+                    </Button>
+                  </span>
+                ),
+                duration: 6,
+              });
+            }
+          })
+          .catch((err) => {
+            message.warning(`入口巡检未发起：${err instanceof Error ? err.message : '后端未开启或无入口清单'}`);
+          });
+      }
       if (onStarted) {
         onStarted(res.jobId, res.sessionId ?? null);
       } else {
@@ -102,7 +136,7 @@ const BatchExecutionPanel: React.FC<BatchExecutionPanelProps> = ({
       return res.jobId;
     }
     return null;
-  }, [projectId, onStarted]);
+  }, [projectId, onStarted, alsoPatrol, navigate]);
 
   const handleLaunch = async () => {
     if (projectId == null) return;
@@ -170,6 +204,19 @@ const BatchExecutionPanel: React.FC<BatchExecutionPanelProps> = ({
               <div style={{ marginTop: 6 }}>
                 实时进度、思考过程与工具调用见左侧会话列表中的「批量审计会话」；完成后可再次发起新批次。
               </div>
+              {patrolJobId != null && (
+                <div style={{ marginTop: 6 }}>
+                  并行巡检批次 #{patrolJobId}：
+                  <Button
+                    size="small"
+                    type="link"
+                    style={{ padding: 0, marginLeft: 4 }}
+                    onClick={() => navigate(`/defect-audit?projectId=${projectId}&tab=entry-patrol`)}
+                  >
+                    查看巡检覆盖 →
+                  </Button>
+                </div>
+              )}
             </div>
           )}
         />
@@ -224,6 +271,18 @@ const BatchExecutionPanel: React.FC<BatchExecutionPanelProps> = ({
             </Text>
           </div>
         )}
+        <div style={{ marginTop: 12 }}>
+          <Checkbox
+            checked={alsoPatrol}
+            disabled={launching}
+            onChange={(e) => setAlsoPatrol(e.target.checked)}
+          >
+            同时发起「入口巡检」（TODO-191 双轨道）
+          </Checkbox>
+          <Text type="secondary" style={{ fontSize: 12, display: 'block', marginLeft: 24 }}>
+            Agent 以入口清单为单元自主发现权限绕过/越权/逻辑类漏洞；发现与 SAST 命中自动合并
+          </Text>
+        </div>
         <Text type="secondary" style={{ fontSize: 12, display: 'block', marginTop: 8 }}>
           发起后将自动创建「批量审计会话」：实时展示百分比进度、每条缺陷的 AI 思考过程与工具调用，
           全程可切换会话或离开页面，任务后台持久化。

@@ -1,5 +1,6 @@
 package com.codeaudit.code_audit_backend.util;
 
+import com.codeaudit.code_audit_backend.security.AuthPolicyRuntimeConfig;
 import com.codeaudit.code_audit_backend.security.JwtProperties;
 import io.jsonwebtoken.Claims;
 import io.jsonwebtoken.Jwts;
@@ -14,9 +15,11 @@ import java.util.Map;
 public class JwtUtil {
 
     private final JwtProperties jwtProperties;
+    private final AuthPolicyRuntimeConfig authPolicyRuntimeConfig;
 
-    public JwtUtil(JwtProperties jwtProperties) {
+    public JwtUtil(JwtProperties jwtProperties, AuthPolicyRuntimeConfig authPolicyRuntimeConfig) {
         this.jwtProperties = jwtProperties;
+        this.authPolicyRuntimeConfig = authPolicyRuntimeConfig;
     }
 
     private static final String ISSUER = "aicodeaudit";
@@ -37,7 +40,7 @@ public class JwtUtil {
                 .setSubject(username)
                 .setIssuer(ISSUER)
                 .setIssuedAt(new Date(now))
-                .setExpiration(new Date(now + jwtProperties.getExpirationMs()))
+                .setExpiration(new Date(now + authPolicyRuntimeConfig.getTokenExpirationMs()))
                 .signWith(SignatureAlgorithm.HS256, jwtProperties.getSecret())
                 .compact();
     }

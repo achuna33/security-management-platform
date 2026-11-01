@@ -83,6 +83,7 @@ class AIAuditControllerChatHistoryTest {
                 mock(HitDefectAuditOrchestrator.class),
                 mock(AiAuditBatchJobService.class),
                 mock(com.codeaudit.code_audit_backend.repository.AiAuditBatchJobRepository.class),
+                mock(com.codeaudit.code_audit_backend.repository.EntryPatrolJobRepository.class),
                 mock(NativeAgentReadinessService.class),
                 runtimeCache,
                 mock(AiAuditLogService.class),

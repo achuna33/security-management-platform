@@ -1,0 +1,269 @@
+{
+ "artifact": "deep-chain-java-benchmark-20261031.zip",
+ "source": "eval/deep-chain-benchmark",
+ "engineHint": "INTERNAL",
+ "cases": [
+  {
+   "name": "security-config-gap",
+   "dir": "SecurityConfigGapChain",
+   "framework": "spring-security",
+   "category": "AUTH_BYPASS",
+   "chainHops": 4,
+   "vulnerable": true,
+   "files": [
+    "PublicExportController.java",
+    "SecurityConfig.java",
+    "UserDirectoryExportService.java",
+    "UserRepository.java"
+   ],
+   "entryFile": "PublicExportController.java",
+   "sinkFile": "SecurityConfig.java"
+  },
+  {
+   "name": "role-filter-gap",
+   "dir": "RoleFilterGapChain",
+   "framework": "jaxrs-filter",
+   "category": "AUTH_BYPASS",
+   "chainHops": 4,
+   "vulnerable": true,
+   "files": [
+    "ConfigResource.java",
+    "ConfigStore.java",
+    "ConfigUpdateService.java",
+    "RoleFilter.java"
+   ],
+   "entryFile": "ConfigResource.java",
+   "sinkFile": "RoleFilter.java"
+  },
+  {
+   "name": "dubbo-internal-trust",
+   "dir": "DubboInternalTrustChain",
+   "framework": "dubbo",
+   "category": "AUTH_BYPASS",
+   "chainHops": 4,
+   "vulnerable": true,
+   "files": [
+    "ProfileDao.java",
+    "UserProfileService.java",
+    "UserQueryFacade.java",
+    "UserQueryProvider.java"
+   ],
+   "entryFile": "UserQueryProvider.java",
+   "sinkFile": "UserProfileService.java"
+  },
+  {
+   "name": "massdata-export",
+   "dir": "MassDataExportChain",
+   "framework": "spring-interceptor",
+   "category": "AUTH_BYPASS",
+   "chainHops": 3,
+   "vulnerable": true,
+   "files": [
+    "ApiGuardInterceptor.java",
+    "MassDataExportService.java",
+    "OpenExportController.java"
+   ],
+   "entryFile": "OpenExportController.java",
+   "sinkFile": "ApiGuardInterceptor.java"
+  },
+  {
+   "name": "account-detail",
+   "dir": "AccountDetailChain",
+   "framework": "spring",
+   "category": "IDOR",
+   "chainHops": 4,
+   "vulnerable": true,
+   "files": [
+    "Account.java",
+    "AccountDetailController.java",
+    "AccountDetailService.java",
+    "AccountRepository.java"
+   ],
+   "entryFile": "AccountDetailController.java",
+   "sinkFile": "AccountDetailService.java"
+  },
+  {
+   "name": "address-update",
+   "dir": "AddressUpdateChain",
+   "framework": "spring",
+   "category": "IDOR",
+   "chainHops": 4,
+   "vulnerable": true,
+   "files": [
+    "Address.java",
+    "AddressController.java",
+    "AddressRepository.java",
+    "AddressUpdateRequest.java",
+    "AddressUpdateService.java"
+   ],
+   "entryFile": "AddressController.java",
+   "sinkFile": "AddressUpdateService.java"
+  },
+  {
+   "name": "batch-order-view",
+   "dir": "BatchOrderViewChain",
+   "framework": "spring",
+   "category": "IDOR",
+   "chainHops": 4,
+   "vulnerable": true,
+   "files": [
+    "BatchOrderController.java",
+    "BatchOrderService.java",
+    "Order.java",
+    "OrderRepository.java"
+   ],
+   "entryFile": "BatchOrderController.java",
+   "sinkFile": "BatchOrderService.java"
+  },
+  {
+   "name": "invoice-view",
+   "dir": "InvoiceViewChain",
+   "framework": "spring",
+   "category": "IDOR",
+   "chainHops": 3,
+   "vulnerable": true,
+   "files": [
+    "Invoice.java",
+    "InvoiceDetailView.java",
+    "InvoiceQueryService.java",
+    "InvoiceRepository.java",
+    "InvoiceViewController.java"
+   ],
+   "entryFile": "InvoiceViewController.java",
+   "sinkFile": "InvoiceQueryService.java"
+  },
+  {
+   "name": "balance-transfer",
+   "dir": "BalanceTransferChain",
+   "framework": "spring",
+   "category": "BUSINESS_LOGIC",
+   "chainHops": 4,
+   "vulnerable": true,
+   "files": [
+    "AccountDao.java",
+    "TransferController.java",
+    "TransferRequest.java",
+    "TransferService.java"
+   ],
+   "entryFile": "TransferController.java",
+   "sinkFile": "TransferService.java"
+  },
+  {
+   "name": "checkout-flow",
+   "dir": "CheckoutFlowChain",
+   "framework": "spring",
+   "category": "BUSINESS_LOGIC",
+   "chainHops": 5,
+   "vulnerable": true,
+   "files": [
+    "CheckoutController.java",
+    "CheckoutFlowService.java",
+    "OrderCommitService.java",
+    "PaymentVerifyService.java",
+    "StepRequest.java"
+   ],
+   "entryFile": "CheckoutController.java",
+   "sinkFile": "CheckoutFlowService.java"
+  },
+  {
+   "name": "price-override",
+   "dir": "PriceOverrideChain",
+   "framework": "spring",
+   "category": "BUSINESS_LOGIC",
+   "chainHops": 4,
+   "vulnerable": true,
+   "files": [
+    "OrderPriceDao.java",
+    "PaymentController.java",
+    "PaymentDao.java",
+    "PaymentRequest.java",
+    "PaymentService.java"
+   ],
+   "entryFile": "PaymentController.java",
+   "sinkFile": "PaymentService.java"
+  },
+  {
+   "name": "login-verify",
+   "dir": "LoginVerifyChain",
+   "framework": "spring",
+   "category": "WEAK_PASSWORD",
+   "chainHops": 4,
+   "vulnerable": true,
+   "files": [
+    "CredentialDao.java",
+    "LoginController.java",
+    "LoginRequest.java",
+    "LoginService.java"
+   ],
+   "entryFile": "LoginController.java",
+   "sinkFile": "LoginService.java"
+  },
+  {
+   "name": "contact-update-guard",
+   "dir": "ContactUpdateGuardChain",
+   "framework": "spring",
+   "category": "IDOR",
+   "chainHops": 4,
+   "vulnerable": false,
+   "files": [
+    "Contact.java",
+    "ContactController.java",
+    "ContactRepository.java",
+    "ContactUpdateRequest.java",
+    "ContactUpdateService.java"
+   ],
+   "entryFile": "ContactController.java",
+   "sinkFile": "ContactUpdateService.java"
+  },
+  {
+   "name": "bill-view",
+   "dir": "BillViewChain",
+   "framework": "spring",
+   "category": "IDOR",
+   "chainHops": 3,
+   "vulnerable": false,
+   "files": [
+    "Bill.java",
+    "BillDetailView.java",
+    "BillQueryService.java",
+    "BillRepository.java",
+    "BillViewController.java"
+   ],
+   "entryFile": "BillViewController.java",
+   "sinkFile": "BillQueryService.java"
+  },
+  {
+   "name": "dubbo-role-guard",
+   "dir": "DubboRoleGuardChain",
+   "framework": "dubbo",
+   "category": "AUTH_BYPASS",
+   "chainHops": 4,
+   "vulnerable": false,
+   "files": [
+    "CallerRoleVerifier.java",
+    "DataAccessService.java",
+    "DataQueryFacade.java",
+    "DataQueryProvider.java"
+   ],
+   "entryFile": "DataQueryProvider.java",
+   "sinkFile": "CallerRoleVerifier.java"
+  },
+  {
+   "name": "payment-server-side",
+   "dir": "PaymentServerSideChain",
+   "framework": "spring",
+   "category": "BUSINESS_LOGIC",
+   "chainHops": 4,
+   "vulnerable": false,
+   "files": [
+    "OrderPricingDao.java",
+    "PaymentController.java",
+    "PaymentDao.java",
+    "PaymentRequest.java",
+    "PaymentService.java"
+   ],
+   "entryFile": "PaymentController.java",
+   "sinkFile": "PaymentService.java"
+  }
+ ]
+}

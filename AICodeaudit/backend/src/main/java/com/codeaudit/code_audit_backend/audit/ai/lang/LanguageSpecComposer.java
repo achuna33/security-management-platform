@@ -94,6 +94,9 @@ public class LanguageSpecComposer {
         if (AuditDialect.SIGNATURE_JS_LOGICAL_V1.equals(signatureDialect)) {
             return AuditPromptDefaults.SIGNATURE_SPEC_JS;
         }
+        if (AuditDialect.SIGNATURE_PYTHON_LOGICAL_V1.equals(signatureDialect)) {
+            return AuditPromptDefaults.SIGNATURE_SPEC_PYTHON;
+        }
         if (AuditDialect.SIGNATURE_JNI_V1.equals(signatureDialect)) {
             return AuditPromptDefaults.SIGNATURE_SPEC_JAVA;
         }
@@ -110,6 +113,9 @@ public class LanguageSpecComposer {
         }
         if (AuditLanguageResolver.JAVASCRIPT.equals(normalized)) {
             return AuditPromptDefaults.SIGNATURE_SPEC_JS;
+        }
+        if (AuditLanguageResolver.PYTHON.equals(normalized)) {
+            return AuditPromptDefaults.SIGNATURE_SPEC_PYTHON;
         }
         if (AuditLanguageResolver.JAVA.equals(normalized)) {
             return AuditPromptDefaults.SIGNATURE_SPEC_JAVA;
@@ -158,6 +164,9 @@ public class LanguageSpecComposer {
         }
         if (AuditLanguageResolver.JAVASCRIPT.equals(code)) {
             return "JavaScript";
+        }
+        if (AuditLanguageResolver.PYTHON.equals(code)) {
+            return "Python";
         }
         return code;
     }

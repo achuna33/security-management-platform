@@ -9,7 +9,6 @@ import org.springframework.util.StringUtils;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
-import java.util.Locale;
 
 /**
  * J-05：附加检测器（轻量文本）覆盖不得冒充调用图污点主引擎完成。
@@ -67,9 +66,9 @@ public final class ArtifactDetectorCoverageMerge {
         if (LanguageCodes.isJavaScript(language)) {
             return !AnalysisEngineCodes.NODE_SAST.equals(normalizedEngine);
         }
-        String raw = language == null ? "" : language.trim().toLowerCase(Locale.ROOT);
-        if ("python".equals(raw) || "py".equals(raw) || "python语言".equals(raw)) {
-            return true;
+        // PYTHON_SAST 落地后 python 与 javascript 同口径：仅主引擎执行时视为有污点覆盖
+        if (LanguageCodes.isPython(language)) {
+            return !AnalysisEngineCodes.PYTHON_SAST.equals(normalizedEngine);
         }
         return false;
     }

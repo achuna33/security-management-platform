@@ -11,6 +11,7 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -52,6 +53,64 @@ class ContextLedgerW2Test {
     }
 
     @Test
+    void 校准闭环_beforeSend锚定_afterReceive按raw配对校准() {
+        ContextGovernor governor = new ContextGovernor(1_000_000, 1000); // 大窗口：不触发压缩
+        ContextBudgetLedger ledger = governor.getLedger();
+        List<AuditLlmMessage> messages = new ArrayList<AuditLlmMessage>();
+        messages.add(AuditLlmMessage.user(repeat('x', 4000))); // raw 估算 1000
+        governor.beforeSend(messages); // 锚定 raw=1000
+        governor.afterReceive(2500L); // 权威 2500 → 比例 2.5
+        assertEquals(2.5d, ledger.getCalibrationRatio(), 0.001);
+        // 校准后 400 字符 → 100 × 2.5 = 250（后续 needsCompaction 判定随之收紧/放宽）
+        assertEquals(250L, ledger.estimateMessages(
+                java.util.Collections.singletonList(AuditLlmMessage.user(repeat('x', 400)))));
+    }
+
+    @Test
+    void 校准闭环_无锚定只回填_配对一次性消费() {
+        ContextBudgetLedger ledger = new ContextBudgetLedger(1000, 100);
+        ledger.recordPromptTokens(5000L); // 无发送锚定：只回填，不动比例
+        assertEquals(1.0d, ledger.getCalibrationRatio(), 0.001);
+        ContextGovernor governor = new ContextGovernor(ledger, new ContextCompactor(3));
+        List<AuditLlmMessage> messages = new ArrayList<AuditLlmMessage>();
+        messages.add(AuditLlmMessage.user(repeat('x', 4000)));
+        governor.beforeSend(messages); // 锚定 raw=1000
+        governor.afterReceive(2000L); // 消费锚定 → 2.0
+        assertEquals(2.0d, ledger.getCalibrationRatio(), 0.001);
+        governor.afterReceive(100_000L); // 锚定已消费：不得用旧锚定错位再校准
+        assertEquals(2.0d, ledger.getCalibrationRatio(), 0.001);
+    }
+
+    @Test
+    void 校准闭环_空或非正promptTokens只回填不校准() {
+        ContextGovernor governor = new ContextGovernor(1_000_000, 1000);
+        ContextBudgetLedger ledger = governor.getLedger();
+        List<AuditLlmMessage> messages = new ArrayList<AuditLlmMessage>();
+        messages.add(AuditLlmMessage.user(repeat('x', 4000)));
+        governor.beforeSend(messages);
+        governor.afterReceive(null);
+        governor.afterReceive(0L);
+        governor.afterReceive(-1L);
+        assertEquals(1.0d, ledger.getCalibrationRatio(), 0.001);
+        assertNull(ledger.getLastActualPromptTokens());
+    }
+
+    @Test
+    void 校准闭环_循环内权威回填驱动校准() {
+        FakeTurnRunner runner = new FakeTurnRunner(2); // 每轮 promptTokens=100
+        ContextGovernor governor = new ContextGovernor(1_000_000, 1000);
+        AgentGraphRunner graph = new AgentGraphRunner(runner, new AgentToolbox())
+                .setContextGovernor(governor);
+        graph.run("sys", "载体", PiScenePolicy.forScene(
+                com.codeaudit.code_audit_backend.audit.ai.nativeagent.NativeAgentRequest.Scene.AUDIT,
+                2), null, null, null);
+        // 循环消息远小于 100 token：权威值必然上调比例（chars/4 低估真实 token）
+        assertTrue(governor.getLedger().getCalibrationRatio() > 1.0d,
+                "运行期校准应被 afterReceive 驱动，而非恒为 1.0");
+        assertEquals(Long.valueOf(100L), governor.getLedger().getLastActualPromptTokens());
+    }
+
+    @Test
     void needsCompaction_窗口减预留为界() {
         ContextBudgetLedger ledger = new ContextBudgetLedger(1000, 200);
         // 3200 字符 → 800 tokens ≤ 800（恰好等于边界：不压缩）
@@ -62,6 +121,26 @@ class ContextLedgerW2Test {
         List<AuditLlmMessage> over = new ArrayList<AuditLlmMessage>();
         over.add(AuditLlmMessage.user(repeat('x', 4000)));
         assertTrue(ledger.needsCompaction(over));
+    }
+
+    @Test
+    void 输出预留计入压缩阈值_单调不降() {
+        ContextBudgetLedger ledger = new ContextBudgetLedger(20000, 8192);
+        List<AuditLlmMessage> messages = new ArrayList<AuditLlmMessage>();
+        messages.add(AuditLlmMessage.user(repeat('x', 16000))); // 4000 tokens
+        assertFalse(ledger.needsCompaction(messages)); // 4000 ≤ 20000−8192
+        ledger.reserveCompletionTokens(16384); // 请求配置 skillMaxTokens=16384
+        assertTrue(ledger.needsCompaction(messages)); // 4000 > 20000−16384
+        assertEquals(16384L, ledger.getEffectiveReserveTokens());
+        ledger.reserveCompletionTokens(1024); // 更小值不降低有效预留
+        assertEquals(16384L, ledger.getEffectiveReserveTokens());
+    }
+
+    @Test
+    void 治理器透传输出预留() {
+        ContextGovernor governor = new ContextGovernor(20000, 8192);
+        governor.reserveCompletionTokens(16384);
+        assertEquals(16384L, governor.getLedger().getEffectiveReserveTokens());
     }
 
     // ------------------------------------------------------------------

@@ -7,6 +7,7 @@ export const ENGINE_GO_DEEP = 'Go高精度引擎';
 export const ENGINE_PHP_SAST = 'PHP内置引擎';
 export const ENGINE_NODE_SAST = 'Node内置引擎';
 export const ENGINE_CSHARP_SAST = 'C#内置引擎';
+export const ENGINE_PYTHON_SAST = 'Python内置引擎';
 // AI_MEM 巡检：常量值是存量存储引擎名（旧任务行原样存储、仅作归一键），展示 label 一律用「AI 巡检引擎」。
 export const ENGINE_AI_MEM = 'AI技能引擎';
 
@@ -16,6 +17,7 @@ export const LANGUAGE_GO = 'go';
 export const LANGUAGE_PHP = 'php';
 export const LANGUAGE_JAVASCRIPT = 'javascript';
 export const LANGUAGE_CSHARP = 'csharp';
+export const LANGUAGE_PYTHON = 'python';
 
 export const ENGINE_OPTIONS = [
   { value: ENGINE_INTERNAL, label: '默认引擎' },
@@ -26,6 +28,7 @@ export const ENGINE_OPTIONS = [
   { value: ENGINE_PHP_SAST, label: 'PHP 内置引擎' },
   { value: ENGINE_NODE_SAST, label: 'Node 内置引擎' },
   { value: ENGINE_CSHARP_SAST, label: 'C# 内置引擎' },
+  { value: ENGINE_PYTHON_SAST, label: 'Python 内置引擎' },
 ];
 
 export const normalizeAnalysisEngine = (engine?: string | null): string => {
@@ -53,6 +56,10 @@ export const normalizeAnalysisEngine = (engine?: string | null): string => {
   if (value === 'CSHARP_SAST' || value === 'C#内置引擎' || value === 'C# 内置引擎') {
     return 'CSHARP_SAST';
   }
+  if (value === 'PYTHON_SAST' || value === 'PY_SAST' || value === 'PYTHON内置引擎'
+    || value === 'PYTHON 内置引擎') {
+    return 'PYTHON_SAST';
+  }
   return value;
 };
 
@@ -68,6 +75,8 @@ export const analysisEngineLabel = (engine?: string | null): string => {
       return 'Node 内置引擎';
     case 'CSHARP_SAST':
       return 'C# 内置引擎';
+    case 'PYTHON_SAST':
+      return 'Python 内置引擎';
     case 'AI_MEM':
       return 'AI 巡检引擎';
     case 'CODEQL':
@@ -133,6 +142,15 @@ export const normalizeEngineLabel = (engine?: string | null): string => {
     || raw === 'C# 内置引擎') {
     return ENGINE_CSHARP_SAST;
   }
+  if (lower === 'python_sast'
+    || lower === 'python-sast'
+    || lower === 'py-sast'
+    || lower === 'py_sast'
+    || lower === 'python'
+    || raw === ENGINE_PYTHON_SAST
+    || raw === 'Python 内置引擎') {
+    return ENGINE_PYTHON_SAST;
+  }
   if (lower === 'ai_mem'
     || lower === 'ai-mem'
     || raw === ENGINE_AI_MEM
@@ -164,6 +182,9 @@ export const normalizeLanguage = (language?: string | null): string => {
     || lower === 'dotnet' || raw === 'csharp语言' || raw === 'c#语言') {
     return LANGUAGE_CSHARP;
   }
+  if (lower === 'python' || lower === 'py' || raw === 'python语言') {
+    return LANGUAGE_PYTHON;
+  }
   return lower;
 };
 
@@ -179,6 +200,9 @@ export const getDefaultEngineForLanguage = (language?: string | null): string =>
   }
   if (normalizeLanguage(language) === LANGUAGE_CSHARP) {
     return ENGINE_CSHARP_SAST;
+  }
+  if (normalizeLanguage(language) === LANGUAGE_PYTHON) {
+    return ENGINE_PYTHON_SAST;
   }
   return ENGINE_INTERNAL;
 };
@@ -201,6 +225,9 @@ export const isEngineSupportedForLanguage = (engine: string, language?: string |
   }
   if (lang === LANGUAGE_CSHARP) {
     return normalizedEngine === ENGINE_CSHARP_SAST;
+  }
+  if (lang === LANGUAGE_PYTHON) {
+    return normalizedEngine === ENGINE_PYTHON_SAST || normalizedEngine === ENGINE_CODEQL;
   }
   if (!lang || lang === 'java' || lang === LANGUAGE_JAVA_SOURCE || lang === LANGUAGE_JAVA_BYTECODE) {
     return normalizedEngine === ENGINE_INTERNAL
@@ -236,11 +263,19 @@ export const getEnginesByLanguage = (language?: string | null) => {
       { value: ENGINE_AI_MEM, label: 'AI 巡检引擎' },
     ];
   }
+  if (normalizeLanguage(language) === LANGUAGE_PYTHON) {
+    return [
+      { value: ENGINE_PYTHON_SAST, label: 'Python 内置引擎' },
+      { value: ENGINE_AI_MEM, label: 'AI 巡检引擎' },
+      { value: ENGINE_CODEQL, label: 'CodeQL（实验性）' },
+    ];
+  }
   return ENGINE_OPTIONS.filter(
     (item) => item.value !== ENGINE_GO_DEEP
       && item.value !== ENGINE_PHP_SAST
       && item.value !== ENGINE_NODE_SAST
-      && item.value !== ENGINE_CSHARP_SAST,
+      && item.value !== ENGINE_CSHARP_SAST
+      && item.value !== ENGINE_PYTHON_SAST,
   );
 };
 

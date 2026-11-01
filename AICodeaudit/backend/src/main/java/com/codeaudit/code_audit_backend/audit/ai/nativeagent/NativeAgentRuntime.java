@@ -202,8 +202,15 @@ public class NativeAgentRuntime {
         long window = com.codeaudit.code_audit_backend.audit.ai.agentloop.ContextWindowResolver.resolve(
                 effectiveModelNameOrNull(chatScope, snapshotModel),
                 contextWindowModelOverrides, contextWindowTokens);
-        return new com.codeaudit.code_audit_backend.audit.ai.agentloop.ContextGovernor(
-                window, contextReserveTokens);
+        com.codeaudit.code_audit_backend.audit.ai.agentloop.ContextGovernor governor =
+                new com.codeaudit.code_audit_backend.audit.ai.agentloop.ContextGovernor(
+                        window, contextReserveTokens);
+        // 请求侧输出预留（skillMaxTokens）计入阈值：配置了大输出上限时固定预留不够
+        Integer completionCap = skillEngineInvoker.currentCompletionCapTokens();
+        if (completionCap != null) {
+            governor.reserveCompletionTokens(completionCap.longValue());
+        }
+        return governor;
     }
 
     /** 生效模型名（快照优先，其次共享配置解析；解析失败/未配置返回 null——回退兜底窗口）。 */

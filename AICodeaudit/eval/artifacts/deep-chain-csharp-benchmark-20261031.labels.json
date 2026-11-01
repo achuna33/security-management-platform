@@ -1,0 +1,21 @@
+{
+ "artifact": "deep-chain-csharp-benchmark-20261031.zip",
+ "source": "eval/deep-chain-benchmark",
+ "engineHint": "CSHARP",
+ "cases": [
+  {
+   "name": "cs-role-check",
+   "dir": "csharp/RoleCheckChain",
+   "framework": "aspnet",
+   "category": "AUTH_BYPASS",
+   "chainHops": 2,
+   "vulnerable": true,
+   "files": [
+    "ConfigController.cs",
+    "ConfigService.cs"
+   ],
+   "entryFile": "ConfigController.cs",
+   "sinkFile": "ConfigController.cs"
+  }
+ ]
+}

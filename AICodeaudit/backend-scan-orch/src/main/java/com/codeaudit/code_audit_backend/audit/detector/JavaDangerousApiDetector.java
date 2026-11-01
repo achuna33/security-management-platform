@@ -4,6 +4,7 @@ import com.codeaudit.code_audit_backend.dto.VulnerabilityDTO;
 
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -120,7 +121,9 @@ public class JavaDangerousApiDetector implements SecurityIssueDetector {
                 frameworkActionClass = className.endsWith("Action")
                         || className.endsWith("Controller")
                         || (parentName != null && (parentName.endsWith("ActionSupport")
-                        || parentName.endsWith("BaseController")));
+                        || parentName.endsWith("BaseController")
+                        // Spring XML 表单控制器：onSubmit(form) 形参即远端输入载体
+                        || parentName.endsWith("SimpleFormController")));
             }
             MethodDeclaration method = null;
             if (!methodDeclarationBuffer.isEmpty()) {
@@ -146,6 +149,7 @@ public class JavaDangerousApiDetector implements SecurityIssueDetector {
                 }
             }
 
+            clearTaintAfterRejectionGuard(lines, i, taintedVariables, taintedFields);
             detectSinks(findings, fingerprints, filePath, i + 1, currentMethod,
                     line, taintedVariables, taintedFields, deserializerVariables);
             detectWeakCryptoLiteral(findings, fingerprints, filePath, i + 1, currentMethod, line);
@@ -291,6 +295,55 @@ public class JavaDangerousApiDetector implements SecurityIssueDetector {
         }
     }
 
+    /** Spring XML 表单生命周期方法（SimpleFormController 系）：表单对象形参承载远端输入。 */
+    private static final Set<String> SPRING_FORM_LIFECYCLE_METHODS = new HashSet<String>(Arrays.asList(
+            "onSubmit", "handleRequestInternal", "doSubmitAction", "formBackingObject",
+            "onBindAndValidate", "doExecute"));
+
+    /** 拒绝式校验守卫：if (x.contains(..)|matches|startsWith|endsWith(...)) 块内 return/throw。 */
+    private static final Pattern REJECTION_GUARD_PATTERN = Pattern.compile(
+            "if\\s*\\([^)]*?\\b([A-Za-z_$][A-Za-z0-9_$]*)\\s*\\.\\s*"
+                    + "(?:contains|matches|startsWith|endsWith|equalsIgnoreCase)\\s*\\("
+    );
+
+    /**
+     * 若第 guardIndex 行是「拒绝式校验守卫」（对某变量做包含/匹配断言，块体提前 return/throw），
+     * 则该变量通过校验后的代码不再视为污点（Netty channelRead 消息经白名单校验即净）。
+     */
+    private void clearTaintAfterRejectionGuard(String[] lines, int guardIndex,
+                                               Set<String> taintedVariables, Set<String> taintedFields) {
+        String line = lines[guardIndex];
+        Matcher guard = REJECTION_GUARD_PATTERN.matcher(line);
+        if (!guard.find()) {
+            return;
+        }
+        String variable = guard.group(1);
+        // 前向看守卫块体（到花括号闭合）：含 return/throw 才是拒绝式守卫
+        int depth = 0;
+        boolean opened = false;
+        for (int j = guardIndex; j < Math.min(lines.length, guardIndex + 12); j++) {
+            String text = lines[j];
+            for (int k = 0; k < text.length(); k++) {
+                char c = text.charAt(k);
+                if (c == '{') {
+                    depth++;
+                    opened = true;
+                } else if (c == '}') {
+                    depth--;
+                }
+            }
+            String code = stripLineComment(text);
+            if (j > guardIndex && (code.contains("return") || code.contains("throw"))) {
+                taintedVariables.remove(variable);
+                taintedFields.remove(variable);
+                return;
+            }
+            if (opened && depth <= 0) {
+                return;
+            }
+        }
+    }
+
     private boolean isTaintedSink(String line,
                                   Pattern sinkPattern,
                                   Set<String> taintedVariables,
@@ -305,10 +358,40 @@ public class JavaDangerousApiDetector implements SecurityIssueDetector {
 
     private boolean isTaintedExpression(String expression, Set<String> taintedVariables, Set<String> taintedFields) {
         String text = expression != null ? expression : "";
-        return REQUEST_SOURCE_PATTERN.matcher(text).find()
-                || containsAnyIdentifier(removeStringLiterals(text), taintedVariables)
-                || containsAnyIdentifier(removeStringLiterals(text), taintedFields)
-                || containsAnyGetterForField(removeStringLiterals(text), taintedFields);
+        if (REQUEST_SOURCE_PATTERN.matcher(text).find()) {
+            return true;
+        }
+        String literalFree = removeStringLiterals(text);
+        if (containsAnyIdentifier(literalFree, taintedVariables)
+                || containsAnyIdentifier(literalFree, taintedFields)
+                || containsAnyGetterForField(literalFree, taintedFields)) {
+            return true;
+        }
+        // 表单绑定 getter：污染载体（形参/字段）上的 getxxx() 即远端输入（Spring XML onSubmit(form).getHost()）
+        return containsGetterCallOnAny(literalFree, taintedVariables)
+                || containsGetterCallOnAny(literalFree, taintedFields);
+    }
+
+    private boolean containsGetterCallOnAny(String text, Set<String> identifiers) {
+        if (text == null || identifiers == null || identifiers.isEmpty()) {
+            return false;
+        }
+        for (String identifier : identifiers) {
+            if (identifier == null || identifier.isEmpty()) {
+                continue;
+            }
+            int index = text.indexOf(identifier + ".");
+            while (index >= 0) {
+                int after = index + identifier.length() + 1;
+                if (after + 3 < text.length()
+                        && text.regionMatches(after, "get", 0, 3)
+                        && Character.isUpperCase(text.charAt(after + 3))) {
+                    return true;
+                }
+                index = text.indexOf(identifier + ".", index + 1);
+            }
+        }
+        return false;
     }
 
     private boolean isSanitizedExpression(String expression) {
@@ -364,6 +447,10 @@ public class JavaDangerousApiDetector implements SecurityIssueDetector {
                 taintedParameters.add(parameters.get(i));
             }
         }
+        // Spring XML 表单生命周期：onSubmit(DiagForm form) 等——非 JDK 前缀的 POJO 形参即表单绑定载体
+        if (frameworkActionClass && SPRING_FORM_LIFECYCLE_METHODS.contains(name)) {
+            taintedParameters.addAll(formObjectParameterNames(parametersText));
+        }
         return new MethodDeclaration(name, parameters, taintedParameters);
     }
 
@@ -414,6 +501,29 @@ public class JavaDangerousApiDetector implements SecurityIssueDetector {
             }
             String name = lastIdentifier(part);
             if (name != null) {
+                names.add(name);
+            }
+        }
+        return names;
+    }
+
+    /** 表单对象形参：类型为自定义 POJO（非 java./javax./原始类型/数组元素原始）时整参标污。 */
+    private List<String> formObjectParameterNames(String parameters) {
+        List<String> names = new ArrayList<String>();
+        if (parameters == null || parameters.trim().isEmpty()) {
+            return names;
+        }
+        for (String part : parameters.split(",")) {
+            String trimmed = part.trim();
+            String name = lastIdentifier(trimmed);
+            String type = trimmed.isEmpty() || name == null ? "" : trimmed.substring(0, trimmed.length() - name.length()).trim();
+            if (name == null || type.isEmpty()) {
+                continue;
+            }
+            String baseType = type.replaceAll("\\[\\]$", "").split("<")[0].trim();
+            boolean jdkType = baseType.startsWith("java.") || baseType.startsWith("javax.")
+                    || baseType.startsWith("jakarta.") || baseType.startsWith("io.");
+            if (!jdkType) {
                 names.add(name);
             }
         }

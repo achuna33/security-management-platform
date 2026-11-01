@@ -55,6 +55,8 @@ public class WorkerLogStore {
     public static final String SOURCE_SPAWN_FAILED = "spawn";
     public static final String SOURCE_SUBMIT_FAILED = "submit";
     public static final String SOURCE_LOG_PULL_FAILED = "log-pull";
+    /** 轮询阶段失败：提交成功后 GET 状态失败（worker 崩溃重启 conn refused / run 状态丢失 404）。 */
+    public static final String SOURCE_POLL_FAILED = "poll";
 
     private static final Pattern UNSAFE_FILENAME_CHARS = Pattern.compile("[^A-Za-z0-9_-]");
     private static final Pattern FILENAME_PATTERN = Pattern.compile("^(task|vulnintel)-(.+)\\.log(\\.\\d+)?$");

@@ -278,6 +278,7 @@ const kindLabel = (kind?: string): string => {
   if (kind.toLowerCase() === 'sast') return '代码';
   if (kind.toLowerCase() === 'sca') return '组件';
   if (kind.toLowerCase() === 'agent') return '智能审计';
+  if (kind.toLowerCase() === 'llm') return '巡检';
   return kind.toUpperCase();
 };
 
@@ -895,13 +896,13 @@ const ProjectFindingsBoard: React.FC<ProjectFindingsBoardProps> = ({ taskId, eng
     }
   }, [projectId, applyFindingUpdate]);
 
-  const handleUpdateStatus = useCallback(async (findingId: number, status: string) => {
+  const handleUpdateStatus = useCallback(async (findingId: number, status: string, resolutionType?: string) => {
     if (!projectId) return;
     setUpdatingField({ id: findingId, field: 'status' });
     try {
       const updated = await patch<ProjectFinding>(
         `/api/projects/${projectId}/findings/${findingId}/status`,
-        { status }
+        resolutionType ? { status, resolutionType } : { status }
       );
       applyFindingUpdate(updated);
       message.success('状态已更新');
@@ -1035,19 +1036,50 @@ const ProjectFindingsBoard: React.FC<ProjectFindingsBoardProps> = ({ taskId, eng
       {
         title: '',
         key: 'agentEvidence',
-        width: 52,
+        width: 108,
         align: 'center',
-        render: (_: unknown, record) =>
-          (record.kind || '').toLowerCase() === 'agent' ? (
-            <Tooltip title="查看 Agent 证据">
-              <Button
-                type="text"
-                icon={<EyeOutlined />}
-                aria-label="查看 Agent 证据"
-                onClick={() => openAgentEvidence(record)}
-              />
-            </Tooltip>
-          ) : null,
+        render: (_: unknown, record) => {
+          const kind = (record.kind || '').toLowerCase();
+          if (kind === 'agent') {
+            return (
+              <Tooltip title="查看 Agent 证据">
+                <Button
+                  type="text"
+                  icon={<EyeOutlined />}
+                  aria-label="查看 Agent 证据"
+                  onClick={() => openAgentEvidence(record)}
+                />
+              </Tooltip>
+            );
+          }
+          if (kind === 'llm') {
+            /* 处置三选（呈现设计 §4.4）：控制缺失的关闭路径是决策不是改码——归因随行留痕 */
+            const items: MenuProps['items'] = [
+              { key: 'control_added', label: '加控制（入口层已补齐）' },
+              { key: 'upstream_covered', label: '上游已覆盖（网关/统一鉴权）' },
+              { key: 'risk_accepted', label: '风险接受（内部接口/豁免）' },
+            ];
+            const disabled = record.status === 'fixed' || record.status === 'risk_accepted';
+            return (
+              <Dropdown
+                menu={{
+                  items,
+                  onClick: ({ key }) => {
+                    if (key === 'risk_accepted') {
+                      handleUpdateStatus(record.id, 'risk_accepted', 'risk_accepted');
+                    } else {
+                      handleUpdateStatus(record.id, 'fixed', key);
+                    }
+                  },
+                }}
+                disabled={disabled || (updatingField?.id === record.id && updatingField.field === 'status')}
+              >
+                <Button size="small" disabled={disabled}>处置…</Button>
+              </Dropdown>
+            );
+          }
+          return null;
+        },
       },
     ],
     [handleUpdateSeverity, handleUpdateStatus, openAgentEvidence, tokens, updatingField]
@@ -1269,6 +1301,7 @@ const ProjectFindingsBoard: React.FC<ProjectFindingsBoardProps> = ({ taskId, eng
                 { value: 'sast', label: '代码' },
                 { value: 'sca', label: '组件' },
                 { value: 'agent', label: '智能审计' },
+                { value: 'llm', label: '巡检' },
               ]}
             />
             <Select

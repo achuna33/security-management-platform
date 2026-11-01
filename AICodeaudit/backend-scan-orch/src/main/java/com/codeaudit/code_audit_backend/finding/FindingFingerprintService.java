@@ -153,6 +153,55 @@ public class FindingFingerprintService {
                 row.getFile(), row.getLine(), row.getMethodName(), row.getType());
     }
 
+    /**
+     * 宽松位置签名（双规则组重复落库修复）：文件段取「基名去扩展」（ClassName ↔ a/b/ClassName.java
+     * 视为同一位置）+ 方法锚 + 类型。仅作位置兜底匹配的二级口径——同一项目内同方法同类型且
+     * 文件基名相同的两个发现几乎必为同一 sink 的双规则组输出（CPG 组 file=类名、行级组
+     * file=路径），精确指纹与严格位置签名因文件段/规则段不同而失配。
+     */
+    public String sastRelaxedLocationSignature(Long projectId, Vulnerability row) {
+        String normalizedFile = fileBasenameNoExtension(row.getFile());
+        String locationAnchor = StringUtils.hasText(row.getMethodName())
+                ? "method:" + row.getMethodName().trim()
+                : "line:" + normalizeLine(row.getLine());
+        String normalizedType = row.getType() == null ? "" : row.getType().trim().toUpperCase(Locale.ROOT);
+        return normalize(String.format("locx|%d|%s|%s|%s",
+                projectId, normalizedFile, locationAnchor, normalizedType));
+    }
+
+    /** 解析存量指纹（v2/v3/legacy）为宽松位置签名；解析失败返回 null。 */
+    public String relaxedSignatureOfFingerprint(String fingerprint) {
+        if (!StringUtils.hasText(fingerprint)) {
+            return null;
+        }
+        String[] parts = fingerprint.trim().split("\\|", -1);
+        String file = null;
+        String anchor = null;
+        String type = null;
+        String project = null;
+        if (parts.length == 7 && (parts[1].equals("v2") || parts[1].equals("v3"))) {
+            project = parts[2]; file = parts[3]; anchor = parts[4]; type = parts[5];
+        } else if (parts.length == 6 && parts[0].equals("sast")) {
+            project = parts[1]; file = parts[2]; anchor = parts[3]; type = parts[4];
+        }
+        if (file == null) {
+            return null;
+        }
+        return normalize(String.format("locx|%s|%s|%s|%s",
+                project, fileBasenameNoExtension(file), anchor, type));
+    }
+
+    private String fileBasenameNoExtension(String file) {
+        if (!StringUtils.hasText(file)) {
+            return "";
+        }
+        String path = file.trim().replace('\\', '/');
+        int slash = path.lastIndexOf('/');
+        String base = slash >= 0 ? path.substring(slash + 1) : path;
+        int dot = base.lastIndexOf('.');
+        return dot > 0 ? base.substring(0, dot) : base;
+    }
+
     public String sastLocationSignature(Long projectId, VulnerabilityDTO dto) {
         return sastLocationSignature(projectId,
                 dto.getFile(), dto.getLine(), dto.getMethodName(), dto.getType());

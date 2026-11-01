@@ -26,6 +26,8 @@ import { useHitDefectsAudit, type HitDefectsDonePayload } from '../hooks/useHitD
 import ChatSessionPanel, { type ChatSessionSummary } from '../components/ChatSessionPanel';
 import BatchExecutionPanel from '../components/BatchExecutionPanel';
 import BatchAuditSessionView from '../components/BatchAuditSessionView';
+import PatrolSessionView from '../components/entryPatrol/PatrolSessionView';
+import DualTrackSummaryStrip from '../components/entryPatrol/DualTrackSummaryStrip';
 import VulnFindingsTable, { type VulnScriptResult } from '../components/VulnFindingsTable';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -1277,6 +1279,7 @@ const AIAudit: React.FC = () => {
     : '无后台任务';
   const quickPrompts = [
     '梳理认证与鉴权链路',
+    '巡检访问控制面：逐入口检查鉴权/属主绑定/客户端信任',
     '分析 upload 接口的文件上传风险',
     '总结核心模块的依赖关系',
   ];
@@ -1525,6 +1528,15 @@ const AIAudit: React.FC = () => {
   const activeBatchJobId = activeBatchSession != null
     ? (activeBatchSession.jobId ?? Number((activeBatchSession.scene ?? '').slice('batch_audit:'.length)))
     : null;
+  /** §8.2b：选中巡检会话（entry_patrol:{jobId}）时切换为巡检会话视图（三态分桶 + 逐入口结论） */
+  const activePatrolSession = useMemo(() => {
+    if (activeChatSessionId == null) return null;
+    const s = chatSessions.find((x) => x.id === activeChatSessionId);
+    return s != null && (s.scene ?? '').startsWith('entry_patrol:') ? s : null;
+  }, [chatSessions, activeChatSessionId]);
+  const activePatrolJobId = activePatrolSession != null
+    ? (activePatrolSession.jobId ?? Number((activePatrolSession.scene ?? '').slice('entry_patrol:'.length)))
+    : null;
 
   /** 批量审计发起交棒：刷新会话列表并切换到新创建的批次会话（实时过程视图） */
   const handleBatchStarted = useCallback((sessionId: number | null) => {
@@ -1673,6 +1685,11 @@ const AIAudit: React.FC = () => {
             </Space>
           </header>
 
+          {/* §8.2c 双轨摘要带：轨道① 命中缺陷审计 ｜ 轨道② 入口巡检 */}
+          {resolvedProjectId ? (
+            <DualTrackSummaryStrip projectId={resolvedProjectId} />
+          ) : null}
+
           {/* 批量审计（job 化，任务持久化不中断）——发起确认弹窗；成功后交棒切换到「批量审计会话」 */}
           <BatchExecutionPanel
             open={batchModalOpen}
@@ -1735,7 +1752,18 @@ const AIAudit: React.FC = () => {
               />
             )}
             <div className="audit-chat-stage">
-              {activeBatchSession != null && activeBatchJobId != null && Number.isFinite(activeBatchJobId) && resolvedProjectId ? (
+              {activePatrolSession != null && activePatrolJobId != null && Number.isFinite(activePatrolJobId) && resolvedProjectId ? (
+                <PatrolSessionView
+                  sessionId={activePatrolSession.id}
+                  jobId={Number(activePatrolJobId)}
+                  projectId={Number(resolvedProjectId)}
+                  onViewCoverage={
+                    resolvedProjectId
+                      ? () => navigate(`/defect-audit?projectId=${resolvedProjectId}&tab=entry-patrol`)
+                      : undefined
+                  }
+                />
+              ) : activeBatchSession != null && activeBatchJobId != null && Number.isFinite(activeBatchJobId) && resolvedProjectId ? (
                 <BatchAuditSessionView
                   sessionId={activeBatchSession.id}
                   jobId={Number(activeBatchJobId)}

@@ -1,0 +1,63 @@
+package com.codeaudit.code_audit_backend.analysis.worker;
+
+import lombok.Data;
+import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.stereotype.Component;
+import org.springframework.util.StringUtils;
+
+import java.nio.file.Files;
+import java.nio.file.Paths;
+
+@Data
+@Component
+@ConfigurationProperties(prefix = "analysis.python.worker")
+public class PythonWorkerProperties {
+
+    private boolean enabled = false;
+
+    private String command = "python3";
+
+    private String scriptPath = "";
+
+    private String framework = "auto";
+
+    private int timeoutSeconds = 300;
+
+    private boolean httpEnabled = false;
+
+    private String httpBaseUrl = "";
+
+    private String httpToken = "";
+
+    private String httpAuthHeaderName = "X-Worker-Token";
+
+    private int httpConnectTimeoutMillis = 2000;
+
+    private int httpReadTimeoutMillis = 600000;
+
+    private int httpPollTimeoutSeconds = 900;
+
+    private int httpPollIntervalMillis = 500;
+
+    /** Fail-closed until CLI smoke: worker failure does not complete as regex. */
+    private boolean fallbackToCompat = false;
+
+    public boolean localAvailable() {
+        // 脚本文件必须真实存在：docker 部署下默认 script-path 指向容器外路径，
+        // 仅凭配置非空会把死通道当可用兜底（每次回落必失败：can't open file）。
+        return enabled && StringUtils.hasText(command) && StringUtils.hasText(scriptPath)
+                && Files.isRegularFile(Paths.get(scriptPath));
+    }
+
+    public boolean remoteAvailable() {
+        return httpEnabled && StringUtils.hasText(httpBaseUrl);
+    }
+
+    public String normalizedEndpoint() {
+        String base = httpBaseUrl == null ? "" : httpBaseUrl.trim();
+        while (base.endsWith("/")) {
+            base = base.substring(0, base.length() - 1);
+        }
+        return base;
+    }
+}

@@ -122,6 +122,16 @@ public class ProjectArchiveSession implements AutoCloseable {
         return null;
     }
 
+    /** 归档 zip 条目枚举（受 zipLock 串行化；预加载 Service 查找用——backend 包 patrol 消费）。 */
+    public java.util.Enumeration<? extends java.util.zip.ZipEntry> zipEntries() {
+        if (zipFile == null) {
+            return java.util.Collections.emptyEnumeration();
+        }
+        synchronized (zipLock) {
+            return zipFile.entries();
+        }
+    }
+
     public boolean isZipReady() {
         return zipFile != null;
     }

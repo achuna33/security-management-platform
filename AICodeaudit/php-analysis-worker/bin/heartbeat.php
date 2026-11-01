@@ -31,17 +31,13 @@ if ($once) {
     exit(0);
 }
 
-$fails = 0;
+// 失败统计与限频日志由 HeartbeatClient::recordOutcome 统一维护（含 meta 上报）
 while ($running) {
     $ok = $client->sendOnce(false);
+    $fails = $client->failsStreak();
     if ($ok) {
-        $fails = 0;
         $delay = (int) ($client->intervalSeconds() * (0.8 + (mt_rand(0, 400) / 1000)));
     } else {
-        $fails++;
-        if ($fails === 1 || $fails % 10 === 0) {
-            fwrite(STDERR, "engine heartbeat failed ({$fails})\n");
-        }
         $delay = min(60, $client->intervalSeconds() * (2 ** min($fails, 3)));
     }
     sleep(max(1, $delay));

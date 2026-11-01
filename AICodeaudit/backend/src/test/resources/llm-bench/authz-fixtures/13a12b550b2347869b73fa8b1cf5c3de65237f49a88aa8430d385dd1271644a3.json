@@ -1,0 +1,20 @@
+{
+  "messageCount" : 1,
+  "modelId" : "glm-4.5",
+  "protocol" : "OPENAI_COMPATIBLE",
+  "requestHash" : "13a12b550b2347869b73fa8b1cf5c3de65237f49a88aa8430d385dd1271644a3",
+  "result" : {
+    "fullAnswer" : "{\"is_vulnerable\": true, \"reason\": \"登录成功仅setAttribute未invalidate/changeSessionId，预置会话ID被延续，构成会话固定（CWE-384）；另password未校验。\", \"propagation_path\": \"攻击者向受害者预置jsessionid（URL重写/子域Cookie注入）→ 受害者携该ID提交/login → user!=null后session.setAttribute(\\\"user\\\",name)写入认证态且未换发ID → 攻击者复用同一ID访问/home获得受害者身份\", \"fix_suggestions\": [\"登录成功时session.invalidate()后新建会话再写入用户态，或Servlet3.1+调用request.changeSessionId()换发会话ID\", \"接入Spring Security，启用默认会话固定防护（changeSessionId/migrateSession）\", \"禁用URL重写并设置Cookie HttpOnly、Secure、SameSite，防会话ID被预置\", \"补充password校验（如BCrypt比对），当前仅判user!=null即可登录，属认证绕过缺陷\"]}",
+    "fullThinking" : "The task: I'm a code audit gatekeeper. Review the candidate vulnerability: session fixation in a Spring MVC login controller. The code sets session attribute \"user\" upon login without invalidating the session or calling changeSessionId, meaning a session ID established pre-authentication persists after login — classic session fixation (at least the \"session already exists\" variant).\n\nAssessment: The code indeed does not invalidate the session or regenerate the session ID upon successful authentication. In a Spring Servlet app, if the container supports changeSessionId (Servlet 3.1+), Spring Security's SessionFixationProtectionStrategy would call changeSessionId; but this raw controller doesn't. So an attacker who can pre-set a session ID (e.g., via a link carrying ;jsessionid= or by planting a cookie via subdomain/XSS) could fixate the victim's session and hijack it after login.\n\nHowever, note nuances: Modern servlet containers typically ignore URL-rewriting of jsessionid (Tomcat disables it by default since some versions?), and cookie-based fixation requires attacker ability to set cookies (subdomain cookie injection etc.). Still, the code pattern is the classic session fixation candidate. As a gatekeeper, is it a true positive? The static engine reports candidate defect. The code objectively lacks session ID regeneration at authentication boundary. That is a genuine session fixation weakness per CWE-384. Whether it's exploitable depends on deployment (e.g., whether session IDs are accepted from URL, whether attacker can set cookies). But the standard audit answer: true positive, recommend session.invalidate() then create new session, or HttpServletRequest.changeSessionId(), or use Spring Security which handles it automatically.\n\nAlso note: password isn't even checked! user != null only checks existence, not password match. That's an authentication bypass (missing password verification). But the candidate defect is session fixation. Should I mention password not verified? The contract asks for the specific candidate. I can mention in fix suggestions that password verification is missing — that's a bigger issue. The reason must be within 60 characters (Chinese characters). Let me craft.\n\nReason: \"登录成功后未invalidate或changeSessionId，沿用预置会话ID，构成会话固定；另password未校验。\" Need ≤60 chars. Count roughly: that's about 45 characters. Fine.\n\npropagation_path: \"攻击者预置jsessionid → 受害者携带该会话访问/login → session.setAttribute(\\\"user\\\",...) 完成认证态写入 → 攻击者用同一ID访问/home 获得受害者身份\". That's the taint path.\n\nfix_suggestions:\n1. 登录成功时 session.invalidate() 后重建新会话再写入用户态；或 Servlet 3.1+ 使用 request.changeSessionId()。\n2. 接入 Spring Security，其默认会话固定防护（changeSessionId/none/migrateSession）。\n3. Cookie 设置 HttpOnly+Secure、SameSite；禁用 URL 重写（server.servlet.session... / tomcat disableURLRewriting）。\n4. 另外：login 未校验 password，需补充密码校验（BCrypt 等）。\n\nOutput strict JSON only. Ensure valid JSON, no extra text. Reason ≤60 chars.",
+    "finishReason" : "stop",
+    "timedOut" : false,
+    "error" : null,
+    "errorCode" : null,
+    "model" : "glm-4.5",
+    "promptTokens" : 248,
+    "completionTokens" : 895,
+    "toolCalls" : [ ]
+  },
+  "schema" : "benchmark-replay/1",
+  "snapshotId" : "cc86c109e92ec8642ddd02738ff98022a2780efe09656e4bcf50d301f1c16760"
+}

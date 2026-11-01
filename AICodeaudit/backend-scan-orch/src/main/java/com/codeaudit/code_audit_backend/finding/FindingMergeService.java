@@ -45,6 +45,7 @@ public class FindingMergeService {
     private final FindingSnapshotSyncService findingSnapshotSyncService;
     private final VulnNumberAssignService vulnNumberAssignService;
     private final FindingDiffResultCache findingDiffResultCache;
+    private final CrossStreamMergeService crossStreamMergeService;
 
     @Transactional
     public FindingMergeResult mergeTask(Long projectId, Long auditTaskId) {
@@ -137,6 +138,92 @@ public class FindingMergeService {
                 .sastCount(sastRows.size())
                 .scaCount(scaRows.size())
                 .build();
+    }
+
+    /**
+     * 巡检行台账合并（TODO-192 主体 / 呈现设计 §七.4-iv）：无任务归属的 LLM 行
+     * （入口巡检 Agent 发现）合入 kind='llm' 台账。
+     *
+     * <p>语义对齐：fingerprint 复用落库时的 finding_fingerprint（即 findingKey
+     * {@code ai-patrol|logicalId|category}，缺失时按行自身键重建同形态）——
+     * 重复巡检幂等关联（occurrenceCount 累计），已关闭台账复发时走既有回归重开；
+     * vuln_no 经 {@link VulnNumberAssignService} 自动分配。auto-close 不作用于
+     * kind='llm'（canAutoCloseKind 白名单仅 sast/sca，巡检行无扫描任务可比对，
+     * 天然不误伤）。跨流合并开启时被并入 SAST 主行（HYBRID 代表）的巡检行跳过——
+     * 同一 sink 由主行单条台账承载，避免双计。</p>
+     */
+    @Transactional
+    public FindingMergeResult mergePatrolFindings(Long projectId) {
+        if (!properties.isRegistryEnabled() || !properties.isMergeOnPersist()) {
+            return FindingMergeResult.builder().build();
+        }
+        Project project = projectService.getProjectEntityById(projectId);
+        LocalDateTime now = LocalDateTime.now();
+        int created = 0;
+        int linked = 0;
+        int skippedAbsorbed = 0;
+        Set<Long> absorbed = crossStreamAbsorbedPatrolIds(projectId);
+        List<Vulnerability> patrolRows = vulnerabilityRepository.findPatrolLedgerRows(projectId);
+        for (Vulnerability row : patrolRows) {
+            if (row == null) {
+                continue;
+            }
+            if (absorbed.contains(row.getId())) {
+                skippedAbsorbed++;
+                continue;
+            }
+            String fp = patrolFingerprint(projectId, row);
+            ProjectFinding existing = projectFindingRepository
+                    .findByProject_IdAndFingerprint(projectId, fp)
+                    .orElse(null);
+            MergeOutcome outcome = mergeRow(project, "llm", fp, row.getSeverity(), row.getName(),
+                    null, null, now, row.getStatus(), existing);
+            if (outcome.created) {
+                created++;
+            } else {
+                linked++;
+            }
+            if (row.getFindingId() == null || !row.getFindingId().equals(outcome.finding.getId())) {
+                row.setFindingId(outcome.finding.getId());
+                vulnerabilityRepository.save(row);
+            }
+        }
+        if (created > 0 || linked > 0) {
+            findingDiffResultCache.invalidateProjectAfterCommit(projectId);
+        }
+        log.info("Finding patrol merge completed projectId={} created={} linked={} absorbedSkipped={}",
+                projectId, created, linked, skippedAbsorbed);
+        return FindingMergeResult.builder()
+                .created(created)
+                .linked(linked)
+                .regressed(0)
+                .sastCount(patrolRows.size() - skippedAbsorbed)
+                .scaCount(0)
+                .build();
+    }
+
+    /** 跨流合并视图里被并入主行的巡检行 id 集合（开关关/视图空 → 空集）。 */
+    private Set<Long> crossStreamAbsorbedPatrolIds(Long projectId) {
+        try {
+            if (!crossStreamMergeService.isEnabled()) {
+                return java.util.Collections.emptySet();
+            }
+            return new HashSet<Long>(crossStreamMergeService
+                    .computeMergeView(projectId).collapseMapping().keySet());
+        } catch (Exception e) {
+            log.warn("读取跨流合并视图失败（巡检合并按无吸收处理）projectId={}: {}", projectId, e.getMessage());
+            return java.util.Collections.emptySet();
+        }
+    }
+
+    /** 巡检行台账指纹：优先落库 finding_fingerprint（findingKey 同源），缺失按行自身键重建。 */
+    private String patrolFingerprint(Long projectId, Vulnerability row) {
+        if (StringUtils.hasText(row.getFindingFingerprint())) {
+            return row.getFindingFingerprint();
+        }
+        String category = row.getType() != null ? row.getType().toUpperCase(Locale.ROOT) : "UNKNOWN";
+        return "ai-patrol|" + row.getFile() + "#" + row.getMethodName() + "#" + row.getLine()
+                + "|" + category;
     }
 
     /**
@@ -329,6 +416,14 @@ public class FindingMergeService {
             }
             for (ProjectFinding finding : projectFindingRepository.findByProject_IdAndKind(projectId, "sast")) {
                 if (signature.equals(fingerprintService.locationSignatureOfFingerprint(finding.getFingerprint()))) {
+                    return finding;
+                }
+            }
+            // 二级兜底（双规则组重复落库修复）：CPG 组（file=类名，DEFAULT-* 规则）与行级组
+            // （file=路径，java-* 规则）对同一 sink 的输出——严格签名文件段失配，按基名宽松匹配
+            String relaxed = fingerprintService.sastRelaxedLocationSignature(projectId, row);
+            for (ProjectFinding finding : projectFindingRepository.findByProject_IdAndKind(projectId, "sast")) {
+                if (relaxed.equals(fingerprintService.relaxedSignatureOfFingerprint(finding.getFingerprint()))) {
                     return finding;
                 }
             }

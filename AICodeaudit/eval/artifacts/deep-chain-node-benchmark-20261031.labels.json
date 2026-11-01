@@ -1,0 +1,37 @@
+{
+ "artifact": "deep-chain-node-benchmark-20261031.zip",
+ "source": "eval/deep-chain-benchmark",
+ "engineHint": "NODE",
+ "cases": [
+  {
+   "name": "node-auth-guard",
+   "dir": "node/AuthGuardChain",
+   "framework": "express",
+   "category": "AUTH_BYPASS",
+   "chainHops": 3,
+   "vulnerable": true,
+   "files": [
+    "auth.js",
+    "server.js",
+    "userService.js"
+   ],
+   "entryFile": "server.js",
+   "sinkFile": "auth.js"
+  },
+  {
+   "name": "node-order-idor",
+   "dir": "node/OrderViewChain",
+   "framework": "express",
+   "category": "IDOR",
+   "chainHops": 3,
+   "vulnerable": true,
+   "files": [
+    "orderService.js",
+    "orderStore.js",
+    "server.js"
+   ],
+   "entryFile": "server.js",
+   "sinkFile": "orderService.js"
+  }
+ ]
+}

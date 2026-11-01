@@ -30,6 +30,7 @@ import ScaSettingsPanel from './settings/ScaSettings';
 import ComponentIgnoreRulesPanel from './settings/ComponentIgnoreRulesPanel';
 import CodeStoreSettingsPanel from './settings/CodeStoreSettings';
 import SastSettingsPanel from './settings/SastSettings';
+import AuthSettingsPanel from './settings/AuthSettings';
 import VulnOpsSettingsPanel from './settings/VulnOpsSettings';
 import AiConfigOverviewPanel from './settings/AiConfigOverviewPanel';
 import AiProviderRegistryPanel from './settings/AiProviderRegistryPanel';
@@ -51,6 +52,7 @@ import {
   HistoryOutlined,
   InfoCircleOutlined,
   KeyOutlined,
+  LockOutlined,
   SafetyCertificateOutlined,
   ScanOutlined,
   StopOutlined,
@@ -118,6 +120,7 @@ const SETTINGS_TAB_KEYS = [
   'system-info',
   'appearance',
   'license',
+  'auth-security',
   'codeql',
   'sast',
   'sca',
@@ -162,6 +165,7 @@ const SETTINGS_NAV_GROUPS: {
       { key: 'system-info', label: '系统信息', icon: <InfoCircleOutlined /> },
       { key: 'appearance', label: '界面外观', icon: <BgColorsOutlined /> },
       { key: 'license', label: '授权许可', icon: <SafetyCertificateOutlined /> },
+      { key: 'auth-security', label: '认证与安全', icon: <LockOutlined /> },
     ],
   },
   {
@@ -910,6 +914,10 @@ const Settings: React.FC = () => {
           {
             key: 'license',
             content: <LicenseSettings />,
+          },
+          {
+            key: 'auth-security',
+            content: <AuthSettingsPanel />,
           },
           {
             key: 'sca',

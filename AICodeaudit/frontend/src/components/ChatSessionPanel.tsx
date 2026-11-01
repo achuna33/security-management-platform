@@ -2,7 +2,7 @@ import React from 'react';
 import { Button, Empty, Tooltip } from 'antd';
 import {
   PlusOutlined, EditOutlined, DeleteOutlined, MessageOutlined,
-  ThunderboltOutlined, LoadingOutlined, CheckCircleOutlined,
+  ThunderboltOutlined, LoadingOutlined, CheckCircleOutlined, RadarChartOutlined,
 } from '@ant-design/icons';
 import type { AiAuditTokens } from '../themes/aiAuditStyles';
 
@@ -15,12 +15,16 @@ export type ChatSessionSummary = {
   lastMessageAt?: string | null;
   messageCount?: number | null;
   createdBy?: string | null;
-  /** 会话类别：普通对话（chat，缺省）/ 批量审计动态会话（batch） */
-  kind?: 'chat' | 'batch';
-  /** kind=batch 时的批次 id 与状态（scene=batch_audit:{jobId}） */
+  /** 会话类别：普通对话（chat，缺省）/ 批量审计动态会话（batch）/ 入口巡检动态会话（patrol） */
+  kind?: 'chat' | 'batch' | 'patrol';
+  /** kind=batch/patrol 时的批次 id 与状态（scene=batch_audit:{jobId} / entry_patrol:{jobId}） */
   jobId?: number;
   jobStatus?: string | null;
   jobProgress?: number | null;
+  /** kind=patrol 附带三态计数（§8.2a） */
+  confirmedCount?: number | null;
+  reviewCount?: number | null;
+  rejectedCount?: number | null;
 };
 
 const BATCH_JOB_RUNNING = (s: ChatSessionSummary): boolean =>
@@ -64,7 +68,9 @@ const ChatSessionPanel: React.FC<Props> = ({
   const renderSessionItem = (s: ChatSessionSummary) => {
     const active = s.id === activeSessionId;
     const isBatch = s.kind === 'batch';
-    const batchRunning = isBatch && BATCH_JOB_RUNNING(s);
+    const isPatrol = s.kind === 'patrol';
+    const isJobSession = isBatch || isPatrol;
+    const jobRunning = isJobSession && BATCH_JOB_RUNNING(s);
     const metaBits = [
       formatSessionTime(s.lastMessageAt || s.createdAt),
       typeof s.messageCount === 'number' ? `${s.messageCount} 条` : null,
@@ -81,22 +87,32 @@ const ChatSessionPanel: React.FC<Props> = ({
           cursor: busy ? 'not-allowed' : 'pointer',
         }}
         onClick={() => { if (!busy) onSelect(s.id); }}
-        title={s.title || (isBatch ? '批量审计会话' : '未命名会话')}
+        title={s.title || (isBatch ? '批量审计会话' : isPatrol ? '入口巡检会话' : '未命名会话')}
       >
         <div className="audit-session-item-main">
           <div className="audit-session-item-title" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
             {isBatch && (
-              batchRunning
+              jobRunning
                 ? <LoadingOutlined spin style={{ color: T.accent, fontSize: 12 }} />
                 : <ThunderboltOutlined style={{ color: T.accent, fontSize: 12 }} />
             )}
+            {isPatrol && (
+              jobRunning
+                ? <LoadingOutlined spin style={{ color: T.accent, fontSize: 12 }} />
+                : <RadarChartOutlined style={{ color: T.accent, fontSize: 12 }} />
+            )}
             <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-              {s.title || (isBatch ? '批量审计会话' : '未命名会话')}
+              {s.title || (isBatch ? '批量审计会话' : isPatrol ? '入口巡检会话' : '未命名会话')}
             </span>
-            {isBatch && (
-              batchRunning
+            {isJobSession && (
+              jobRunning
                 ? <span style={{ fontSize: 10, color: T.accent, fontFamily: T.fontMono, flexShrink: 0 }}>{s.jobProgress ?? 0}%</span>
                 : <CheckCircleOutlined style={{ fontSize: 11, color: T.green, flexShrink: 0 }} />
+            )}
+            {isPatrol && !jobRunning && typeof s.confirmedCount === 'number' && (
+              <span style={{ fontSize: 10, color: T.accent, fontFamily: T.fontMono, flexShrink: 0 }}>
+                确认{s.confirmedCount}/复核{s.reviewCount ?? 0}
+              </span>
             )}
           </div>
           {metaBits.length > 0 && (
@@ -105,8 +121,8 @@ const ChatSessionPanel: React.FC<Props> = ({
         </div>
         {!busy && (
           <div className="audit-session-item-actions" onClick={(e) => e.stopPropagation()}>
-            {/* 批量审计会话为系统过程记录，标题随批次生成，不开放重命名 */}
-            {!isBatch && (
+            {/* 批量审计/巡检会话为系统过程记录，标题随批次生成，不开放重命名 */}
+            {!isJobSession && (
               <Tooltip title="重命名">
                 <Button
                   type="text"

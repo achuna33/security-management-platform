@@ -209,4 +209,25 @@ class WorkerLogStoreTest {
         assertFalse(content.contains("token=abc"));
         Mockito.verifyNoInteractions(taskRepository);
     }
+
+    // 回归（线上 task-415/424 事故）：HTTP 通道先落 worker 失败原因分段，随后 CLI
+    // 回落捕获曾整文件清空（TRUNCATE_EXISTING），worker 侧"分析失败：…"证据丢失。
+    // CLI 捕获必须追加写，两通道分段共存可读。
+    @Test
+    void cliCaptureAppendsAfterHttpPullSegmentInsteadOfWiping() throws Exception {
+        WorkerLogStore store = store();
+        store.saveHttpPull(WorkerLogStore.OWNER_TASK, "7", "NODE_SAST", "http",
+                "[21:33:55.101] 分析失败：boom\n", false);
+        com.codeaudit.common.log.BoundedProcessLogCapture capture = store.newCapture(
+                new java.io.ByteArrayInputStream(
+                        "Error: Cannot find module\n".getBytes(StandardCharsets.UTF_8)),
+                WorkerLogStore.OWNER_TASK, "7");
+        capture.start();
+        assertTrue(capture.awaitDrain(5000));
+
+        String content = store.read(WorkerLogStore.OWNER_TASK, "7", 100).get().getContent();
+        assertTrue(content.contains("分析失败：boom"), "worker 侧失败原因不得被 CLI 回落清空");
+        assertTrue(content.contains("Cannot find module"));
+        Mockito.verifyNoInteractions(taskRepository);
+    }
 }

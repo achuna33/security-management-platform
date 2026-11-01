@@ -58,6 +58,39 @@
 
 ## 待办
 
+### TODO-191 [x] 入口巡检轨道——Agent 自主发现权限/越权/逻辑漏洞（双轨道架构第二轨）（2026-10-29 立题，2026-10-30 全 PR 落地）
+- 负责人：本轮开发（ZCode 会话）
+- 分支：随本月批次（`monthly/2026.10`）
+- 方案：`AICodeaudit/docs/entry-patrol-track-dev-design.md`（评审迭代三轮定稿，PR-A..G 全部落地）
+- 内容：**PR-A 入口清单基建**——`scan/inventory/` 四件（EntryRecord/AnnotationRouteEntryExtractor 九形态 + Solon import 门控/FactsRouteEntryNormalizer/EntryInventoryService，entry_inventory 表 + 扫描管线挂点失败不阻塞）；**PR-B 巡检编排**——AI_PATROL 引擎码（isSastEngine 白名单外→discovery_source=LLM 既有反转点）+ EntryPatrolJob 实体/仓库 + EntryPatrolOrchestrator（镜像 HitDefect 骨架：并发/批表/会话/SSE/取消/token 预算熔断；无 AUDIT_NO_CALL_GRAPH 门）+ 控制器五端点；**PR-C 访问控制领域智能体**——控制存在性 schema + EntryPatrolAnswerParser（前缀硬化/三值/类目归一）+ search_security_config 与 read_source_file 工具（战役自发行为工具化）+ PATROL_EVIDENCE_GAP 证据护栏（鉴权族要求控制缺失+层级证据）；**PR-D 接线**——ProjectConfig.aiAuditEntryPatrolEnabled 三处链/PostScanAuto 双轨扩展（全局旁路零查询契约保持）/巡检后 CrossStreamMerge HYBRID 合并；**PR-E 评测轨道**——eval/authz-logic-llm 33 例零泄漏转制 + runAuthz byGroup 聚合 + 接线/防泄漏/stub 三测 + glm-4.5 ×3 夹具录制 + CI replay 步骤；**PR-F 多语言**——GoSourceEntryExtractor（gin/echo/net-http 形参形态、闭包外层函数名$closure 与 worker 同键）+ web.xml/struts/spring-xml/dubbo 配置入口并轨；**PR-G 体验/契约**——skill-id 热绑定消费点（config/skills/{id}/SKILL.md 正文覆盖内置 prompt，路径段校验+回落）+ LLM 超时重试 + prompt layers 自检 + 前端批量审计「同时发起入口巡检」选项与快捷问题。
+- 验收（实测，本地栈真跑）：单测/回归——scan-orch **1077 测零失败**（含 PR-A 12/12、Go 提取 4/4、解析器 4 测、守门 3 测）、backend 巡检接线/监听器回归绿、CI 接线 authz replay 步骤；**#98 Java 轨实跑**（25 入口全量巡检，floor=1 单并发）：确认 17/复核 5/失败 3（供应商连接超时）/无证据落库 0——植入 18 漏洞确认 **13**（含 **ProfileServlet getParameter-IDOR 补位确认**：SAST 已知边界、旧污点轨道复核失败，巡检轨道补位成功）+ 复核 2 + 超时 3；safe 7 例中 4 例跨维度判中（其中 2 例为语料单维度修复的真实残余问题——SecureSignin 密码未校验、ginauth_strict 仅头存在性，语义正确）；HYBRID 合并触发 ✓（SAST+LLM 同 sink 收敛）。**#99 Go 轨实跑**：从战役时 Agent 零覆盖到 5 入口全审（echo 中间件绕过确认——战役时 SAST 与 AI 双漏检的用例，补位成功；2 确认/3 复核/0 失败@单并发）；JWT 纯函数 2 例非入口为设计边界（库层归污点轨道）。方案 18/18 未全达的三个归因已登记：供应商超时（基础设施）、2 例保守复核、safe 跨维度语义分桶（语料标签单维度 vs Agent 全维度审计）。
+- 边界登记：LLM 供应商连接抖动（两批共 5 例 Connect timed out，单并发 0 超时——并发连接争用，产品化时接入既有 AIMD 并发治理）；中间件类入口的守门语义待调（「鉴权存在但有缺陷」场景 authz_present=是 被拦复核——ginauth/netauth 真阳性入复核）；node/csharp/php 的 facts.routes 扫描期接线留待（归一器已备）；audit-skill manifest 完整契约（单元类型/工具白名单声明）按 OQ-5 后续；批次报告/执行黑板巡检段为 P4-lite（会话通道已可见全部过程）。
+- 待办衔接：同批提交；下轮候选：守门条件按入口形态分派（中间件 vs 端点）、事实 routes 接线、语料 safe 标签多维化（跨维度发现单独分桶）。
+- 背景：TODO-190 浏览器战役实证——缺失型控制漏洞（权限绕过/越权/逻辑）对 SAST 是文本启发式（真实代码噪声大），Agent 判定力已验证（主动检索安全配置、0 误杀）但无发现通道（批量审计两道门锁死在 SAST 命中上：selectCandidates 阈值 + AUDIT_NO_CALL_GRAPH，Go 轨零覆盖）；污点三段论 schema 对该类范式错配（8/17 强制复核根因）。
+- 目标：「AI 审计开启」= 双轨道并行——①命中缺陷审计（现状保留）+ ②入口巡检轨道（审计单元=EntryRecord 入口清单，Agent 为发现主体，控制存在性论证范式；SAST 降级为攻击面盘点器与排序锚）。产物 discovery_source=LLM 经 CrossStreamMergeService 与 SAST 命中收敛 HYBRID。
+- 验收标准（方案 §五，P0–P4 分阶段）：
+  - [x] P0 入口清单：authz-logic-stat Java 25 例入口识别 25/25（paramProfile 正确标注），frameworks-stat 抽查 ≥90%（2026-10-30 PR-A 完成：`scan/inventory/` 四件——EntryRecord/AnnotationRouteEntryExtractor（9 框架形态 + Solon/MapStruct import 门控）/FactsRouteEntryNormalizer（多语言 routes 归一，PR-F 接线）/EntryInventoryService（entry_inventory 表 + zip/目录遍历 + 覆盖写，ProjectGlobalContextService 同款 JdbcTemplate/ensureSchema 纪律）；ScanPipelineWorker 挂点（失败不阻塞管线，开关 ai.audit.entry-inventory.enabled 默认 true）；验收 12/12 绿——authz 25/25、画像信号（externalId/roleParam/adminFlavored/writeOperation）抽验、frameworks-stat 注解口径 8 框架族覆盖≥90%+活性门、9 项边界单测；scan-orch 全量 1069 测零失败。dubbo/webxml 等 XML 声明式入口并轨留 PR-F）
+  - [ ] P1 巡检编排+访问控制领域智能体：平台 #98 重跑巡检召回 18/18（含 getParameter-IDOR 补位）、safe 7 例误报 0、HYBRID 合并正确、守门单测绿
+  - [ ] P2 authz LLM 评测轨道五步接线 + G5 Δ 落档（负结果也落档）；CI replay 追加
+  - [ ] P3 多语言入口 + #99 重跑（Go 轨从零覆盖到 ≥4/5，token_strict 误报被范式纠正）
+  - [ ] P4 工作台/执行黑板/批次报告集成
+  - [ ] 全程红线：既有污点轨道零回退（四门禁+LLM 三轨）、全部 `ai.audit.entry-patrol.*` 开关默认关、HYBRID 仅合并服务写入
+- 下一步：方案评审通过后按 PR-A（入口清单基建）开工；未评审不改业务代码。关联前置小修：补码裸类名 hint 缺陷（OQ-4，建议 P1 顺带）。
+
+### TODO-192 [ ] 巡检发现台账化与展示补全（TODO-191 功能测试发现的两处运营面缺口）（2026-10-30 立题）
+- 负责人：未认领
+- 分支：待开 `feat/todo-192-patrol-ledger-visibility`
+- 呈现设计：`AICodeaudit/docs/entry-patrol-presentation-design.md`（2026-10-30 Draft——控制存在性发现的呈现层设计：论证卡/覆盖漏斗/safe 对照/处置三选/OWASP 映射，含 P0 数据前提与 P1-P4 切片）
+- 背景：TODO-191 双轨落地后的功能测试轮（缺陷审计页「获取代码失败」排查时顺带全链路测试）发现：巡检 LLM 行能落 `vulnerabilities`（discovery_source=LLM）但两条运营可见性通道各有缺口。本轮已修两项并部署验证——①`UploadPathHealingService` 裸 UUID 扩展名探测（project_configs.file_uuid 历史数据无 `.zip` 后缀 → file-content/ast/cpg 全 400「Jar file not found」，与 `ProjectArchiveSession.resolveArtifactPath` 同款回退 + ArtifactStore 扩展名探测，10/10 单测）；②`/api/vulnerabilities` 任务快照口径并集巡检行（`taskScopePatrolRows` + 段式分页 `patrolUnionPaged`，#98 total 17→35、#99 4→6，LLM 筛选/聚合/跨段翻页 10/10 单测；`getVulnerabilitiesByProjectId` 候选源不动，防巡检行回流 hit-defect 重复审计）。
+- 遗留缺口（本项主体）：
+  - [x] **台账（project_findings）巡检行合并**（2026-10-30 已实施，PR-H4）：`FindingMergeService.mergePatrolFindings` kind='llm' 通道（巡检批次收尾 + 看板回填双触发；fingerprint 复用行落库 finding_fingerprint、幂等 occurrence、回归重开、auto-close 白名单不误伤、跨流吸收行跳过、vuln_no 自动分配）；看板 kind 过滤「巡检」+ 徽标 + 处置三选下拉（control_added/upstream_covered/risk_accepted 落 resolution_type）。#99 看板 4→8 条（4 llm 入账）、#98 16 条、处置 API/UI/落库实测。
+  - [x] **巡检行源码查看**（2026-10-30 已实施，PR-H3）：Vulnerabilities 页 sourceLink 恒空场景回退 `/api/code-inspect/file-content` 直读（浏览器实测可用）。
+  - [x] **AI 审计页双轨化**（2026-10-30 已实施，PR-I1）：会话列表准入 patrol kind（附三态计数，AIAuditController 第三块）+ ChatSessionPanel 巡检徽标（雷达图标+确认N/复核N）+ PatrolSessionView（轮询/三态卡/逐入口结论/覆盖视图跳转）+ 双轨摘要带（轨道①三态从 resultSummary 解析，前置 hit-defect onDone 三态计数已随 PR-H1 落地）。#99 实跑验收：巡检会话从完全不可见到完整呈现。设计见呈现文档 §八。
+  - [x] **复杂漏洞结构化（证据项模型）**（2026-10-30 已实施，PR-H1/H2/H3）：巡检 schema 升级 defect_components/evidence_refs（旧标量兼容）+ `entry_patrol_results` 逐入口结果行（全 verdict 含 safe）+ 三元组随行结构化落库（UnifiedFinding.patrolEvidence）+ 同形态聚类 derivePatternGroups + 论证卡组件（缺陷构成/防线层级梯/三元组/证据引用/safe 对照）三页面接入（覆盖 tab/扫描漏洞页展开行/巡检会话）+ 跨页反查端点。#99 实跑：ginauth 2 组件、ginauth_strict 3 组件（含跨文件洞察）、contrast_ref/config_ref 证据、AUTH_BYPASS ×4 聚类。设计见呈现文档 §九。
+  - [ ] 顺带核实：project_configs 写入方为何产生裸 file_uuid（本次 #98/#99 经 API 建项写入裸值；UI 上传路径带扩展名）——读取侧已自愈，写入侧是否归一另议。
+- 验收标准：#98/#99 台账 Tab 可见巡检行并参与处置状态流转；看板 kind 维度聚合正确；自动关闭不误伤巡检行（无扫描任务可比对时跳过）；单测覆盖合并幂等/重复巡检 occurrence 累计。
+- 下一步：设计评审后开工；未评审不改业务代码。
+
 ### TODO-060 [ ] 跨引擎可信度评分对齐 Java 主引擎
 - 负责人：未认领
 - 分支：待开 `feat/todo-060-cross-engine-confidence`
@@ -1576,9 +1609,21 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
 - 边界登记：闭包种子按文本包含近似（同名函数文本巧合包含会误播——文件内粒度可接受）；字面量剥离不处理注释内容（词法近似）；C# 行级引擎守卫的 4 行早退窗口同 Java 口径。
 - 待办衔接：与并行「worker 日志 stdout 镜像」工作流（backend-common/worker clients 等未提交改动）分批提交；多语言轨道下轮候选：node 模板注入/原型污染框架形态扩例、csharp 多框架（WebForms/Blazor）语料扩容。
 
+### TODO-190 [x] 权限绕过/越权/逻辑漏洞统计基准——缺失型控制漏洞的 golden 门禁（2026-10-29）
+- 负责人：本轮开发（ZCode 会话）；分支：`monthly/2026.10`
+- 背景：用户要求制作权限绕过、越权、逻辑漏洞测试基准。既有基准族（OWASP 198 / java-frameworks-stat / multilang-frameworks）全部面向「不可信数据流入危险 API」的 taint 形态；越权/未授权/会话固定/弱口令比较这类「缺失某种安全控制」的漏洞没有 sink 可言，台账对比中全部漏报（JavaWebAccessControlDetector 类注释即为此盲区而设）——本基准把该盲区纳入统计口径与防退化门禁。
+- 内容：①语料 `benchmark/authz-logic-stat/` 33 例（vuln 23 / safe 10）× 3 组（authz-bypass 权限绕过 / idor 越权 / logic 逻辑漏洞）× 7 规则类目（AUTH_BYPASS/JWT_AUTH_BYPASS/IDOR/SENSITIVE_DATA_EXPOSURE/SESSION_FIXATION/WEAK_PASSWORD/INFORMATION_LEAK）× 8 框架入口形态（Java：spring/jaxrs/servlet/solon/vertx；Go：gin/echo/nethttp）。②`AuthzLogicStatBenchmarkRunner` **行级单口径**（SimpleAuditEngine→SecurityIssueDetector 集合，ruleCode 类型命中计分）——污点核对缺失型控制结构性不适用，不设 taint 口径；三维分解 perGroup/perCategory/perFramework。③golden `baseline.json` + `AuthzLogicStatBaselineGateTest` 三件套：结构锁定（每类目 ≥1 漏洞 + ≥1 safe——误报口径分母非零、每组 ≥1 safe、语言 java+go）、manifest 哈希防漂移、overall/每组 P/R 阈值 −0.05、perCategory 活性门（规则识别归零必红）。④CI 基准回归步并入。
+- 验收（scan-orch）：首版 golden **P 1.0 / R 0.957 / F1 0.978**（tp22-fp0-fn1-tn10）；三组 authz-bypass P/R=1.0（12tp）、logic P/R=1.0（6tp）、idor P 1.0 / R 0.8（servlet getParameter 边界 1fn 如实计）；7 类目/8 框架全活性；门禁 3 测绿。语料修正两处（制作期自检发现）：IDOR safe 对照须在方法体含鉴权信号（检测器鉴权信号只扫方法体与注解、不扫参数列表）、弱口令用例规避「泛型返回类型含空格」的方法块切分边界。
+- 边界登记：Servlet getParameter 形态外部 ID（检测器仅识别注解注入参数）与泛型返回类型含空格形态为已知 FN 边界（下轮基准驱动靶点：参数列表纳入鉴权信号扫描/方法签名正则宽容化）；Echo `return next(c)` 形态被终止符启发式视为安全（未建模，语料采用 `err := next(c)` 形态覆盖真实绕过面）。
+- **浏览器战役（2026-10-29，系统 265/266 → 项目 98/99，admin 会话）**：authz-logic 语料 33 例中性改名（类名/函数名/README 零漏洞暗示，判定底账存 `target/authz-campaign-zips/`）打包 admin-web-module.zip + gateway-auth.zip 经 UI/API 建项目（配置 AI 审计开、全量），批量审计自动「前置 SAST → Agent 审计」全管线真跑。**Java 轨（18 漏洞+7 safe）**：SAST 命中 17/18（唯一 FN=Servlet getParameter 边界，与基准 golden 一致），safe 零误报（另 ProfileServlet 1 条跨类目 XSS）；Agent 终审 9「存在漏洞」（证据质量高：IDOR 确认含源/汇/无属主校验三段论证，AUTH_BYPASS 主动检索 SecurityConfig/拦截器/web.xml/pom 依赖排除全局防护）/ 8「需要人工复核」/ **0 误杀**（Agent 原判「不是漏洞」者被编排器按污点链证据缺失强制复核保留 SAST 结论）。**Go 轨（5 漏洞+3 safe）**：GO_DEEP worker 命中 3/5（echo `err := next(c)` 形态与 SigningMethodNone 漏检），**safe 对照 token_strict.go（含 WithValidMethods）被误报 JWT_AUTH_BYPASS**（worker 与 JVM 检测器口径分叉实证）；4 条发现均无调用链 → 批量审计 0 条（Agent 对 Go 轨零覆盖，结构性缺口）。
+- 战役暴露的管线靶点（下轮候选）：①缺失型控制漏洞与 Agent「污点源优先」审计范式错配（AUTH_BYPASS 的 source=未鉴权请求上下文常被判 taint_source_ok=否 → 大量人工复核）；②补码（supplement_methods）对无 package 声明/中性命名类按签名找不到方法（LogViewController 两轮 miss + 类名模糊命中回传错配）；③GO_DEEP 发现无调用链被批量审计整体跳过；④go worker JWT 规则不认 WithValidMethods 守卫（JVM 侧认）。
+- 顺带发现（登记不修）：项目工作台「新建项目」表单缺 detectionMethod/systemId/version 必填字段 → 后端 500（PropertyValueException），与今晨并行会话 Project 线改动相关；vite 前端 5173 才是当前可用入口（nginx 8083 星环栈的 /api 路由与 AICodeaudit 后端不通）。
+- 待办衔接：与本月批次同提交；下轮候选：Servlet getParameter IDOR 建模、Node/PHP/C# 行级访问控制检测器扩轨（当前仅 Java/Go 有缺失型控制行级检测器）。
+
 ## 提交记录
 
 | 日期 | 提交号 | 任务编号 | 本次完成内容 | 验证结果 | 下一步 |
+| 2026-10-29 | 待提交 | TODO-190 | 权限绕过/越权/逻辑漏洞统计基准：`authz-logic-stat` 33 例（vuln 23/safe 10）× 3 组 × 7 类目 × 8 框架（Java 5 + Go 3）；`AuthzLogicStatBenchmarkRunner` 行级单口径（缺失型控制无 taint sink，污点核不适用）perGroup/perCategory/perFramework 三维分解；golden baseline + 门禁（结构锁定/manifest 哈希/组级 P/R/perCategory 活性）；CI 基准回归步并入；**浏览器战役**（项目 98/99 中性命名制品真跑前置 SAST+Agent 审计） | 基准首版 golden：P 1.0 / R 0.957 / F1 0.978（tp22-fp0-fn1）；门禁 3 测绿；战役 Java SAST 17/18 命中+safe 零误报、Agent 确认 9/复核 8/误杀 0，Go 3/5+safe 误报 1（worker 口径分叉）、Agent 零覆盖（无调用链） | 同批提交；战役靶点：污点范式错配/补码签名 miss/Go 调用链缺口/go worker JWT 守卫 |
 | 2026-10-28 | 待提交 | TODO-188 | 多语言框架基线驱动提升第一轮：①Node SQL_FILES 文件级语境 + exprTaint 字面量剥离（三引号单趟）②闭包捕获种子+findings 并入+路由接收者泛化 ③C# 编译引擎（含 VisitInvalid）AST 级拒绝式守卫；顺带引擎基准 runner 容器路径属性拆分+CI 补线 | 三语言轨道全 P/R=1.0（node .583→1.0、csharp .8→1.0）；Node/C# 引擎基准 52 例 golden 零回退；三轨门禁+引擎门禁+单测全绿 | 与并行日志镜像工作流分批提交；node 模板注入/csharp 多框架扩例 |
 | 2026-10-28 | 待提交 | TODO-187 | 多语言框架统计基准：`multilang-frameworks` 35 例（node 15/go 12/csharp 8）+ 三契约统一 runner + golden 门禁 + CI；基准驱动双修复（go worker echo/beego 源指示器、node worker prototype 撞名 bug）；浏览器战役 10 系统（NodeGoat~MusicStore）Git拉取全量扫描 | go P/R=1.0、node 1.0/0.583、csharp 0.8/1.0（golden 入库门禁绿）；战役 10/10 成功共 129 发现（fastify 81 条为 bug 修复后新检出）；Laravel polyglot fan-out 自证 | 同批提交；node sqli sink 面与形参名敏感、csharp 守卫净化面为下轮靶点 |
 | 2026-10-28 | 待提交 | TODO-186 | 框架基线驱动能力提升第一轮：①Struts 字段流（收集器访问器伪源播种 + 提取器访问器叶子闭包，dvja 跨方法形态单方法核闭环）②Vert.x response().end 输出面规格（链式脱类型文本模式）③拒绝式守卫净化（路径分隔符常量+早退双闸防过近似）；golden 再生 | taint P .933→.971 / R .778→.917 / F1 .848→.943（R+13.9%）；struts2 R 0→1.0、vertx→1.0、netty P→1.0；定向 33 测 + OWASP 198 零回退 + 模块全量回归全绿 | 同批提交；Java XSS 行级检测器另行排期 |

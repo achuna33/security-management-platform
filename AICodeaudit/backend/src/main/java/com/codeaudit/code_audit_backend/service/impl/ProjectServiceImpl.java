@@ -259,7 +259,11 @@ public class ProjectServiceImpl implements ProjectService {
         project.setVersion(projectDTO.getVersion());
         project.setDescription(projectDTO.getDescription());
         project.setLanguage(projectDTO.getLanguage());
-        project.setDetectionMethod(projectDTO.getDetectionMethod());
+        // detection_method 列非空：手动创建/旧客户端不传时给 MANUAL 默认
+        //（批量扫描与制品上传路径仍按各自语义传 AUTO/UPLOAD）
+        String detectionMethod = projectDTO.getDetectionMethod();
+        project.setDetectionMethod(detectionMethod == null || detectionMethod.trim().isEmpty()
+                ? "MANUAL" : detectionMethod);
         if (projectDTO.getConfigCompleted() != null) {
             project.setConfigCompleted(projectDTO.getConfigCompleted());
         }

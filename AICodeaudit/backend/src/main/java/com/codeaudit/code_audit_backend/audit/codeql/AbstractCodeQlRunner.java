@@ -38,6 +38,9 @@ public abstract class AbstractCodeQlRunner implements CodeQlRunner {
     @Value("${codeql.query.suites.go:}")
     protected String goQuerySuites;
 
+    @Value("${codeql.query.suites.python:}")
+    protected String pythonQuerySuites;
+
     @Override
     public Path resolveUploadedArchive(ProjectConfigDTO projectConfigDTO) {
         if (projectConfigDTO == null || projectConfigDTO.getFileUuid() == null) {
@@ -120,7 +123,14 @@ public abstract class AbstractCodeQlRunner implements CodeQlRunner {
 
     protected String resolveAnalyzeSuites(String language) {
         String normalizedLanguage = normalizeCodeqlLanguage(language);
-        String perLanguageSuites = "go".equals(normalizedLanguage) ? goQuerySuites : javaQuerySuites;
+        String perLanguageSuites;
+        if ("go".equals(normalizedLanguage)) {
+            perLanguageSuites = goQuerySuites;
+        } else if ("python".equals(normalizedLanguage)) {
+            perLanguageSuites = pythonQuerySuites;
+        } else {
+            perLanguageSuites = javaQuerySuites;
+        }
         if (perLanguageSuites != null && !perLanguageSuites.trim().isEmpty()) {
             return normalizeSuites(perLanguageSuites, normalizedLanguage);
         }
@@ -128,8 +138,14 @@ public abstract class AbstractCodeQlRunner implements CodeQlRunner {
             return normalizedLanguage + "-security-extended.qls";
         }
         String globalSuites = codeqlQuerySuites.trim();
-        if ("go".equals(normalizedLanguage) && "java-security-extended.qls".equals(globalSuites)) {
-            return "go-security-extended.qls";
+        // 全局出厂值是 java 套件：非 java 语言按语言族缺省套件替换（go/python 同款特判）
+        if ("java-security-extended.qls".equals(globalSuites)) {
+            if ("go".equals(normalizedLanguage)) {
+                return "go-security-extended.qls";
+            }
+            if ("python".equals(normalizedLanguage)) {
+                return "python-security-extended.qls";
+            }
         }
         return normalizeSuites(globalSuites, normalizedLanguage);
     }

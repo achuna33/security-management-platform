@@ -30,6 +30,7 @@ coverage, reachability, checkpoint, or authorization gates.
 | Java source, Java bytecode, Java web/server applications | [language-profiles/java.md](language-profiles/java.md) |
 | PHP source, Composer packages, PHP web applications and extensions | [language-profiles/php.md](language-profiles/php.md) |
 | C# source, C# assemblies/IL and ASP.NET applications | [language-profiles/csharp.md](language-profiles/csharp.md) |
+| Python source, pip/poetry projects, Flask/Django/FastAPI applications | [language-profiles/python.md](language-profiles/python.md) |
 
 Framework names route by the language that actually executes. Do not route
 Kotlin/Scala/Groovy/Clojure to Java or F#/VB.NET to C# merely because they share
@@ -65,7 +66,7 @@ coverage.
 
 ## Named profile extension contract
 
-Only Java, PHP and C# currently have named profiles. Keep them additive and
+Only Java, PHP, C# and Python currently have named profiles. Keep them additive and
 focused on language-specific deltas:
 
 - detection signals and package/build layouts;

@@ -1,0 +1,34 @@
+id: lang-python-rules
+name: Python 审计增强规则
+version: 1.0.0
+tier: PROMPT
+description: Python 语言专项 Source/Sink/过滤识别增强，覆盖 Flask/Django/FastAPI 框架语义、动态执行、反序列化与模板陷阱
+enabledByDefault: true
+order: 100
+triggers:
+  languages: [python]
+promptSection: |
+  Python 专项审计增强规则（用于更准确地识别 Source 与有效过滤，不放宽结论纪律）：
+  - 框架输入 Source（Flask）：request.args/form/values/json/data/get_data()/files/cookies/headers 与 request.get_json()；
+    （Django）：request.GET/POST/body/COOKIES/META 与路由参数；（FastAPI）：request.query_params/path_params、
+    Request/Query/Body 参数注入。sys.argv 为 CLI Source；模块级污量（DATA = request.args）等同变量传播。
+  - SQL Sink：cursor.execute/conn.execute/session.execute 的 %、.format()、f-string、+ 拼接；
+    sqlalchemy.text() 拼接、engine.execute 拼接。参数化形态 execute(sql, (p,)) 与绑定参数 :name 默认不构成注入，
+    但 Raw 文本 API 内嵌表达式仍需核对污点。
+  - 命令执行 Sink：os.system/os.popen、subprocess.run/call/check_output/Popen 的 shell=True 形态或污点参数；
+    有效过滤：参数列表形态（无 shell）+ shlex.quote、命令与主机白名单。os.execv/os.spawnv 同级对待。
+  - 动态执行 Sink：eval/exec/compile/__import__ 污点输入；有效过滤：json.loads、ast.literal_eval、显式映射表。
+  - 路径类 Sink：open/os.remove/os.path.join/shutil.*/send_file 污点路径；有效过滤：os.path.basename、
+    werkzeug secure_filename、realpath 前缀校验 + 固定目录。
+  - 反序列化 Sink：pickle.loads/load、shelve.open、cPickle（污点或来源不明均高危）；
+    yaml.load 未显式 SafeLoader；有效过滤：yaml.safe_load / SafeLoader、JSON、带签名信封。
+  - SSRF/XXE Sink：requests.*、urllib.request.urlopen、httpx.* 污点 URL；xml.etree/lxml/minidom 解析污点 XML；
+    有效过滤：协议/主机白名单、defusedxml、禁用 DTD/外部实体。
+  - 模板输出（XSS）：flask Markup(...)、render_template_string、django mark_safe、Jinja |safe 过滤器；
+    默认自动转义的 render_template 变量输出不构成 XSS。
+  - 弱实现与配置：hashlib.md5/sha1 用于口令/令牌场景（usedforsecurity=False 免报）、
+    SECRET_KEY/API_KEY 等硬编码字面量、app.run(debug=True) 与 Django DEBUG=True（Werkzeug 调试器生产 RCE 级）。
+  - 过滤识别通则（三类强约束才算有效）：参数化（execute 参数元组/绑定参数）、
+    类型强转（int()/float() 仅限数字上下文）、严格白名单（if x in <常量集合> 后使用 x）。
+    str()/format() 包装不改变污点；Markup.escape/html.escape 仅对 HTML 输出有效；
+    对 SQL/命令场景 % 转义与手工 replace 均不算有效过滤。

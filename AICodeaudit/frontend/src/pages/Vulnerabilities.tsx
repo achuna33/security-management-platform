@@ -17,6 +17,9 @@ import { formatVulnerabilityType, getVulnerabilityTypeLabel } from '../utils/vul
 import { normalizeCountMap, normalizeSeverity, severityLabel, severityTokenKey } from '../utils/severityDisplay';
 import { formatDateTime } from '../utils/dateTime';
 import WorkbenchPageHeader from '../components/WorkbenchPageHeader';
+import ControlArgumentCard from '../components/entryPatrol/ControlArgumentCard';
+import { findPatrolResult } from '../components/entryPatrol/api';
+import type { PatrolResultRow } from '../components/entryPatrol/types';
 import HttpRequestTemplatePanel from '../components/HttpRequestTemplatePanel';
 
 const { Title, Text } = Typography;
@@ -40,6 +43,7 @@ interface VulnerabilityDTO {
   sourceLink: string;
   slink: string;
   vulnNo?: string;
+  methodName?: string | null;
   discoverySource?: string | null;
   aiAuditResult?: string;
   aiAuditConclusion?: string;
@@ -108,6 +112,107 @@ const countRowsBy = (
 };
 
 // 漏洞管理页面组件
+/** §4.1 巡检行展开论证卡：按 file#method 反查逐入口结果行（§7.4 跨页端点），404 降级提示。 */
+const PatrolArgumentSection: React.FC<{ record: VulnerabilityDTO; projectId?: number }> = ({ record, projectId }) => {
+  const [row, setRow] = useState<PatrolResultRow | null>(null);
+  const [state, setState] = useState<'loading' | 'ok' | 'missing'>('loading');
+  useEffect(() => {
+    let alive = true;
+    setState('loading');
+    if (projectId == null || !record.file || !record.methodName) {
+      setState('missing');
+      return;
+    }
+    void (async () => {
+      try {
+        const r = await findPatrolResult(projectId, record.file, record.methodName);
+        if (alive) {
+          setRow(r);
+          setState('ok');
+        }
+      } catch {
+        if (alive) setState('missing');
+      }
+    })();
+    return () => { alive = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [projectId, record.file, record.methodName]);
+
+  if (state === 'loading') {
+    return <div style={{ padding: 8 }}><Spin size="small" /></div>;
+  }
+  if (state === 'missing' || row == null) {
+    return (
+      <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+        无逐入口巡检结果（旧版本批次）——重新发起巡检后可查看控制论证卡
+      </Typography.Text>
+    );
+  }
+  return (
+    <div>
+      <Typography.Title level={5} style={{ fontWeight: 600, marginBottom: 8 }}>控制论证（入口巡检）</Typography.Title>
+      <ControlArgumentCard row={row} compact />
+    </div>
+  );
+};
+
+/** §9.4 HYBRID 双源并排卡：主行 callGraph 信封的 crossStreamMerge.entries 前端首消费——
+ *  SAST 污点链证据（本行）与被并入的巡检控制论证（按 entries 指针反查）并排互证。 */
+const HybridDualEvidenceSection: React.FC<{ record: VulnerabilityDTO }> = ({ record }) => {
+  const [patrolRow, setPatrolRow] = useState<PatrolResultRow | null>(null);
+  const [mergedEntry, setMergedEntry] = useState<{ file?: string; methodName?: string } | null>(null);
+  const [state, setState] = useState<'loading' | 'ok' | 'none'>('loading');
+
+  useEffect(() => {
+    let alive = true;
+    setState('loading');
+    void (async () => {
+      try {
+        const detail = await get<VulnerabilityDTO & { callGraph?: string | null }>(`/api/vulnerabilities/${record.id}`);
+        const raw = typeof detail.callGraph === 'string' && detail.callGraph ? detail.callGraph : '';
+        let llmEntry: { file?: string; methodName?: string } | null = null;
+        if (raw) {
+          try {
+            const cg = JSON.parse(raw) as {
+              crossStreamMerge?: { entries?: Array<{ discoverySource?: string; file?: string; methodName?: string }> };
+            };
+            llmEntry = (cg.crossStreamMerge?.entries ?? []).find(
+              (e) => (e.discoverySource ?? '').toUpperCase() === 'LLM' && e.file && e.methodName,
+            ) ?? null;
+          } catch { /* 信封损坏按无双源处理 */ }
+        }
+        if (!llmEntry || record.projectId == null) {
+          if (alive) setState('none');
+          return;
+        }
+        setMergedEntry(llmEntry);
+        const r = await findPatrolResult(record.projectId, llmEntry.file as string, llmEntry.methodName as string);
+        if (alive) {
+          setPatrolRow(r);
+          setState('ok');
+        }
+      } catch {
+        if (alive) setState('none');
+      }
+    })();
+    return () => { alive = false; };
+  }, [record.id, record.projectId]);
+
+  if (state !== 'ok' || patrolRow == null) return null;
+  return (
+    <div>
+      <Typography.Title level={5} style={{ fontWeight: 600, marginBottom: 8 }}>
+        双源证据（SAST 污点链 × 入口巡检论证）
+      </Typography.Title>
+      <Typography.Text type="secondary" style={{ fontSize: 12, display: 'block', marginBottom: 6 }}>
+        本行为 SAST 命中与巡检发现同 sink 收敛的主行（HYBRID）；上方「HTTP 请求/漏洞描述」承载污点链证据，
+        下方为被并入的巡检控制论证（{mergedEntry?.file ?? ''}）——双源互证。
+      </Typography.Text>
+      <ControlArgumentCard row={patrolRow} compact />
+    </div>
+  );
+};
+
 const Vulnerabilities: React.FC = () => {
   const ps = usePageStyles();
   const tokens = useThemeTokens();
@@ -319,6 +424,31 @@ const Vulnerabilities: React.FC = () => {
     } catch (error) {
       console.error('Error loading source code:', error);
       message.error('加载源码失败');
+    } finally {
+      setIsLoadingSourceCode(false);
+    }
+  };
+
+  // 巡检行源码回退（呈现设计 §7.5）：sourceLink 恒空 → file-content 按文件路径直读
+  const viewPatrolSource = async (record: VulnerabilityDTO) => {
+    if (record.projectId == null || !record.file) return;
+    setIsLoadingSourceCode(true);
+    try {
+      const params = new URLSearchParams({
+        projectId: String(record.projectId),
+        className: record.file,
+        entryName: record.file,
+      });
+      if (record.methodName) params.set('methodName', record.methodName);
+      if (record.line) params.set('primaryLine', String(record.line));
+      const data = await get<{ content?: string }>(`/api/code-inspect/file-content?${params.toString()}`);
+      setSourceCode(data.content || '（无源码内容）');
+      setSourceCodeFileName(record.file);
+      setSourceCodeLineNumber(Number(record.line) || 0);
+      setIsSourceCodeModalVisible(true);
+    } catch (error) {
+      console.error('Error loading patrol source:', error);
+      message.error('加载源码失败（制品解析）');
     } finally {
       setIsLoadingSourceCode(false);
     }
@@ -638,10 +768,17 @@ const Vulnerabilities: React.FC = () => {
       dataIndex: 'slink',
       key: 'slink',
       width: 170,
-      render: (text: string) => (
-        <Text ellipsis={{ tooltip: text }} className="data-mono" style={{ maxWidth: 160, fontSize: 12 }}>
-          {text}
-        </Text>
+      render: (text: string, record: VulnerabilityDTO) => (
+        (record.discoverySource ?? '').toUpperCase() === 'LLM' ? (
+          /* §4.1 列映射：内部码入 tooltip，评审者读人话 */
+          <Tooltip title={text}>
+            <Tag color="purple" style={{ fontSize: 11, margin: 0 }}>入口巡检 · {record.type === 'JWT_AUTH_BYPASS' ? 'JWT 缺陷' : '控制缺失'}</Tag>
+          </Tooltip>
+        ) : (
+          <Text ellipsis={{ tooltip: text }} className="data-mono" style={{ maxWidth: 160, fontSize: 12 }}>
+            {text}
+          </Text>
+        )
       )
     },
     {
@@ -684,7 +821,12 @@ const Vulnerabilities: React.FC = () => {
       title: '污点追踪',
       key: 'hit',
       width: 96,
-      render: (_, record: VulnerabilityDTO) => renderTaintPill(record)
+      render: (_, record: VulnerabilityDTO) => (
+        (record.discoverySource ?? '').toUpperCase() === 'LLM'
+          /* 范式无关列：控制存在性论证不走污点链（呈现设计 §一） */
+          ? <Text type="secondary" style={{ fontSize: 12 }}>—</Text>
+          : renderTaintPill(record)
+      )
     },
     {
       title: '状态',
@@ -979,7 +1121,18 @@ const Vulnerabilities: React.FC = () => {
               expandedRowRender: (record: VulnerabilityDTO) => (
                 <div style={{ padding: '16px', background: tokens.color.bg.muted, borderRadius: '4px' }}>
                   <Space direction="vertical" size="large" style={{ width: '100%' }}>
-                    <HttpRequestTemplatePanel record={record} />
+                    {(record.discoverySource ?? '').toUpperCase() === 'LLM' ? (
+                      /* §4.1 控制论证卡（紧凑版）：LLM 行不渲染污点形状槽位；项目上下文取行内 projectId（列表可能未选项目） */
+                      <PatrolArgumentSection record={record} projectId={record.projectId ?? filters.projectId} />
+                    ) : (
+                      <>
+                        {(record.discoverySource ?? '').toUpperCase() === 'HYBRID' && record.id ? (
+                          /* §9.4 双源并排卡：HYBRID 主行同时展示污点链与巡检论证 */
+                          <HybridDualEvidenceSection record={record} />
+                        ) : null}
+                        <HttpRequestTemplatePanel record={record} />
+                      </>
+                    )}
                     <div>
                       <Title level={5} style={{ fontWeight: 600, marginBottom: '8px' }}>
                         漏洞描述
@@ -1020,13 +1173,20 @@ const Vulnerabilities: React.FC = () => {
                         <Text>任务ID: {record.taskId}</Text>
                         <Text>项目ID: {record.projectId}</Text>
                         <Text>检测时间: {new Date(record.detectedTime).toLocaleString()}</Text>
-                        {record.sourceLink && (
+                        {record.sourceLink ? (
                           <Text>
                             源代码链接: <a href="#" onClick={(e) => { e.preventDefault(); viewSourceCode(record.sourceLink); }} style={ps.link}>
                               查看源码
                             </a>
                           </Text>
-                        )}
+                        ) : (record.discoverySource ?? '').toUpperCase() === 'LLM' && record.file && record.methodName ? (
+                          /* 巡检行 sourceLink 恒空 → file-content 回退（呈现设计 §7.5） */
+                          <Text>
+                            源代码: <a href="#" onClick={(e) => { e.preventDefault(); viewPatrolSource(record); }} style={ps.link}>
+                              查看源码
+                            </a>
+                          </Text>
+                        ) : null}
                       </Space>
                     </div>
                   </Space>

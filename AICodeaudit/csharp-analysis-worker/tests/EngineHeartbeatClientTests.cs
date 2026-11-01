@@ -45,6 +45,80 @@ public class EngineHeartbeatClientTests
     }
 
     [Fact]
+    public async Task Payload_meta_carries_heartbeat_health_stats()
+    {
+        // 心跳通道健康统计（存活监控盲区修复）：失败累计/streak/最近成功随 meta 上报
+        using var listener = new HttpListener();
+        var port = FreePort();
+        listener.Prefixes.Add($"http://127.0.0.1:{port}/");
+        listener.Start();
+        var mode = 0; // 0=503, 1=200
+        string? body = null;
+        var gate = new SemaphoreSlim(0);
+        var accept = Task.Run(async () =>
+        {
+            while (listener.IsListening)
+            {
+                try
+                {
+                    var ctx = await listener.GetContextAsync();
+                    using var reader = new StreamReader(ctx.Request.InputStream, Encoding.UTF8);
+                    body = await reader.ReadToEndAsync();
+                    ctx.Response.StatusCode = mode == 1 ? 200 : 503;
+                    ctx.Response.Close();
+                    gate.Release();
+                }
+                catch (Exception)
+                {
+                    return;
+                }
+            }
+        });
+        try
+        {
+            var client = new EngineHeartbeatClient(new HttpClient { Timeout = TimeSpan.FromSeconds(5) },
+                $"http://127.0.0.1:{port}", "tok", 18088);
+            // meta 反映构造请求时的状态：第 1 次请求前无失败；第 2 次请求携带 streak=1
+            Assert.False(await client.SendOnce(false));
+            await gate.WaitAsync(TimeSpan.FromSeconds(2));
+            using (var json = JsonDocument.Parse(body!))
+            {
+                var meta = json.RootElement.GetProperty("meta");
+                Assert.Equal(0, meta.GetProperty("hbFailsStreak").GetInt32());
+                Assert.Equal(0, meta.GetProperty("hbFailsTotal").GetInt32());
+            }
+            Assert.False(await client.SendOnce(false));
+            await gate.WaitAsync(TimeSpan.FromSeconds(2));
+            using (var json = JsonDocument.Parse(body!))
+            {
+                var meta = json.RootElement.GetProperty("meta");
+                Assert.Equal(1, meta.GetProperty("hbFailsStreak").GetInt32());
+                Assert.Equal(1, meta.GetProperty("hbFailsTotal").GetInt32());
+                Assert.Equal(0, meta.GetProperty("hbLastOkEpochMs").GetInt64());
+            }
+
+            mode = 1;
+            // 成功后的下一次心跳：streak 清零、total 保留累计、lastOk 已记录
+            Assert.True(await client.SendOnce(false));
+            await gate.WaitAsync(TimeSpan.FromSeconds(2));
+            Assert.True(await client.SendOnce(false));
+            await gate.WaitAsync(TimeSpan.FromSeconds(2));
+            using (var json = JsonDocument.Parse(body!))
+            {
+                var meta = json.RootElement.GetProperty("meta");
+                Assert.Equal(0, meta.GetProperty("hbFailsStreak").GetInt32());
+                Assert.Equal(2, meta.GetProperty("hbFailsTotal").GetInt32());
+                Assert.True(meta.GetProperty("hbLastOkEpochMs").GetInt64() > 0);
+            }
+        }
+        finally
+        {
+            listener.Stop();
+            try { await accept; } catch { /* listener stopped */ }
+        }
+    }
+
+    [Fact]
     public async Task Empty_url_does_not_post()
     {
         var client = new EngineHeartbeatClient(new HttpClient(), "", "tok", 18088);

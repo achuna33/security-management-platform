@@ -196,6 +196,8 @@ body {
   font-size: 13px;
   font-weight: 500;
   cursor: pointer;
+  transition: background-color 0.18s cubic-bezier(0.4, 0, 0.2, 1), color 0.18s cubic-bezier(0.4, 0, 0.2, 1);
+}
   transition: background 0.15s ease;
 }
 
@@ -269,6 +271,66 @@ body {
 .audit-app-content .ant-input:focus,
 .audit-app-content .ant-input-affix-wrapper-focused {
   box-shadow: 0 0 0 2px var(--effect-focus-ring, rgba(21, 80, 126, 0.18)) !important;
+}
+
+/* ── 按钮体系精修：统一过渡 + 悬浮微动效（纯色、无渐变；三皮肤经 CSS 变量自适应） ── */
+.ant-btn {
+  transition:
+    color 0.18s cubic-bezier(0.4, 0, 0.2, 1),
+    background-color 0.18s cubic-bezier(0.4, 0, 0.2, 1),
+    border-color 0.18s cubic-bezier(0.4, 0, 0.2, 1),
+    box-shadow 0.2s cubic-bezier(0.4, 0, 0.2, 1),
+    transform 0.16s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+/* 实心主按钮：hover 浮起 1px 并扩散品牌色光晕，active 按压回落、光晕收紧 */
+.ant-btn-variant-solid.ant-btn-color-primary:not(:disabled):not(.ant-btn-loading):hover {
+  box-shadow:
+    0 2px 6px rgba(16, 24, 40, 0.1),
+    0 10px 24px -6px color-mix(in srgb, var(--color-primary) 48%, transparent);
+  transform: translateY(-1px);
+}
+.ant-btn-variant-solid.ant-btn-color-primary:not(:disabled):not(.ant-btn-loading):active {
+  box-shadow: 0 2px 6px -2px color-mix(in srgb, var(--color-primary) 32%, transparent);
+  transform: translateY(0);
+}
+.ant-btn-variant-solid.ant-btn-color-danger:not(:disabled):not(.ant-btn-loading):hover {
+  box-shadow:
+    0 2px 6px rgba(16, 24, 40, 0.1),
+    0 10px 24px -6px color-mix(in srgb, var(--color-status-error) 48%, transparent);
+  transform: translateY(-1px);
+}
+.ant-btn-variant-solid.ant-btn-color-danger:not(:disabled):not(.ant-btn-loading):active {
+  box-shadow: 0 2px 6px -2px color-mix(in srgb, var(--color-status-error) 32%, transparent);
+  transform: translateY(0);
+}
+
+/* 描边次按钮：hover 染上主调（边框取主色与中性边框的混合，避免整根主色过于抢眼） */
+.ant-btn-variant-outlined.ant-btn-color-default:not(:disabled):hover {
+  border-color: color-mix(in srgb, var(--color-primary) 50%, var(--color-border-default));
+  background: var(--color-interactive-hover-bg);
+}
+.ant-btn-variant-outlined.ant-btn-color-default:not(:disabled):active {
+  border-color: color-mix(in srgb, var(--color-primary) 70%, var(--color-border-default));
+  background: var(--color-interactive-selected-bg);
+}
+
+/* 幽灵主按钮（表格行内操作）：hover 主调浅底，替代整块反白（antd 默认会转白字，需一并锁色） */
+.ant-btn-background-ghost.ant-btn-color-primary:not(:disabled):hover {
+  background: var(--color-interactive-hover-bg);
+  border-color: var(--color-primary-hover);
+  color: var(--color-primary-hover);
+}
+.ant-btn-background-ghost.ant-btn-color-primary:not(:disabled):active {
+  background: var(--color-interactive-selected-bg);
+  color: var(--color-primary);
+}
+
+/* 顶栏工具按钮（内联描边的 text 按钮）：hover 主调化 */
+.audit-header .ant-btn-variant-text:not(:disabled):hover {
+  border-color: color-mix(in srgb, var(--color-primary) 50%, var(--color-border-default)) !important;
+  background: var(--color-interactive-hover-bg) !important;
+  color: var(--color-primary) !important;
 }
 
 /* ── Scrollbars ── */

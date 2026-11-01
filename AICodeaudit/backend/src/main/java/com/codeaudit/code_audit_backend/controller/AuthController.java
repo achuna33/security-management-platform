@@ -31,6 +31,7 @@ public class AuthController {
 
     private final UserService userService;
     private final JwtUtil jwtUtil;
+    private final com.codeaudit.code_audit_backend.security.AuthPolicyRuntimeConfig authPolicyRuntimeConfig;
     private final RbacService rbacService;
     private final LoginLogService loginLogService;
     private final com.codeaudit.code_audit_backend.security.LoginRateLimiter loginRateLimiter;
@@ -74,6 +75,7 @@ public class AuthController {
         response.setStatus(user.getStatus().name());
         response.setLoginTime(LocalDateTime.now());
         response.setToken(token);
+        response.setExpiresInSeconds(authPolicyRuntimeConfig.getTokenExpirationMs() / 1000);
         response.setMenus(authz.getMenus());
         response.setPermissions(authz.getPermissions());
 

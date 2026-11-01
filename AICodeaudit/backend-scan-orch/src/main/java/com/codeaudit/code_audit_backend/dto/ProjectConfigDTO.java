@@ -60,6 +60,8 @@ public class ProjectConfigDTO {
 
     /** AI 审计总开关：LLM 增强判定层；关闭时 SAST 结论直接入台账（null 视为开启） */
     private Boolean aiAuditEnabled;
+    /** 入口巡检轨道开关（TODO-191，缺省视为关闭）。 */
+    private Boolean aiAuditEntryPatrolEnabled;
 
     /** 项目级 AI 审计模型覆盖；null/空 = 跟随系统 AUDIT_LLM 绑定 */
     private String aiAuditModel;

@@ -93,6 +93,7 @@ const SastRuleCenter: React.FC = () => {
   const [phpRules, setPhpRules] = useState<SastRule[]>([]);
   const [javascriptRules, setJavascriptRules] = useState<SastRule[]>([]);
   const [csharpRules, setCsharpRules] = useState<SastRule[]>([]);
+  const [pythonRules, setPythonRules] = useState<SastRule[]>([]);
   const [codeQlRules, setCodeQlRules] = useState<CodeQlRule[]>([]);
   const [vulnerabilityTypes, setVulnerabilityTypes] = useState<VulnerabilityType[]>([]);
   const [loading, setLoading] = useState(false);
@@ -111,12 +112,13 @@ const SastRuleCenter: React.FC = () => {
   const loadRules = async () => {
     setLoading(true);
     try {
-      const [javaResult, goResult, phpResult, jsResult, csharpResult, codeQlResult] = await Promise.allSettled([
+      const [javaResult, goResult, phpResult, jsResult, csharpResult, pythonResult, codeQlResult] = await Promise.allSettled([
         fetchSastRules('java'),
         fetchSastRules('go'),
         fetchSastRules('php'),
         fetchSastRules('javascript'),
         fetchSastRules('csharp'),
+        fetchSastRules('python'),
         fetchCodeQlRules(),
       ]);
       if (javaResult.status === 'fulfilled' && Array.isArray(javaResult.value)) {
@@ -133,6 +135,9 @@ const SastRuleCenter: React.FC = () => {
       }
       if (csharpResult.status === 'fulfilled' && Array.isArray(csharpResult.value)) {
         setCsharpRules(csharpResult.value);
+      }
+      if (pythonResult.status === 'fulfilled' && Array.isArray(pythonResult.value)) {
+        setPythonRules(pythonResult.value);
       }
       if (codeQlResult.status === 'fulfilled' && Array.isArray(codeQlResult.value)) {
         setCodeQlRules(codeQlResult.value);
@@ -214,9 +219,10 @@ const SastRuleCenter: React.FC = () => {
       ...mapSast(phpRules, 'php'),
       ...mapSast(javascriptRules, 'javascript'),
       ...mapSast(csharpRules, 'csharp'),
+      ...mapSast(pythonRules, 'python'),
       ...codeQlRows,
     ];
-  }, [javaRules, goRules, phpRules, javascriptRules, csharpRules, codeQlRules]);
+  }, [javaRules, goRules, phpRules, javascriptRules, csharpRules, pythonRules, codeQlRules]);
 
   const filteredRows = useMemo<UnifiedRuleRow[]>(() => {
     const keyword = filters.keyword.trim().toLowerCase();

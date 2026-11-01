@@ -7,7 +7,7 @@ const { URL } = require('url');
 const crypto = require('crypto');
 
 function createHeartbeat(options) {
-  const serverUrl = String(options.serverUrl || '').trim();
+  let serverUrl = String(options.serverUrl || '').trim();
   const token = options.token || '';
   const intervalSeconds = Math.max(5, Number(options.intervalSeconds || 15));
   const port = Number(options.port || 18089);
@@ -15,6 +15,10 @@ function createHeartbeat(options) {
   const bootId = crypto.randomUUID ? crypto.randomUUID() : String(Date.now());
   const hostname = os.hostname() || 'node-analysis-worker';
   let fails = 0;
+  // 累计口径（存活监控盲区修复）：连续计数成功即清零，散发性失败在日志里
+  // 永远显示 (1)；累计数与最近成功时间随 payload.meta 上报，服务端可见通道抖动。
+  let totalFails = 0;
+  let lastOkEpochMs = 0;
   let timer = null;
   let stopped = false;
 
@@ -33,6 +37,11 @@ function createHeartbeat(options) {
       activeRuns: snap.activeRuns || 0,
       queueDepth: snap.queueDepth || 0,
       shuttingDown: !!shuttingDown,
+      meta: {
+        hbFailsStreak: fails,
+        hbFailsTotal: totalFails,
+        hbLastOkEpochMs: lastOkEpochMs,
+      },
     };
   }
 
@@ -60,6 +69,7 @@ function createHeartbeat(options) {
         res.resume();
         if (res.statusCode >= 200 && res.statusCode < 300) {
           fails = 0;
+          lastOkEpochMs = Date.now();
           resolve(true);
         } else {
           recordFail('HTTP ' + res.statusCode);
@@ -77,8 +87,12 @@ function createHeartbeat(options) {
 
   function recordFail(message) {
     fails += 1;
+    totalFails += 1;
     if (fails === 1 || fails % 10 === 0) {
-      process.stderr.write('[heartbeat] failed (' + fails + ') ' + message + '\n');
+      const lastOk = lastOkEpochMs
+        ? Math.round((Date.now() - lastOkEpochMs) / 1000) + 's ago' : 'never';
+      process.stderr.write('[heartbeat] failed (streak=' + fails + ' total=' + totalFails
+        + ' lastOk=' + lastOk + ') ' + message + '\n');
     }
   }
 
@@ -111,7 +125,9 @@ function createHeartbeat(options) {
     return sendOnce(true);
   }
 
-  return { start, stop, sendOnce, buildPayload };
+  return { start, stop, sendOnce, buildPayload,
+    meta: () => buildPayload(false).meta,
+    retarget: (url) => { serverUrl = String(url || '').trim(); } };
 }
 
 module.exports = { createHeartbeat };

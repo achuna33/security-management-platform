@@ -323,6 +323,26 @@ public class CrossStreamMergeService {
                 changed = true;
                 hybridWritten++;
             }
+            // 双轨结论传播（2026-11-01）：巡检（LLM）行已确认且 SAST/HYBRID 行是复核或空 →
+            // 传播巡检确认结论到主行（操作员看到的是确认状态而非卡在复核）
+            String primaryConcl = primary.getAiAuditConclusion();
+            boolean primaryNeedsUpgrade = primaryConcl == null || primaryConcl.trim().isEmpty()
+                    || primaryConcl.contains("复核") || primaryConcl.contains("review");
+            if (primaryNeedsUpgrade) {
+                for (Long secondaryId : group.getSecondaryIds()) {
+                    Vulnerability secondary = rowById.get(secondaryId);
+                    if (secondary == null) continue;
+                    String secondaryConcl = secondary.getAiAuditConclusion();
+                    if (secondaryConcl != null && secondaryConcl.contains("存在漏洞")) {
+                        primary.setAiAuditConclusion(
+                                secondaryConcl + "（双轨合流：SAST 与巡检同 sink 收敛）");
+                        changed = true;
+                        log.info("[CrossStreamMerge] 双轨结论传播: {} ← secondary #{} {} 的确认结论",
+                                primary.getId(), secondaryId, secondaryConcl);
+                        break;
+                    }
+                }
+            }
             List<Long> missing = new ArrayList<Long>();
             for (Long secondaryId : group.getSecondaryIds()) {
                 if (!hasMergeEntry(primary.getCallGraph(), secondaryId)) {

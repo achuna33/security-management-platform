@@ -5,6 +5,9 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 
+import java.nio.file.Files;
+import java.nio.file.Paths;
+
 @Data
 @Component
 @ConfigurationProperties(prefix = "analysis.php.worker")
@@ -59,7 +62,10 @@ public class PhpWorkerProperties {
     private int httpPollIntervalMillis = 500;
 
     public boolean localAvailable() {
-        return enabled && StringUtils.hasText(command) && StringUtils.hasText(scriptPath);
+        // 脚本文件必须真实存在：docker 部署下默认 script-path 指向容器外路径，
+        // 仅凭配置非空会把死通道当可用兜底（每次回落必失败：Cannot find module）。
+        return enabled && StringUtils.hasText(command) && StringUtils.hasText(scriptPath)
+                && Files.isRegularFile(Paths.get(scriptPath));
     }
 
     public boolean remoteAvailable() {

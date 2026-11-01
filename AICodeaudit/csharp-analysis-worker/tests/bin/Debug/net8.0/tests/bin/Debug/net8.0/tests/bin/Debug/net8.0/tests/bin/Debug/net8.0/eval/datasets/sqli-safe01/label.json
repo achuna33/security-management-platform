@@ -1,0 +1,8 @@
+{
+  "sampleId": "sqli-safe01",
+  "countsTowardMetrics": true,
+  "category": "sqli",
+  "vulnerable": false,
+  "expectedRule": "csharp-sql-injection",
+  "generatedBy": "csharp-generate-datasets@v1"
+}

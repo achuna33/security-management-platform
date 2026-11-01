@@ -1,0 +1,10 @@
+"""Flask 代码执行正例：request.args 输入 eval。"""
+from flask import Flask, request
+
+app = Flask(__name__)
+
+
+@app.route('/calc')
+def calc():
+    expr = request.args.get('expr', '0')
+    return str(eval(expr))

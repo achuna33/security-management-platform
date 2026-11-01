@@ -17,7 +17,7 @@ public class EngineRegistryProperties {
      * Default external engines plus AI family (go-audit-server reports AI_MEM).
      */
     public static final String DEFAULT_ALLOWED_CODES =
-            "JAVA_DEEP,GO_DEEP,PHP_SAST,NODE_SAST,CSHARP_SAST,AI_MEM";
+            "JAVA_DEEP,GO_DEEP,PHP_SAST,NODE_SAST,CSHARP_SAST,PYTHON_SAST,AI_MEM";
 
     private boolean enabled = true;
     private String heartbeatToken = "";

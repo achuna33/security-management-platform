@@ -19,6 +19,7 @@ import {
   AlertOutlined,
   InfoCircleOutlined,
   DashboardOutlined,
+  RadarChartOutlined,
   UploadOutlined,
   DownOutlined,
   FileProtectOutlined,
@@ -78,6 +79,7 @@ import DefectAuditContent from './DefectAuditContent';
 import ProjectVulnerabilityList from './ProjectVulnerabilityList';
 import ProjectComponentVulnList from './ProjectComponentVulnList';
 import ProjectFindingsBoard from './ProjectFindingsBoard';
+import EntryPatrolCoveragePanel from '../components/entryPatrol/EntryPatrolCoveragePanel';
 import { analysisEngineLabel, ENGINE_OPTIONS } from '../utils/analysisEngine';
 import type { DefectAuditRecord, DefectTypeOption, SastRuleType } from '../types/defectAudit';
 import { resolveDefectDisplayLocation } from '../utils/defectLocation';
@@ -152,7 +154,11 @@ const DefectAudit: React.FC = () => {
   // 获取URL参数
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
-  const [mainTab, setMainTab] = useState('defect');
+  // 深链一次性初始化：?tab=entry-patrol（AI 审计页巡检会话/批次面板跳入）
+  const [mainTab, setMainTab] = useState(
+    () => (typeof window !== 'undefined'
+      && new URLSearchParams(window.location.search).get('tab') === 'entry-patrol')
+      ? 'entry-patrol' : 'defect');
   const [activeTab, setActiveTab] = useState('all');
   const [defects, setDefects] = useState<DefectAuditRecord[]>([]);
   const [filteredDefects, setFilteredDefects] = useState<DefectAuditRecord[]>([]);
@@ -1444,6 +1450,16 @@ const DefectAudit: React.FC = () => {
             key: 'ops-board',
             label: <span><DashboardOutlined style={{ marginRight: 6 }} />漏洞运营</span>,
             children: <ProjectFindingsBoard taskId={scanScope.taskId} engine={scanScope.engine} />,
+          },
+          {
+            key: 'entry-patrol',
+            label: <span><RadarChartOutlined style={{ marginRight: 6 }} />入口巡检</span>,
+            children: (
+              <EntryPatrolCoveragePanel
+                projectId={Number(searchParams.get('projectId'))}
+                initialLogicalId={searchParams.get('entry')}
+              />
+            ),
           },
         ]}
       />

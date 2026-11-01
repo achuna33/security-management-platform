@@ -82,6 +82,9 @@ public final class CallGraphByFileQueries {
         if (lower.endsWith(".php")) {
             return "php";
         }
+        if (lower.endsWith(".py")) {
+            return "python";
+        }
         return "unknown";
     }
 

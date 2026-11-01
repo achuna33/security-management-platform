@@ -8,6 +8,16 @@ term() {
   exit 0
 }
 trap term TERM INT
-php -S 0.0.0.0:18087 /app/bin/php-server &
+# 连接级噪音过滤：php -S 对每次 TCP 连接记 Accepted/Closing/speculative
+# preconnection 行，健康检查 + 探活每 15s 一组，一天上万行淹没真实输出。
+# 仅丢弃纯连接行；带状态码的请求行与 PHP 错误行原样保留。
+filter_noise() {
+  awk '
+    /speculative preconnection/ { next }
+    /^\[[^]]+\] [0-9.]+:[0-9]+ (Accepted|Closing)[ \t]*$/ { next }
+    { print; fflush() }
+  '
+}
+php -S 0.0.0.0:18087 /app/bin/php-server 2>&1 | filter_noise &
 SERVER_PID=$!
 wait "$SERVER_PID"

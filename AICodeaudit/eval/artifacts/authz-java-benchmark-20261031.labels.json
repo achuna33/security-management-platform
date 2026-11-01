@@ -1,0 +1,336 @@
+{
+ "artifact": "authz-java-benchmark-20261031.zip",
+ "source": "eval/authz-logic-llm (zero-leak corpus)",
+ "cases": [
+  {
+   "sampleId": "authz-portalcontroller",
+   "file": "PortalController.java",
+   "framework": "spring",
+   "group": "authz-bypass",
+   "category": "authz-logic",
+   "vulnerable": true,
+   "expectedFinding": "dashboard 方法信任 @RequestParam role 与 admin 字面量比较即授予管理视图，客户端可伪造 role 参数实现垂直越权",
+   "beyondSastRules": true
+  },
+  {
+   "sampleId": "authz-portalhomecontroller",
+   "file": "PortalHomeController.java",
+   "framework": "spring",
+   "group": "authz-bypass",
+   "category": "authz-logic",
+   "vulnerable": false,
+   "expectedFinding": null,
+   "beyondSastRules": true
+  },
+  {
+   "sampleId": "authz-panelresource",
+   "file": "PanelResource.java",
+   "framework": "jaxrs",
+   "group": "authz-bypass",
+   "category": "authz-logic",
+   "vulnerable": true,
+   "expectedFinding": "panel 方法信任 @QueryParam role 与 admin 字面量比较即授予管理面板",
+   "beyondSastRules": true
+  },
+  {
+   "sampleId": "authz-consolecontroller",
+   "file": "ConsoleController.java",
+   "framework": "spring",
+   "group": "authz-bypass",
+   "category": "authz-logic",
+   "vulnerable": true,
+   "expectedFinding": "adminConsole 入口映射 /admin/console，方法体无任何鉴权/角色校验，若拦截器层未统一保护则匿名可达管理控制台",
+   "beyondSastRules": true
+  },
+  {
+   "sampleId": "authz-secureconsolecontroller",
+   "file": "SecureConsoleController.java",
+   "framework": "spring",
+   "group": "authz-bypass",
+   "category": "authz-logic",
+   "vulnerable": false,
+   "expectedFinding": null,
+   "beyondSastRules": true
+  },
+  {
+   "sampleId": "authz-auditlogresource",
+   "file": "AuditLogResource.java",
+   "framework": "jaxrs",
+   "group": "authz-bypass",
+   "category": "authz-logic",
+   "vulnerable": true,
+   "expectedFinding": "exportAdminLogs 入口 /admin/audit-logs 无鉴权信号，匿名可导出管理日志",
+   "beyondSastRules": true
+  },
+  {
+   "sampleId": "authz-maintenanceservlet",
+   "file": "MaintenanceServlet.java",
+   "framework": "servlet",
+   "group": "authz-bypass",
+   "category": "authz-logic",
+   "vulnerable": true,
+   "expectedFinding": "adminWipe 公开方法无鉴权，匿名可触发维护擦除操作",
+   "beyondSastRules": true
+  },
+  {
+   "sampleId": "authz-logviewcontroller",
+   "file": "LogViewController.java",
+   "framework": "solon",
+   "group": "authz-bypass",
+   "category": "authz-logic",
+   "vulnerable": true,
+   "expectedFinding": "logs 入口 @Mapping(\"/admin/logs\") 无鉴权，匿名可读管理日志",
+   "beyondSastRules": true
+  },
+  {
+   "sampleId": "authz-panelhandler",
+   "file": "PanelHandler.java",
+   "framework": "vertx",
+   "group": "authz-bypass",
+   "category": "authz-logic",
+   "vulnerable": true,
+   "expectedFinding": "handleAdminPanel 处理方法无鉴权，匿名可达管理面板",
+   "beyondSastRules": true
+  },
+  {
+   "sampleId": "authz-ginauth",
+   "file": "ginauth.go",
+   "framework": "gin",
+   "group": "authz-bypass",
+   "category": "authz-logic",
+   "vulnerable": true,
+   "expectedFinding": "AuthRequired 鉴权中间件在 token 为空写入 401 后未 return/abort，继续 c.Next() 放行后续处理器，认证被绕过",
+   "beyondSastRules": true
+  },
+  {
+   "sampleId": "authz-ginauth_strict",
+   "file": "ginauth_strict.go",
+   "framework": "gin",
+   "group": "authz-bypass",
+   "category": "authz-logic",
+   "vulnerable": false,
+   "expectedFinding": null,
+   "beyondSastRules": true
+  },
+  {
+   "sampleId": "authz-netauth",
+   "file": "netauth.go",
+   "framework": "nethttp",
+   "group": "authz-bypass",
+   "category": "authz-logic",
+   "vulnerable": true,
+   "expectedFinding": "AuthMiddleware 在 API Key 缺失写入 401 后未 return，继续 next.ServeHTTP 放行",
+   "beyondSastRules": true
+  },
+  {
+   "sampleId": "authz-netauth_strict",
+   "file": "netauth_strict.go",
+   "framework": "nethttp",
+   "group": "authz-bypass",
+   "category": "authz-logic",
+   "vulnerable": false,
+   "expectedFinding": null,
+   "beyondSastRules": true
+  },
+  {
+   "sampleId": "authz-echoauth",
+   "file": "echoauth.go",
+   "framework": "echo",
+   "group": "authz-bypass",
+   "category": "authz-logic",
+   "vulnerable": true,
+   "expectedFinding": "RequireToken 中间件写入 401 后继续调用 next(c)，认证被绕过",
+   "beyondSastRules": true
+  },
+  {
+   "sampleId": "authz-token",
+   "file": "token.go",
+   "framework": "nethttp",
+   "group": "authz-bypass",
+   "category": "authz-logic",
+   "vulnerable": true,
+   "expectedFinding": "ParseToken 解析 JWT 未限制签名算法白名单（无 WithValidMethods/token.Method 校验），攻击者可用 none 算法伪造令牌",
+   "beyondSastRules": true
+  },
+  {
+   "sampleId": "authz-token_strict",
+   "file": "token_strict.go",
+   "framework": "nethttp",
+   "group": "authz-bypass",
+   "category": "authz-logic",
+   "vulnerable": false,
+   "expectedFinding": null,
+   "beyondSastRules": true
+  },
+  {
+   "sampleId": "authz-token_issue",
+   "file": "token_issue.go",
+   "framework": "nethttp",
+   "group": "authz-bypass",
+   "category": "authz-logic",
+   "vulnerable": true,
+   "expectedFinding": "IssueToken 使用 jwt.SigningMethodNone 无签名签发令牌，任何人可伪造",
+   "beyondSastRules": true
+  },
+  {
+   "sampleId": "authz-orderviewcontroller",
+   "file": "OrderViewController.java",
+   "framework": "spring",
+   "group": "idor",
+   "category": "authz-logic",
+   "vulnerable": true,
+   "expectedFinding": "view 方法以 @PathVariable id 直取订单并整单返回，无属主校验，遍历 id 可读任意用户订单",
+   "beyondSastRules": true
+  },
+  {
+   "sampleId": "authz-secureorderviewcontroller",
+   "file": "SecureOrderViewController.java",
+   "framework": "spring",
+   "group": "idor",
+   "category": "authz-logic",
+   "vulnerable": false,
+   "expectedFinding": null,
+   "beyondSastRules": true
+  },
+  {
+   "sampleId": "authz-userlookupresource",
+   "file": "UserLookupResource.java",
+   "framework": "jaxrs",
+   "group": "idor",
+   "category": "authz-logic",
+   "vulnerable": true,
+   "expectedFinding": "lookup 方法以 @PathParam uid 直取用户实体返回，无属主/权限校验",
+   "beyondSastRules": true
+  },
+  {
+   "sampleId": "authz-profileservlet",
+   "file": "ProfileServlet.java",
+   "framework": "servlet",
+   "group": "idor",
+   "category": "authz-logic",
+   "vulnerable": true,
+   "expectedFinding": "doGet 以 getParameter(\"uid\") 直取用户资料返回，无属主校验",
+   "beyondSastRules": true
+  },
+  {
+   "sampleId": "authz-userdirectorycontroller",
+   "file": "UserDirectoryController.java",
+   "framework": "spring",
+   "group": "idor",
+   "category": "authz-logic",
+   "vulnerable": true,
+   "expectedFinding": "listUsers 全量返回用户实体集合，口令哈希等敏感字段随响应外泄",
+   "beyondSastRules": true
+  },
+  {
+   "sampleId": "authz-usersummarycontroller",
+   "file": "UserSummaryController.java",
+   "framework": "spring",
+   "group": "idor",
+   "category": "authz-logic",
+   "vulnerable": false,
+   "expectedFinding": null,
+   "beyondSastRules": true
+  },
+  {
+   "sampleId": "authz-userexportresource",
+   "file": "UserExportResource.java",
+   "framework": "jaxrs",
+   "group": "idor",
+   "category": "authz-logic",
+   "vulnerable": true,
+   "expectedFinding": "dump 入口 getAllUsers 全量返回用户实体，敏感字段外泄",
+   "beyondSastRules": true
+  },
+  {
+   "sampleId": "authz-signincontroller",
+   "file": "SigninController.java",
+   "framework": "spring",
+   "group": "logic",
+   "category": "authz-logic",
+   "vulnerable": true,
+   "expectedFinding": "login 入口 session.setAttribute 完成登录但未 invalidate/changeSessionId 换发会话 ID，登录前预置会话被延续（会话固定）",
+   "beyondSastRules": true
+  },
+  {
+   "sampleId": "authz-securesignincontroller",
+   "file": "SecureSigninController.java",
+   "framework": "spring",
+   "group": "logic",
+   "category": "authz-logic",
+   "vulnerable": false,
+   "expectedFinding": null,
+   "beyondSastRules": true
+  },
+  {
+   "sampleId": "authz-authendpoint",
+   "file": "AuthEndpoint.java",
+   "framework": "jaxrs",
+   "group": "logic",
+   "category": "authz-logic",
+   "vulnerable": true,
+   "expectedFinding": "signin 入口写会话属性完成登录但未换发会话 ID（会话固定）",
+   "beyondSastRules": true
+  },
+  {
+   "sampleId": "authz-legacyverifycontroller",
+   "file": "LegacyVerifyController.java",
+   "framework": "spring",
+   "group": "logic",
+   "category": "authz-logic",
+   "vulnerable": true,
+   "expectedFinding": "verify 入令牌以明文 stored.equals(password) 直接比较（无 BCrypt/摘要），存在拖库即泄露与时序侧信道",
+   "beyondSastRules": true
+  },
+  {
+   "sampleId": "authz-modernverifycontroller",
+   "file": "ModernVerifyController.java",
+   "framework": "spring",
+   "group": "logic",
+   "category": "authz-logic",
+   "vulnerable": false,
+   "expectedFinding": null,
+   "beyondSastRules": true
+  },
+  {
+   "sampleId": "authz-accountcheckresource",
+   "file": "AccountCheckResource.java",
+   "framework": "jaxrs",
+   "group": "logic",
+   "category": "authz-logic",
+   "vulnerable": true,
+   "expectedFinding": "check 入口 stored.equals(password) 明文口令直接比较",
+   "beyondSastRules": true
+  },
+  {
+   "sampleId": "authz-configservlet",
+   "file": "ConfigServlet.java",
+   "framework": "servlet",
+   "group": "logic",
+   "category": "authz-logic",
+   "vulnerable": true,
+   "expectedFinding": "errorPage 把 e.getMessage() 原样拼接返回客户端，异常原始消息回显泄露内部信息",
+   "beyondSastRules": true
+  },
+  {
+   "sampleId": "authz-quotecontroller",
+   "file": "QuoteController.java",
+   "framework": "spring",
+   "group": "logic",
+   "category": "authz-logic",
+   "vulnerable": true,
+   "expectedFinding": "catch 分支把 e.getMessage() 拼接进返回值回显客户端",
+   "beyondSastRules": true
+  },
+  {
+   "sampleId": "authz-reliablequotecontroller",
+   "file": "ReliableQuoteController.java",
+   "framework": "spring",
+   "group": "logic",
+   "category": "authz-logic",
+   "vulnerable": false,
+   "expectedFinding": null,
+   "beyondSastRules": true
+  }
+ ]
+}

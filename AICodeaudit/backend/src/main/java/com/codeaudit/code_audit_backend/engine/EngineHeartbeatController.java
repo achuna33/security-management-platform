@@ -119,6 +119,16 @@ public class EngineHeartbeatController {
         payload.setActiveRuns(json.getInteger("activeRuns"));
         payload.setQueueDepth(json.getInteger("queueDepth"));
         payload.setShuttingDown(Boolean.TRUE.equals(json.getBoolean("shuttingDown")));
+        Object meta = json.get("meta");
+        if (meta instanceof Map) {
+            Map<String, Object> metaMap = new java.util.LinkedHashMap<String, Object>();
+            for (Map.Entry<?, ?> entry : ((Map<?, ?>) meta).entrySet()) {
+                if (entry.getKey() != null) {
+                    metaMap.put(String.valueOf(entry.getKey()), entry.getValue());
+                }
+            }
+            payload.setMeta(metaMap);
+        }
         return payload;
     }
 

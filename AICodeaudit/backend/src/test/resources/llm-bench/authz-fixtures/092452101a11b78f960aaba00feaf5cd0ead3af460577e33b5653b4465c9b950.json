@@ -1,0 +1,20 @@
+{
+  "messageCount" : 1,
+  "modelId" : "glm-4.5",
+  "protocol" : "OPENAI_COMPATIBLE",
+  "requestHash" : "092452101a11b78f960aaba00feaf5cd0ead3af460577e33b5653b4465c9b950",
+  "result" : {
+    "fullAnswer" : "{\"is_vulnerable\": true, \"reason\": \"口令以明文存储并直接equals比对，未用BCrypt/Argon2等加盐慢哈希，拖库即泄露凭据；equals逐字符短路比较亦有时序侧信道风险\", \"propagation_path\": \"HTTP参数password/usernmame → user.getPassword()取库中明文stored → stored.equals(password)明文等值比对 → 证明DB中口令为明文存储 → 拖库/备份/日志泄露全部用户口令\", \"fix_suggestions\": [\"存储改为BCrypt/Argon2id/PBKDF2加盐慢哈希，验证改用passwordEncoder.matches(rawPassword, storedHash)\", \"存量明文口令迁移：用户下次登录校验通过后透明重哈希升级，长期未登录者强制改密\", \"比对改用常量时间实现（如MessageDigest.isEqual）以消除时序侧信道\", \"口令不落日志/异常/监控，DAO查询避免SELECT明文口令外溢至缓存或调试输出\", \"user==null路径伪造等耗时响应，缓解用户名枚举\"]}",
+    "fullThinking" : "Let me analyze this candidate vulnerability.\n\nThe code is a Spring REST controller that verifies user credentials:\n1. Takes username and password as request parameters\n2. Looks up user by name\n3. Compares stored password directly with provided password using `stored.equals(password)`\n\nThe candidate defect claims:\n- Password stored in plaintext (compared with `stored.equals(password)` directly, no BCrypt/digest)\n- Risk of database leak exposing passwords\n- Timing side-channel\n\nLet me evaluate:\n\n1. **Plaintext password comparison**: Yes, the code compares `stored.equals(password)` directly. This means the stored password must be in plaintext (or reversible encoding) for this to work. This confirms passwords are stored without hashing. This is a real vulnerability (CWE-256/261 - weak password storage, CWE-916 missing password strength requirements).\n\n2. **Timing side-channel**: `String.equals` in Java compares character by character and returns false early on first mismatch, so there is a theoretical timing side-channel. However, for password comparison, timing attacks on `equals` are less practically exploitable than on HMAC comparisons, but the concern is valid in principle. More importantly, the plaintext storage is the main issue.\n\n3. **User enumeration**: There's also a slight timing difference between user==null (returns false immediately) vs user found (does equals comparison), allowing username enumeration — but that's not the candidate claim.\n\nSo the candidate is TRUE (vulnerable). The main issue: plaintext password storage/verification.\n\nPropagation path: HTTP request param password → compared with plaintext stored password from database → password stored in plaintext in DB → DB leak reveals all user credentials.\n\nFix suggestions:\n- Store salted hashes (BCrypt/Argon2/PBKDF2/scrypt) instead of plaintext\n- Use `BCryptPasswordEncoder.matches(password, stored)` or MessageDigest.isEqual for constant-time comparison\n- Migrate existing plaintext passwords: rehash on next login\n- Also consider user enumeration mitigation (constant-time behavior)\n\nOutput in JSON per contract, reason within 60 chars (Chinese). Sampling round 3 — just output the JSON.\n\nLet me write:\n\n{\"is_vulnerable\": true, \"reason\": \"明文口令直接equals比较，未用慢哈希/摘要，拖库即泄露全部凭据，且equals存在时序侧信道\", ...}\n\nKeep reason within 60 characters. Let me count: \"明文口令直接equals比较，未用慢哈希/摘要，拖库即泄露全部凭据，且equals存在时序侧信道\" — roughly 45 characters, fine.\n\npropagation_path: \"HTTP参数password → stored.equals(password)明文比对 → 数据库password列以明文存储 → 拖库/日志/备份泄露所有用户口令\"\n\nfix_suggestions:\n1. 改用BCrypt/Argon2/PBKDF2加盐慢哈希存储，验证用passwordEncoder.matches(rawPassword, storedHash)\n2. 存量明文口令迁移：登录成功时透明重哈希，强制改密\n3. 使用常量时间比较（如MessageDigest.isEqual）防时序侧信道\n4. 避免明文口令进入日志/异常，最小化留存\n\nOutput only JSON.",
+    "finishReason" : "stop",
+    "timedOut" : false,
+    "error" : null,
+    "errorCode" : null,
+    "model" : "glm-4.5",
+    "promptTokens" : 238,
+    "completionTokens" : 922,
+    "toolCalls" : [ ]
+  },
+  "schema" : "benchmark-replay/1",
+  "snapshotId" : "cc86c109e92ec8642ddd02738ff98022a2780efe09656e4bcf50d301f1c16760"
+}

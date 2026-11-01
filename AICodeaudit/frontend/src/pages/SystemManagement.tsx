@@ -1098,6 +1098,12 @@ const SystemManagement: React.FC = () => {
             { label: 'C# 内置引擎', value: 'C#内置引擎' },
             { label: 'AI 巡检引擎', value: 'AI技能引擎' },
           ]
+      : batchTemplate.language === 'python'
+        ? [
+            { label: 'Python 内置引擎', value: 'Python内置引擎' },
+            { label: 'AI 巡检引擎', value: 'AI技能引擎' },
+            { label: 'CodeQL（兜底）', value: 'CodeQL' },
+          ]
       : [
           { label: '默认引擎', value: '内置引擎' },
           { label: 'AI 巡检引擎', value: 'AI技能引擎' },
@@ -2391,6 +2397,8 @@ const SystemManagement: React.FC = () => {
                         ? 'Node内置引擎'
                       : value === 'csharp'
                         ? 'C#内置引擎'
+                      : value === 'python'
+                        ? 'Python内置引擎'
                       : (batchTemplate.engine || '内置引擎'),
                 })}
                 options={[
@@ -2400,6 +2408,7 @@ const SystemManagement: React.FC = () => {
                   { label: 'PHP', value: 'php' },
                   { label: 'JavaScript', value: 'javascript' },
                   { label: 'C#', value: 'csharp' },
+                  { label: 'Python', value: 'python' },
                 ]}
               />
             </Form.Item>

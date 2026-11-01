@@ -12,6 +12,10 @@ public sealed class EngineHeartbeatClient
     private readonly string _bootId = Guid.NewGuid().ToString();
     private readonly string _hostname = Environment.MachineName;
     private int _fails;
+    // 累计口径（存活监控盲区修复）：连续计数成功即清零，散发性失败在日志里永远
+    // 显示 (1)；累计数与最近成功时间随 payload.meta 上报，服务端可见通道抖动。
+    private int _totalFails;
+    private long _lastOkEpochMs;
 
     public EngineHeartbeatClient(HttpClient http, string serverUrl, string token, int port)
     {
@@ -54,7 +58,13 @@ public sealed class EngineHeartbeatClient
             ["maxConcurrency"] = 1,
             ["activeRuns"] = 0,
             ["queueDepth"] = 0,
-            ["shuttingDown"] = shuttingDown
+            ["shuttingDown"] = shuttingDown,
+            ["meta"] = new Dictionary<string, object?>
+            {
+                ["hbFailsStreak"] = _fails,
+                ["hbFailsTotal"] = _totalFails,
+                ["hbLastOkEpochMs"] = _lastOkEpochMs
+            }
         };
     }
 
@@ -77,6 +87,7 @@ public sealed class EngineHeartbeatClient
             if ((int)resp.StatusCode is >= 200 and < 300)
             {
                 _fails = 0;
+                _lastOkEpochMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
                 return true;
             }
             RecordFail("HTTP " + (int)resp.StatusCode);
@@ -108,9 +119,13 @@ public sealed class EngineHeartbeatClient
     private void RecordFail(string message)
     {
         _fails++;
+        _totalFails++;
         if (_fails == 1 || _fails % 10 == 0)
         {
-            Console.Error.WriteLine($"engine heartbeat failed ({_fails}) {message}");
+            var lastOk = _lastOkEpochMs == 0
+                ? "never"
+                : (DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - _lastOkEpochMs) / 1000 + "s ago";
+            Console.Error.WriteLine($"engine heartbeat failed (streak={_fails} total={_totalFails} lastOk={lastOk}) {message}");
         }
     }
 }

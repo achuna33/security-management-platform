@@ -73,6 +73,7 @@ public class AIAuditController {
     private final HitDefectAuditOrchestrator hitDefectAuditOrchestrator;
     private final AiAuditBatchJobService aiAuditBatchJobService;
     private final com.codeaudit.code_audit_backend.repository.AiAuditBatchJobRepository aiAuditBatchJobRepository;
+    private final com.codeaudit.code_audit_backend.repository.EntryPatrolJobRepository entryPatrolJobRepository;
     private final NativeAgentReadinessService agentReadinessService;
 
     /** 11-跨缺陷复盘 Agent（可选装配）。 */
@@ -1780,6 +1781,37 @@ public class AIAuditController {
                         row.put("jobStatus", j.getStatus() != null ? j.getStatus().name() : null);
                         row.put("jobProgress", j.getProgressPercent());
                     });
+                }
+                rows.add(row);
+            }
+        }
+        // 入口巡检动态会话（entry_patrol:{jobId}，§8.2a 会话准入）：附批次状态/进度/三态计数——
+        // 此前该前缀进不了列表，巡检批次在 AI 审计页完全不可见（后端三态计数零消费）
+        if (rows.size() < CHAT_SESSION_LIST_LIMIT) {
+            List<AiChatSession> patrolSessions = aiChatSessionRepository.findActiveByProjectAndScenePrefix(
+                    projectId, "entry_patrol:");
+            for (AiChatSession s : patrolSessions) {
+                if (rows.size() >= CHAT_SESSION_LIST_LIMIT) {
+                    break;
+                }
+                Map<String, Object> row = chatSessionRow(s);
+                row.put("kind", "patrol");
+                int sep = s.getScene() != null ? s.getScene().lastIndexOf(':') : -1;
+                if (sep > 0) {
+                    try {
+                        Long patrolJobId = Long.parseLong(s.getScene().substring(sep + 1));
+                        row.put("jobId", patrolJobId);
+                        entryPatrolJobRepository.findById(patrolJobId).ifPresent(j -> {
+                            row.put("jobStatus", j.getStatus() != null ? j.getStatus().name() : null);
+                            row.put("jobProgress", j.getProgressPercent());
+                            row.put("confirmedCount", j.getConfirmedCount());
+                            row.put("reviewCount", j.getReviewCount());
+                            row.put("rejectedCount", j.getRejectedCount());
+                            row.put("totalCount", j.getTotalCount());
+                        });
+                    } catch (NumberFormatException ignored) {
+                        // scene 非数字尾段：跳过 job 附着，仍保留会话行
+                    }
                 }
                 rows.add(row);
             }

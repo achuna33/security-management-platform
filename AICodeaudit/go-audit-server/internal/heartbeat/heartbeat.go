@@ -38,6 +38,11 @@ type Payload struct {
 	ActiveRuns      int    `json:"activeRuns"`
 	QueueDepth      int    `json:"queueDepth"`
 	ShuttingDown    bool   `json:"shuttingDown"`
+	// Meta 心跳通道健康统计（契约预留字段，≤8 键）：hbFailsStreak=当前连续失败、
+	// hbFailsTotal=进程启动以来累计失败、hbLastOkEpochMs=最近一次成功毫秒时间戳
+	//（0=从未成功）。散发性失败每次成功即清零连续计数，服务端若只见心跳是否
+	// 到达，永远感知不到通道抖动——统计随心跳捎带，消除该盲区。
+	Meta map[string]int64 `json:"meta,omitempty"`
 }
 
 type Client struct {
@@ -45,6 +50,8 @@ type Client struct {
 	bootID   string
 	hostname string
 	fails    atomic.Int32
+	total    atomic.Int32
+	lastOK   atomic.Int64
 	stop     chan struct{}
 	http     *http.Client
 }
@@ -135,6 +142,7 @@ func (c *Client) SendOnce(shuttingDown bool) error {
 		return errHTTP(resp.StatusCode)
 	}
 	c.fails.Store(0)
+	c.lastOK.Store(time.Now().UnixMilli())
 	return nil
 }
 
@@ -157,6 +165,11 @@ func (c *Client) BuildPayload(shuttingDown bool) Payload {
 		ActiveRuns:      active,
 		QueueDepth:      queue,
 		ShuttingDown:    shuttingDown,
+		Meta: map[string]int64{
+			"hbFailsStreak":   int64(c.fails.Load()),
+			"hbFailsTotal":    int64(c.total.Load()),
+			"hbLastOkEpochMs": c.lastOK.Load(),
+		},
 	}
 }
 
@@ -193,9 +206,19 @@ func (c *Client) nextDelay() time.Duration {
 
 func (c *Client) recordFail(msg string) {
 	n := c.fails.Add(1)
+	total := c.total.Add(1)
 	if n == 1 || n%10 == 0 {
-		log.Printf("engine heartbeat failed (%d) %s", n, msg)
+		log.Printf("engine heartbeat failed (streak=%d total=%d lastOk=%s) %s",
+			n, total, c.lastOKText(), msg)
 	}
+}
+
+func (c *Client) lastOKText() string {
+	ms := c.lastOK.Load()
+	if ms == 0 {
+		return "never"
+	}
+	return time.Since(time.UnixMilli(ms)).Truncate(time.Second).String() + " ago"
 }
 
 type httpError int

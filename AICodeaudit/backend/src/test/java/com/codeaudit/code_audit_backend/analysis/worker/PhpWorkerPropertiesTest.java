@@ -16,13 +16,18 @@ class PhpWorkerPropertiesTest {
     }
 
     @Test
-    void availableOnlyWhenEnabledCommandAndScriptArePresent() {
+    void availableOnlyWhenEnabledCommandAndScriptArePresent() throws Exception {
         PhpWorkerProperties properties = new PhpWorkerProperties();
         properties.setEnabled(true);
         properties.setCommand("php");
-        properties.setScriptPath("/opt/aicodeaudit/php-analysis-worker/bin/php-analyze");
+        // localAvailable 校验脚本文件必须真实存在（docker 默认路径在容器外不得判可用）——用临时文件
+        java.nio.file.Path script = java.nio.file.Files.createTempFile("php-analyze", ".sh");
+        properties.setScriptPath(script.toString());
 
         assertTrue(properties.localAvailable());
+
+        properties.setScriptPath("/nonexistent/php-analyze");
+        assertFalse(properties.localAvailable());
 
         properties.setScriptPath("");
         assertFalse(properties.localAvailable());

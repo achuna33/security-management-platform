@@ -15,7 +15,10 @@ public final class AnalysisEngineCodes {
     public static final String PHP_SAST = "PHP_SAST";
     public static final String NODE_SAST = "NODE_SAST";
     public static final String CSHARP_SAST = "CSHARP_SAST";
+    public static final String PYTHON_SAST = "PYTHON_SAST";
     public static final String AI_MEM = "AI_MEM";
+    /** TODO-191：入口巡检通道——Agent 自主发现缺失型控制漏洞（不注册为扫描引擎，仅作 finding 引擎标识）。 */
+    public static final String AI_PATROL = "AI_PATROL";
     public static final String EXTERNAL_SARIF = "EXTERNAL_SARIF";
     public static final String HYBRID = "HYBRID";
     public static final String HYBRID_CODEQL = "HYBRID_CODEQL";
@@ -80,6 +83,15 @@ public final class AnalysisEngineCodes {
                 || "C# 内置引擎".equals(code)) {
             return CSHARP_SAST;
         }
+        if ("python-sast".equalsIgnoreCase(code)
+                || "python_sast".equalsIgnoreCase(code)
+                || "py-sast".equalsIgnoreCase(code)
+                || "py_sast".equalsIgnoreCase(code)
+                || "python".equalsIgnoreCase(code)
+                || "python内置引擎".equalsIgnoreCase(code)
+                || "Python 内置引擎".equals(code)) {
+            return PYTHON_SAST;
+        }
         if ("ai-mem".equalsIgnoreCase(code)
                 || "ai_mem".equalsIgnoreCase(code)
                 || "ai-audit".equalsIgnoreCase(code)
@@ -89,6 +101,12 @@ public final class AnalysisEngineCodes {
                 || "ai审计引擎".equalsIgnoreCase(code)
                 || "ai 审计引擎".equalsIgnoreCase(code)) {
             return AI_MEM;
+        }
+        if ("ai-patrol".equalsIgnoreCase(code)
+                || "ai_patrol".equalsIgnoreCase(code)
+                || "入口巡检".equals(code)
+                || "入口巡检引擎".equals(code)) {
+            return AI_PATROL;
         }
         return code.toUpperCase();
     }
@@ -122,6 +140,10 @@ public final class AnalysisEngineCodes {
         return CSHARP_SAST.equals(normalize(engineCode));
     }
 
+    public static boolean isPythonSast(String engineCode) {
+        return PYTHON_SAST.equals(normalize(engineCode));
+    }
+
     public static boolean isAiMem(String engineCode) {
         return AI_MEM.equals(normalize(engineCode));
     }
@@ -129,7 +151,7 @@ public final class AnalysisEngineCodes {
     /**
      * 白名单判定引擎产出是否属于 SAST 规则扫描：自家规则引擎 + 外部规则扫描器 SARIF。
      * 空值经 normalize 默认 INTERNAL，归 SAST（与存量"空视为 SAST"兼容）。
-     * 白名单之外的引擎（AI_MEM 及未来 AI 检测通道）一律视为 AI 发现。
+     * 白名单之外的引擎（AI_MEM/AI_PATROL 及未来 AI 检测通道）一律视为 AI 发现。
      */
     public static boolean isSastEngine(String engineCode) {
         String normalized = normalize(engineCode);
@@ -141,6 +163,7 @@ public final class AnalysisEngineCodes {
                 || PHP_SAST.equals(normalized)
                 || NODE_SAST.equals(normalized)
                 || CSHARP_SAST.equals(normalized)
+                || PYTHON_SAST.equals(normalized)
                 || EXTERNAL_SARIF.equals(normalized);
     }
 }

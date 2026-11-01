@@ -94,4 +94,12 @@ class MultiLangFrameworkBenchmarkGateTest {
                 "csharp worker 不在线——SKIPPED");
         runTrack("csharp");
     }
+
+    @Test
+    void pythonTrack() throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeTrue(
+                MultiLangFrameworkBenchmarkRunner.workerReachable("python"),
+                "python worker 不在线——SKIPPED");
+        runTrack("python");
+    }
 }

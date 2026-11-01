@@ -99,14 +99,15 @@ jobs:
         run: mvn -B -q -pl backend-common,backend-scan-orch -am install -DskipTests -Dmaven.javadoc.skip=true
         working-directory: AICodeaudit
 
-      - name: Benchmark baseline regression (regex + taint-core golden + internal-fast + java-frameworks-stat)
+      - name: Benchmark baseline regression (regex + taint-core golden + internal-fast + java-frameworks-stat + authz-logic-stat)
         run: >
           mvn -B -pl backend-scan-orch test -DfailIfNoTests=false
-          -Dtest='BenchmarkExpectedResultsTest,RegexSinkBenchmarkRunnerTest,BenchmarkGraphBaselineGateTest,InternalFastBenchmarkGateTest,FrameworkStatBaselineGateTest'
-      - name: LLM benchmark replay (offline fixtures, M0 + realworld + java-frameworks wiring)
+          -Dtest='BenchmarkExpectedResultsTest,RegexSinkBenchmarkRunnerTest,BenchmarkGraphBaselineGateTest,InternalFastBenchmarkGateTest,FrameworkStatBaselineGateTest,AuthzLogicStatBaselineGateTest'
+      - name: LLM benchmark replay (offline fixtures, M0 + realworld + java-frameworks + authz wiring)
         run: >
           mvn -B -pl backend test -DfailIfNoTests=false
-          -Dtest='LlmBenchFixtureCorpusTest,LlmBenchmarkHarnessTest,RealworldLlmBenchmarkHarnessTest,FrameworksLlmBenchFixtureCorpusTest,FrameworksLlmBenchmarkHarnessTest'
+          -Dtest='LlmBenchFixtureCorpusTest,LlmBenchmarkHarnessTest,RealworldLlmBenchmarkHarnessTest,FrameworksLlmBenchFixtureCorpusTest,FrameworksLlmBenchmarkHarnessTest,AuthzLlmBenchmarkHarnessTest'
+          -Dllm.authz.mode=replay
           -Dllm.bench.mode=replay -Dllm.bench.runs=3 -Dllm.fw.mode=replay -Dllm.fw.runs=3
         working-directory: AICodeaudit
         continue-on-error: false
@@ -265,6 +266,18 @@ jobs:
           -Dcsharp.benchmark.datasets.artifact=/repo/csharp-analysis-worker/eval/datasets
         working-directory: AICodeaudit
 
+      - name: Start Python analysis worker
+        run: |
+          docker build -t python-worker-bench ./python-analysis-worker
+          docker run -d --name python-worker-bench -p 18090:18090 -v "$PWD:/repo" \
+            python-worker-bench python3 /repo/python-analysis-worker/bin/python-analyze --serve --port 18090
+          for i in $(seq 1 30); do
+            curl -sf http://127.0.0.1:18090/worker/v1/capabilities >/dev/null && echo "python worker ready" && exit 0
+            sleep 2
+          done
+          echo "python worker not ready"; docker logs python-worker-bench | tail -20; exit 1
+        working-directory: AICodeaudit
+
       - name: Multi-lang framework benchmark gate (golden, TODO-187)
         run: >
           mvn -B -pl backend-scan-orch test -DfailIfNoTests=false
@@ -273,6 +286,8 @@ jobs:
           -Dnode.benchmark.worker.url=http://127.0.0.1:18089
           -Dnode.benchmark.artifact.path=/repo/backend-scan-orch/src/test/resources/benchmark/multilang-frameworks/node
           -Dcsharp.benchmark.worker.url=http://127.0.0.1:18088
+          -Dpython.benchmark.worker.url=http://127.0.0.1:18090
+          -Dpython.benchmark.artifact.path=/repo/backend-scan-orch/src/test/resources/benchmark/multilang-frameworks/python
           -Dcsharp.benchmark.artifact.path=/repo/backend-scan-orch/src/test/resources/benchmark/multilang-frameworks/csharp
         working-directory: AICodeaudit
 

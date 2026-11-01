@@ -149,8 +149,15 @@ public class PiAgentAuditor {
             });
             // W2/TODO-167：巡检循环上下文治理（默认关闭；开启后与审计侧同口径——超窗先压缩再发送）
             if (properties.isContextLedgerEnabled()) {
-                loop.setContextGovernor(new com.codeaudit.code_audit_backend.audit.ai.agentloop.ContextGovernor(
-                        effectiveContextWindowTokens(), properties.getContextReserveTokens()));
+                com.codeaudit.code_audit_backend.audit.ai.agentloop.ContextGovernor governor =
+                        new com.codeaudit.code_audit_backend.audit.ai.agentloop.ContextGovernor(
+                                effectiveContextWindowTokens(), properties.getContextReserveTokens());
+                // 输出预留同口径计入（巡检请求同样携带 skillMaxTokens）
+                Integer completionCap = skillEngineInvoker.currentCompletionCapTokens();
+                if (completionCap != null) {
+                    governor.reserveCompletionTokens(completionCap.longValue());
+                }
+                loop.setContextGovernor(governor);
             }
             PiAgentLoop.RunResult runResult = loop.runWithSummary(request, catalog, tools, reporter, conversation);
             List<UnifiedFinding> findings = runResult.getFindings();

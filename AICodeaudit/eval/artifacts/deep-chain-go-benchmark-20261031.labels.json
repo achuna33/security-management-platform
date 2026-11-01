@@ -1,0 +1,64 @@
+{
+ "artifact": "deep-chain-go-benchmark-20261031.zip",
+ "source": "eval/deep-chain-benchmark",
+ "engineHint": "GO_DEEP",
+ "cases": [
+  {
+   "name": "go-order-detail",
+   "dir": "go/OrderDetailChain",
+   "framework": "gin",
+   "category": "IDOR",
+   "chainHops": 3,
+   "vulnerable": true,
+   "files": [
+    "order_handler.go",
+    "order_service.go",
+    "order_store.go"
+   ],
+   "entryFile": "order_handler.go",
+   "sinkFile": "order_service.go"
+  },
+  {
+   "name": "go-batch-adjust",
+   "dir": "go/BatchAdjustChain",
+   "framework": "nethttp",
+   "category": "AUTH_BYPASS",
+   "chainHops": 2,
+   "vulnerable": true,
+   "files": [
+    "adjust_handler.go",
+    "role_guard.go"
+   ],
+   "entryFile": "adjust_handler.go",
+   "sinkFile": "role_guard.go"
+  },
+  {
+   "name": "go-session-role",
+   "dir": "go/SessionRoleChain",
+   "framework": "nethttp",
+   "category": "AUTH_BYPASS",
+   "chainHops": 2,
+   "vulnerable": false,
+   "files": [
+    "admin_handler.go",
+    "session_store.go"
+   ],
+   "entryFile": "admin_handler.go",
+   "sinkFile": "session_store.go"
+  },
+  {
+   "name": "go-authz-layer",
+   "dir": "go/AuthzLayerChain",
+   "framework": "nethttp",
+   "category": "AUTH_BYPASS",
+   "chainHops": 2,
+   "vulnerable": true,
+   "files": [
+    "middleware_handler.go",
+    "role_guard.go"
+   ],
+   "entryFile": "middleware_handler.go",
+   "sinkFile": "role_guard.go"
+  }
+ ]
+}

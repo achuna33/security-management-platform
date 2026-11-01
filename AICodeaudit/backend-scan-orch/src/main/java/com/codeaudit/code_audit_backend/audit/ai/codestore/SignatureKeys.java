@@ -161,6 +161,9 @@ public final class SignatureKeys {
         if (lower.endsWith(".js") || lower.endsWith(".mjs") || lower.endsWith(".ts")) {
             return "javascript";
         }
+        if (lower.endsWith(".py")) {
+            return "python";
+        }
         return "other";
     }
 }

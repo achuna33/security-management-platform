@@ -103,11 +103,85 @@ class UploadPathHealingServiceTest {
         assertThrows(IllegalArgumentException.class, () -> service.resolve("../../etc/passwd.zip"));
     }
 
+    @Test
+    void bareUuidResolvesToExtensionVariantInCanonicalRoot() throws IOException {
+        // project_configs 历史数据只存裸 UUID：制品实际是 <uuid>.zip（缺陷审计代码面板 400 根因）
+        String uuid = "66666666-6666-6666-6666-666666666666";
+        Path real = canonicalDir.resolve(uuid + ".zip");
+        Files.write(real, new byte[] {1});
+
+        UploadPathHealingService service = service(uuidArg -> null, "");
+
+        Path resolved = service.resolve(uuid);
+
+        assertEquals(real, resolved, "裸 UUID 应命中 <uuid>.zip 扩展名变体");
+        assertTrue(Files.isRegularFile(resolved));
+    }
+
+    @Test
+    void bareUuidProbeNeverMigratesOrRenamesArtifact() throws IOException {
+        String uuid = "77777777-7777-7777-7777-777777777777";
+        Path real = canonicalDir.resolve(uuid + ".zip");
+        Files.write(real, new byte[] {2});
+
+        UploadPathHealingService service = service(uuidArg -> null, "");
+        service.resolve(uuid);
+        service.resolve(uuid);
+
+        assertTrue(Files.isRegularFile(real), "扩展名变体原件必须保留（读取不改写入语义）");
+        assertFalse(Files.exists(canonicalDir.resolve(uuid)),
+                "不得按裸 UUID 复制出第二份制品");
+    }
+
+    @Test
+    void bareUuidProbeMissKeepsLegacyMissSemantics() throws IOException {
+        UploadPathHealingService service = service(uuid -> null, legacyDir.toString());
+
+        String uuid = "88888888-8888-8888-8888-888888888888";
+        Path resolved = service.resolve(uuid);
+
+        assertFalse(Files.exists(resolved), "探测未命中时返回不存在的规范路径（原语义）");
+        assertEquals(canonicalDir.resolve(uuid), resolved);
+    }
+
+    @Test
+    void bareUuidProbeViaArtifactStoreExtension() throws IOException {
+        // s3 形态：规范根本地目录无文件，探测走 ArtifactStore.exists → toLocalPath 物化
+        Path materialized = legacyDir.resolve("99999999-9999-9999-9999-999999999999.zip");
+        Files.write(materialized, new byte[] {3});
+        com.codeaudit.common.artifact.ArtifactStore store =
+                new com.codeaudit.common.artifact.LocalArtifactStore(canonicalDir) {
+                    @Override
+                    public boolean exists(String key) {
+                        return "99999999-9999-9999-9999-999999999999.zip".equals(key);
+                    }
+
+                    @Override
+                    public Path toLocalPath(String key) {
+                        return "99999999-9999-9999-9999-999999999999.zip".equals(key)
+                                ? materialized
+                                : super.toLocalPath(key);
+                    }
+                };
+        UploadPathHealingService service = new UploadPathHealingService(
+                store, canonicalDir.toString(), "", fileInfoService(uuid -> null));
+
+        Path resolved = service.resolve("99999999-9999-9999-9999-999999999999");
+
+        assertEquals(materialized, resolved, "store 探测命中应返回物化路径");
+    }
+
     private UploadPathHealingService service(
             java.util.function.Function<String, String> recordedPathLookup,
             String legacyCandidates) {
         LocalArtifactStore store = new LocalArtifactStore(canonicalDir);
-        FileInfoService fileInfoService = new FileInfoService() {
+        return new UploadPathHealingService(store, canonicalDir.toString(), legacyCandidates,
+                fileInfoService(recordedPathLookup));
+    }
+
+    private FileInfoService fileInfoService(
+            java.util.function.Function<String, String> recordedPathLookup) {
+        return new FileInfoService() {
             @Override
             public FileInfo saveFileInfo(FileInfo fileInfo) {
                 return fileInfo;
@@ -148,7 +222,5 @@ class UploadPathHealingServiceTest {
             public void deleteFileInfoByProjectId(Long projectId) {
             }
         };
-        return new UploadPathHealingService(store, canonicalDir.toString(), legacyCandidates,
-                fileInfoService);
     }
 }

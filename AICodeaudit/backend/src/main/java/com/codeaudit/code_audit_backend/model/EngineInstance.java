@@ -68,6 +68,10 @@ public class EngineInstance {
     @Column(name = "offline_reason", length = 64)
     private String offlineReason;
 
+    /** 最近一次心跳携带的 meta（JSON，含心跳通道健康统计 hbFailsStreak/hbFailsTotal/hbLastOkEpochMs）。 */
+    @Column(name = "meta_json", length = 1024)
+    private String metaJson;
+
     @Column(name = "first_seen_at")
     private Instant firstSeenAt;
 
@@ -198,6 +202,14 @@ public class EngineInstance {
 
     public void setOfflineReason(String offlineReason) {
         this.offlineReason = offlineReason;
+    }
+
+    public String getMetaJson() {
+        return metaJson;
+    }
+
+    public void setMetaJson(String metaJson) {
+        this.metaJson = metaJson;
     }
 
     public Instant getFirstSeenAt() {

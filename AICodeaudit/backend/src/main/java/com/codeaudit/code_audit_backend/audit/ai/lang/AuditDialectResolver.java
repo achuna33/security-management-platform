@@ -88,6 +88,16 @@ public final class AuditDialectResolver {
                     .logicalIdPrefix(AuditLanguageResolver.CSHARP_SIGNATURE_PREFIX)
                     .build();
         }
+        if (AuditLanguageResolver.PYTHON.equals(code)) {
+            return AuditDialect.builder()
+                    .language(AuditLanguageResolver.PYTHON)
+                    .engine(first(engine, "PYTHON_SAST"))
+                    .engineVersion(trimToNull(engineVersion))
+                    .signatureDialect(AuditDialect.SIGNATURE_PYTHON_LOGICAL_V1)
+                    .supplementFence("python")
+                    .logicalIdPrefix(AuditLanguageResolver.PYTHON_SIGNATURE_PREFIX)
+                    .build();
+        }
         if (AuditLanguageResolver.JAVA.equals(code)) {
             return AuditDialect.builder()
                     .language(AuditLanguageResolver.JAVA)
@@ -116,6 +126,9 @@ public final class AuditDialectResolver {
         String upper = engine.trim().toUpperCase();
         if (upper.contains("CSHARP")) {
             return AuditLanguageResolver.CSHARP;
+        }
+        if (upper.contains("PYTHON") || upper.contains("PY_SAST")) {
+            return AuditLanguageResolver.PYTHON;
         }
         if (upper.contains("GO")) {
             return AuditLanguageResolver.GO;

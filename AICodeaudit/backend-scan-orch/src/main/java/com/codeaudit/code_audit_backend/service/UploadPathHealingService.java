@@ -86,14 +86,69 @@ public class UploadPathHealingService {
         if (Files.isRegularFile(canonical)) {
             return canonical;
         }
+        // 裸 UUID 兼容：project_configs 历史数据只存 UUID 不带上传扩展名（如 26b36011-….zip 落库为
+        // 26b36011-…），按原名解析必 400「Jar file not found」。与 ProjectArchiveSession.resolveArtifactPath
+        // 同款回退：先扫规范根内 "<uuid>." 前缀的真实制品；再经 ArtifactStore 探测常见归档扩展名
+        // （s3 模式规范根本地目录无文件，exists 命中后由 toLocalPath 回源物化）。
+        // 仅在原名未命中时生效，不改写入语义、不迁移改名——读取方要的就是归档原件。
+        Path probed = probeExtensionVariant(root, filename, key);
+        if (probed != null) {
+            return probed;
+        }
         Object lock = perFileLocks.computeIfAbsent(filename, k -> new Object());
         synchronized (lock) {
             if (Files.isRegularFile(canonical)) {
                 return canonical;
             }
+            Path probedUnderLock = probeExtensionVariant(root, filename, key);
+            if (probedUnderLock != null) {
+                return probedUnderLock;
+            }
             heal(filename, key, canonical);
             return canonical;
         }
+    }
+
+    private static final String[] PROBE_EXTENSIONS = {".zip", ".jar", ".war"};
+
+    /**
+     * 扩展名探测：①规范根目录 "{@code <filename>.}" 前缀扫描（本地模式覆盖任意扩展名）；
+     * ②ArtifactStore 常见归档扩展名 exists 探测（s3 模式经 toLocalPath 回源物化）。
+     */
+    private Path probeExtensionVariant(Path root, String filename, String key) {
+        if (Files.isDirectory(root)) {
+            final String prefix = filename.endsWith(".") ? filename : filename + ".";
+            try (java.nio.file.DirectoryStream<Path> stream = Files.newDirectoryStream(root)) {
+                for (Path candidate : stream) {
+                    if (Files.isRegularFile(candidate)
+                            && candidate.getFileName().toString().startsWith(prefix)) {
+                        log.debug("裸 UUID 扩展名探测命中(目录扫描): {} -> {}", filename, candidate);
+                        return candidate;
+                    }
+                }
+            } catch (IOException e) {
+                log.debug("扩展名探测失败(回退原语义): filename={}: {}", filename, e.getMessage());
+            }
+        }
+        int dot = filename.lastIndexOf('.');
+        if (dot >= 0) {
+            return null;
+        }
+        for (String ext : PROBE_EXTENSIONS) {
+            String variantKey = key + ext;
+            try {
+                if (artifactStore.exists(variantKey)) {
+                    Path variant = artifactStore.toLocalPath(variantKey);
+                    if (Files.isRegularFile(variant)) {
+                        log.debug("裸 UUID 扩展名探测命中({}): {} -> {}", ext, filename, variant);
+                        return variant;
+                    }
+                }
+            } catch (Exception e) {
+                log.debug("扩展名探测 {} 失败(跳过): filename={}: {}", ext, filename, e.getMessage());
+            }
+        }
+        return null;
     }
 
     private void heal(String filename, String key, Path canonical) {

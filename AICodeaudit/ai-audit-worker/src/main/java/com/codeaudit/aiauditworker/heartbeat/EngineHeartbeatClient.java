@@ -19,6 +19,7 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 
 @Component
 public class EngineHeartbeatClient {
@@ -33,6 +34,10 @@ public class EngineHeartbeatClient {
     private final AiAuditRunStore runStore;
     private final String bootId = UUID.randomUUID().toString();
     private final AtomicInteger failStreak = new AtomicInteger(0);
+    // 累计口径（存活监控盲区修复）：连续计数成功即清零，散发性失败在日志里永远
+    // 显示 (1)；累计数与最近成功时间随 payload.meta 上报，服务端可见通道抖动。
+    private final AtomicInteger totalFails = new AtomicInteger(0);
+    private final AtomicLong lastOkEpochMs = new AtomicLong(0);
     private volatile Thread loopThread;
     private volatile boolean running;
 
@@ -100,6 +105,7 @@ public class EngineHeartbeatClient {
             int code = connection.getResponseCode();
             if (code >= 200 && code < 300) {
                 failStreak.set(0);
+                lastOkEpochMs.set(System.currentTimeMillis());
                 return true;
             }
             recordFailure("HTTP " + code);
@@ -129,6 +135,11 @@ public class EngineHeartbeatClient {
         payload.put("activeRuns", Integer.valueOf(runStore.snapshotActiveCount()));
         payload.put("queueDepth", Integer.valueOf(runStore.snapshotQueueDepth()));
         payload.put("shuttingDown", Boolean.valueOf(shuttingDown));
+        Map<String, Object> meta = new LinkedHashMap<String, Object>();
+        meta.put("hbFailsStreak", Integer.valueOf(failStreak.get()));
+        meta.put("hbFailsTotal", Integer.valueOf(totalFails.get()));
+        meta.put("hbLastOkEpochMs", Long.valueOf(lastOkEpochMs.get()));
+        payload.put("meta", meta);
         return payload;
     }
 
@@ -156,8 +167,11 @@ public class EngineHeartbeatClient {
 
     private void recordFailure(String message) {
         int n = failStreak.incrementAndGet();
+        int total = totalFails.incrementAndGet();
         if (n == 1 || n % 10 == 0) {
-            log.warn("engine heartbeat failed ({}) {}", n, message);
+            String lastOk = lastOkEpochMs.get() == 0 ? "never"
+                    : ((System.currentTimeMillis() - lastOkEpochMs.get()) / 1000) + "s ago";
+            log.warn("engine heartbeat failed (streak={} total={} lastOk={}) {}", n, total, lastOk, message);
         }
     }
 

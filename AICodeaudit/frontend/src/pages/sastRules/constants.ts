@@ -330,9 +330,30 @@ export const CSHARP_RULE_VULN_TYPES: Record<string, string> = {
 export const csharpRuleVulnType = (ruleName?: string): string | undefined =>
   CSHARP_RULE_VULN_TYPES[String(ruleName || '')];
 
-/** PHP / Node / C# 引擎种子：前端只维护启停、级别、描述 */
+/** PYTHON_SAST 规则台账 rule_code → 漏洞类型码（与 worker rules/rulepack.py 完全一致）。 */
+export const PYTHON_RULE_VULN_TYPES: Record<string, string> = {
+  'python-sql-injection-raw-execute': 'SQL_INJECTION',
+  'python-sql-injection-sqlalchemy-text': 'SQL_INJECTION',
+  'python-command-injection': 'COMMAND_INJECTION',
+  'python-code-execution': 'CODE_EXECUTION',
+  'python-path-traversal': 'PATH_TRAVERSAL',
+  'python-pickle-deserialization': 'UNSAFE_DESERIALIZATION',
+  'python-yaml-deserialization': 'UNSAFE_DESERIALIZATION',
+  'python-ssrf': 'SSRF',
+  'python-xss-template': 'XSS',
+  'python-xxe': 'XXE',
+  'python-open-redirect': 'OPEN_REDIRECT',
+  'python-hardcoded-secret': 'HARDCODED_CREDENTIALS',
+  'python-weak-crypto': 'WEAK_CRYPTO',
+  'python-debug-enabled': 'DEBUG_ENABLED',
+};
+
+export const pythonRuleVulnType = (ruleName?: string): string | undefined =>
+  PYTHON_RULE_VULN_TYPES[String(ruleName || '')];
+
+/** PHP / Node / C# / Python 引擎种子：前端只维护启停、级别、描述 */
 export const isEngineSeedLanguage = (language?: string): boolean =>
-  language === 'php' || language === 'javascript' || language === 'csharp';
+  language === 'php' || language === 'javascript' || language === 'csharp' || language === 'python';
 
 export const seedRuleVulnType = (language: string, ruleName?: string): string | undefined => {
   if (language === 'php') {
@@ -344,6 +365,9 @@ export const seedRuleVulnType = (language: string, ruleName?: string): string | 
   if (language === 'csharp') {
     return csharpRuleVulnType(ruleName);
   }
+  if (language === 'python') {
+    return pythonRuleVulnType(ruleName);
+  }
   return undefined;
 };
 
@@ -353,6 +377,9 @@ export const seedEngineSourceLabel = (language: string): string => {
   }
   if (language === 'csharp') {
     return 'CSHARP_SAST 引擎种子';
+  }
+  if (language === 'python') {
+    return 'PYTHON_SAST 引擎种子';
   }
   return 'PHP_SAST 引擎种子';
 };
@@ -387,10 +414,11 @@ export const RULE_LANGUAGE_META: Record<RuleLanguageCode, { label: string; tag: 
   php: { label: 'PHP', tag: 'purple' },
   javascript: { label: 'JavaScript', tag: 'green' },
   csharp: { label: 'C#', tag: 'orange' },
+  python: { label: 'Python', tag: 'gold' },
   codeql: { label: 'CodeQL', tag: 'geekblue' },
 };
 
-export const RULE_LANGUAGE_ORDER: RuleLanguageCode[] = ['java', 'go', 'php', 'javascript', 'csharp', 'codeql'];
+export const RULE_LANGUAGE_ORDER: RuleLanguageCode[] = ['java', 'go', 'php', 'javascript', 'csharp', 'python', 'codeql'];
 
 /** 判断统一规则行是否为 Go 内置检测器规则 */
 export const isBuiltinGoRow = (row: UnifiedRuleRow): boolean =>

@@ -58,6 +58,23 @@ class GoDeepWorkerClientTest {
         assertTrue(content.contains("go-analysis-worker:18085"));
     }
 
+    // 回归（线上 task-420/421/422 事故）：提交成功后轮询 GET 失败（worker 崩溃重启
+    // conn refused / run 状态丢失 404）曾完全不留痕，任务日志抽屉呈"无日志"空态。
+    @Test
+    void pollFailureWritesChannelFailureSegment() {
+        server.expect(requestTo("http://go-analysis-worker:18085/worker/v1/analysis-runs/12_GO_DEEP_main"))
+                .andExpect(method(HttpMethod.GET))
+                .andRespond(withServerError());
+
+        assertThrows(HttpServerErrorException.class,
+                () -> client.collectBlocking("12_GO_DEEP_main", request()));
+
+        String content = store.read(WorkerLogStore.OWNER_TASK, "12", 100).get().getContent();
+        assertTrue(content.contains("=== engine=GO_DEEP source=poll ==="));
+        assertTrue(content.contains("HTTP worker 轮询失败"));
+        assertTrue(content.contains("12_GO_DEEP_main"));
+    }
+
     private AnalysisRequest request() {
         return AnalysisRequest.builder()
                 .taskId(12L)

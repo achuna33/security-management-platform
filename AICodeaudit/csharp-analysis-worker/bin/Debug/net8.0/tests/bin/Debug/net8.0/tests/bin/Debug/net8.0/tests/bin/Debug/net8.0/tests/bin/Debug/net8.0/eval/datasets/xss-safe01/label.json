@@ -1,0 +1,8 @@
+{
+  "sampleId": "xss-safe01",
+  "countsTowardMetrics": true,
+  "category": "xss",
+  "vulnerable": false,
+  "expectedRule": "csharp-xss",
+  "generatedBy": "csharp-generate-datasets@v1"
+}

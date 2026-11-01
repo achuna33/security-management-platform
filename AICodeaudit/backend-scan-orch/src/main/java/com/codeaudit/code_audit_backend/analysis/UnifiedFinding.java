@@ -54,4 +54,11 @@ public class UnifiedFinding {
     /** Worker 入口链被 8 条帽或深度帽截断时为 true，映射到 mapperCallerGraph.truncated。 */
     @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
     private Boolean entryReachTruncated;
+    /**
+     * 入口巡检控制存在性论证（PR-H1/呈现设计 §三）：三元组 + 层级证据 + 缺陷构成 +
+     * 证据引用的结构化 JSON，随 evidence envelope 落库——此前这些字段过门即丢、
+     * 折叠进 description 文本，前端论证卡无从分层展示。仅 AI_PATROL 引擎产出。
+     */
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    private java.util.Map<String, Object> patrolEvidence;
 }

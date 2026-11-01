@@ -100,6 +100,21 @@ public class SkillEngineInvoker {
         this.modelConfigResolver = modelConfigResolver;
     }
 
+    /**
+     * 当前请求侧输出预留上限（skillMaxTokens；0/未配置/读取失败返回 null）。
+     * 请求实际携带的 maxTokens 即输出预算——上下文治理须把它计入压缩阈值
+     * （窗口 − max(预留, 输出上限)），否则压到窗口内了回答仍可能被截断。
+     */
+    public Integer currentCompletionCapTokens() {
+        try {
+            SkillEngineConfig config = configService.get();
+            Integer maxTokens = config != null ? config.getSkillMaxTokens() : null;
+            return maxTokens != null && maxTokens.intValue() > 0 ? maxTokens : null;
+        } catch (Exception e) {
+            return null; // 配置读取失败按未配置处理，不阻断治理
+        }
+    }
+
     /** 与编排层 LlmStreamOutcome 字段语义对齐的结果（conversationId 恒为 null：无服务端会话）。 */
     @Data
     public static class EngineStreamOutcome {

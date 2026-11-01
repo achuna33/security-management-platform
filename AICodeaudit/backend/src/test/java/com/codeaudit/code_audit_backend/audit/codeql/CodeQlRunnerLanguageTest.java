@@ -34,6 +34,23 @@ class CodeQlRunnerLanguageTest {
         assertEquals("java-security-and-quality.qls", runner.suites("java"));
     }
 
+    @Test
+    void resolveAnalyzeSuites_usesPythonDefaultWhenGlobalSuiteIsJavaDefault() {
+        ExposedRunner runner = new ExposedRunner();
+        runner.codeqlQuerySuites = "java-security-extended.qls";
+
+        assertEquals("python-security-extended.qls", runner.suites("python"));
+    }
+
+    @Test
+    void resolveAnalyzeSuites_usesPerLanguagePythonSuitesWhenConfigured() {
+        ExposedRunner runner = new ExposedRunner();
+        runner.pythonQuerySuites = "python-security-extended.qls, python-security-and-quality.qls";
+
+        assertEquals("python-security-extended.qls python-security-and-quality.qls",
+                runner.suites("Python"));
+    }
+
     private static final class ExposedRunner extends AbstractCodeQlRunner {
         private String suites(String language) {
             return resolveAnalyzeSuites(language);
