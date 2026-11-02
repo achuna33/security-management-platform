@@ -488,7 +488,9 @@ public class HitDefectAuditOrchestrator {
 
         // A5/TODO-163 方向一：LLM 源发现互证目标——独立于污点阈值候选（evidence-only 复核通道），
         // 默认 OFF 零追加；追加目标复用同一派发循环与结论落库（AuditTarget 携带 discoverySource 供分支）。
-        List<VulnerabilityDTO> crosscheckTargets = selectCrosscheckTargets(all, candidates,
+        // 巡检 LLM 行不在任务口径候选源内（TODO-191 台账并集语义）——互证池单独直查
+        List<VulnerabilityDTO> crosscheckTargets = selectCrosscheckTargets(
+                vulnerabilityService.findPatrolLlmRows(projectId), candidates,
                 crosscheckMode, crosscheckSampleRate, options.isSkipAudited(), options.isForce());
         if (!crosscheckTargets.isEmpty()) {
             candidates = new java.util.ArrayList<>(candidates);
@@ -1470,7 +1472,7 @@ public class HitDefectAuditOrchestrator {
             // A5/TODO-163 方向一：LLM 源发现（巡检/AI_MEM）无污点链——evidence-only 复核，
             // 不走链上下文（不伪造链），显式单条审计与互证批次同口径。
             return auditOneLlmFindingRecheck(vuln, projectId, scene, llmUserId, systemId, forceReaudit,
-                    modelSnapshot, reporter, defectIndex, defectTotal, skills);
+                    archiveSession, modelSnapshot, reporter, defectIndex, defectTotal, skills);
         }
         if (path != null && path.getId() != null) {
             path = vulnerabilityAuditPathService.markRunning(path.getId());
@@ -3893,6 +3895,7 @@ public class HitDefectAuditOrchestrator {
      */
     private AuditOneResult auditOneLlmFindingRecheck(VulnerabilityDTO vuln, Long projectId, String scene,
                                                      String llmUserId, Long systemId, boolean forceReaudit,
+                                                     ProjectArchiveSession archiveSession,
                                                      HitDefectAuditModelSnapshot modelSnapshot,
                                                      HitDefectAuditProgressReporter reporter,
                                                      int defectIndex, int defectTotal,
@@ -3907,7 +3910,7 @@ public class HitDefectAuditOrchestrator {
         String conversationId = aiChatSessionService.resolveConversationId(chatSession, null);
         Map<String, Object> inputs = buildChatInputs(scene, modelSnapshot);
         modelSnapshot = applySkillEngineSnapshot(projectId, modelSnapshot, inputs);
-        String recheckBody = buildLlmRecheckBody(vuln, priorConclusion);
+        String recheckBody = buildLlmRecheckBody(vuln, priorConclusion, archiveSession);
         runPreAuditScripts(skills, projectId, defectId,
                 vuln.getType() != null ? vuln.getType() : "LLM_FINDING",
                 vuln.getSlink(), "", recheckBody);
@@ -3975,7 +3978,8 @@ public class HitDefectAuditOrchestrator {
      * A5：LLM 源复核正文（evidence-only）——位置/类型/严重度/发现论证 JSON/上轮判定 + 独立复核指令。
      * 不构造调用链文本（无链不伪造）；发现论证取 ai_audit_result JSON（巡检轨道落库的论证载荷）。
      */
-    private String buildLlmRecheckBody(VulnerabilityDTO vuln, String priorConclusion) {
+    private String buildLlmRecheckBody(VulnerabilityDTO vuln, String priorConclusion,
+            ProjectArchiveSession archiveSession) {
         StringBuilder body = new StringBuilder();
         body.append("发现来源: LLM 巡检（无 SAST 污点链，evidence-only 复核）\n");
         body.append("位置: ").append(vuln.getFile() != null ? vuln.getFile() : "")
@@ -4001,9 +4005,26 @@ public class HitDefectAuditOrchestrator {
         if (priorConclusion != null && !priorConclusion.trim().isEmpty()) {
             body.append("上轮判定: ").append(priorConclusion).append("\n");
         }
+        // 试点修正（2026-11-03）：纯证据上下文 19/19 全「还不确定」——模型无法离开源码判定。
+        // 附发现位置源码（制品会话可读时，截断；不可得时显式声明并允许按证据保守判定）
+        if (archiveSession != null && vuln.getFile() != null && !vuln.getFile().trim().isEmpty()) {
+            try {
+                String source = archiveSession.readEntryText(vuln.getFile(), 8 * 1024);
+                if (source != null && !source.trim().isEmpty()) {
+                    body.append("【发现位置源码（截断）】\n").append(source).append("\n");
+                } else {
+                    body.append("【源码不可得：制品中未读到该文件——仅按证据保守判定】\n");
+                }
+            } catch (Exception e) {
+                body.append("【源码不可得：制品会话读取失败——仅按证据保守判定】\n");
+            }
+        } else {
+            body.append("【源码不可得：制品会话未就绪——仅按证据保守判定】\n");
+        }
         body.append("\n复核指令: 请以独立复核视角判定该 LLM 发现是否成立——")
-                .append("仅依据上述证据（位置/论证/上轮判定）判断「存在漏洞」是否可信，")
-                .append("无调用链证据时不得臆造污点路径；给出终局结论（存在漏洞 / 不是漏洞 / 需要人工复核）与依据。");
+                .append("结合上述源码与证据（位置/论证/上轮判定）判断「存在漏洞」是否可信，")
+                .append("无调用链证据时不得臆造污点路径；证据或源码不足以判定时输出「需要人工复核」并说明缺失；")
+                .append("给出终局结论（存在漏洞 / 不是漏洞 / 需要人工复核）与依据。");
         return body.toString();
     }
 
