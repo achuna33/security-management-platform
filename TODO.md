@@ -1435,8 +1435,14 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
   - [x] **追加交付（同批入库）——多语言引擎基准轨道（母方案 §10 矩阵落地）**：Go/C#/Node `*EngineBenchmarkRunner`（worker HTTP 契约 POST /worker/v1/analysis-runs + inlineTextArtifacts 真跑，worker 不在线 Assumptions 显式 SKIPPED 不静默绿）+ 各自 `engine-baseline.json` golden + `MultiLanguageSeedEngineSmokeTest` 冒烟 + CI `multi-lang-engine-benchmark` job（拉起真实 worker 跑三语言 golden 门禁）；图引擎第三轮能力提升（`ContainerTaintLedger` 容器污点账本：P 0.683/R 0.272/F1 0.389，对首版基线累计 R 4.7×；顺带修复生产 `TaintSinkCatalog` 前缀遮蔽 bug——print 遮蔽 printf/println、[1,2] 多槽位自加入从未生效）。
   - [ ] **残留（日程/条件项，不阻塞收口）**：①CI benchmark job 观察期（PR-C 2026-10-23 上线）两周后转硬门禁——约 2026-11-06 删 continue-on-error 并记录理由（A4 §9 纪律）；②双人复核 SOP 于真实样本扩充时执行（本批为合成样本、标注即构造事实，SOP 已落 README）。
 
-### TODO-163 [ ] A5 双引擎互证——LLM 源复核策略/SAST 传感器/hybrid 冲突队列（2026-10-21）
-- 负责人：本轮开发（ZCode 会话）；分支：`monthly/2026.10`；方案：同上 §5 A5（P3 双引擎互证不闭环）
+### TODO-163 [~] A5 双引擎互证——LLM 源复核策略/SAST 传感器/hybrid 冲突队列（2026-10-21；2026-11-02 开工，前置 159/161/162 全满足）
+- 负责人：本轮开发（ZCode 会话）；分支：`monthly/2026.11`；方案：同上 §5 A5（P3 双引擎互证不闭环）
+- 进度：
+  - [x] PR-A（方向一，2026-11-02，`bbafc8d9`）：LLM 源单元 evidence-only 复核策略——`auditOneSca` 同构分支 `auditOneLlmFindingRecheck`（无链不伪造/`{CodeBlocks}` 单通道/位置+发现论证 JSON+上轮判定+独立复核指令）+ `selectCrosscheckTargets` 选择器（OFF 默认零变化/SAMPLE defectId 确定性哈希 INCONCLUSIVE 全入/FULL）+ `RECHECK_OF_LLM_FINDING` 事件（mode/conclusion/prior 留痕）+ feature-flags 登记（`ai.audit.crosscheck-mode=OFF`/`-sample-rate=0.2`）。验证：CrosscheckTest 5/5 + CandidateTest 18/18 零回退 + FeatureFlagsRegistryTest 2/2。
+  - [x] PR-B（方向二，2026-11-02，`45c85955`）：`SastSensorTools` 两只读传感器挂载巡检工具集——`run_sast_rules(scope, ruleKey?)` 按 S8/方案08 G2 定义**只读查既有 finding 库**（不触发重扫；清单+总数+空结果如实声明「SAST 缺席」对照）+ `get_finding(id)` 详情（项目隔离）；单元域=入口+预加载 Service 文件（preloadCalledServices 顺带收集），scope 越界/跨单元一律 `SCOPE_DENIED` 留痕（UnitScopedTools 同语义），路径互为后缀匹配容忍制品形态差异；巡检提示词补提交前查重指引。验证：SastSensorToolsTest 5/5 + EntryPatrol*Test 回归全绿。（注：S8 注释曾提及 run_sast_rules 但实现不存在——本 PR 为全新交付）
+  - [ ] PR-C（方向三）：hybrid 冲突队列（A1 合并服务扩展 + 冲突不自动否决 + 前端筛选）
+  - [ ] PR-D（方向四）：成本闸（传感器调用上限 + 同 scope 缓存 + token 预算接线）
+  - 现状盘点（2026-11-02）：SCA 分支（isScaVulnerability→auditOneSca）即 evidence-only 模板；AgentTool/UnitScopedTools/PatrolArchiveTools 基建齐备；ENTRYPOINT 计划单元建而未派发的观察（TODO-161）由 PR-B 传感器补弹药。
 - 内容：①方向一：`source=LLM` 单元专用 evidence-only 复核策略（无链不伪造链、`{CodeBlocks}` 可空），结论 CONFIRMED/REFUTED/INCONCLUSIVE 落 finding 处置，`ai_audit_log` 记 `recheck_of_llm_finding`；②方向二：巡检工具集 +`run_sast_rules(scope)`/`get_finding(id)` 只读传感器（scope 白名单 + SCOPE_DENIED 留痕 + receipt 门禁同 audit_pass）；③hybrid 合并（159 服务扩展）+ 冲突队列——**冲突一律人工复核，不自动否决/不按置信度自动取舍（§13#5 本期拍板）**；④成本闸：token 预算 + **传感器调用次数上限与同 scope 结果缓存（评审新增，防 CPU/时长寿险）**；试点 token 增幅 ≤20%。
 - 验收：抽样复核闭环可追溯；双源合并 HYBRID 双证据可展开；越权/写操作被拒负例；抽样固定 seed 确定性；INV-A4（mandatory 处置率 100%）断言过。
 - 依赖：159/161/162。估算 8–10 人日。
