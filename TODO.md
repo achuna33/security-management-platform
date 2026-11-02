@@ -180,7 +180,7 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
 
   - 收口说明（2026-09-24）：全部代码级交付完成——守门器 8 项 + 图工具 AgentToolbox 注册 + 断点前沿注入 + 生产 CodeSource（codestore re-grep 复验闭环）+ PI 运行时消费 AgentToolbox（随 S9 Phase B）+ 前端工具时间线。方案 04 §6 验收达成。
 
-### TODO-073 [~] S5 图枚举替代模型枚举与等价类折叠（INV-4 终态）
+### TODO-073 [x] S5 图枚举替代模型枚举与等价类折叠（INV-4 终态）（2026-11-03 烘焙收口）
 - 负责人：本轮开发
 - 分支：feat/todo-069-chain-model（一个引擎推进分支）
 - 方案：`docs/一个引擎分方案/05-图枚举替代模型枚举与等价类折叠.md`
@@ -190,7 +190,8 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
 - 进度：
   - [x] 核心（2026-09-24，30c49dd）：EquivalenceClassifier + VerdictsCompletenessVerifier，6/6。
   - [x] 深接线（2026-09-24）：chain-enum-source=INJECT|GRAPH 切源（resolveExpectedChains 统一链源：GRAPH 走 GraphChainSource 枚举+折叠，存量链末节点 logicalId 键做 sink 桥接，邻接缺席自动降级 INJECT）；GRAPH 判定侧切 verdicts-only 完备性（verdicts[] 解析 + effectiveDispositions 优先级）；前端等价类折叠展示（eqClassKey 透出 + foldChainDispositions + 抽屉折叠渲染 +N 展开）。验证：GraphChainSourceTest 5/5（构造保证含降级语义）+ backend 51/51 + scan-orch 18/18 + 前端 build ✓。
-  - [~] GRAPH 试点烘焙（2026-11-03 首轮，PHP 轨结构性发现）：项目 91 固定 10 条子集双轮对照（ENFORCE 下 INJECT vs GRAPH）——**链契约通过率双轮均 100%**（INJECT 10P+2R / GRAPH 11P+1R，零 violation）、**成本持平**（prompt 总量两轮同 135,929 chars）；但 GRAPH 轮 **32/32 全量 `empty-enumeration` 降级 INJECT**（诚实降级不静默）——**根因：PHP 链走 mapperCallerGraph 包络而非 Neo4j CALLS 边，∪ 图邻接对 PHP 结构性为空**（TODO-069 登记的「待引擎产链零成本接入」边界在 PHP 侧同款）。**残留：GRAPH 等价试点须 Java 项目重跑**（候选 68——图刚随 AST 修复重建、行号 94%），降级等价面与降级链路本身已验证。
+  - [x] GRAPH 试点烘焙（2026-11-03 完成，Java 轨达标收口）：项目 91 固定 10 条子集双轮对照（ENFORCE 下 INJECT vs GRAPH）——**链契约通过率双轮均 100%**（INJECT 10P+2R / GRAPH 11P+1R，零 violation）、**成本持平**（prompt 总量两轮同 135,929 chars）；但 GRAPH 轮 **32/32 全量 `empty-enumeration` 降级 INJECT**（诚实降级不静默）——**根因：PHP 链走 mapperCallerGraph 包络而非 Neo4j CALLS 边，∪ 图邻接对 PHP 结构性为空**（TODO-069 登记的「待引擎产链零成本接入」边界在 PHP 侧同款）。**残留：GRAPH 等价试点须 Java 项目重跑**（候选 68——图刚随 AST 修复重建、行号 94%），降级等价面与降级链路本身已验证。
+  - **Java 轮（2026-11-03，项目 68 固定 10 条带链子集双轮对照，ENFORCE 下）**：**链契约通过率双轮 100%**（INJECT 10P+1R / GRAPH 15P+5R，零 VIOLATION、批次 10/10+10/10 零失败）；**成本增幅 ~4%**（prompt 总量 212,080→220,933 chars，含消息口径噪声）远低于 ≤30% 红线；**降级仅 3/10**（empty-enumeration，个别 sink 不在图邻接的已知边界，诚实回退 INJECT 不静默）。**S5 GRAPH 烘焙验收达成，收口 [x]**——INJECT 保持默认，GRAPH 达标即验收（转默认另议）。
   - TODO-153 关联（2026-10-20）：GRAPH 期望集自证问题已修（枚举结果不再直接当期望集——后缀对拍+缺失兜底并入，绝不静默）；sink 桥接改 terminal 口径规范键（修复 D3）；试点烘焙的前置数据面（SHADOW 观察事件/诊断端点）已由 TODO-153 PR-B/D/E 就绪，环境窗口即可执行。
   - [x] verdictInherited/representativeOf 落库（2026-09-24）：模型+实体两列+服务全链路往返，VerdictInheritanceTest 2/2 + StoreService 10/10。
 
