@@ -63,7 +63,7 @@ class SastSensorToolsTest {
                 finding(3L, 7L, "src/main/java/app/OtherController.java", "10",
                         "SQL_INJECTION", "CANDIDATE", 0.45D)));
         AgentToolbox.Tool tool = SastSensorTools.runSastRules(repo, 7L,
-                new HashSet<String>(Collections.singletonList("src/main/java/app/OrderController.java")));
+                new HashSet<String>(Collections.singletonList("src/main/java/app/OrderController.java")), SastSensorTools.newBudget());
 
         String out = tool.execute(args());
         assertTrue(out.contains("#1") && out.contains("#2"), "域内两条应列出: " + out);
@@ -78,7 +78,7 @@ class SastSensorToolsTest {
     void runSastRulesDeniesOutOfUnitScope() {
         VulnerabilityRepository repo = mock(VulnerabilityRepository.class);
         AgentToolbox.Tool tool = SastSensorTools.runSastRules(repo, 7L,
-                new HashSet<String>(Collections.singletonList("src/main/java/app/OrderController.java")));
+                new HashSet<String>(Collections.singletonList("src/main/java/app/OrderController.java")), SastSensorTools.newBudget());
         String denied = tool.execute(args("scope",
                 Arrays.asList("src/main/java/app/OrderController.java", "etc/passwd")));
         assertTrue(denied.startsWith("SCOPE_DENIED"), "跨单元 scope 必须拒绝留痕: " + denied);
@@ -93,7 +93,7 @@ class SastSensorToolsTest {
         VulnerabilityRepository repo = mock(VulnerabilityRepository.class);
         when(repo.findByProjectId(7L)).thenReturn(Collections.<Vulnerability>emptyList());
         AgentToolbox.Tool tool = SastSensorTools.runSastRules(repo, 7L,
-                new HashSet<String>(Collections.singletonList("a.java")));
+                new HashSet<String>(Collections.singletonList("a.java")), SastSensorTools.newBudget());
         String out = tool.execute(args());
         assertTrue(out.contains("无既有命中记录"), "空结果如实声明（SAST 缺席对照）: " + out);
     }
@@ -112,7 +112,7 @@ class SastSensorToolsTest {
         when(repo.findById(13L)).thenReturn(Optional.of(crossUnit));
         when(repo.findById(999L)).thenReturn(Optional.<Vulnerability>empty());
         AgentToolbox.Tool tool = SastSensorTools.getFinding(repo, 7L,
-                new HashSet<String>(Collections.singletonList("src/main/java/app/OrderController.java")));
+                new HashSet<String>(Collections.singletonList("src/main/java/app/OrderController.java")), SastSensorTools.newBudget());
 
         String detail = tool.execute(args("id", 11L));
         assertTrue(detail.contains("id=11") && detail.contains("SQL_INJECTION")
@@ -133,8 +133,43 @@ class SastSensorToolsTest {
                 finding(1L, 7L, "module-a/src/main/java/app/OrderController.java", "1",
                         "XSS", "PROVEN", 1.0D)));
         AgentToolbox.Tool tool = SastSensorTools.runSastRules(repo, 7L,
-                new HashSet<String>(Collections.singletonList("src/main/java/app/OrderController.java")));
+                new HashSet<String>(Collections.singletonList("src/main/java/app/OrderController.java")), SastSensorTools.newBudget());
         String out = tool.execute(args());
         assertTrue(out.contains("#1"), "制品相对路径 vs 带模块前缀路径应匹配（后缀规则）: " + out);
+    }
+
+    @Test
+    void sensorBudgetCapsCallsAndCachesRepeatedArgs() {
+        VulnerabilityRepository repo = mock(VulnerabilityRepository.class);
+        when(repo.findByProjectId(7L)).thenReturn(Collections.singletonList(
+                finding(1L, 7L, "src/main/java/app/OrderController.java", "40",
+                        "SQL_INJECTION", "CANDIDATE", 0.45D)));
+        when(repo.findById(1L)).thenReturn(Optional.of(
+                finding(1L, 7L, "src/main/java/app/OrderController.java", "40",
+                        "SQL_INJECTION", "CANDIDATE", 0.45D)));
+        SastSensorTools.SensorBudget budget = new SastSensorTools.SensorBudget(2);
+        java.util.Set<String> scope = new HashSet<>(
+                Collections.singletonList("src/main/java/app/OrderController.java"));
+        AgentToolbox.Tool list = SastSensorTools.runSastRules(repo, 7L, scope, budget);
+        AgentToolbox.Tool detail = SastSensorTools.getFinding(repo, 7L, scope, budget);
+
+        String first = list.execute(args());
+        assertTrue(first.contains("#1"));
+        // 同参缓存：命中不计次、标注 cached
+        String cached = list.execute(args());
+        assertTrue(cached.contains("#1") && cached.contains("(cached"), "缓存命中复用: " + cached);
+        assertEquals(1, budget.usedCalls(), "缓存命中不消耗次数");
+        // 详情同参两次 → 只计一次
+        detail.execute(args("id", 1L));
+        String cachedDetail = detail.execute(args("id", 1L));
+        assertTrue(cachedDetail.contains("(cached"));
+        assertEquals(2, budget.usedCalls());
+        // 超上限：诚实拒绝并指引，不再查库
+        String exhausted = list.execute(args("ruleKey", "xss"));
+        assertTrue(exhausted.startsWith("SENSOR_BUDGET_EXHAUSTED"), "超限拒绝: " + exhausted);
+        assertTrue(exhausted.contains("不要重试"));
+        assertEquals(2, budget.usedCalls(), "拒绝路径不计数");
+        // 不同参数本应消耗新一次——但已到上限，全部拒绝（预算单元级共享）
+        assertTrue(detail.execute(args("id", 999L)).startsWith("SENSOR_BUDGET_EXHAUSTED"));
     }
 }

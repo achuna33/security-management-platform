@@ -379,15 +379,17 @@ public class EntryPatrolOrchestrator {
                         || entry.getParamProfile().isTakesRoleParam())) {
                 effectiveMaxTurns = Math.max(maxTurns, 14);
             }
+            // A5/TODO-163 方向二+四：SAST 只读传感器——查既有 finding 库（不重扫），
+            // 作用域=当前巡检单元文件域，越界 SCOPE_DENIED 留痕（UnitScopedTools 同语义）；
+            // 成本闸=单元级预算（调用上限 + 同参缓存，缓存命中不计次）
+            SastSensorTools.SensorBudget sensorBudget = SastSensorTools.newBudget();
             AgentToolbox toolbox = new AgentToolbox()
                     .register(PatrolArchiveTools.searchSecurityConfig(session))
                     .register(PatrolArchiveTools.readSourceFile(session))
-                    // A5/TODO-163 方向二：SAST 只读传感器——查既有 finding 库（不重扫），
-                    // 作用域=当前巡检单元文件域，越界 SCOPE_DENIED 留痕（UnitScopedTools 同语义）
                     .register(SastSensorTools.runSastRules(vulnerabilityRepository, projectId,
-                            unitScopeFiles))
+                            unitScopeFiles, sensorBudget))
                     .register(SastSensorTools.getFinding(vulnerabilityRepository, projectId,
-                            unitScopeFiles));
+                            unitScopeFiles, sensorBudget));
             AgentGraphRunner runner = new AgentGraphRunner(
                     new SkillEngineStreamingTurnRunner(skillEngineInvoker), toolbox);
             runner.setMaxToolOutputChars(PiScenePolicy.INSPECTION_TOOL_OUTPUT_MAX_CHARS);

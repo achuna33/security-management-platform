@@ -45,6 +45,8 @@ interface VulnerabilityDTO {
   vulnNo?: string;
   methodName?: string | null;
   discoverySource?: string | null;
+  /** TODO-159 VARIANT_OF 变体数（展示位，不落库）；A5 冲突筛选经 conflicts 端点客户端过滤。 */
+  variantCount?: number | null;
   aiAuditResult?: string;
   aiAuditConclusion?: string;
   hit?: boolean;
@@ -222,6 +224,42 @@ const Vulnerabilities: React.FC = () => {
   const canOpenVulnOps = hasVulnOpsMenu
     && isVulnOpsIntegrationReady(vulnOpsIntegrationLoading, vulnOpsConfigured);
   const [vulnerabilities, setVulnerabilities] = useState<VulnerabilityDTO[]>([]);
+
+  // A5/TODO-163 互证冲突筛选：同 sink 一报一否的立场冲突组（派生视图，客户端过滤当前页行）
+  const [conflictIds, setConflictIds] = useState<Set<number> | null>(null);
+  const [conflictTotal, setConflictTotal] = useState(0);
+  const [conflictLoading, setConflictLoading] = useState(false);
+  const toggleConflictFilter = async () => {
+    if (conflictIds) {
+      setConflictIds(null);
+      return;
+    }
+    if (filters.projectId === undefined) {
+      message.warning('请先选择项目，再筛互证冲突');
+      return;
+    }
+    setConflictLoading(true);
+    try {
+      const data = await get<{
+        conflictGroups: number;
+        conflicts: Array<{ anchorId: number; memberIds: number[] }>;
+      }>(`/api/ai-audit/cross-stream-merge/conflicts/${filters.projectId}`);
+      const ids = new Set<number>();
+      (data?.conflicts ?? []).forEach((c) => {
+        ids.add(Number(c.anchorId));
+        (c.memberIds ?? []).forEach((m) => ids.add(Number(m)));
+      });
+      setConflictIds(ids);
+      setConflictTotal(data?.conflictGroups ?? 0);
+    } catch {
+      message.error('冲突队列加载失败（需管理员权限）');
+    } finally {
+      setConflictLoading(false);
+    }
+  };
+  const displayedVulnerabilities = conflictIds
+    ? vulnerabilities.filter((v) => v.id != null && conflictIds.has(Number(v.id)))
+    : vulnerabilities;
   const [projects, setProjects] = useState<ProjectOption[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(false);
   // 服务端分页后的当前筛选聚合（统计卡 + 类型下拉不再依赖全量行）
@@ -1037,6 +1075,15 @@ const Vulnerabilities: React.FC = () => {
               <Option value="LLM">LLM 巡检</Option>
               <Option value="HYBRID">双源合并</Option>
             </Select>
+            <Tooltip title="A5 互证冲突队列：同 sink 双源「一报一否」的立场冲突组（不自动裁决，供人工复核）">
+              <Button
+                type={conflictIds ? 'primary' : 'default'}
+                loading={conflictLoading}
+                onClick={toggleConflictFilter}
+              >
+                互证冲突{conflictIds ? `（共 ${conflictTotal} 组）` : ''}
+              </Button>
+            </Tooltip>
             <Button icon={<ReloadOutlined />} onClick={clearFilters}>
               重置
             </Button>
@@ -1109,7 +1156,7 @@ const Vulnerabilities: React.FC = () => {
           <Table
             size="middle"
             columns={columns}
-            dataSource={vulnerabilities}
+            dataSource={displayedVulnerabilities}
             rowKey="id"
             pagination={{
               ...pagination,

@@ -1,5 +1,6 @@
 package com.codeaudit.code_audit_backend.audit.patrol;
 
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -32,12 +33,60 @@ final class SastSensorTools {
     /** 单条详情各文本字段的截断上限。 */
     private static final int MAX_FIELD_CHARS = 600;
 
+    /** A5 成本闸：单元级传感器调用上限（评审新增——防 CPU/时长寿险；缓存命中不计次）。 */
+    static final int DEFAULT_MAX_CALLS_PER_UNIT = 6;
+
     private SastSensorTools() {
+    }
+
+    /**
+     * A5/TODO-163 方向四：单元级传感器预算——调用计数上限 + 同参结果缓存。
+     * <ul>
+     *   <li>上限：达到后诚实拒绝（SENSOR_BUDGET_EXHAUSTED）并指引基于既有证据作答，
+     *       不静默截断不重试引导；</li>
+     *   <li>缓存：同参数（scope+ruleKey / id）命中直接复用（标注 cached），命中不计次——
+     *       重复问同一范围零边际成本。</li>
+     * </ul>
+     * 预算随巡检单元创建（每入口一个实例），工具调用产出经 AgentToolbox 字符上限二次钳制。
+     */
+    static final class SensorBudget {
+        private final int maxCalls;
+        private final Map<String, String> cache = new HashMap<String, String>();
+        private int calls;
+
+        SensorBudget(int maxCalls) {
+            this.maxCalls = Math.max(1, maxCalls);
+        }
+
+        String executeCached(String key, java.util.function.Supplier<String> execution) {
+            String cached = cache.get(key);
+            if (cached != null) {
+                return cached + "\n(cached：同参数复用，未消耗调用次数)";
+            }
+            if (calls >= maxCalls) {
+                return "SENSOR_BUDGET_EXHAUSTED: 该单元传感器调用已达上限 " + maxCalls
+                        + "（A5 成本闸）。请基于已获取的命中清单/详情与预加载源码作答，不要重试本工具。";
+            }
+            calls++;
+            String result = execution.get();
+            cache.put(key, result);
+            return result;
+        }
+
+        int usedCalls() {
+            return calls;
+        }
+    }
+
+    /** 每巡检单元一个预算（默认上限 {@link #DEFAULT_MAX_CALLS_PER_UNIT}）。 */
+    static SensorBudget newBudget() {
+        return new SensorBudget(DEFAULT_MAX_CALLS_PER_UNIT);
     }
 
     static AgentToolbox.Tool runSastRules(VulnerabilityRepository repository,
                                           Long projectId,
-                                          Set<String> allowedFiles) {
+                                          Set<String> allowedFiles,
+                                          SensorBudget budget) {
         return new AgentToolbox.Tool() {
             @Override
             public String name() {
@@ -78,6 +127,12 @@ final class SastSensorTools {
                 }
                 String ruleKey = args.get("ruleKey") instanceof String
                         ? ((String) args.get("ruleKey")).trim() : null;
+                String cacheKey = "list:" + new java.util.TreeSet<String>(scope) + "|"
+                        + (ruleKey == null ? "" : ruleKey.toLowerCase());
+                return budget.executeCached(cacheKey, () -> doRunSastRules(scope, ruleKey));
+            }
+
+            private String doRunSastRules(Set<String> scope, String ruleKey) {
                 List<Vulnerability> all;
                 try {
                     all = repository.findByProjectId(projectId);
@@ -129,7 +184,8 @@ final class SastSensorTools {
 
     static AgentToolbox.Tool getFinding(VulnerabilityRepository repository,
                                         Long projectId,
-                                        Set<String> allowedFiles) {
+                                        Set<String> allowedFiles,
+                                        SensorBudget budget) {
         return new AgentToolbox.Tool() {
             @Override
             public String name() {
@@ -162,6 +218,10 @@ final class SastSensorTools {
                 if (id == null) {
                     return "参数错误：id 必须是数字";
                 }
+                return budget.executeCached("id:" + id, () -> doGetFinding(id));
+            }
+
+            private String doGetFinding(Long id) {
                 Vulnerability v;
                 try {
                     java.util.Optional<Vulnerability> found = repository.findById(id);
