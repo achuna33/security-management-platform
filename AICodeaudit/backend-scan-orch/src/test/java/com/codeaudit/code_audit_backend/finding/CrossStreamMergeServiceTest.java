@@ -300,4 +300,105 @@ class CrossStreamMergeServiceTest {
         assertEquals(3, values.size());
         assertNotNull(values);
     }
+
+    // ------------------------------------------------ A5/TODO-163 方向三：冲突队列
+
+    @Test
+    void stanceResolutionFollowsConclusionPolarityThenProofStatus() {
+        Vulnerability concludedPositive = vuln(1L, "SAST", "a.java", "1", "m");
+        concludedPositive.setAiAuditConclusion("存在漏洞！");
+        assertEquals(CrossStreamMergeService.RowStance.POSITIVE, CrossStreamMergeService.stanceOf(concludedPositive));
+        Vulnerability concludedNegative = vuln(2L, "LLM", "a.java", "1", "m");
+        concludedNegative.setAiAuditConclusion("不是漏洞！");
+        assertEquals(CrossStreamMergeService.RowStance.NEGATIVE, CrossStreamMergeService.stanceOf(concludedNegative));
+        Vulnerability review = vuln(3L, "LLM", "a.java", "1", "m");
+        review.setAiAuditConclusion("需要人工复核");
+        assertEquals(CrossStreamMergeService.RowStance.UNSET, CrossStreamMergeService.stanceOf(review),
+                "需人工复核不算否定（未定不构成冲突）");
+        Vulnerability proofPositive = vuln(4L, "SAST", "a.java", "1", "m");
+        proofPositive.setProofStatus("CANDIDATE");
+        assertEquals(CrossStreamMergeService.RowStance.POSITIVE, CrossStreamMergeService.stanceOf(proofPositive));
+        Vulnerability proofNegative = vuln(5L, "SAST", "a.java", "1", "m");
+        proofNegative.setProofStatus("SANITIZED");
+        assertEquals(CrossStreamMergeService.RowStance.NEGATIVE, CrossStreamMergeService.stanceOf(proofNegative));
+        Vulnerability inconclusive = vuln(6L, "SAST", "a.java", "1", "m");
+        inconclusive.setProofStatus("INCONCLUSIVE");
+        assertEquals(CrossStreamMergeService.RowStance.UNSET, CrossStreamMergeService.stanceOf(inconclusive));
+    }
+
+    @Test
+    void oppositeStancesAcrossSourcesFormConflictGroup() {
+        // SAST 命中（报）+ LLM 行经互证复核否定（否）→ 同 sink 一报一否 = 冲突组
+        Vulnerability sast = vuln(1L, null, "src/User.java", "10", "login");
+        sast.setProofStatus("CANDIDATE");
+        Vulnerability llm = vuln(2L, "LLM", "src/User.java", "10", "login");
+        llm.setAiAuditConclusion("不是漏洞！属主校验存在");
+        when(vulnerabilityRepository.findByProjectId(72L)).thenReturn(Arrays.asList(sast, llm));
+        when(auditChainRepository.findByProjectIdOrderByIdAsc(72L))
+                .thenReturn(Arrays.asList(chain(11L, 1L, "chain-x"), chain(12L, 2L, "chain-x")));
+
+        CrossStreamMergeService.MergeView view = service.computeMergeView(72L);
+        assertEquals(1, view.getConflictGroups().size(), "一报一否应检出冲突");
+        CrossStreamMergeService.ConflictGroup conflict = view.getConflictGroups().get(0);
+        assertEquals(Long.valueOf(1L), conflict.getAnchorId());
+        assertEquals("POSITIVE", conflict.getStanceById().get(1L));
+        assertEquals("NEGATIVE", conflict.getStanceById().get(2L));
+
+        // 非冲突形态：双报（收敛）与一报一未定都不构成冲突
+        Vulnerability sastAgreed = vuln(3L, null, "src/Other.java", "1", "m");
+        sastAgreed.setProofStatus("PROVEN");
+        Vulnerability agreed = vuln(4L, "LLM", "src/Other.java", "1", "m");
+        agreed.setAiAuditConclusion("存在漏洞！");
+        Vulnerability sastThird = vuln(5L, null, "src/Third.java", "1", "m");
+        sastThird.setProofStatus("CANDIDATE");
+        Vulnerability unsure = vuln(6L, "LLM", "src/Third.java", "1", "m");
+        unsure.setAiAuditConclusion("需要人工复核");
+        when(vulnerabilityRepository.findByProjectId(73L))
+                .thenReturn(Arrays.asList(sastAgreed, agreed, sastThird, unsure));
+        when(auditChainRepository.findByProjectIdOrderByIdAsc(73L))
+                .thenReturn(Collections.<AuditChainEntity>emptyList());
+        assertTrue(service.computeMergeView(73L).getConflictGroups().isEmpty(),
+                "双报=收敛、报+未定=待定，均非冲突");
+    }
+
+    @Test
+    void conflictGroupFreezesConclusionPropagationWithoutAlteringEitherRow() {
+        // 冲突组：SAST 主行复核态 + LLM 行「存在漏洞」+ LLM 行否定——双轨传播必须冻结
+        // （不自动确认），双方行原样保留（不自动否决），证据指针照常并入
+        Vulnerability sast = vuln(1L, null, "src/User.java", "10", "login");
+        sast.setProofStatus("CANDIDATE");
+        sast.setAiAuditConclusion("需要人工复核");
+        Vulnerability llm = vuln(2L, "LLM", "src/User.java", "10", "login");
+        llm.setAiAuditConclusion("存在漏洞！");
+        Vulnerability llmNegative = vuln(3L, "LLM", "src/User.java", "10", "login");
+        llmNegative.setAiAuditConclusion("不是漏洞！复核否定");
+        when(vulnerabilityRepository.findByProjectId(72L))
+                .thenReturn(Arrays.asList(sast, llm, llmNegative));
+        when(auditChainRepository.findByProjectIdOrderByIdAsc(72L))
+                .thenReturn(Arrays.asList(chain(11L, 1L, "chain-x"), chain(12L, 2L, "chain-x"),
+                        chain(13L, 3L, "chain-x")));
+
+        CrossStreamMergeService.MergeResult result = service.mergeProject(72L);
+
+        assertEquals(1, result.getConflictGroups());
+        assertEquals("需要人工复核", sast.getAiAuditConclusion(),
+                "冲突组主行结论不得被传播改写（不自动确认）");
+        assertEquals("存在漏洞！", llm.getAiAuditConclusion(), "报方行原样保留");
+        assertEquals("不是漏洞！复核否定", llmNegative.getAiAuditConclusion(), "否方行原样保留");
+        // 证据信封照常并入（冲突只冻结结论裁决，不冻结证据合流）
+        assertNotNull(sast.getCallGraph());
+        assertTrue(sast.getCallGraph().contains("crossStreamMerge"));
+
+        // 对照：非冲突组（复核态主行 + 唯一确认 LLM 行）传播照常
+        Vulnerability sast2 = vuln(11L, null, "src/Ok.java", "1", "m");
+        sast2.setAiAuditConclusion("需要人工复核");
+        Vulnerability llm2 = vuln(12L, "LLM", "src/Ok.java", "1", "m");
+        llm2.setAiAuditConclusion("存在漏洞！");
+        when(vulnerabilityRepository.findByProjectId(74L)).thenReturn(Arrays.asList(sast2, llm2));
+        when(auditChainRepository.findByProjectIdOrderByIdAsc(74L))
+                .thenReturn(Collections.<AuditChainEntity>emptyList());
+        service.mergeProject(74L);
+        assertTrue(sast2.getAiAuditConclusion().contains("存在漏洞"),
+                "非冲突组双轨传播照常（回归既有行为）");
+    }
 }

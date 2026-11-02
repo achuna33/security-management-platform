@@ -55,6 +55,23 @@ public class CrossStreamMergeController {
         body.put("hybridRowsWritten", result.getHybridRowsWritten());
         body.put("evidenceEntriesAppended", result.getEvidenceEntriesAppended());
         body.put("variantGroups", result.getVariantGroups());
+        body.put("conflictGroups", result.getConflictGroups());
+        return ResponseEntity.ok(body);
+    }
+
+    /**
+     * A5/TODO-163 冲突队列：同 sink 跨源「一报一否」的立场冲突组（派生视图，实时重算，
+     * 不受合并开关限制——冲突检视是安全运营诉求而非合并行为的组成部分）。
+     * 冲突不自动否决/不自动确认，双方立场与行 id 原样返回供人工裁决。
+     */
+    @GetMapping("/conflicts/{projectId}")
+    @PreAuthorize("hasAnyRole('ADMIN','SUPER_ADMIN')")
+    public ResponseEntity<Map<String, Object>> conflicts(@PathVariable("projectId") Long projectId) {
+        CrossStreamMergeService.MergeView view = crossStreamMergeService.computeMergeView(projectId);
+        Map<String, Object> body = new LinkedHashMap<String, Object>();
+        body.put("projectId", projectId);
+        body.put("conflictGroups", view.getConflictGroups().size());
+        body.put("conflicts", view.getConflictGroups());
         return ResponseEntity.ok(body);
     }
 }

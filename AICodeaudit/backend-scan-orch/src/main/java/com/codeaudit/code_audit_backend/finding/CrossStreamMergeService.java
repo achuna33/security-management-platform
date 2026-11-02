@@ -115,13 +115,25 @@ public class CrossStreamMergeService {
         private final List<MergedGroup> mergedGroups;
         private final List<VariantGroup> variantGroups;
         private final Map<Long, String> resolvedSourceById;
+        private final List<ConflictGroup> conflictGroups;
 
         MergeView(List<MergedGroup> mergedGroups,
                   List<VariantGroup> variantGroups,
                   Map<Long, String> resolvedSourceById) {
-            this.mergedGroups = Collections.unmodifiableList(mergedGroups);
-            this.variantGroups = Collections.unmodifiableList(variantGroups);
-            this.resolvedSourceById = Collections.unmodifiableMap(new HashMap<>(resolvedSourceById));
+            this(mergedGroups, variantGroups, resolvedSourceById,
+                    Collections.<ConflictGroup>emptyList());
+        }
+
+        MergeView(List<MergedGroup> mergedGroups,
+                  List<VariantGroup> variantGroups,
+                  Map<Long, String> resolvedSourceById,
+                  List<ConflictGroup> conflictGroups) {
+            this.mergedGroups = mergedGroups;
+            this.variantGroups = variantGroups;
+            this.resolvedSourceById = resolvedSourceById;
+            this.conflictGroups = conflictGroups == null
+                    ? Collections.<ConflictGroup>emptyList()
+                    : Collections.unmodifiableList(new ArrayList<>(conflictGroups));
         }
 
         public List<MergedGroup> getMergedGroups() {
@@ -130,6 +142,11 @@ public class CrossStreamMergeService {
 
         public List<VariantGroup> getVariantGroups() {
             return variantGroups;
+        }
+
+        /** A5：同 sink 一报一否的立场冲突组（派生、实时重算、不自动否决）。 */
+        public List<ConflictGroup> getConflictGroups() {
+            return conflictGroups;
         }
 
         /** 组来源解析结果（含未入组行，空→SAST 口径）。 */
@@ -178,18 +195,25 @@ public class CrossStreamMergeService {
         private final int hybridRowsWritten;
         private final int evidenceEntriesAppended;
         private final int variantGroups;
+        private final int conflictGroups;
 
         MergeResult(boolean enabled, int mergedGroups, int hybridRowsWritten,
                     int evidenceEntriesAppended, int variantGroups) {
+            this(enabled, mergedGroups, hybridRowsWritten, evidenceEntriesAppended, variantGroups, 0);
+        }
+
+        MergeResult(boolean enabled, int mergedGroups, int hybridRowsWritten,
+                    int evidenceEntriesAppended, int variantGroups, int conflictGroups) {
             this.enabled = enabled;
             this.mergedGroups = mergedGroups;
             this.hybridRowsWritten = hybridRowsWritten;
             this.evidenceEntriesAppended = evidenceEntriesAppended;
             this.variantGroups = variantGroups;
+            this.conflictGroups = conflictGroups;
         }
 
         public static MergeResult disabled() {
-            return new MergeResult(false, 0, 0, 0, 0);
+            return new MergeResult(false, 0, 0, 0, 0, 0);
         }
 
         public boolean isEnabled() {
@@ -211,6 +235,80 @@ public class CrossStreamMergeService {
         public int getVariantGroups() {
             return variantGroups;
         }
+
+        /** A5：本次合并视图中的立场冲突组数（冻结传播、进人工队列）。 */
+        public int getConflictGroups() {
+            return conflictGroups;
+        }
+    }
+
+    // ------------------------------------------------- 冲突队列（A5/TODO-163 方向三）
+
+    /** 行立场：报（正向命中/确认）= POSITIVE，否（否定结论/否定判定）= NEGATIVE，未定 = UNSET。 */
+    enum RowStance {
+        POSITIVE, NEGATIVE, UNSET
+    }
+
+    /**
+     * A5/TODO-163：同 sink 跨源组的立场冲突（一报一否）。
+     * <p>冲突**不自动否决/不自动确认**——组内双方立场与理由原样保留，进人工复核队列
+     * （{@code GET /api/ai-audit/cross-stream-merge/conflicts/{projectId}} 派生视图，
+     * 随行状态实时重算）；写入侧仅冻结该组的双轨结论传播（见 mergeProject）。</p>
+     */
+    public static class ConflictGroup {
+        private final Long anchorId;
+        private final List<Long> memberIds;
+        private final Map<Long, String> stanceById;
+
+        ConflictGroup(Long anchorId, List<Long> memberIds, Map<Long, String> stanceById) {
+            this.anchorId = anchorId;
+            this.memberIds = Collections.unmodifiableList(new ArrayList<>(memberIds));
+            this.stanceById = Collections.unmodifiableMap(new HashMap<>(stanceById));
+        }
+
+        public Long getAnchorId() {
+            return anchorId;
+        }
+
+        public List<Long> getMemberIds() {
+            return memberIds;
+        }
+
+        /** 行 id → 立场（POSITIVE/NEGATIVE，冲突组内不含 UNSET 行）。 */
+        public Map<Long, String> getStanceById() {
+            return stanceById;
+        }
+    }
+
+    /**
+     * 行立场解析（A5 口径）：AI 结论优先（终局极性，经 AiAuditAnswerParser 权威判定），
+     * 无结论回退 proofStatus（命中即报：PROVEN/CANDIDATE=报；SANITIZED/NOT_REACHABLE=否；
+     * 空/INCONCLUSIVE=未定——未定不构成冲突，需人工复核不算否定）。
+     */
+    static RowStance stanceOf(Vulnerability row) {
+        if (row == null) {
+            return RowStance.UNSET;
+        }
+        String conclusion = row.getAiAuditConclusion();
+        if (conclusion != null && !conclusion.trim().isEmpty()) {
+            switch (com.codeaudit.code_audit_backend.audit.ai.AiAuditAnswerParser
+                    .conclusionPolarity(conclusion)) {
+                case POSITIVE:
+                    return RowStance.POSITIVE;
+                case NEGATIVE:
+                    return RowStance.NEGATIVE;
+                default:
+                    return RowStance.UNSET;
+            }
+        }
+        String proof = row.getProofStatus();
+        if ("SANITIZED".equalsIgnoreCase(proof) || "NOT_REACHABLE".equalsIgnoreCase(proof)) {
+            return RowStance.NEGATIVE;
+        }
+        if ("PROVEN".equalsIgnoreCase(proof) || "CANDIDATE".equalsIgnoreCase(proof)) {
+            return RowStance.POSITIVE;
+        }
+        return RowStance.UNSET;
     }
 
     // ------------------------------------------------------------------ 分组计算（纯读）
@@ -244,6 +342,7 @@ public class CrossStreamMergeService {
 
         List<MergedGroup> mergedGroups = new ArrayList<MergedGroup>();
         List<VariantGroup> variantGroups = new ArrayList<VariantGroup>();
+        List<ConflictGroup> conflictGroups = new ArrayList<ConflictGroup>();
         for (List<Vulnerability> group : bySink.values()) {
             if (group.size() < 2) {
                 continue;
@@ -287,8 +386,27 @@ public class CrossStreamMergeService {
             if (!variantMemberIds.isEmpty()) {
                 variantGroups.add(new VariantGroup(primary.getId(), variantMemberIds, sources));
             }
+            // A5/TODO-163：同 sink 跨源组立场冲突（一报一否）——不问链配对（sink 级矛盾），
+            // UNSET 行不参与；冲突组保留双方立场进人工队列，不自动否决/确认
+            Map<Long, String> stances = new LinkedHashMap<Long, String>();
+            boolean hasPositive = false;
+            boolean hasNegative = false;
+            for (Vulnerability row : ordered) {
+                RowStance stance = stanceOf(row);
+                if (stance == RowStance.POSITIVE) {
+                    hasPositive = true;
+                    stances.put(row.getId(), "POSITIVE");
+                } else if (stance == RowStance.NEGATIVE) {
+                    hasNegative = true;
+                    stances.put(row.getId(), "NEGATIVE");
+                }
+            }
+            if (hasPositive && hasNegative) {
+                List<Long> members = new ArrayList<Long>(stances.keySet());
+                conflictGroups.add(new ConflictGroup(primary.getId(), members, stances));
+            }
         }
-        return new MergeView(mergedGroups, variantGroups, resolvedSourceById);
+        return new MergeView(mergedGroups, variantGroups, resolvedSourceById, conflictGroups);
     }
 
     // ------------------------------------------------------------------ 合并写入（幂等，不删行）
@@ -304,7 +422,8 @@ public class CrossStreamMergeService {
         }
         MergeView view = computeMergeView(projectId);
         if (view.isEmpty()) {
-            return new MergeResult(true, 0, 0, 0, view.getVariantGroups().size());
+            return new MergeResult(true, 0, 0, 0, view.getVariantGroups().size(),
+                    view.getConflictGroups().size());
         }
         Map<Long, Vulnerability> rowById = new HashMap<Long, Vulnerability>();
         for (Vulnerability row : loadMergeableRows(projectId)) {
@@ -312,6 +431,12 @@ public class CrossStreamMergeService {
         }
         int hybridWritten = 0;
         int entriesAppended = 0;
+        // A5/TODO-163：冲突组（一报一否）冻结双轨结论传播——冲突不自动否决，也不自动确认，
+        // 双方立场原样保留进人工队列（GET conflicts 端点），证据指针照常并入
+        Set<Long> conflictAnchors = new HashSet<Long>();
+        for (ConflictGroup conflict : view.getConflictGroups()) {
+            conflictAnchors.add(conflict.getAnchorId());
+        }
         for (MergedGroup group : view.getMergedGroups()) {
             Vulnerability primary = rowById.get(group.getPrimaryId());
             if (primary == null) {
@@ -323,11 +448,18 @@ public class CrossStreamMergeService {
                 changed = true;
                 hybridWritten++;
             }
+            if (conflictAnchors.contains(primary.getId())) {
+                log.info("[CrossStreamMerge] 冲突组冻结双轨结论传播（进人工队列）: primary={} members={}",
+                        primary.getId(), group.getSecondaryIds());
+            }
             // 双轨结论传播（2026-11-01）：巡检（LLM）行已确认且 SAST/HYBRID 行是复核或空 →
-            // 传播巡检确认结论到主行（操作员看到的是确认状态而非卡在复核）
+            // 传播巡检确认结论到主行（操作员看到的是确认状态而非卡在复核）；
+            // A5：冲突组跳过（一报一否时任何方向的传播都等于替人工裁决）
+            boolean conflictFrozen = conflictAnchors.contains(primary.getId());
             String primaryConcl = primary.getAiAuditConclusion();
-            boolean primaryNeedsUpgrade = primaryConcl == null || primaryConcl.trim().isEmpty()
-                    || primaryConcl.contains("复核") || primaryConcl.contains("review");
+            boolean primaryNeedsUpgrade = !conflictFrozen
+                    && (primaryConcl == null || primaryConcl.trim().isEmpty()
+                    || primaryConcl.contains("复核") || primaryConcl.contains("review"));
             if (primaryNeedsUpgrade) {
                 for (Long secondaryId : group.getSecondaryIds()) {
                     Vulnerability secondary = rowById.get(secondaryId);
@@ -366,7 +498,7 @@ public class CrossStreamMergeService {
                 projectId, view.getMergedGroups().size(), hybridWritten, entriesAppended,
                 view.getVariantGroups().size());
         return new MergeResult(true, view.getMergedGroups().size(), hybridWritten, entriesAppended,
-                view.getVariantGroups().size());
+                view.getVariantGroups().size(), view.getConflictGroups().size());
     }
 
     // ------------------------------------------------------------------ 内部
