@@ -3962,6 +3962,12 @@ public class HitDefectAuditOrchestrator {
         }
         AuditOneResult result = persistAuditAnswer(defectId, null, outcome.fullAnswer, parsed, null, null,
                 null, modelSnapshot, reporter, defectIndex, defectTotal, 1, null);
+        // 互证复核 token 记账（试点发现：evidence-only 分支不经 AgentGraphRunner 的
+        // conversation-log/成本链路，BATCH_COMPLETE cost 恒 0）——补齐两通道：
+        // ①AuditOneResult.withTokens 进批次预算/coverage cost；②事件明细直接携带
+        if (outcome.error == null) {
+            result = result.withTokens(outcome.tokensIn, outcome.tokensOut);
+        }
         aiAuditLogService.record(AiAuditLogRecord.of(
                         AiAuditLogEventType.RECHECK_OF_LLM_FINDING, AiAuditLogEventType.STATUS_SUCCESS)
                 .projectId(projectId)
@@ -3970,7 +3976,9 @@ public class HitDefectAuditOrchestrator {
                 .detail("mode", crosscheckMode)
                 .detail("sampledRate", crosscheckSampleRate)
                 .detail("conclusion", parsed.isVulnerable)
-                .detail("priorConclusion", priorConclusion));
+                .detail("priorConclusion", priorConclusion)
+                .detail("tokensIn", outcome.tokensIn)
+                .detail("tokensOut", outcome.tokensOut));
         return result;
     }
 
