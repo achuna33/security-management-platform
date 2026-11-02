@@ -22,7 +22,9 @@ final class EntryPatrolPrompts {
             + "CLASS_ANNOTATION（类注解）、INTERCEPTOR（拦截器）、FILTER（过滤器/网关过滤器）、SERVLET_CONFIG"
             + "（web.xml security-constraint）、GATEWAY_CONFIG（网关配置）、FRAMEWORK_DEFAULT（框架默认防护）、"
             + "NOT_FOUND（未发现）。必须用 search_security_config 工具检索制品内的安全配置证据"
-            + "（SecurityConfig/拦截器/过滤器/web.xml/依赖清单），不得凭空假设全局防护存在或不存在——检索后下结论。\n"
+            + "（SecurityConfig/拦截器/过滤器/web.xml/依赖清单），不得凭空假设全局防护存在或不存在——检索后下结论。"
+            + "对链上鉴权/校验类函数，必须枚举「查无记录、异常、落空分支」的默认返回方向——"
+            + "查不到凭证不等于拒绝；校验失败后未 return 继续下落执行业务逻辑即为 fail-open。\n"
             + "2. 属主绑定（IDOR）：入口以外部可控对象 ID（@PathVariable/@PathParam/请求参数中的 id/uid）"
             + "直取数据并返回时，是否校验资源属主与当前会话主体一致？"
             + "必须用 read_source_file 工具追到 Service 层实现——入口（Controller）通常不直接做属主校验，"
@@ -103,7 +105,10 @@ final class EntryPatrolPrompts {
               .append(suppliedServiceText).append("\n");
         }
         sb.append("任务：按系统提示对该入口做控制存在性论证，需要安全配置证据时先调用 search_security_config，"
-                + "需要看其他文件时调用 read_source_file，然后仅输出 JSON 结论。");
+                + "需要看其他文件时调用 read_source_file，"
+                + "提交结论前可用 run_sast_rules 查该范围内既有引擎命中（只读）——"
+                + "区分「新发现」与「已知变体」并引用其行号作对照证据，需要细节时用 get_finding(id)，"
+                + "然后仅输出 JSON 结论。");
         return sb.toString();
     }
 }

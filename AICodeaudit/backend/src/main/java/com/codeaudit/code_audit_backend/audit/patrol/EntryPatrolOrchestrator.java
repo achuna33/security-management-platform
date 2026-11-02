@@ -88,6 +88,10 @@ public class EntryPatrolOrchestrator {
     @Value("${ai.audit.entry-patrol.default-concurrency:3}")
     private int defaultConcurrency;
 
+    /** 失败入口批次级补跑轮数（LLM 级 3 次尝试只覆盖抛异常，不覆盖无答案/解析失败——2026-11 深审基准补齐）。 */
+    @Value("${ai.audit.entry-patrol.failed-entry-retry:1}")
+    private int failedEntryRetry;
+
     /** TODO-191 PR-G：方法论技能热绑定（P1 消费点）——config/skills/{id}/SKILL.md 正文
      *  覆盖内置 system prompt；为空回落内置（不依赖技能可运行）。完整 audit-skill
      *  manifest 契约（工具白名单/schema 声明）见方案 OQ-5。 */
@@ -190,6 +194,8 @@ public class EntryPatrolOrchestrator {
         AtomicInteger review = new AtomicInteger(0);
         AtomicInteger skipped = new AtomicInteger(0);
         AtomicInteger failed = new AtomicInteger(0);
+        java.util.concurrent.ConcurrentHashMap<String, EntryRecord> failedEntries =
+                new java.util.concurrent.ConcurrentHashMap<String, EntryRecord>();
         CodeParser parser = new DefaultCodeParser();
 
         List<Future<?>> futures = new ArrayList<Future<?>>();
@@ -216,6 +222,9 @@ public class EntryPatrolOrchestrator {
                         result = new PatrolEntryResult(entry.getLogicalId(), "failed", e.getMessage(), 0);
                     }
                     tokensUsed.addAndGet(result.tokens);
+                    if ("failed".equals(result.verdict)) {
+                        failedEntries.put(entry.getLogicalId(), entry);
+                    }
                     // PR-H1：每入口一行结果（全 verdict，含 safe/skipped/failed）——覆盖漏斗与
                     // safe 对照组的数据源；写失败只告警不阻断批次
                     persistResult(options.getJobId(), projectId, entry, result);
@@ -240,6 +249,59 @@ public class EntryPatrolOrchestrator {
                     future.get();
                 } catch (Exception ignored) {
                     // 单任务异常已在任务内计数
+                }
+            }
+            // 批次级失败补跑：LLM 级 3 次尝试只覆盖抛异常；「无答案/解析失败」类 failed
+            // （瞬时网络/答案形态问题）在此整入口重派——补跑成功才落新行并回调计数
+            for (int round = 0; round < failedEntryRetry && !failedEntries.isEmpty()
+                    && !options.getCancelFlag().get() && tokensUsed.get() < maxTotalTokens; round++) {
+                List<EntryRecord> retryList = new ArrayList<EntryRecord>(failedEntries.values());
+                List<Future<?>> retryFutures = new ArrayList<Future<?>>();
+                for (EntryRecord entry : retryList) {
+                    if (options.getCancelFlag().get() || tokensUsed.get() >= maxTotalTokens) {
+                        break;
+                    }
+                    retryFutures.add(executor.submit(() -> {
+                        if (options.getCancelFlag().get()) {
+                            return;
+                        }
+                        PatrolEntryResult result;
+                        try {
+                            result = patrolOne(parser, config, projectId, entry, systemPrompt);
+                        } catch (Exception e) {
+                            log.warn("[EntryPatrol] 补跑仍异常 entry={} reason={}",
+                                    entry.getLogicalId(), e.getMessage());
+                            return;
+                        }
+                        tokensUsed.addAndGet(result.tokens);
+                        if ("failed".equals(result.verdict)) {
+                            return;
+                        }
+                        failedEntries.remove(entry.getLogicalId());
+                        failed.decrementAndGet();
+                        if ("confirmed".equals(result.verdict)) {
+                            confirmed.incrementAndGet();
+                        } else if ("rejected".equals(result.verdict)) {
+                            rejected.incrementAndGet();
+                        } else if ("review".equals(result.verdict)) {
+                            review.incrementAndGet();
+                        } else {
+                            skipped.incrementAndGet();
+                        }
+                        persistResult(options.getJobId(), projectId, entry, result);
+                        reporter.onEntryDone(result.logicalId, result.verdict, "补跑: " + result.detail);
+                    }));
+                }
+                for (Future<?> f : retryFutures) {
+                    try {
+                        f.get();
+                    } catch (Exception ignored) {
+                        // 补跑异常已在任务内处理
+                    }
+                }
+                if (!failedEntries.isEmpty()) {
+                    log.info("[EntryPatrol] 第 {} 轮补跑后仍失败 {} 个入口 jobId={}",
+                            round + 1, failedEntries.size(), options.getJobId());
                 }
             }
         } finally {
@@ -305,8 +367,11 @@ public class EntryPatrolOrchestrator {
                 return new PatrolEntryResult(entry.getLogicalId(), "skipped",
                         "入口源码不可得: " + entry.getFilePath(), 0);
             }
-            // 预加载关联 Service 源码（在 runner.run 之前——Agent 首轮即可看到 Service 层）
-            String serviceText = preloadCalledServices(session, source);
+            // 预加载关联 Service 源码（在 runner.run 之前——Agent 首轮即可看到 Service 层）；
+            // 同时收集单元文件域（入口 + 已解析 Service 文件）供 A5 SAST 只读传感器作用域守门
+            java.util.Set<String> unitScopeFiles = new java.util.LinkedHashSet<String>();
+            unitScopeFiles.add(entry.getFilePath());
+            String serviceText = preloadCalledServices(session, source, unitScopeFiles);
             // 外部 ID / 角色参数入口需要更多追链轮次——动态提升 maxTurns（8→14）
             int effectiveMaxTurns = maxTurns;
             if (entry.getParamProfile() != null
@@ -316,7 +381,13 @@ public class EntryPatrolOrchestrator {
             }
             AgentToolbox toolbox = new AgentToolbox()
                     .register(PatrolArchiveTools.searchSecurityConfig(session))
-                    .register(PatrolArchiveTools.readSourceFile(session));
+                    .register(PatrolArchiveTools.readSourceFile(session))
+                    // A5/TODO-163 方向二：SAST 只读传感器——查既有 finding 库（不重扫），
+                    // 作用域=当前巡检单元文件域，越界 SCOPE_DENIED 留痕（UnitScopedTools 同语义）
+                    .register(SastSensorTools.runSastRules(vulnerabilityRepository, projectId,
+                            unitScopeFiles))
+                    .register(SastSensorTools.getFinding(vulnerabilityRepository, projectId,
+                            unitScopeFiles));
             AgentGraphRunner runner = new AgentGraphRunner(
                     new SkillEngineStreamingTurnRunner(skillEngineInvoker), toolbox);
             runner.setMaxToolOutputChars(PiScenePolicy.INSPECTION_TOOL_OUTPUT_MAX_CHARS);
@@ -354,7 +425,8 @@ public class EntryPatrolOrchestrator {
      * 在归档中查找对应文件并返回源码——借鉴 deepseek-harness 的 agent-injections
      * 预注入模式：Agent 不必消耗工具轮次去发现/读取 Service 层。
      */
-    private String preloadCalledServices(ProjectArchiveSession session, String entrySource) {
+    private String preloadCalledServices(ProjectArchiveSession session, String entrySource,
+            java.util.Set<String> resolvedServiceFiles) {
         try {
             java.util.Set<String> calledClasses = new java.util.HashSet<String>();
             java.util.regex.Matcher m = SERVICE_CALL_PATTERN.matcher(entrySource);
@@ -368,9 +440,12 @@ public class EntryPatrolOrchestrator {
             for (String className : calledClasses) {
                 String implName = className.replace("Service", "ServiceImpl");
                 // 先找 Impl 再找接口同名的实现类
-                String source = session.readEntryText(
-                        findServiceFile(session, implName, className), MAX_SERVICE_SOURCE_CHARS);
+                String serviceFile = findServiceFile(session, implName, className);
+                String source = session.readEntryText(serviceFile, MAX_SERVICE_SOURCE_CHARS);
                 if (source != null) {
+                    if (resolvedServiceFiles != null && serviceFile != null) {
+                        resolvedServiceFiles.add(serviceFile);
+                    }
                     sb.append("// ── ").append(className).append(" 实现 ──\n")
                       .append(source).append("\n\n");
                 }
