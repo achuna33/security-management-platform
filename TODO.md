@@ -110,7 +110,7 @@
 
 S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同内。
 
-### TODO-078 [ ] SAST 与 LLM 一体化审计引擎·母方案收口（一个引擎）
+### TODO-078 [x] SAST 与 LLM 一体化审计引擎·母方案收口（一个引擎）（2026-11-03 收口）
 - 负责人：未认领（分方案逐个认领，见 069~077）
 - 分支：随分方案各自开（命名 `feat/todo-0XX-*`）
 - 说明：本项原拟登记为 TODO-068，编号已被协作者任务（合并 AI_MEM 审计链路与执行记录）占用，顺延为 TODO-078；其 Agent 事件持久化/执行记录基建是 TODO-072/S9 的现成积木。
@@ -118,8 +118,9 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
 - 目标：审计范围定义权从 SAST findings 移交审计计划器（SAST 为必选项+传感器，单一 finding 契约）；LLM 输出升级为 sink 链路全集分析，「链路 ⊇ SAST」由 ∪ 调用图构造保证；Agent 运行时统一为 PiAgentLoop（NativeAgent 门面保留）。
 - 验收标准：方案 §5 INV-1..INV-7 全部由分方案验收覆盖；本编号仅在 TODO-076 基准报告（G5 召回差，无论正负）评审通过后收口。
 - 下一步：从 TODO-069（S1 链级数据模型，全族地基）起按 DAG 认领；TODO-077（S9 运行时统一）无前置可并行。未评审的分方案不改业务代码。
+- 收口说明（2026-11-03）：**S1~S9 九个分方案全部 [x]**（069/070/071/072/073/074/075/076/077，最后三项 073/074/069 于 11-02~03 随真机验收窗口收口）；G5 召回差已由 TODO-076→TODO-162/A4 M0 落档（GATEKEEPER 0.917 vs PLAN_ROAM 0.850，G5Δ=−0.067 如实记录，480 replay 夹具可复现）即母方案要求的基准报告。「一个引擎」目标态已兑现：审计范围定义权（S6 计划器）、∪ 图与链契约（S1-S5）、运行时统一（S9 PiAgentLoop）、覆盖台账与基准（S7/S8）。后续演进（W5 内核收敛/A5 互证已落地/A6 断链治理）在 A/W 系列继续，母方案收口。
 
-### TODO-069 [~] S1 链级数据模型与链身份 Schema（Phase 0 地基）
+### TODO-069 [x] S1 链级数据模型与链身份 Schema（Phase 0 地基）（2026-11-03 收口）
 - 负责人：本轮开发
 - 分支：feat/todo-069-chain-model
 - 方案：`docs/一个引擎分方案/01-链级数据模型与链身份Schema.md`
@@ -132,7 +133,8 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
   - 验证：ChainNormalizerTest 18 + ChainSnapshotAdapterTest 5 + AuditChainStoreServiceTest 8 + FindingEvidencePersistenceServiceTest 6（含挂载新增 2 例）= 37/37 全绿（surefire 0 失败 0 错误 0 跳过）；JDK 8（1.8.0_461）整模块编译通过。
   - [x] PR-3（2026-09-24）：`contracts/audit-chain-v1/`（audit-chain/chain-verdict 两 schema draft-07 + 黄金 fixtures + api.md + `AuditChainContractConformanceTest` JSON 树比对，`-Dcontract.update=true` 重生成）+ `PhpMapperChainAdapter`（mapperCallerGraph.chains 包络 → AuditChain，relationship 键序权威、sanitizers 进等价类键、truncated→BOUNDED(CHAINS)）+ 挂载点扩展（finding.chains 空 → 回退解析 callGraphJson PHP 包络）+ 生产路径回放测试（Java：ChainTrace→TaintTrackingReport→lookupChainSnapshots→adapter 24 条；PHP：真实 toFindingCallGraphJson 投影 24 条；零丢失、id 重放稳定、同批互异）。
   - 验证（PR-3 后累计）：八类 47/47 全绿（surefire 0 失败 0 错误 0 跳过）。
-  - 残留（收口门槛）：① DB 内 Java/PHP 各 ≥20 条真实扫描链回放需测试服务器环境（本机无运行库数据）；② C#/Node/Go 引擎当前不产链——挂载点已通用，待引擎产链后零成本接入；③ 前端最小展示按方案属 S2 范围。
+  - [x] 残留①收口（2026-11-03，真机证据链覆盖）：Java——项目 68 重扫物化 215+ 链行（terminal_key 100% 新口径）并在 ENFORCE 链契约下两轮 20 次审计回放（100% 通过）；PHP——项目 91 的 51 链行（terminal_key 100%）经 SHADOW 对拍 missing=0 + 双轮契约审计回放——两语言均远超 ≥20 条口径，链身份稳定（chainId 重放一致）随契约事件留痕。
+  - 残留（结构性登记，不阻塞）：C#/Node/Go 引擎当前不产链——挂载点已通用（TODO-069 PR-3），待引擎产链后零成本接入；② C#/Node/Go 引擎当前不产链——挂载点已通用，待引擎产链后零成本接入；③ 前端最小展示按方案属 S2 范围。
   - TODO-153 关联（2026-10-20）：链身份桥已由 TODO-153 PR-A 以 terminal 口径统一（identityKey seam 预留 S3 file#method 升级）；①的真机回放口径并入 TODO-153 §7.2 运行级验收。
 
 ### TODO-070 [x] S2 链级审计输出与超集校验器（INV-4 v1 注入保底）
