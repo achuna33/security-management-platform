@@ -55,6 +55,7 @@ import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.LinkedHashMap;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.Objects;
@@ -330,6 +331,14 @@ public class HitDefectAuditOrchestrator {
     @org.springframework.beans.factory.annotation.Value("${ai.audit.plan-mode:SAST_ONLY}")
     private String planMode;
 
+    /** A5/TODO-163 方向一：LLM 源发现互证复核——OFF（默认，零行为变化）/ SAMPLE（确定性抽样）/ FULL。 */
+    @org.springframework.beans.factory.annotation.Value("${ai.audit.crosscheck-mode:OFF}")
+    private String crosscheckMode;
+
+    /** A5：SAMPLE 抽样比例（defectId 确定性哈希；INCONCLUSIVE 判定优先全入）。 */
+    @org.springframework.beans.factory.annotation.Value("${ai.audit.crosscheck-sample-rate:0.2}")
+    private double crosscheckSampleRate;
+
     /** S6：计划服务（scan-orch 共享 Bean；缺席时计划自动关闭）。 */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.codeaudit.code_audit_backend.analysis.plan.AuditPlanService auditPlanService;
@@ -476,6 +485,17 @@ public class HitDefectAuditOrchestrator {
                 scopeFilter,
                 options.isSkipAudited(),
                 options.isForce());
+
+        // A5/TODO-163 方向一：LLM 源发现互证目标——独立于污点阈值候选（evidence-only 复核通道），
+        // 默认 OFF 零追加；追加目标复用同一派发循环与结论落库（AuditTarget 携带 discoverySource 供分支）。
+        List<VulnerabilityDTO> crosscheckTargets = selectCrosscheckTargets(all, candidates,
+                crosscheckMode, crosscheckSampleRate, options.isSkipAudited(), options.isForce());
+        if (!crosscheckTargets.isEmpty()) {
+            candidates = new java.util.ArrayList<>(candidates);
+            candidates.addAll(crosscheckTargets);
+            log.info("[A5 互证] LLM 源复核目标追加 projectId={} appended={} mode={} rate={}",
+                    projectId, crosscheckTargets.size(), crosscheckMode, crosscheckSampleRate);
+        }
 
         if (explicitSelection && candidates.isEmpty()) {
             log.warn("指定漏洞未命中候选 projectId={} defectIds={}", projectId, selectedIds);
@@ -1445,6 +1465,12 @@ public class HitDefectAuditOrchestrator {
         if (isScaVulnerability(vuln)) {
             return auditOneSca(vuln, projectId, scene, llmUserId, systemId, forceReaudit, modelSnapshot,
                     reporter, defectIndex, defectTotal, skills);
+        }
+        if (isLlmSourceVulnerability(vuln)) {
+            // A5/TODO-163 方向一：LLM 源发现（巡检/AI_MEM）无污点链——evidence-only 复核，
+            // 不走链上下文（不伪造链），显式单条审计与互证批次同口径。
+            return auditOneLlmFindingRecheck(vuln, projectId, scene, llmUserId, systemId, forceReaudit,
+                    modelSnapshot, reporter, defectIndex, defectTotal, skills);
         }
         if (path != null && path.getId() != null) {
             path = vulnerabilityAuditPathService.markRunning(path.getId());
@@ -3777,6 +3803,207 @@ public class HitDefectAuditOrchestrator {
         if (vuln.getCallGraph() != null && !vuln.getCallGraph().trim().isEmpty()) {
             body.append("上下文 JSON:\n").append(vuln.getCallGraph());
         }
+        return body.toString();
+    }
+
+    /** A5/TODO-163：LLM 源发现（巡检轨道/AI_MEM 通道产出，discovery_source=LLM）——无污点链。 */
+    static boolean isLlmSourceVulnerability(VulnerabilityDTO vuln) {
+        return vuln != null
+                && com.codeaudit.code_audit_backend.analysis.DiscoverySources.LLM
+                        .equalsIgnoreCase(vuln.getDiscoverySource() == null
+                                ? "" : vuln.getDiscoverySource().trim());
+    }
+
+    /**
+     * A5/TODO-163 方向一：LLM 源互证目标选择。
+     * <ul>
+     *   <li>仅 {@code discovery_source=LLM} 且判定 CANDIDATE/INCONCLUSIVE（PROVEN 互证价值低、
+     *       否定档 SANITIZED/NOT_REACHABLE 不复核——互证只针对「待坐实」的断言）；</li>
+     *   <li>已被主候选覆盖的不再重复；skipAudited 与主候选同口径（已有人工/AI 结论的跳过，
+     *       force 例外）；</li>
+     *   <li>SAMPLE：INCONCLUSIVE 全入（最需证据补强）+ 其余按 defectId 确定性哈希抽样
+     *       （同输入同输出，可复现）；FULL 全入；OFF 返回空（默认零行为变化）。</li>
+     * </ul>
+     */
+    static List<VulnerabilityDTO> selectCrosscheckTargets(List<VulnerabilityDTO> all,
+                                                          List<VulnerabilityDTO> mainCandidates,
+                                                          String mode,
+                                                          double sampleRate,
+                                                          boolean skipAudited,
+                                                          boolean force) {
+        if (all == null || all.isEmpty()) {
+            return Collections.emptyList();
+        }
+        String normalizedMode = mode == null ? "OFF" : mode.trim().toUpperCase(Locale.ROOT);
+        if ("OFF".equals(normalizedMode)) {
+            return Collections.emptyList();
+        }
+        Set<Long> mainIds = mainCandidates == null ? Collections.emptySet()
+                : mainCandidates.stream()
+                        .map(VulnerabilityDTO::getId)
+                        .filter(java.util.Objects::nonNull)
+                        .collect(Collectors.toSet());
+        List<VulnerabilityDTO> inconclusive = new java.util.ArrayList<>();
+        List<VulnerabilityDTO> candidateTier = new java.util.ArrayList<>();
+        for (VulnerabilityDTO v : all) {
+            if (!isLlmSourceVulnerability(v)) {
+                continue;
+            }
+            if (v.getId() != null && mainIds.contains(v.getId())) {
+                continue;
+            }
+            if (skipAudited && !force
+                    && v.getAiAuditConclusion() != null && !v.getAiAuditConclusion().trim().isEmpty()) {
+                continue;
+            }
+            FindingVerdict verdict = FindingVerdict.resolve(v.getProofStatus(), v.getHit());
+            if (verdict == FindingVerdict.INCONCLUSIVE) {
+                inconclusive.add(v);
+            } else if (verdict == FindingVerdict.CANDIDATE) {
+                candidateTier.add(v);
+            }
+        }
+        if ("FULL".equals(normalizedMode)) {
+            List<VulnerabilityDTO> full = new java.util.ArrayList<>(inconclusive);
+            full.addAll(candidateTier);
+            return full;
+        }
+        double rate = Math.max(0d, Math.min(1d, sampleRate));
+        List<VulnerabilityDTO> sampled = new java.util.ArrayList<>(inconclusive);
+        for (VulnerabilityDTO v : candidateTier) {
+            if (v.getId() != null
+                    && deterministicSample(v.getId(), rate)) {
+                sampled.add(v);
+            }
+        }
+        return sampled;
+    }
+
+    /** defectId 确定性抽样（雪花/Fibonacci 哈希散列，同 id 同 rate 结果稳定，可复现）。 */
+    private static boolean deterministicSample(Long defectId, double rate) {
+        long h = Long.rotateLeft(defectId.longValue() * 0x9E3779B97F4A7C15L, 32) & Long.MAX_VALUE;
+        return h % 10000L < (long) (rate * 10000d);
+    }
+
+    /**
+     * A5/TODO-163 方向一：LLM 源发现 evidence-only 复核——与 SCA 分支同构（无链、不伪造链、
+     * {@code {CodeBlocks}} 允许为空），上下文只投递位置/类型/发现论证/上轮判定 + 独立复核指令；
+     * 结论走终局三值（存在漏洞=CONFIRMED / 不是漏洞=REFUTED / 需要人工复核=INCONCLUSIVE）
+     * 由既有 persistAuditAnswer 落库，{@code RECHECK_OF_LLM_FINDING} 事件留痕互证语义。
+     */
+    private AuditOneResult auditOneLlmFindingRecheck(VulnerabilityDTO vuln, Long projectId, String scene,
+                                                     String llmUserId, Long systemId, boolean forceReaudit,
+                                                     HitDefectAuditModelSnapshot modelSnapshot,
+                                                     HitDefectAuditProgressReporter reporter,
+                                                     int defectIndex, int defectTotal,
+                                                     List<ResolvedSkill> skills) {
+        Long defectId = vuln.getId();
+        String priorConclusion = vuln.getAiAuditConclusion();
+        AiChatSession chatSession = aiChatSessionService.resolveOrCreateForDefect(
+                systemId, projectId, defectId);
+        if (forceReaudit || aiChatSessionService.hasPriorAuditState(chatSession)) {
+            aiChatSessionService.resetForReaudit(chatSession);
+        }
+        String conversationId = aiChatSessionService.resolveConversationId(chatSession, null);
+        Map<String, Object> inputs = buildChatInputs(scene, modelSnapshot);
+        modelSnapshot = applySkillEngineSnapshot(projectId, modelSnapshot, inputs);
+        String recheckBody = buildLlmRecheckBody(vuln, priorConclusion);
+        runPreAuditScripts(skills, projectId, defectId,
+                vuln.getType() != null ? vuln.getType() : "LLM_FINDING",
+                vuln.getSlink(), "", recheckBody);
+        // codeBlocks 传空且禁止回退：evidence-only 上下文只经 {Code} 单通道发送（与 SCA 分支同防重复）
+        String prompt = auditPromptBuilder.buildPrompt(
+                vuln.getType() != null ? vuln.getType() : "LLM_FINDING",
+                vuln.getSlink(),
+                "",
+                recheckBody,
+                "",
+                "LLM 源发现互证复核（evidence-only）",
+                false);
+
+        reporter.onProcessing(defectIndex, defectTotal, defectId, "llm");
+        reporter.onStreamThinkingStart(defectId);
+        inputs.put(INPUT_KEY_CONTEXT_MODE, "LLM_RECHECK_ONCE");
+        inputs.put(INPUT_KEY_CONTEXT_VERSION, "1");
+        aiChatSessionService.persistMessage(chatSession, "user", "prompt",
+                "[LLM复核#" + defectId + "] " + prompt, null, modelSnapshot,
+                buildContextMetadata("LLM_RECHECK_ONCE", 1, prompt, 0));
+        reporter.onPromptSent(defectId, prompt);
+
+        LlmStreamOutcome outcome = invokeLlmStream(projectId, prompt, inputs, llmUserId,
+                conversationId, defectId, reporter, chatSession != null ? chatSession.getId() : null);
+        if (outcome.error == null
+                && outcome.conversationId != null && !outcome.conversationId.isEmpty()) {
+            aiChatSessionService.persistConversationId(chatSession, outcome.conversationId);
+        }
+        if (outcome.error != null) {
+            reporter.onStreamMessageComplete(defectId);
+            aiChatSessionService.persistMessage(chatSession, "assistant", "error",
+                    "[LLM复核#" + defectId + "] " + outcome.error, null, modelSnapshot);
+            return AuditOneResult.failed(
+                    outcome.errorCode != null ? outcome.errorCode : ErrorCode.AUDIT_MODEL_REQUEST_FAILED.getCode(),
+                    outcome.error);
+        }
+        reporter.onStreamMessageComplete(defectId);
+        if (outcome.fullAnswer != null && !outcome.fullAnswer.trim().isEmpty()) {
+            String thinkingToSave = outcome.fullThinking != null && !outcome.fullThinking.trim().isEmpty()
+                    ? outcome.fullThinking
+                    : null;
+            aiChatSessionService.persistMessage(chatSession, "assistant", "response",
+                    "[LLM复核#" + defectId + "] " + outcome.fullAnswer, thinkingToSave, modelSnapshot);
+        }
+
+        AiAuditAnswerParser.ParsedAiAnswer parsed = AiAuditAnswerParser.parse(outcome.fullAnswer);
+        if (outcome.fullAnswer == null || outcome.fullAnswer.trim().isEmpty()) {
+            return AuditOneResult.failed(ErrorCode.AUDIT_MODEL_EMPTY_RESPONSE.getCode(), "模型未返回有效内容");
+        }
+        AuditOneResult result = persistAuditAnswer(defectId, null, outcome.fullAnswer, parsed, null, null,
+                null, modelSnapshot, reporter, defectIndex, defectTotal, 1, null);
+        aiAuditLogService.record(AiAuditLogRecord.of(
+                        AiAuditLogEventType.RECHECK_OF_LLM_FINDING, AiAuditLogEventType.STATUS_SUCCESS)
+                .projectId(projectId)
+                .defectId(defectId)
+                .scene(scene)
+                .detail("mode", crosscheckMode)
+                .detail("sampledRate", crosscheckSampleRate)
+                .detail("conclusion", parsed.isVulnerable)
+                .detail("priorConclusion", priorConclusion));
+        return result;
+    }
+
+    /**
+     * A5：LLM 源复核正文（evidence-only）——位置/类型/严重度/发现论证 JSON/上轮判定 + 独立复核指令。
+     * 不构造调用链文本（无链不伪造）；发现论证取 ai_audit_result JSON（巡检轨道落库的论证载荷）。
+     */
+    private String buildLlmRecheckBody(VulnerabilityDTO vuln, String priorConclusion) {
+        StringBuilder body = new StringBuilder();
+        body.append("发现来源: LLM 巡检（无 SAST 污点链，evidence-only 复核）\n");
+        body.append("位置: ").append(vuln.getFile() != null ? vuln.getFile() : "")
+                .append(":").append(vuln.getLine() != null ? vuln.getLine() : "").append("\n");
+        body.append("类型: ").append(vuln.getType() != null ? vuln.getType() : "")
+                .append("  严重度: ").append(vuln.getSeverity() != null ? vuln.getSeverity() : "").append("\n");
+        if (vuln.getMethodName() != null && !vuln.getMethodName().trim().isEmpty()) {
+            body.append("方法: ").append(vuln.getMethodName()).append("\n");
+        }
+        if (vuln.getDescription() != null && !vuln.getDescription().trim().isEmpty()) {
+            body.append("发现摘要: ").append(vuln.getDescription()).append("\n");
+        }
+        if (vuln.getRecommendation() != null && !vuln.getRecommendation().trim().isEmpty()) {
+            body.append("修复建议: ").append(vuln.getRecommendation()).append("\n");
+        }
+        if (vuln.getAiAuditResult() != null && !vuln.getAiAuditResult().trim().isEmpty()) {
+            String evidenceJson = vuln.getAiAuditResult();
+            if (evidenceJson.length() > 6000) {
+                evidenceJson = evidenceJson.substring(0, 6000) + "\n…（超长截断）";
+            }
+            body.append("发现论证 JSON:\n").append(evidenceJson).append("\n");
+        }
+        if (priorConclusion != null && !priorConclusion.trim().isEmpty()) {
+            body.append("上轮判定: ").append(priorConclusion).append("\n");
+        }
+        body.append("\n复核指令: 请以独立复核视角判定该 LLM 发现是否成立——")
+                .append("仅依据上述证据（位置/论证/上轮判定）判断「存在漏洞」是否可信，")
+                .append("无调用链证据时不得臆造污点路径；给出终局结论（存在漏洞 / 不是漏洞 / 需要人工复核）与依据。");
         return body.toString();
     }
 

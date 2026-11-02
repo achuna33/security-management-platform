@@ -24,6 +24,10 @@ public final class AiAuditLogEventType {
     public static final String DEFECT_AUDIT_FAILED = "DEFECT_AUDIT_FAILED";
     public static final String DEFECT_AUDIT_SKIPPED = "DEFECT_AUDIT_SKIPPED";
 
+    /** TODO-163/A5 方向一：LLM 源发现互证复核（evidence-only，不伪造链）——
+     *  details 记 mode/sampled/conclusion/priorConclusion，与 DEFECT_AUDIT_* 正交（互证语义留痕）。 */
+    public static final String RECHECK_OF_LLM_FINDING = "RECHECK_OF_LLM_FINDING";
+
     public static final String CHAT_REQUEST = "CHAT_REQUEST";
     public static final String STREAM_CHAT = "STREAM_CHAT";
     public static final String HIT_DEFECTS_SSE = "HIT_DEFECTS_SSE";
