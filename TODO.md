@@ -190,7 +190,7 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
 - 进度：
   - [x] 核心（2026-09-24，30c49dd）：EquivalenceClassifier + VerdictsCompletenessVerifier，6/6。
   - [x] 深接线（2026-09-24）：chain-enum-source=INJECT|GRAPH 切源（resolveExpectedChains 统一链源：GRAPH 走 GraphChainSource 枚举+折叠，存量链末节点 logicalId 键做 sink 桥接，邻接缺席自动降级 INJECT）；GRAPH 判定侧切 verdicts-only 完备性（verdicts[] 解析 + effectiveDispositions 优先级）；前端等价类折叠展示（eqClassKey 透出 + foldChainDispositions + 抽屉折叠渲染 +N 展开）。验证：GraphChainSourceTest 5/5（构造保证含降级语义）+ backend 51/51 + scan-orch 18/18 + 前端 build ✓。
-  - [ ] GRAPH 试点烘焙（环境门槛）：测试服务器按项目试点切 GRAPH，对照 INJECT 的链契约通过率/成本增幅 ≤30% 验收（方案 05 §6）；INJECT 模式回归基线已由现有测试保证。
+  - [~] GRAPH 试点烘焙（2026-11-03 首轮，PHP 轨结构性发现）：项目 91 固定 10 条子集双轮对照（ENFORCE 下 INJECT vs GRAPH）——**链契约通过率双轮均 100%**（INJECT 10P+2R / GRAPH 11P+1R，零 violation）、**成本持平**（prompt 总量两轮同 135,929 chars）；但 GRAPH 轮 **32/32 全量 `empty-enumeration` 降级 INJECT**（诚实降级不静默）——**根因：PHP 链走 mapperCallerGraph 包络而非 Neo4j CALLS 边，∪ 图邻接对 PHP 结构性为空**（TODO-069 登记的「待引擎产链零成本接入」边界在 PHP 侧同款）。**残留：GRAPH 等价试点须 Java 项目重跑**（候选 68——图刚随 AST 修复重建、行号 94%），降级等价面与降级链路本身已验证。
   - TODO-153 关联（2026-10-20）：GRAPH 期望集自证问题已修（枚举结果不再直接当期望集——后缀对拍+缺失兜底并入，绝不静默）；sink 桥接改 terminal 口径规范键（修复 D3）；试点烘焙的前置数据面（SHADOW 观察事件/诊断端点）已由 TODO-153 PR-B/D/E 就绪，环境窗口即可执行。
   - [x] verdictInherited/representativeOf 落库（2026-09-24）：模型+实体两列+服务全链路往返，VerdictInheritanceTest 2/2 + StoreService 10/10。
 
@@ -1336,6 +1336,7 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
   - [x] 部署面发现并热修：PR-D 把旧键 compose 默认置空串导致 Spring 空串毒化布尔注入、启动崩溃循环（cd475767 热修：String 承载+容错解析，compose 不再透传 deprecated 键）。
   - [ ] 未执行：ENFORCE 切换对照与 Neo4j 物理删边演练——本机另有会话并行使用该栈（16:13 起在扫项目 77/78），切 ENFORCE 会影响在途审计，留待独立窗口（ENFORCE 行为等价旧 chain-contract-enabled=true，已有 804 PASSED/292 VIOLATION 历史事件佐证）。
   - 运行面新发现（转后续）：① force 重扫+指纹合并后项目 68 的链-漏洞关联断裂（215 新链中 184 行 vulnerability_id=NULL，其余指向合并中删除的旧漏洞行）——审计批次因此 0 缺陷可对拍，建议立独立 TODO 排查 persistVulnerability 与合并的时序；② 单缺陷 SHADOW 枚举耗时 24s（护栏已有，成本随批内缺陷数线性，灰度时关注 shadow-max-defects-per-batch）。
+- 运行面（2026-11-03 ENFORCE 演练达成①半）：chain-fusion-mode 切 ENFORCE 真机跑两轮共 20 次审计（项目 91，INJECT/GRAPH 双源轮）——**链契约 100% 通过（21 PASSED+3 REPAIRED）、零 VIOLATION、批次零失败、行为无破坏**；切回 SHADOW 无残留（compose env 复原验证）。**ENFORCE 切换对照 ✓**；残留仅剩 ②Neo4j 物理删边演练 + ③旧键清理。
 - 残留：① ENFORCE 切换对照/删边演练（见上，留独立窗口）；② 旧 `chain-contract-enabled` 键 ENFORCE 稳定后清理删除；③ 链-漏洞关联断裂排查（新发现，建议另立编号）。
 - 运行面更新（2026-11-01 深夜验收窗口）：①ENFORCE 演练**仍被阻**——批次 job 80（项目 116）RUNNING 停摆 8h+（最后活动 16:37，processed 72/131）、job 81 pending 被堵，批次线程疑似死亡（正是 TODO-168 孤儿批次场景，`batch-resume-on-startup` 默认关）——栈占用未解除，切 ENFORCE 继续押后；②SHADOW 观察在 11-01 两批次真实发生 73 次（项目 115/116），INV-4 预演证据已消费至 TODO-071 真机验收（missing 全归因零静默）；③∪ 图迁移脚本已随 TODO-071 验收执行（key/origin 100%）。
 - 运行面更正与更新（2026-11-02）：①**上条①勘误**——job 80 并未停摆，系时间口径误读（UTC/本地混算）：实际正常跑完 success（68 处置/9 失败）；真正的中断是我为开 STRUCTURED env 重建 backend 时**误杀在跑的 job 81**（13/131，系统诚实标记「后端重启导致批次中断」可 skipAudited 续跑）——教训：部署动作前必须查 `ai_audit_batch_jobs` 在跑批；②job 82/84（项目 91 结构化批）两轮：82 因项目 91 未开 AI 审计秒败（battle 建项默认关，已开启），84 补发 **success 51/51 零失败**，SHADOW 51 观察 missing=0（已消费至 TODO-071 收口）；③job 83（并行会话重跑 116）failed（63/62 计数怪异待其所有者排查）、job 85（项目 117）在跑——ENFORCE 演练继续押后；④SHADOW 观察累计 124 次（115/116/91/68 四项目）。
