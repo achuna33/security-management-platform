@@ -288,7 +288,10 @@ public class EntryPatrolOrchestrator {
                         } else {
                             skipped.incrementAndGet();
                         }
-                        persistResult(options.getJobId(), projectId, entry, result);
+                        // 补跑成功：落新行成功后顺手清掉首轮 failed 旧行（写端自清理）
+                        if (persistResult(options.getJobId(), projectId, entry, result)) {
+                            cleanupSupersededRows(options.getJobId(), entry);
+                        }
                         reporter.onEntryDone(result.logicalId, result.verdict, "补跑: " + result.detail);
                     }));
                 }
@@ -524,9 +527,9 @@ public class EntryPatrolOrchestrator {
      * PR-H1：逐入口结果行落库（entry_patrol_results）。全 verdict 都写——safe/review
      * 不是 finding（防误报洪泛不落漏洞表）但覆盖漏斗必须可查。结构化论证字段随行存储。
      */
-    private void persistResult(Long jobId, Long projectId, EntryRecord entry, PatrolEntryResult result) {
+    private boolean persistResult(Long jobId, Long projectId, EntryRecord entry, PatrolEntryResult result) {
         if (jobId == null) {
-            return;
+            return false;
         }
         try {
             EntryPatrolResult row = new EntryPatrolResult();
@@ -554,12 +557,14 @@ public class EntryPatrolOrchestrator {
             EntryPatrolAnswerParser.Parsed parsed = result.parsed;
             if (parsed != null) {
                 row.setCategory(emptyToNull(parsed.getCategory()));
+                row.setRuleCode(emptyToNull(patrolRuleCode(parsed.getCategory())));
                 row.setSeverity(emptyToNull(severityOf(parsed.getCategory())));
                 row.setAuthzPresent(emptyToNull(parsed.getAuthzPresent()));
                 row.setLayersJson(parsed.getLayers().isEmpty() ? null : JSON.toJSONString(parsed.getLayers()));
                 row.setAuthzDetail(truncate(parsed.getAuthzDetail(), 4000));
                 row.setOwnershipBinding(emptyToNull(parsed.getOwnershipBinding()));
                 row.setClientTrust(emptyToNull(parsed.getClientTrustViolation()));
+                row.setControlEffective(emptyToNull(parsed.getControlEffective()));
                 row.setRiskEvidence(truncate(parsed.getRiskEvidence(), 60000));
                 row.setFixSuggestions(truncate(parsed.getFixSuggestions(), 60000));
                 if (!parsed.getComponents().isEmpty()) {
@@ -573,8 +578,31 @@ public class EntryPatrolOrchestrator {
             row.setTokens(result.tokens);
             row.setDurationMs(result.durationMs);
             patrolResultRepository.save(row);
+            return true;
         } catch (Exception e) {
             log.warn("[EntryPatrol] 结果行落库失败 jobId={} entry={} reason={}",
+                    jobId, entry.getLogicalId(), e.getMessage());
+            return false;
+        }
+    }
+
+    /**
+     * 补跑成功后清理同批次同入口的首轮 failed 旧行（写端自清理）——
+     * 仅在新结论行落库成功后调用（否则入口一行不剩，丢覆盖漏斗记录）；
+     * 清理失败只告警不阻断，读端 findLatestRowsByJobId 去重兜底。
+     */
+    private void cleanupSupersededRows(Long jobId, EntryRecord entry) {
+        if (jobId == null) {
+            return;
+        }
+        try {
+            int removed = patrolResultRepository.deleteSupersededFailedRows(jobId, entry.getLogicalId());
+            if (removed > 0) {
+                log.info("[EntryPatrol] 补跑成功清理首轮 failed 旧行 jobId={} entry={} removed={}",
+                        jobId, entry.getLogicalId(), removed);
+            }
+        } catch (Exception e) {
+            log.warn("[EntryPatrol] failed 旧行清理失败（读端去重兜底）jobId={} entry={} reason={}",
                     jobId, entry.getLogicalId(), e.getMessage());
         }
     }
@@ -588,6 +616,11 @@ public class EntryPatrolOrchestrator {
 
     private static String emptyToNull(String value) {
         return value == null || value.trim().isEmpty() ? null : value;
+    }
+
+    /** 巡检合成规则码（漏洞表 slink 与结果行 rule_code 共用同一锚点）。 */
+    static String patrolRuleCode(String category) {
+        return "entry-patrol-" + category.toLowerCase(Locale.ROOT);
     }
 
     /**
@@ -610,16 +643,23 @@ public class EntryPatrolOrchestrator {
             }
             // 需有实质证据（risk_evidence 已由上方 ≥30 字检查覆盖）
         } else if (isAuthzBypass) {
-            // 两条通过路径：① 鉴权不存在（authz_present=否）② 鉴权存在但信任客户端输入
+            // 三条通过路径：① 鉴权不存在（authz_present=否）② 鉴权存在但信任客户端输入
             //（client_trust_violation=是，如角色从请求头取——控制存在但可被伪造=绕过）
+            // ③ 控制本体无效（control_effective=否）——控制存在但其实现可被伪造/空转：
+            //    硬编码随制品公开的签名密钥、可选校验钩子未注入时恒放行（SPI fail-open）、
+            //    配置读取为死代码。控制面组件（拦截器/过滤器本体）的缺陷论证走此通道
+            //    （2026-11-03 复核行归因：该形态曾无确认通道被误降 review）
             boolean authzAbsent = "否".equals(parsed.getAuthzPresent());
             boolean trustViolation = "是".equals(parsed.getClientTrustViolation());
-            if (!authzAbsent && !trustViolation) {
-                return "鉴权绕过要求 authz_present=否 或 client_trust=是（实际: authz="
-                        + parsed.getAuthzPresent() + ", trust=" + parsed.getClientTrustViolation() + "）";
+            boolean controlInvalid = "否".equals(parsed.getControlEffective());
+            if (!authzAbsent && !trustViolation && !controlInvalid) {
+                return "鉴权绕过要求 authz_present=否 / client_trust=是 / control_effective=否（实际: authz="
+                        + parsed.getAuthzPresent() + ", trust=" + parsed.getClientTrustViolation()
+                        + ", control=" + parsed.getControlEffective() + "）";
             }
             // 层级证据仅在 authzAbsent 路径要求（trustViolation 路径的控制存在、
-            // 问题在信任面——如角色从请求头取——不需要 SecurityConfig 检索证据）
+            // 问题在信任面——如角色从请求头取——不需要 SecurityConfig 检索证据；
+            // controlInvalid 路径的控制实现在入口/组件源码内，risk_evidence 已覆盖论证）
             if (authzAbsent) {
                 if (parsed.getLayers().isEmpty()) {
                     return "鉴权绕过类目要求 authz_evidence.layers 非空";
@@ -652,7 +692,7 @@ public class EntryPatrolOrchestrator {
         finding.setProjectId(projectId);
         finding.setEngine(AnalysisEngineCodes.AI_PATROL);
         finding.setAlgorithmVersion("entry-patrol/1");
-        finding.setRuleCode("entry-patrol-" + parsed.getCategory().toLowerCase(Locale.ROOT));
+        finding.setRuleCode(patrolRuleCode(parsed.getCategory()));
         finding.setType(parsed.getCategory());
         finding.setSeverity(severityOf(parsed.getCategory()));
         finding.setTitle("入口巡检: " + parsed.getCategory() + " @ " + entry.getMethodName());

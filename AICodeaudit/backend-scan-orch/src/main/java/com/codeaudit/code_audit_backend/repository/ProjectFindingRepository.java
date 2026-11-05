@@ -92,11 +92,13 @@ public interface ProjectFindingRepository extends JpaRepository<ProjectFinding, 
     @Query("UPDATE ProjectFinding pf SET pf.aiAuditResult = :aiAuditResult, "
             + "pf.aiAuditConclusion = :aiAuditConclusion, "
             + "pf.aiSuggestedStatus = :aiSuggestedStatus, "
+            + "pf.reviewReasonCode = :reviewReasonCode, "
             + "pf.updatedAt = :updatedAt WHERE pf.id = :id")
     int updateAiAuditById(@Param("id") Long id,
                           @Param("aiAuditResult") String aiAuditResult,
                           @Param("aiAuditConclusion") String aiAuditConclusion,
                           @Param("aiSuggestedStatus") String aiSuggestedStatus,
+                          @Param("reviewReasonCode") String reviewReasonCode,
                           @Param("updatedAt") java.time.LocalDateTime updatedAt);
 
     @Query("SELECT COUNT(pf) FROM ProjectFinding pf WHERE pf.project.id = :projectId "

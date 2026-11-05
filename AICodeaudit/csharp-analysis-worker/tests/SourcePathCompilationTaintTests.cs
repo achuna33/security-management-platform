@@ -76,6 +76,96 @@ public class SourcePathCompilationTaintTests
         }
     }
 
+    [Fact]
+    public void PlainIndexerAccessIsNotAWebRequestSource()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "csharp-src-idx-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            // Item 是所有索引器的属性名（dict["k"] / 自定义类索引器都叫 Item），
+            // 整名当源会把任意索引器访问误判为 Web 输入（各语言 Web 输入源判定调研 §10-1）；
+            // Request.Query["x"] 的召回由 SourceScanUsesCompilationTaintAndFindsConcatSql 回归守。
+            File.WriteAllText(Path.Combine(dir, "IndexerNoise.cs"), """
+                using System.Collections.Generic;
+                using System.Data.SqlClient;
+
+                public class Opts
+                {
+                    public string this[string key] => key;
+                }
+
+                public class IndexerNoise
+                {
+                    private readonly Dictionary<string, string> _cache = new Dictionary<string, string>();
+
+                    public void Run()
+                    {
+                        var a = _cache["cmd"];
+                        var b = new Opts()["cmd"];
+                        var sql = "SELECT * FROM t WHERE n = '" + a + b + "'";
+                        new SqlCommand(sql).ExecuteNonQuery();
+                    }
+                }
+                """);
+            var facts = new AnalysisPipeline().Run(dir, scanModeHint: "SOURCE");
+            var findings = Findings(facts);
+            Assert.DoesNotContain(findings, map =>
+            {
+                var verdict = map.GetValueOrDefault("verdict")?.ToString() ?? "";
+                return string.Equals(verdict, "PROVEN", StringComparison.Ordinal)
+                       || string.Equals(verdict, "CANDIDATE", StringComparison.Ordinal);
+            });
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch { /* ignore */ }
+        }
+    }
+
+    [Fact]
+    public void ConventionalControllerActionParamsAreSeeded()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "csharp-src-conv-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            // 调研 §10-2：MVC/API 控制器公共 action 的无特性简单类型形参按约定模型绑定
+            //（Index(string q) 此前不种子，整条链漏判）；IFormFile 上传形参同步覆盖。
+            File.WriteAllText(Path.Combine(dir, "ConventionalController.cs"), """
+                using System.Data.SqlClient;
+                using Microsoft.AspNetCore.Mvc;
+
+                public class ReportController : Controller
+                {
+                    public IActionResult List(string q)
+                    {
+                        var sql = "SELECT * FROM report WHERE n = '" + q + "'";
+                        new SqlCommand(sql).ExecuteNonQuery();
+                        return Ok();
+                    }
+
+                    public void Upload(IFormFile file)
+                    {
+                        var sql2 = "INSERT INTO files VALUES ('" + file.FileName + "')";
+                        new SqlCommand(sql2).ExecuteNonQuery();
+                    }
+                }
+                """);
+            var facts = new AnalysisPipeline().Run(dir, scanModeHint: "SOURCE");
+            var findings = Findings(facts).Where(map =>
+            {
+                var verdict = map.GetValueOrDefault("verdict")?.ToString() ?? "";
+                return string.Equals(verdict, "PROVEN", StringComparison.Ordinal);
+            }).ToList();
+            Assert.Equal(2, findings.Count);
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch { /* ignore */ }
+        }
+    }
+
     private static string Fixture(string name)
     {
         var here = AppContext.BaseDirectory;

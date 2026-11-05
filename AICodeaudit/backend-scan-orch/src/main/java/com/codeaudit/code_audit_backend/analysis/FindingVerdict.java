@@ -8,6 +8,12 @@ public enum FindingVerdict {
     CANDIDATE,
     SANITIZED,
     NOT_REACHABLE,
+    /**
+     * G4（2026-11-04 复核批量排查）：结构性不可利用——Sink 调用零实参且危险位不含 receiver，
+     * 不存在可污染的参数位（否定性事实，非引擎局限）。与 NOT_REACHABLE（不可达）区分：
+     * 这里链路可达，但攻击载荷无承载位。evidence-only：不落漏洞行、不进 AI 审计。
+     */
+    UNEXPLOITABLE,
     INCONCLUSIVE;
 
     public boolean isProven() {
@@ -18,7 +24,7 @@ public enum FindingVerdict {
         if (this == PROVEN) {
             return Boolean.TRUE;
         }
-        if (this == SANITIZED || this == NOT_REACHABLE) {
+        if (this == SANITIZED || this == NOT_REACHABLE || this == UNEXPLOITABLE) {
             return Boolean.FALSE;
         }
         return null;

@@ -88,6 +88,10 @@ public class EntryPatrolResult {
     @Column(name = "category", length = 64)
     private String category;
 
+    /** 合成规则码（与 persistFinding 落漏洞表 slink 同构：entry-patrol-<category 小写>）；null=failed/skipped 行。 */
+    @Column(name = "rule_code", length = 96)
+    private String ruleCode;
+
     @Column(name = "severity", length = 16)
     private String severity;
 
@@ -109,6 +113,10 @@ public class EntryPatrolResult {
 
     @Column(name = "client_trust", length = 512)
     private String clientTrust;
+
+    /** 控制有效性（四元组扩展）：控制存在但可伪造/空转=否——控制本体缺陷确认通道的信号面。 */
+    @Column(name = "control_effective", length = 8)
+    private String controlEffective;
 
     @Column(name = "risk_evidence", columnDefinition = "MEDIUMTEXT")
     private String riskEvidence;
@@ -133,6 +141,24 @@ public class EntryPatrolResult {
 
     @Column(name = "duration_ms")
     private Long durationMs;
+
+    // ── 两段式深审（鉴权 fail-open 专项）第二段结论：confirmed/review 权限类行
+    //    的定向根因级复核，verdict=BYPASS_CONFIRMED|NOT_BYPASSABLE|NEEDS_REVIEW ──
+
+    /** BYPASS_CONFIRMED / NOT_BYPASSABLE / NEEDS_REVIEW；空=未深审。 */
+    @Column(name = "deep_verdict", length = 24)
+    private String deepVerdict;
+
+    /** 深审全量结论 JSON（root_cause/trigger_params/bypass_path/poc_request/evidence_refs/fix_suggestions）。 */
+    @Column(name = "deep_result_json", columnDefinition = "MEDIUMTEXT")
+    private String deepResultJson;
+
+    /** 深审确认且原先无 vulnerabilityId（review 行）时新建漏洞的回链。 */
+    @Column(name = "deep_vulnerability_id")
+    private Long deepVulnerabilityId;
+
+    @Column(name = "deep_audited_at")
+    private LocalDateTime deepAuditedAt;
 
     @Column(name = "created_at")
     private LocalDateTime createdAt;

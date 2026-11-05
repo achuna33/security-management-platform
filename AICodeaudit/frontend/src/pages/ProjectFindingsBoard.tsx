@@ -37,6 +37,7 @@ import {
 } from '@ant-design/icons';
 import { get, patch, post } from '../utils/api';
 import { useThemeTokens } from '../hooks/useThemeTokens';
+import { useHitDefectsAudit } from '../hooks/useHitDefectsAudit';
 import HoverExpandAlert from '../components/HoverExpandAlert';
 import { buildVulnOpsUrl } from '../utils/vulnOpsNavigation';
 import { formatReviewReason } from '../utils/reviewReason';
@@ -683,6 +684,18 @@ const ProjectFindingsBoard: React.FC<ProjectFindingsBoardProps> = ({ taskId, eng
   const [severityFilter, setSeverityFilter] = useState<string>('all');
   const [kindFilter, setKindFilter] = useState<string>('all');
   const [aiConclusionFilter, setAiConclusionFilter] = useState<string>('all');
+  const [reviewReauditing, setReviewReauditing] = useState(false);
+  // G9（2026-11-04）：复核项定向批量重审（后台任务模式；桶筛选在服务端收窄候选）
+  const reviewReaudit = useHitDefectsAudit({
+    onComplete: () => {
+      setReviewReauditing(false);
+      message.success('复核项批量重审已结束');
+    },
+    onError: (msg) => {
+      setReviewReauditing(false);
+      message.error(`复核项批量重审失败：${msg}`);
+    },
+  });
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [viewMode, setViewMode] = useState<ViewMode>('list');
   const [showEmptyColumns, setShowEmptyColumns] = useState(false);
@@ -1313,6 +1326,34 @@ const ProjectFindingsBoard: React.FC<ProjectFindingsBoardProps> = ({ taskId, eng
                 ...AI_CONCLUSION_FILTER_OPTIONS,
               ]}
             />
+            {aiConclusionFilter === 'uncertain' && (
+              <Tooltip title="对本项目全部「需要人工复核」缺陷按复核分桶定向重审（含审计失败兜底 PATH_AUDIT_FAILED；服务端只筛复核行，不影响其他结论）">
+                <Button
+                  size="small"
+                  loading={reviewReauditing || reviewReaudit.running}
+                  onClick={() => {
+                    if (!projectId) return;
+                    setReviewReauditing(true);
+                    reviewReaudit.start({
+                      projectId: String(projectId),
+                      useBackgroundJob: true,
+                      useLayoutPanel: false,
+                      reviewReasonCodes: [
+                        'SUPPLEMENT_UNRESOLVED',
+                        'SUPPLEMENT_EXHAUSTED',
+                        'EVIDENCE_GAP',
+                        'MODEL_UNCERTAIN',
+                        'CONCLUSION_UNPARSEABLE',
+                        'PATH_AUDIT_FAILED',
+                        'PATH_AUDIT_SKIPPED',
+                      ],
+                    });
+                  }}
+                >
+                  批量重审复核项
+                </Button>
+              </Tooltip>
+            )}
             <Text type="secondary" style={{ fontSize: 12, marginLeft: 'auto' }}>
               {filteredFindings.length} 条结果
             </Text>

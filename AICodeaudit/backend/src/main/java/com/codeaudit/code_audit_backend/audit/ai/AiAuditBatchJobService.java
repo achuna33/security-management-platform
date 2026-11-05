@@ -69,26 +69,45 @@ public class AiAuditBatchJobService {
 
     public BatchJobStartResult createAndStart(Long projectId, boolean skipAudited, boolean force,
                                               int concurrency) {
+        return createAndStart(projectId, skipAudited, force, concurrency, null);
+    }
+
+    /**
+     * G9（2026-11-04 复核批量排查）：按复核分桶码定向批量重审。
+     * 筛选非空时内部固化为重审语义（force）——复核行都有既有结论，增量语义会把它们全部跳过；
+     * force 影响的候选面随即被桶筛选收窄到「需要人工复核且桶码匹配」的行。
+     */
+    public BatchJobStartResult createAndStart(Long projectId, boolean skipAudited, boolean force,
+                                              int concurrency, java.util.Set<String> reviewReasonCodes) {
+        boolean effectiveForce = force || (reviewReasonCodes != null && !reviewReasonCodes.isEmpty());
+        boolean effectiveSkip = effectiveForce ? false : skipAudited;
         AiAuditBatchJob job = new AiAuditBatchJob();
         job.setProjectId(projectId);
         job.setStatus(AiAuditBatchJob.JobStatus.pending);
         JSONObject opts = new JSONObject();
-        opts.put("skipAudited", skipAudited);
-        opts.put("force", force);
+        opts.put("skipAudited", effectiveSkip);
+        opts.put("force", effectiveForce);
         opts.put("concurrency", concurrency);
+        if (reviewReasonCodes != null && !reviewReasonCodes.isEmpty()) {
+            opts.put("reviewReasonCodes", new com.alibaba.fastjson2.JSONArray(reviewReasonCodes).toString());
+        }
         job.setOptionsJson(opts.toJSONString());
         job = jobRepository.save(job);
 
         final Long jobId = job.getId();
-        aiAuditLogService.record(AiAuditLogRecord.of(
+        AiAuditLogRecord record = AiAuditLogRecord.of(
                         AiAuditLogEventType.BATCH_JOB_CREATED, AiAuditLogEventType.STATUS_RUNNING)
                 .operator(LogUtils.resolveUsername())
                 .projectId(projectId)
                 .jobId(jobId)
                 .scene("defect_audit")
-                .detail("skipAudited", skipAudited)
-                .detail("force", force)
-                .detail("concurrency", concurrency));
+                .detail("skipAudited", effectiveSkip)
+                .detail("force", effectiveForce)
+                .detail("concurrency", concurrency);
+        if (reviewReasonCodes != null && !reviewReasonCodes.isEmpty()) {
+            record.detail("reviewReasonCodes", String.join(",", reviewReasonCodes));
+        }
+        aiAuditLogService.record(record);
         // 批量审计动态会话：批次即会话（scene=batch_audit:{jobId}），供工作台实时展示与回放；
         // 创建失败仅降级为无会话批次，不阻断审计
         AiChatSession batchSession = null;
@@ -111,9 +130,10 @@ public class AiAuditBatchJobService {
         HitDefectAuditOptions options = HitDefectAuditOptions.builder()
                 .projectId(projectId)
                 .scene("defect_audit")
-                .skipAudited(skipAudited)
-                .force(force)
+                .skipAudited(effectiveSkip)
+                .force(effectiveForce)
                 .concurrency(concurrency)
+                .reviewReasonCodes(reviewReasonCodes != null ? reviewReasonCodes : java.util.Collections.emptySet())
                 .cancelFlag(cancelled)
                 .build();
 

@@ -173,4 +173,47 @@ class AuditEvidenceContextServiceTest {
         assertEquals("go:example.com/audit#runQueryfunc(query string)",
                 context.safeRelatedMethods().get(1).getLogicalSignature());
     }
+
+    /**
+     * TODO-194：携带私有方法可达性证明的证据视为完备（守门放行否定结论），
+     * 证明四事实渲染进模型可见的 formattedEvidence——即使 coverage 未标 complete
+     * （防御性兜底：证明本身即完备性声明）。
+     */
+    @Test
+    void reachabilityProofCarryingEvidenceIsComplete() {
+        FindingEvidence evidence = new FindingEvidence();
+        evidence.setId(11L);
+        evidence.setVulnerabilityId(8L);
+        evidence.setAnalysisRunId("run-proof");
+        evidence.setEngine("INTERNAL_FAST");
+        evidence.setProofStatus("NOT_REACHABLE");
+        evidence.setEvidenceJson("{"
+                + "\"schemaVersion\":\"finding-evidence/v1\","
+                + "\"coverage\":{\"complete\":false,\"reason\":\"METHOD_PATH_ONLY\"},"
+                + "\"finding\":{"
+                + "\"reachabilityProof\":{"
+                + "\"kind\":\"PRIVATE_METHOD_NO_CALLERS\","
+                + "\"method\":\"org.foo.util.l.c(Ljava/lang/String;)\","
+                + "\"declaredIn\":\"org.foo.util.l\","
+                + "\"modifiers\":\"private static\","
+                + "\"inClassCallSites\":0,\"inClassInEdges\":0,"
+                + "\"crossClassInEdges\":0,\"reflectionInEdges\":0},"
+                + "\"evidence\":[{"
+                + "\"sequence\":1,\"kind\":\"SOURCE\",\"role\":\"SOURCE\","
+                + "\"logicalId\":\"org.foo.util.l.c(Ljava/lang/String;)\"}]}}");
+        when(repository.findFirstByVulnerabilityIdOrderByIdDesc(eq(8L)))
+                .thenReturn(Optional.of(evidence));
+
+        VulnerabilityDTO vulnerability = new VulnerabilityDTO();
+        vulnerability.setId(8L);
+        vulnerability.setProofStatus("NOT_REACHABLE");
+        AuditEvidenceContext context = new AuditEvidenceContextService(repository, new ObjectMapper())
+                .load(vulnerability);
+
+        assertTrue(context.isAvailable());
+        assertTrue(context.isEvidenceComplete(), "携带可达性证明 → 证据完备，守门放行否定结论");
+        assertTrue(context.getFormattedEvidence().contains("reachabilityProof: kind=PRIVATE_METHOD_NO_CALLERS"),
+                "证明摘要应渲染进模型可见证据: " + context.getFormattedEvidence());
+        assertTrue(context.getFormattedEvidence().contains("crossClassInEdges=0"));
+    }
 }

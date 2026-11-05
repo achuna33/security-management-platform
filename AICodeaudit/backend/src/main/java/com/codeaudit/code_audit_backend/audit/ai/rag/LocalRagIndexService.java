@@ -32,11 +32,21 @@ public class LocalRagIndexService {
 
     private static final int CHUNK_SIZE = 800;
     private static final int CHUNK_OVERLAP = 80;
-    private static final int MAX_CHUNKS = 5000;
+    // 12000：后端源码全量入索引的余量配额。Nacos 基准实测 5000 会把 core 等
+    // 字母序靠后的后端模块截掉（console 前端静态资源先耗尽配额）——排序后
+    // 后端源码优先，剩余配额才轮到配置/文档/前端。
+    private static final int MAX_CHUNKS = 12000;
     private static final int MAX_FILE_BYTES = 200 * 1024;
     private static final Set<String> TEXT_EXT = new HashSet<String>(Arrays.asList(
             "java", "xml", "yml", "yaml", "md", "txt", "properties", "json",
             "php", "go", "js", "ts", "sql", "py", "jsp", "html", "css"
+    ));
+    /** 文件入索引优先级（数值小者优先）：后端源码 > 配置 > 文档 > 前端资源 > 其他。 */
+    private static final Set<String> BACKEND_SOURCE_EXT = new HashSet<String>(Arrays.asList(
+            "java", "php", "go", "py", "cs", "jsp", "kt", "rb", "scala"
+    ));
+    private static final Set<String> FRONTEND_ASSET_EXT = new HashSet<String>(Arrays.asList(
+            "js", "ts", "jsx", "tsx", "vue", "css", "scss", "less", "html", "json"
     ));
 
     private final LocalRagIndexStore indexStore;
@@ -90,6 +100,15 @@ public class LocalRagIndexService {
             files.add(new NamedText("kb/kb-" + projectId + ".md", readLimited(existingMd)));
         }
         emit(progress, "chunking", "已读取 " + files.size() + " 个文本文件，开始分块", 35);
+        // 配额截断前的稳定排序：后端源码优先入索引（同优先级保持遍历原序）。
+        // 否则字母序靠前的前端目录（如 console 静态资源）会先耗尽 MAX_CHUNKS
+        // 配额，把鉴权/核心后端模块挤出索引，导致对话审计 rag_search 检索不到。
+        java.util.Collections.sort(files, new java.util.Comparator<NamedText>() {
+            @Override
+            public int compare(NamedText a, NamedText b) {
+                return Integer.compare(fileIndexPriority(a.path), fileIndexPriority(b.path));
+            }
+        });
         List<LocalRagChunk> chunks = new ArrayList<LocalRagChunk>();
         int fileCount = 0;
         for (NamedText file : files) {
@@ -143,11 +162,24 @@ public class LocalRagIndexService {
             return;
         }
         emit(progress, "embedding", "计算同源 embedding（失败则回退哈希）", 70);
+        // 压缩/构建产物（无换行长行）跳过向量：GLM embeddings 对高 token 密度
+        // 压缩文本报 HTTP 400 code=1210（800→400 字符截断仍触发），且其语义
+        // 价值低（关键词已可检索）——置空向量由检索侧哈希兜底，不再消耗配额。
         List<String> texts = new ArrayList<String>(chunks.size());
+        int skippedMinified = 0;
         for (int i = 0; i < chunks.size(); i++) {
-            texts.add(chunks.get(i).getText());
+            String text = chunks.get(i).getText();
+            if (isMinifiedText(text)) {
+                texts.add(null);
+                skippedMinified++;
+            } else {
+                texts.add(text);
+            }
         }
-        List<float[]> vectors = embeddingService.embedTexts(texts, projectId);
+        if (skippedMinified > 0) {
+            log.info("RAG 索引构建跳过压缩产物向量 projectId={} skipped={}/{}", projectId, skippedMinified, chunks.size());
+        }
+        List<float[]> vectors = embeddingService.embedTextsSkipNulls(texts, projectId);
         if (vectors == null || vectors.size() != chunks.size()) {
             return;
         }
@@ -156,6 +188,26 @@ public class LocalRagIndexService {
                 chunks.get(i).setEmbedding(vectors.get(i));
             }
         }
+    }
+
+    /** 压缩/构建产物判定：存在 ≥400 字符的无换行长行（源代码正常换行，压缩代码单行超长）。 */
+    private static boolean isMinifiedText(String text) {
+        if (text == null) {
+            return false;
+        }
+        int lineLen = 0;
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c == '\n' || c == '\r') {
+                lineLen = 0;
+                continue;
+            }
+            lineLen++;
+            if (lineLen >= 400) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private Path resolveArchive(Long projectId) {
@@ -215,6 +267,27 @@ public class LocalRagIndexService {
         } finally {
             zip.close();
         }
+    }
+
+    /** 入索引优先级数值：0 后端源码 / 1 配置与 SQL / 2 文档 / 3 前端资源 / 4 其他。 */
+    private static int fileIndexPriority(String path) {
+        int dot = path.lastIndexOf('.');
+        String ext = dot < 0 || dot == path.length() - 1
+                ? "" : path.substring(dot + 1).toLowerCase(Locale.ROOT);
+        if (BACKEND_SOURCE_EXT.contains(ext)) {
+            return 0;
+        }
+        if ("properties".equals(ext) || "yml".equals(ext) || "yaml".equals(ext)
+                || "xml".equals(ext) || "sql".equals(ext) || "conf".equals(ext)) {
+            return 1;
+        }
+        if ("md".equals(ext) || "txt".equals(ext)) {
+            return 2;
+        }
+        if (FRONTEND_ASSET_EXT.contains(ext)) {
+            return 3;
+        }
+        return 4;
     }
 
     private static boolean isTextFile(String path) {

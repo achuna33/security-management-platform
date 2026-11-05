@@ -167,7 +167,75 @@ public class ArtifactFindingCallGraphResolver {
             }
             unique.putIfAbsent(candidate.getId(), candidate);
         }
-        return new ArrayList<Method>(unique.values());
+        return disambiguateSameSimpleNameCandidates(new ArrayList<Method>(unique.values()), dto);
+    }
+
+    /**
+     * TODO-195：同名混淆类消歧。简名兜底查询（className ENDS WITH '.l'）会同时命中
+     * 多个包里的同名类——此前全部保留、每个候选都是遍历根，把无关类的调用链拼进
+     * finding 的调用栈（AVUL-SAST-00017416 的 common.util.l / desreport.util.l 碰撞形态）。
+     * 消歧规则：只保留顶部同分候选；顶部跨包时按 finding 文件路径推导的包匹配过滤；
+     * 仍无法消歧（多包且无包信号）→ 宁缺勿错返回空（上层退单节点 fallback，不编造调用栈）。
+     */
+    private List<Method> disambiguateSameSimpleNameCandidates(List<Method> scored, VulnerabilityDTO dto) {
+        if (scored.size() <= 1) {
+            return scored;
+        }
+        int topScore = candidateScore(scored.get(0), dto);
+        List<Method> top = new ArrayList<Method>();
+        for (Method candidate : scored) {
+            if (candidateScore(candidate, dto) == topScore) {
+                top.add(candidate);
+            }
+        }
+        Set<String> packages = new LinkedHashSet<String>();
+        for (Method candidate : top) {
+            String pkg = classPackage(candidate != null ? candidate.getClassName() : null);
+            if (StringUtils.hasText(pkg)) {
+                packages.add(pkg);
+            }
+        }
+        if (packages.size() <= 1) {
+            return top;
+        }
+        String filePackage = fileDerivedPackage(dto.getFile());
+        if (StringUtils.hasText(filePackage) && packages.contains(filePackage)) {
+            List<Method> packageMatched = new ArrayList<Method>();
+            for (Method candidate : top) {
+                if (filePackage.equals(classPackage(candidate != null ? candidate.getClassName() : null))) {
+                    packageMatched.add(candidate);
+                }
+            }
+            log.info("[ArtifactFindingCallGraphResolver] 同名类消歧：按文件路径包 {} 从 {} 个候选选定 {} 个",
+                    filePackage, top.size(), packageMatched.size());
+            return packageMatched;
+        }
+        log.warn("[ArtifactFindingCallGraphResolver] 同名类跨包碰撞无法消歧（候选包={} 文件包={}）——"
+                        + "宁缺勿错，不构造调用链，退回单节点 fallback",
+                packages, StringUtils.hasText(filePackage) ? filePackage : "(未知)");
+        return new ArrayList<Method>();
+    }
+
+    /** 类 FQN 的包段（最后一个 {@code .} 或 {@code $} 之前）；无包返回空串。 */
+    private static String classPackage(String className) {
+        if (!StringUtils.hasText(className)) {
+            return "";
+        }
+        int cut = Math.max(className.lastIndexOf('.'), className.lastIndexOf('$'));
+        return cut > 0 ? className.substring(0, cut) : "";
+    }
+
+    /** finding 文件路径推导的包名（目录部分 '/'→'.'；无目录返回空串）。 */
+    private static String fileDerivedPackage(String file) {
+        String normalized = ArtifactPathNormalizer.normalize(file);
+        if (!StringUtils.hasText(normalized)) {
+            return "";
+        }
+        int slash = normalized.lastIndexOf('/');
+        if (slash <= 0) {
+            return "";
+        }
+        return normalized.substring(0, slash).replace('/', '.');
     }
 
     private String resolveXmlNamespace(VulnerabilityDTO dto, String artifactFilename) {
@@ -186,6 +254,8 @@ public class ArtifactFindingCallGraphResolver {
     }
 
     private Method pickBestCandidate(List<Method> candidates, VulnerabilityDTO dto) {
+        // TODO-195：被 disambiguateSameSimpleNameCandidates 取代（保留顶部同分而非单选，
+        // 同类重载须全部保留作遍历根）；方法保留仅供旧调用方兼容，勿在新代码使用。
         Method best = null;
         int bestScore = Integer.MIN_VALUE;
         for (Method candidate : candidates) {
@@ -209,6 +279,11 @@ public class ArtifactFindingCallGraphResolver {
         String candidateClass = candidate.getClassName() != null ? candidate.getClassName() : "";
         if (StringUtils.hasText(preferredClass) && candidateClass.equals(preferredClass)) {
             score += 100;
+        }
+        // TODO-195：包匹配加分——同名混淆类跨包碰撞时，finding 文件路径同包的候选优先
+        String filePackage = fileDerivedPackage(dto.getFile());
+        if (StringUtils.hasText(filePackage) && filePackage.equals(classPackage(candidateClass))) {
+            score += 80;
         }
         if (StringUtils.hasText(simpleClassName)
                 && (candidateClass.endsWith("." + simpleClassName)

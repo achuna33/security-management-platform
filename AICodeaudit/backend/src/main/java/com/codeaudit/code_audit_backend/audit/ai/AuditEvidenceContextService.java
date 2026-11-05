@@ -58,6 +58,7 @@ public class AuditEvidenceContextService {
                 new LinkedHashMap<String, AuditEvidenceContext.MethodRef>();
         String parseFailure = null;
         boolean evidenceTruncated = false;
+        String reachabilityProof = null;
 
         if (StringUtils.hasText(evidence.getEvidenceJson())) {
             try {
@@ -67,7 +68,11 @@ public class AuditEvidenceContextService {
                 if (!StringUtils.hasText(schemaVersion) && finding != null) {
                     schemaVersion = text(finding, "schemaVersion");
                 }
-                evidenceComplete = declaredComplete(root) || declaredComplete(finding);
+                // TODO-194：私有方法可达性证明（四事实证明性 NOT_REACHABLE）——
+                // 携带证明即视为证据完备（守门放行否定结论），并渲染进模型可见的证据文本
+                reachabilityProof = renderReachabilityProof(finding);
+                evidenceComplete = declaredComplete(root) || declaredComplete(finding)
+                        || reachabilityProof != null;
                 if (!evidenceComplete) {
                     degradationReason = appendReason(degradationReason,
                             firstText(coverageReason(root), coverageReason(finding),
@@ -113,12 +118,12 @@ public class AuditEvidenceContextService {
         }
 
         String formatted = formatEvidence(evidence, schemaVersion, proofStatus, evidenceComplete,
-                degradationReason, steps);
+                degradationReason, reachabilityProof, steps);
         if (formatted.length() > MAX_FORMATTED_EVIDENCE_CHARS) {
             evidenceComplete = false;
             degradationReason = appendReason(degradationReason, "EVIDENCE_TEXT_TRUNCATED");
             formatted = formatEvidence(evidence, schemaVersion, proofStatus, false,
-                    degradationReason, steps);
+                    degradationReason, reachabilityProof, steps);
             if (formatted.length() > MAX_FORMATTED_EVIDENCE_CHARS) {
                 formatted = formatted.substring(0, MAX_FORMATTED_EVIDENCE_CHARS)
                         + "\n...(evidence truncated)";
@@ -269,6 +274,7 @@ public class AuditEvidenceContextService {
                                   String proofStatus,
                                   boolean complete,
                                   String degradationReason,
+                                  String reachabilityProof,
                                   List<StepView> steps) {
         StringBuilder text = new StringBuilder();
         text.append("evidenceId: ").append(evidence.getId()).append('\n');
@@ -285,6 +291,10 @@ public class AuditEvidenceContextService {
         text.append("evidenceComplete: ").append(complete).append('\n');
         text.append("degradationReason: ")
                 .append(firstText(degradationReason, "none", null)).append('\n');
+        // TODO-194：可达性证明单行摘要——模型可直接引用四事实而非重新推断
+        if (reachabilityProof != null) {
+            text.append("reachabilityProof: ").append(reachabilityProof).append('\n');
+        }
         text.append("valueFlowSteps:\n");
         for (StepView step : steps) {
             text.append("- #").append(step.sequence != null ? step.sequence : "?");
@@ -385,6 +395,28 @@ public class AuditEvidenceContextService {
             text.append('\n');
         }
         return text.toString().trim();
+    }
+
+    /**
+     * TODO-194：渲染私有方法可达性证明为单行摘要（kind/method/declaredIn/modifiers + 四计数）。
+     * 无证明（节点缺失或非对象）返回 null。
+     */
+    private static String renderReachabilityProof(JsonNode finding) {
+        if (finding == null || finding.isMissingNode() || finding.isNull()) {
+            return null;
+        }
+        JsonNode proof = finding.get("reachabilityProof");
+        if (proof == null || !proof.isObject()) {
+            return null;
+        }
+        return singleLine("kind=" + firstText(text(proof, "kind"), "UNKNOWN", null)
+                + " method=" + firstText(text(proof, "method"), "unknown", null)
+                + " declaredIn=" + firstText(text(proof, "declaredIn"), "unknown", null)
+                + " modifiers=" + firstText(text(proof, "modifiers"), "unknown", null)
+                + " inClassCallSites=" + firstText(text(proof, "inClassCallSites"), "?", null)
+                + " inClassInEdges=" + firstText(text(proof, "inClassInEdges"), "?", null)
+                + " crossClassInEdges=" + firstText(text(proof, "crossClassInEdges"), "?", null)
+                + " reflectionInEdges=" + firstText(text(proof, "reflectionInEdges"), "?", null));
     }
 
     private static boolean declaredComplete(JsonNode node) {

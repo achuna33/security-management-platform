@@ -3,6 +3,7 @@ package com.codeaudit.code_audit_backend.audit;
 import com.alibaba.fastjson2.JSONObject;
 import com.codeaudit.code_audit_backend.audit.cpg.CPGParserEngine;
 import com.codeaudit.code_audit_backend.audit.cpg.taint.ConfidenceDistributionMonitor;
+import com.codeaudit.code_audit_backend.audit.cpg.taint.PrivateMethodReachabilityProver;
 import com.codeaudit.code_audit_backend.audit.cpg.taint.TaintConfidencePolicy;
 import com.codeaudit.code_audit_backend.audit.cpg.taint.TaintTrackingReport;
 import com.codeaudit.code_audit_backend.audit.cpg.taintv2.TaintTrackingCoordinator;
@@ -271,10 +272,11 @@ public class SastRuleNeo4jEngine {
         PersistenceSummary persistence = saveScanResultToDatabase(
                 resultMap, projectId, taintReport, auditTaskId, analysisRunId,
                 taintFailureReason, executionState, reporter);
-        log.info("[SAST] 漏洞落库完成 projectId={} persisted={} precisionFiltered={} prunedFakeChains={} failed={} elapsedMs={}",
+        log.info("[SAST] 漏洞落库完成 projectId={} persisted={} precisionFiltered={} prunedFakeChains={} reachabilityProven={} sourceExempted={} failed={} elapsedMs={}",
                 projectId, persistence.persistedCount, persistence.precisionFilteredCount,
-                persistence.prunedFakeChainCount, persistence.failureCount,
-                System.currentTimeMillis() - persistStart);
+                persistence.prunedFakeChainCount, persistence.reachabilityProvenCount,
+                persistence.sourceExemptedCount,
+                persistence.failureCount, System.currentTimeMillis() - persistStart);
         return SastRuleExecutionResult.detailed(
                 normalizedLanguage,
                 enabledRules,
@@ -521,6 +523,17 @@ public class SastRuleNeo4jEngine {
                         summary.prunedFakeChainCount++;
                         continue;
                     }
+                    // G3+G5（2026-11-04 复核批量排查）：测试源码 / 代码生成模板不落漏洞单——
+                    // nacos src/test SSRF 与 jeecg ${entityName}Mapper.xml 生成模板两族复核全为误报
+                    Object fileRaw = vul.get("file");
+                    String exemptReason = fileRaw instanceof String
+                            ? com.codeaudit.code_audit_backend.analysis.ScanSourceExemptionPolicy
+                                    .exemptionReason((String) fileRaw, (String) fileRaw)
+                            : null;
+                    if (exemptReason != null) {
+                        summary.sourceExemptedCount++;
+                        continue;
+                    }
                     FindingVerdict verdict = taintReport != null
                             ? taintReport.lookupVerdict(ruleId, vulnKeys) : null;
                     String findingDegradationReason = taintReport != null
@@ -550,6 +563,13 @@ public class SastRuleNeo4jEngine {
                         if (!chainSnapshots.isEmpty()) {
                             finding.setChains(chainSnapshots);
                         }
+                    }
+                    // TODO-194：可达性证明终局——根方法四事实证明成立时改判 NOT_REACHABLE
+                    // （evidence-only：不落漏洞单、不进 AI 审计），证明随 evidence envelope 落库
+                    if (taintReport != null
+                            && PrivateMethodReachabilityProver.applyFindingOverride(
+                                    finding, taintReport.lookupReachabilityProof(ruleId, vulnKeys))) {
+                        summary.reachabilityProvenCount++;
                     }
                     if (!summary.recordFinding(finding)) {
                         continue;
@@ -772,6 +792,10 @@ public class SastRuleNeo4jEngine {
         private int persistedEvidenceCount;
         private int precisionFilteredCount;
         private int prunedFakeChainCount;
+        /** TODO-194：可达性证明终局改写数（NOT_REACHABLE evidence-only，不进 AI 审计）。 */
+        private int reachabilityProvenCount;
+        /** G3+G5（2026-11-04）：测试源码/代码生成模板豁免数（不落漏洞单不进 AI 审计）。 */
+        private int sourceExemptedCount;
         private int deduplicatedFindingCount;
         private int failureCount;
         private int warningSamples;

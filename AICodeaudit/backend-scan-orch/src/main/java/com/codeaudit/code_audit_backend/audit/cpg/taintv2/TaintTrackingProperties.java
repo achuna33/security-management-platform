@@ -49,6 +49,14 @@ public class TaintTrackingProperties {
     /** P1/TODO-147：剪枝门单次扫描去重后的末跳方法预算（防极端项目的解析开销失控；超出后仅保留已判定） */
     private int fakeChainPruningMethodBudget = 4000;
 
+    /**
+     * TODO-194：私有方法可达性证明开关（默认开）。引擎收尾时对
+     * CANDIDATE/INCONCLUSIVE + ASSUMED_SOURCE_ALL_PARAMS 的链路根方法做四事实证明
+     * （private + 类内零调用点 + 图上零跨类入边 + 零反射边），成立则终局 NOT_REACHABLE
+     * （evidence-only，不进 AI 审计）。任一事实失败/未知即不证明，行为不变。
+     */
+    private boolean reachabilityProverEnabled = true;
+
     /** L4：压低日志只打一次，避免每条链重复输出。 */
     private volatile boolean clampLogged;
 

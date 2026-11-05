@@ -52,6 +52,8 @@ public final class EntryPatrolAnswerParser {
         private String authzDetail = "";
         private String ownershipBinding = "";
         private String clientTrustViolation = "";
+        /** 控制有效性（四元组扩展）：控制存在但可伪造/空转（硬编码密钥、SPI 未注入恒放行、配置死代码）=否。 */
+        private String controlEffective = "";
         private String riskEvidence = "";
         private String fixSuggestions = "";
         /** §9.2 缺陷构成（复合缺陷逐组件）；旧答案（标量 schema）无该字段为空列表。 */
@@ -67,6 +69,7 @@ public final class EntryPatrolAnswerParser {
         public String getAuthzDetail() { return authzDetail; }
         public String getOwnershipBinding() { return ownershipBinding; }
         public String getClientTrustViolation() { return clientTrustViolation; }
+        public String getControlEffective() { return controlEffective; }
         public String getRiskEvidence() { return riskEvidence; }
         public String getFixSuggestions() { return fixSuggestions; }
         public List<DefectComponent> getComponents() { return components; }
@@ -155,6 +158,7 @@ public final class EntryPatrolAnswerParser {
         }
         parsed.ownershipBinding = normalizeTri(root.getString("ownership_binding"));
         parsed.clientTrustViolation = normalizeTri(root.getString("client_trust_violation"));
+        parsed.controlEffective = normalizeTri(root.getString("control_effective"));
         parsed.riskEvidence = defaultString(root.getString("risk_evidence"));
         parsed.fixSuggestions = defaultString(root.getString("fix_suggestions"));
         parseComponents(parsed, root.getJSONArray("defect_components"));

@@ -1,0 +1,9 @@
+{
+  "sampleId": "ssrf-v02-s3",
+  "countsTowardMetrics": true,
+  "category": "ssrf",
+  "vulnerable": true,
+  "expectedRule": "csharp-ssrf",
+  "expectedFinding": "csharp-ssrf",
+  "generatedBy": "csharp-generate-datasets@v1"
+}

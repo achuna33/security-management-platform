@@ -29,6 +29,8 @@ export type HitDefectsStartParams = {
   /** 后台任务模式：先 POST jobs 再 SSE 订阅 */
   useBackgroundJob?: boolean;
   jobId?: number | string;
+  /** G9（2026-11-04）：按复核分桶码定向重审（如 PATH_AUDIT_FAILED,SUPPLEMENT_UNRESOLVED），仅后台任务模式生效 */
+  reviewReasonCodes?: string[];
   llmModelAudit?: string;
   llmModelAuditProvider?: string;
   llmModelRag?: string;
@@ -440,6 +442,7 @@ export function useHitDefectsAudit(callbacks: HitDefectsCallbacks = {}) {
         pathKeyHash,
         useBackgroundJob = false,
         jobId: existingJobId,
+        reviewReasonCodes,
         llmModelAudit,
         llmModelAuditProvider,
         llmModelRag,
@@ -532,6 +535,10 @@ export function useHitDefectsAudit(callbacks: HitDefectsCallbacks = {}) {
             force: String(effectiveForce),
           });
           if (concurrency != null) params.set('concurrency', String(concurrency));
+          // G9（2026-11-04）：复核分桶定向重审（服务端固化为重审语义）
+          if (reviewReasonCodes && reviewReasonCodes.length > 0) {
+            params.set('reviewReasonCodes', reviewReasonCodes.join(','));
+          }
           const created = await post<{ jobId?: number }>(`/api/ai-audit/hit-defects/jobs?${params.toString()}`, {});
           jobId = created?.jobId;
         } catch (err) {

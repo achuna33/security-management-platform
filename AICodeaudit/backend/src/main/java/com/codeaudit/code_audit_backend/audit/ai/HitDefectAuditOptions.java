@@ -36,6 +36,13 @@ public class HitDefectAuditOptions {
      */
     private Long pathId;
     private String pathKeyHash;
+    /**
+     * G9（2026-11-04 复核批量排查）：按复核分桶码筛选批量重审目标——
+     * 仅保留「结论=需要人工复核 且 resolveReviewReasonCode(aiAuditResult) ∈ 集合」的行，
+     * 语义等同显式点名（绕过置信度阈值与 skipAudited）。支持 PATH_AUDIT_FAILED 等桶定向重跑。
+     */
+    @Builder.Default
+    private java.util.Set<String> reviewReasonCodes = Collections.emptySet();
     private HitDefectAuditModelSnapshot modelSnapshot;
     private AtomicBoolean cancelFlag;
 

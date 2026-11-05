@@ -17,6 +17,12 @@ public final class TaintTrackingReport {
     private final String globalDegradationReason;
     /** P1/TODO-147：被假链剪枝裁掉的链（qualified key）——落库侧据此跳过 finding 创建。 */
     private final java.util.Set<String> prunedKeys;
+    /**
+     * TODO-194：私有方法可达性证明（qualified key → 结构化证明）——引擎收尾时对
+     * "根方法 private + 零调用者"的链签发；落库侧据此把 CANDIDATE/INCONCLUSIVE
+     * 终局改写为 NOT_REACHABLE（evidence-only），不再进 AI 审计人工复核。
+     */
+    private final Map<String, Map<String, Object>> reachabilityProofs;
 
     public TaintTrackingReport(Map<String, Boolean> legacyVerdicts,
                                Map<String, FindingVerdict> verdicts,
@@ -41,6 +47,17 @@ public final class TaintTrackingReport {
                                 Map<String, TaintConfidencePolicy.ChainTraceSummary> traceSummaries,
                                 String globalDegradationReason,
                                 java.util.Set<String> prunedKeys) {
+        this(legacyVerdicts, verdicts, reasons, traceSummaries, globalDegradationReason,
+                prunedKeys, null);
+    }
+
+    private TaintTrackingReport(Map<String, Boolean> legacyVerdicts,
+                                Map<String, FindingVerdict> verdicts,
+                                Map<String, String> reasons,
+                                Map<String, TaintConfidencePolicy.ChainTraceSummary> traceSummaries,
+                                String globalDegradationReason,
+                                java.util.Set<String> prunedKeys,
+                                Map<String, Map<String, Object>> reachabilityProofs) {
         this.legacyVerdicts = immutableCopy(legacyVerdicts);
         this.verdicts = immutableCopy(verdicts);
         this.reasons = immutableCopy(reasons);
@@ -49,12 +66,29 @@ public final class TaintTrackingReport {
         this.prunedKeys = prunedKeys == null
                 ? java.util.Collections.<String>emptySet()
                 : java.util.Collections.unmodifiableSet(new java.util.HashSet<String>(prunedKeys));
+        this.reachabilityProofs = immutableCopy(reachabilityProofs);
     }
 
     /** P1/TODO-147：返回携带剪枝键集合的副本（原报告其余内容不变）。 */
     public TaintTrackingReport withPrunedKeys(java.util.Set<String> prunedQualifiedKeys) {
         return new TaintTrackingReport(legacyVerdicts, verdicts, reasons, traceSummaries,
-                globalDegradationReason, prunedQualifiedKeys);
+                globalDegradationReason, prunedQualifiedKeys, reachabilityProofs);
+    }
+
+    /** TODO-194：返回携带可达性证明的副本（原报告其余内容不变）。 */
+    public TaintTrackingReport withReachabilityProofs(Map<String, Map<String, Object>> proofs) {
+        return new TaintTrackingReport(legacyVerdicts, verdicts, reasons, traceSummaries,
+                globalDegradationReason, prunedKeys, proofs);
+    }
+
+    /** TODO-194：该漏洞（ruleId + 候选键）的可达性证明；无证明返回 null。 */
+    public Map<String, Object> lookupReachabilityProof(Long ruleId, List<String> findingKeys) {
+        return lookup(reachabilityProofs, ruleId, findingKeys);
+    }
+
+    /** TODO-194：证明签发数（供扫描级统计与日志）。 */
+    public int getReachabilityProofCount() {
+        return reachabilityProofs.size();
     }
 
     public static TaintTrackingReport fromLegacy(Map<String, Boolean> legacyVerdicts) {

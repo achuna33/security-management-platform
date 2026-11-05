@@ -1,0 +1,31 @@
+{
+  "version": "1",
+  "description": "跨语言 Web 输入源(source)分类契约——各语言 worker 的 sourceKind 档位/基础分/封顶规则以本文件为唯一权威定义。权威实现:Java(SourceClassifier)/Go(confidence.go),其余 worker 按 workerSupport 矩阵支持子集。",
+  "kinds": [
+    { "name": "WEB_REQUEST", "basePercent": 50, "allParameterTaint": false, "identifiedUntrustedEntry": true },
+    { "name": "FILE_UPLOAD", "basePercent": 45, "allParameterTaint": false, "identifiedUntrustedEntry": true },
+    { "name": "RPC", "basePercent": 35, "allParameterTaint": true, "identifiedUntrustedEntry": true },
+    { "name": "MQ", "basePercent": 35, "allParameterTaint": true, "identifiedUntrustedEntry": true },
+    { "name": "SCHEDULED", "basePercent": 35, "allParameterTaint": true, "identifiedUntrustedEntry": true },
+    { "name": "DESERIALIZATION", "basePercent": 35, "allParameterTaint": true, "identifiedUntrustedEntry": true },
+    { "name": "ASSUMED_ALL_PARAMS", "basePercent": 30, "allParameterTaint": false, "identifiedUntrustedEntry": false, "verdictCap": "CANDIDATE" },
+    { "name": "UNKNOWN", "basePercent": 20, "allParameterTaint": false, "identifiedUntrustedEntry": false }
+  ],
+  "categories": [
+    "HTTP_PARAMETER", "HTTP_BODY", "HTTP_HEADER", "COOKIE", "FILE_UPLOAD",
+    "PATH_VARIABLE", "SERVER_META", "DESERIALIZATION", "CLI_ARG"
+  ],
+  "verdictRules": {
+    "assumedCap": "ASSUMED_ALL_PARAMS 档入口:verdict 封顶 CANDIDATE,不得 PROVEN,亦不得作权威否定(排除结论只能 INCONCLUSIVE)",
+    "identifiedProven": "identifiedUntrustedEntry=true 且证据完整(绑定/链路覆盖)允许权威 PROVEN",
+    "gapCredit": "断链补偿仅对 WEB_REQUEST/FILE_UPLOAD 两档生效"
+  },
+  "workerSupport": {
+    "java": { "kinds": "all(8)", "basePercent": true, "assumedCap": true, "authority": "SourceClassifier + TaintConfidencePolicy/TaintEvidenceVerdictPolicy" },
+    "go": { "kinds": "all(8,与 Java 对齐)", "basePercent": true, "assumedCap": true, "authority": "confidence.go sourceKindBase + verdict.go" },
+    "php": { "kinds": "WEB_REQUEST/FILE_UPLOAD/DESERIALIZATION/UNKNOWN(4)", "basePercent": "display-only(scoreBreakdown)", "assumedCap": "n/a(无 ASSUMED 档)", "authority": "TaintEngine taxonomyFromOrigin" },
+    "node": { "kinds": "WEB_REQUEST/ASSUMED_ALL_PARAMS/UNKNOWN(3)", "basePercent": false, "assumedCap": true, "authority": "pipeline.js" },
+    "csharp": { "kinds": "WEB_REQUEST/UNKNOWN(事后文本推断)", "basePercent": false, "assumedCap": "n/a", "authority": "FactsDocument.InferSourceKind" },
+    "python": { "kinds": "粗档 WEB_REQUEST/FILE_UPLOAD/CLI_ARG + 细档 category", "basePercent": false, "assumedCap": "n/a(无参数回退)", "authority": "engine.py COARSE_SOURCE_KINDS" }
+  }
+}

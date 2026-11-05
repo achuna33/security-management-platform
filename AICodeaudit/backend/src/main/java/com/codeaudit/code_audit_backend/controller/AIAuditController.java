@@ -376,7 +376,8 @@ public class AIAuditController {
             @RequestParam Long projectId,
             @RequestParam(required = false) Boolean skipAudited,
             @RequestParam(required = false) Boolean force,
-            @RequestParam(required = false) Integer concurrency) {
+            @RequestParam(required = false) Integer concurrency,
+            @RequestParam(required = false) String reviewReasonCodes) {
         boolean forceFlag = Boolean.TRUE.equals(force);
         boolean skipFlag = Boolean.TRUE.equals(skipAudited);
         if (skipAudited == null && force == null) {
@@ -386,8 +387,18 @@ public class AIAuditController {
             skipFlag = !forceFlag;
         }
         boolean effectiveSkip = forceFlag ? false : (skipFlag || skipAuditedDefault);
+        // G9（2026-11-04）：按复核分桶码定向重审（逗号分隔，如
+        // PATH_AUDIT_FAILED,SUPPLEMENT_UNRESOLVED）——筛选即重审语义，service 层固化 force
+        java.util.Set<String> reasonCodes = java.util.Collections.emptySet();
+        if (reviewReasonCodes != null && !reviewReasonCodes.trim().isEmpty()) {
+            reasonCodes = java.util.Arrays.stream(reviewReasonCodes.split(","))
+                    .map(String::trim)
+                    .filter(s -> !s.isEmpty())
+                    .collect(java.util.stream.Collectors.toSet());
+        }
         AiAuditBatchJobService.BatchJobStartResult started = aiAuditBatchJobService.createAndStart(
-                projectId, effectiveSkip, forceFlag, concurrency != null ? concurrency : 0);
+                projectId, effectiveSkip, forceFlag, concurrency != null ? concurrency : 0,
+                reasonCodes.isEmpty() ? null : reasonCodes);
         Map<String, Object> body = new HashMap<>();
         body.put("jobId", started.getJobId());
         body.put("sessionId", started.getChatSessionId());

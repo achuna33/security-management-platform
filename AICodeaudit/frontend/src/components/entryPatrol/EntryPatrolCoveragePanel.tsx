@@ -1,10 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Alert, Empty, Select, Space, Spin, Table, Tag, Typography } from 'antd';
-import { FunnelPlotOutlined, RadarChartOutlined } from '@ant-design/icons';
+import { Alert, Empty, Select, Space, Spin, Table, Tag, Tooltip, Typography } from 'antd';
+import {
+  BugOutlined, EyeOutlined, FunnelPlotOutlined, MinusOutlined, RadarChartOutlined,
+  SafetyCertificateOutlined, WarningOutlined,
+} from '@ant-design/icons';
 import {
   getEntryInventory, getLatestPatrolResults, getPatrolJobResults, getPatrolJobs,
 } from './api';
-import ControlArgumentCard from './ControlArgumentCard';
+import ControlArgumentCard, { entryLabel } from './ControlArgumentCard';
 import {
   CATEGORY_ZH, type EntryInventoryRow, type PatrolJobBrief, type PatrolResultRow,
   type PatrolVerdict,
@@ -16,12 +19,12 @@ import {
  * 挂缺陷审计页「入口巡检」tab；数据 = entry_inventory × entry_patrol_results。
  */
 
-const VERDICT_TAG: Record<PatrolVerdict, { color: string; label: string }> = {
-  confirmed: { color: 'red', label: 'Agent 确认' },
-  rejected: { color: 'green', label: 'safe' },
-  review: { color: 'orange', label: '需人工复核' },
-  skipped: { color: 'default', label: '跳过' },
-  failed: { color: 'default', label: '失败' },
+const VERDICT_TAG: Record<PatrolVerdict, { color: string; label: string; icon: React.ReactNode }> = {
+  confirmed: { color: 'red', label: 'Agent 确认', icon: <BugOutlined /> },
+  rejected: { color: 'green', label: 'safe', icon: <SafetyCertificateOutlined /> },
+  review: { color: 'orange', label: '需人工复核', icon: <EyeOutlined /> },
+  skipped: { color: 'default', label: '跳过', icon: <MinusOutlined /> },
+  failed: { color: 'default', label: '失败', icon: <WarningOutlined /> },
 };
 
 type Props = {
@@ -226,21 +229,29 @@ const EntryPatrolCoveragePanel: React.FC<Props> = ({ projectId, initialLogicalId
         )}
       </div>
 
-      {/* 同形态跨入口聚类横幅（§9.3） */}
+      {/* 同形态跨入口聚类横幅（§9.3）——每个聚类独立一行，可点击入口直达 */}
       {groups.length > 0 && (
         <Alert
           type="warning"
           showIcon
           message={(
-            <span>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
               {groups.map((g) => (
-                <span key={g.patternKey} style={{ marginRight: 14 }}>
+                <div key={g.patternKey} style={{ fontSize: 12 }}>
                   同形态 <b>{CATEGORY_ZH[g.category] ?? g.category}</b> ×{g.entryCount} 入口
-                  （{g.entries.slice(0, 3).map((e) => e.methodName || e.logicalId).join('、')}
+                  （{g.entries.slice(0, 3).map((e) => (
+                    <a
+                      key={e.logicalId}
+                      onClick={() => setSelectedLogicalId(e.logicalId)}
+                      style={{ marginInline: 2 }}
+                    >
+                      {e.methodName || e.logicalId}
+                    </a>
+                  ))}
                   {g.entries.length > 3 ? ' 等' : ''}）——一处修复多处生效
-                </span>
+                </div>
               ))}
-            </span>
+            </div>
           )}
         />
       )}
@@ -249,29 +260,71 @@ const EntryPatrolCoveragePanel: React.FC<Props> = ({ projectId, initialLogicalId
       <div style={{ display: 'grid', gridTemplateColumns: 'minmax(360px, 44%) minmax(0, 1fr)', gap: 12, alignItems: 'start' }}>
         <Table<PatrolResultRow>
           size="small"
-          rowKey="logicalId"
+          rowKey="id"
           dataSource={filtered}
+          tableLayout="fixed"
+          scroll={{ x: 460 }}
           pagination={{ pageSize: 20, size: 'small', showSizeChanger: false, hideOnSinglePage: true }}
           onRow={(r) => ({
             onClick: () => setSelectedLogicalId(r.logicalId),
-            style: { cursor: 'pointer', background: selectedRow?.logicalId === r.logicalId ? 'rgba(22,119,255,0.08)' : undefined },
+            style: {
+              cursor: 'pointer',
+              background: selectedRow?.logicalId === r.logicalId ? 'rgba(22,119,255,0.08)' : undefined,
+              boxShadow: selectedRow?.logicalId === r.logicalId ? 'inset 3px 0 0 #1677ff' : undefined,
+            },
           })}
           columns={[
             {
               title: '入口',
               dataIndex: 'methodName',
-              render: (_, r) => (
-                <div>
-                  <div style={{ fontFamily: 'monospace', fontSize: 12 }}>{r.methodName || '—'}()</div>
-                  <Typography.Text type="secondary" style={{ fontSize: 11 }}>
-                    {r.filePath}{r.route ? ` · ${r.route}` : ''}
-                  </Typography.Text>
-                </div>
-              ),
+              render: (_, r) => {
+                const pathShort = r.filePath ? r.filePath.split('/').slice(-2).join('/') : '';
+                const secondary = [pathShort, r.route].filter(Boolean).join(' · ');
+                return (
+                  <Tooltip
+                    placement="topLeft"
+                    title={(
+                      <div style={{ fontSize: 12 }}>
+                        <div style={{ fontFamily: 'monospace' }}>{entryLabel(r)}</div>
+                        {r.filePath && <div style={{ fontFamily: 'monospace' }}>{r.filePath}{r.line != null ? `:${r.line}` : ''}</div>}
+                        {r.route && <div>{[r.httpMethod, r.route].filter(Boolean).join(' ')}</div>}
+                      </div>
+                    )}
+                  >
+                    <div style={{ minWidth: 0 }}>
+                      <div
+                        style={{
+                          fontFamily: 'monospace',
+                          fontSize: 12,
+                          fontWeight: 500,
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        {entryLabel(r)}
+                      </div>
+                      {secondary && (
+                        <div
+                          style={{
+                            fontSize: 11,
+                            color: 'rgba(0,0,0,0.45)',
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          {secondary}
+                        </div>
+                      )}
+                    </div>
+                  </Tooltip>
+                );
+              },
             },
             {
               title: '画像',
-              width: 110,
+              width: 96,
               render: (_, r) => (
                 <Space size={2} wrap>
                   {r.adminFlavored ? <Tag style={{ fontSize: 10, lineHeight: '16px' }}>admin</Tag> : null}
@@ -293,14 +346,33 @@ const EntryPatrolCoveragePanel: React.FC<Props> = ({ projectId, initialLogicalId
               ],
               onFilter: (v, r) => r.verdict === v,
               render: (v: PatrolVerdict) => {
-                const meta = VERDICT_TAG[v] ?? { color: 'default', label: v };
-                return <Tag color={meta.color}>{meta.label}</Tag>;
+                const meta = VERDICT_TAG[v] ?? { color: 'default', label: v, icon: null };
+                return (
+                  <Tag
+                    color={meta.color}
+                    icon={meta.icon}
+                    style={{ marginInlineEnd: 0, whiteSpace: 'nowrap' }}
+                  >
+                    {meta.label}
+                  </Tag>
+                );
               },
             },
           ]}
         />
 
-        <div style={{ border: '1px solid rgba(128,128,128,0.25)', borderRadius: 10, padding: 14, minHeight: 220 }}>
+        <div
+          style={{
+            border: '1px solid rgba(128,128,128,0.25)',
+            borderRadius: 10,
+            padding: 14,
+            minHeight: 220,
+            position: 'sticky',
+            top: 8,
+            maxHeight: 'calc(100vh - 24px)',
+            overflowY: 'auto',
+          }}
+        >
           {selectedRow ? (
             <ControlArgumentCard row={selectedRow} />
           ) : (

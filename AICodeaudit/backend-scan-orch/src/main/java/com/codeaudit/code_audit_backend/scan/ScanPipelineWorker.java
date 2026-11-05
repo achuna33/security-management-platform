@@ -17,6 +17,7 @@ import com.codeaudit.code_audit_backend.analysis.UnifiedFinding;
 import com.codeaudit.code_audit_backend.analysis.worker.JavaDeepWorkerProperties;
 import com.codeaudit.code_audit_backend.audit.DefaultEngineFindingFactory;
 import com.codeaudit.code_audit_backend.audit.SastRuleNeo4jEngine;
+import com.codeaudit.code_audit_backend.audit.cpg.taint.PrivateMethodReachabilityProver;
 import com.codeaudit.code_audit_backend.audit.cpg.taint.TaintConfidencePolicy;
 import com.codeaudit.code_audit_backend.audit.cpg.taint.TaintFindingKeys;
 import com.codeaudit.code_audit_backend.audit.cpg.taint.TaintTrackingReport;
@@ -1265,6 +1266,12 @@ public class ScanPipelineWorker {
             if (!chainSnapshots.isEmpty()) {
                 finding.setChains(chainSnapshots);
             }
+        }
+        // TODO-194：可达性证明终局——与主通道同口径，证明成立时改判 NOT_REACHABLE 只落证据
+        if (report != null && StringUtils.hasText(vulnKey)) {
+            PrivateMethodReachabilityProver.applyFindingOverride(finding,
+                    report.lookupReachabilityProof(ARTIFACT_SQL_TAINT_RULE_ID,
+                            Collections.singletonList(vulnKey)));
         }
         String runId = StringUtils.hasText(analysisRunId) ? analysisRunId : "scan-task-" + ctx.getTaskId();
         String boundedCallGraphJson = buildBoundedArtifactCallGraphJson(row);

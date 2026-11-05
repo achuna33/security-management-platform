@@ -1242,6 +1242,80 @@ public class MethodCallGraphGenerator {
         return original;
     }
 
+    /**
+     * TODO-195：带调用方上下文的可信解析——裸简名的唯一候选绑定仅在上下文许可时成立
+     * （同包 / 显式或通配解析出的 import（含其嵌套类）/ java.lang）。
+     *
+     * <p>动机：增量扫描子集预索引或依赖过滤后，全局索引可能只登记了同名类中的一个
+     * （如 common.util.l 与 desreport.util.l），"唯一候选"其实是伪唯一——盲绑会把
+     * 调用边拼到错误的类上（AVUL-SAST-00017416 帧误拼形态）。上下文不许可时返回
+     * 原始简名（下游全局键未命中 → 弃边），宁弃勿错。</p>
+     *
+     * @param callerPackage 调用方类的包名（可为空串表示默认包/未知）
+     * @param importMap     调用方文件的 import 表（简名→FQN，含通配符解析结果；可为 null）
+     */
+    public static String resolveIndexedTypeNameWithContext(Map<String, String> index,
+                                                           String typeName,
+                                                           Map<String, String> importMap,
+                                                           String callerPackage) {
+        if (typeName == null || typeName.isEmpty() || index == null) {
+            return typeName;
+        }
+        String original = typeName.trim();
+        String type = rawTypeName(original);
+        if (type.indexOf('.') < 0 && type.indexOf('$') < 0) {
+            String simpleCandidates = index.get(TYPE_SIMPLE_INDEX_PREFIX + type);
+            if (simpleCandidates != null && !simpleCandidates.isEmpty()) {
+                String[] candidates = simpleCandidates.split(INDEX_VALUE_SEPARATOR, -1);
+                if (candidates.length == 1 && !candidates[0].isEmpty()
+                        && admitsSimpleNameBinding(candidates[0], importMap, callerPackage)) {
+                    return preserveTypeSuffix(candidates[0], type, original);
+                }
+            }
+            // 上下文不许可 → 不做简名绑定，返回原样（限定名路径交给调用方其他解析层）
+            return original;
+        }
+        return resolveIndexedTypeName(index, typeName);
+    }
+
+    /** 简名 → 候选 FQN 的绑定是否被调用方上下文许可。 */
+    /** 类 FQN（含嵌套）→ 包名：最后一个 {@code .}（置于任何 {@code $} 之前）之前的部分。 */
+    static String packageOfClassName(String classFqn) {
+        if (classFqn == null || classFqn.isEmpty()) {
+            return "";
+        }
+        int dot = classFqn.lastIndexOf('.');
+        return dot > 0 ? classFqn.substring(0, dot) : "";
+    }
+
+    private static boolean admitsSimpleNameBinding(String candidateFqn,
+                                                   Map<String, String> importMap,
+                                                   String callerPackage) {
+        if (candidateFqn == null || candidateFqn.isEmpty()) {
+            return false;
+        }
+        int cut = Math.max(candidateFqn.lastIndexOf('.'), candidateFqn.lastIndexOf('$'));
+        String candidatePackage = cut > 0 ? candidateFqn.substring(0, cut) : "";
+        if (candidatePackage.equals("java.lang")) {
+            return true;
+        }
+        if (callerPackage != null && !callerPackage.isEmpty()
+                && callerPackage.equals(candidatePackage)) {
+            return true;
+        }
+        if (importMap != null) {
+            for (String importedFqn : importMap.values()) {
+                if (importedFqn == null || importedFqn.isEmpty()) {
+                    continue;
+                }
+                if (candidateFqn.equals(importedFqn) || candidateFqn.startsWith(importedFqn + "$")) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     /** 判断类型是否已被 Phase 1 全局声明索引登记。 */
     public static boolean isIndexedType(Map<String, String> index, String typeName) {
         if (index == null || typeName == null || typeName.isEmpty()) {
@@ -2152,7 +2226,10 @@ public class MethodCallGraphGenerator {
             } else {
                 String resolvedOwner = resolveExpressionTypeName(scope, importMap, localTypeMap);
                 if (resolvedOwner != null && !resolvedOwner.isEmpty()) {
-                    owner = resolveIndexedTypeName(globalDeclarationIndex, resolvedOwner);
+                    // TODO-195：裸简名候选绑定须被调用方上下文许可（同包/import/java.lang），
+                    // 防增量子集索引下的伪唯一候选把调用边拼到同名异包类上
+                    owner = resolveIndexedTypeNameWithContext(globalDeclarationIndex, resolvedOwner,
+                            importMap, packageOfClassName(callerClassName));
                 } else {
                     String scopeStr = scope.toString();
                     int ltIdx = scopeStr.indexOf('<');

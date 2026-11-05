@@ -41,6 +41,8 @@ export type PatrolResultRow = {
   priorityScore?: number | null;
   verdict: PatrolVerdict;
   category?: string | null;
+  /** 合成规则码（与漏洞表 slink 同构：entry-patrol-<category 小写>）；failed/skipped 行为空 */
+  ruleCode?: string | null;
   severity?: string | null;
   detail?: string | null;
   authzPresent?: string | null;

@@ -5,6 +5,7 @@ import com.alibaba.fastjson2.JSONArray;
 import com.alibaba.fastjson2.JSONObject;
 
 import java.io.BufferedReader;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
@@ -15,9 +16,15 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * OpenAI 兼容 {@code POST /embeddings}。失败返回 null，由调用方回退哈希向量。
+ * 同源 embedding：OpenAI 兼容 /embeddings。
+ * 输入按 {@link #EMBED_INPUT_MAX_CHARS} 前缀截断——实测（Nacos 基准，2026-11）
+ * GLM embeddings 对高 token 密度文本（压缩 JS 等）在约 512 tokens 以上报
+ * HTTP 400 code=1210；代码 chunk 取前缀已保留包名/类名/签名等最强语义锚点。
  */
 public final class OpenAiCompatibleEmbeddingClient {
+
+    /** 单条 embedding 输入的截断长度（字符，取前缀）。见类注释 1210 实证。 */
+    private static final int EMBED_INPUT_MAX_CHARS = 400;
 
     private static final int CONNECT_MS = 8000;
     private static final int READ_MS = 25000;
@@ -34,13 +41,18 @@ public final class OpenAiCompatibleEmbeddingClient {
             body.put("model", model == null || model.trim().isEmpty() ? "text-embedding-3-small" : model.trim());
             JSONArray input = new JSONArray();
             for (int i = 0; i < inputs.size(); i++) {
-                input.add(inputs.get(i) == null ? "" : inputs.get(i));
+                String text = inputs.get(i) == null ? "" : inputs.get(i);
+                if (text.length() > EMBED_INPUT_MAX_CHARS) {
+                    text = text.substring(0, EMBED_INPUT_MAX_CHARS);
+                }
+                input.add(text);
             }
             body.put("input", input);
             String raw = postJson(embeddingsUrl(endpoint), apiKey, body.toJSONString());
             return parseEmbeddings(raw, inputs.size());
         } catch (Exception e) {
-            return null;
+            // 上抛而非吞掉：调用方按批回退哈希时 warn 可携带失败原因
+            throw new IllegalStateException("embeddings 调用失败: " + e.getMessage(), e);
         }
     }
 
@@ -126,7 +138,13 @@ public final class OpenAiCompatibleEmbeddingClient {
                 sb.append(line);
             }
             if (code < 200 || code >= 300) {
-                return null;
+                // 抛出而非静默 null：让上层 warn 携带状态码与响应片段，
+                // 便于定位限流/模型不支持等问题（此前查询侧 embedding 失败只显示"上游失败"）
+                String snippet = sb.toString();
+                if (snippet.length() > 200) {
+                    snippet = snippet.substring(0, 200);
+                }
+                throw new IOException("embeddings HTTP " + code + " body=" + snippet);
             }
             return sb.toString();
         } finally {

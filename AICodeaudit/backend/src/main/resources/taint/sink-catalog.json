@@ -5,6 +5,8 @@
     { "match": "processbuilder.start", "args": [-1], "note": "命令在 receiver 上" },
     { "match": "objectinputstream.readobject", "args": [-1], "note": "反序列化流在 receiver 上" },
     { "match": "xmldecoder.readobject", "args": [-1] },
+    { "match": "preparedstatement.execute", "args": [0, -1], "note": "第四轮能力提升：零参 execute() 执行构造期拼接 SQL——receiver 污点=prepareStatement(污点 sql) 返回值，-1 槽位承接（须排在 java.sql.statement. 通用条目之前，首条命中不遮蔽；纯 Statement 规则键不含本串，不受影响）" },
+    { "match": "callablestatement.executequery", "args": [0, -1], "note": "第四轮：零参 executeQuery() 同理（prepareCall 污点 SQL）" },
     { "match": "java.sql.statement.", "args": [0], "note": "SQL 文本参数" },
     { "match": "java.sql.preparedstatement.", "args": [0] },
     { "match": "java.sql.callablestatement.", "args": [0] },

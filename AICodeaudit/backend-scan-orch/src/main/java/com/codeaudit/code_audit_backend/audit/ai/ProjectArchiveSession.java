@@ -748,9 +748,11 @@ public class ProjectArchiveSession implements AutoCloseable {
         return "### 补充 Go 源码: " + path + "\n```go\n" + body + "\n```";
     }
 
-    /** 脚本源文件扩展(PHP/JS 家族,整文件回传适用)。 */
+    /** 脚本源文件扩展(PHP/JS 家族 + Python,整文件回传适用)。
+     * G2（2026-11-04 复核批量排查）：补 .py——PYTHON_SAST 逻辑签名的方法块取码
+     * 走脚本源通道，缺失导致帧内方法体永远为空（P115 全部复核的根因之一）。 */
     private static final String[] SCRIPT_SOURCE_EXTS = {
-            ".php", ".js", ".ts", ".jsx", ".tsx", ".mjs", ".cjs"
+            ".php", ".js", ".ts", ".jsx", ".tsx", ".mjs", ".cjs", ".py"
     };
 
     /**

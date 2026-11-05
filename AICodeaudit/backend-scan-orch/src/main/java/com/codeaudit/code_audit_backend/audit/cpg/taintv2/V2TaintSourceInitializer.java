@@ -62,9 +62,11 @@ public final class V2TaintSourceInitializer {
             boolean assumed = applyChainEntrySources(
                     pollutionSourceMap, paramList, webSources, method, fullCode,
                     frameworkSourceEntries);
-            // 入口层：链首 Source 分类（taxonomy 多档化），随结果透出供可信度基础分使用
+            // 入口层：链首 Source 分类（taxonomy 多档化），随结果透出供可信度基础分使用；
+            // 方法域收窄（调研 §10-1）：方法注解/用法标记只对链首方法文本块生效
             SourceClassifier.SourceKind sourceKind = SourceClassifier.classify(
-                    webSources, paramList, fullCode, assumed, frameworkSourceEntries);
+                    webSources, paramList, fullCode, assumed, frameworkSourceEntries,
+                    method != null ? method.getMethodBlock() : null);
             // TODO-138：链首 Web 源细档类别（header/cookie/param/body/...），供 finding 级输入源标记
             Set<String> sourceCategories = webSources.isEmpty()
                     ? java.util.Collections.<String>emptySet()
@@ -219,7 +221,8 @@ public final class V2TaintSourceInitializer {
             return false;
         }
         SourceClassifier.SourceKind kind = SourceClassifier.classify(
-                webSources, paramList, fullCode, false, frameworkSourceEntries);
+                webSources, paramList, fullCode, false, frameworkSourceEntries,
+                method != null ? method.getMethodBlock() : null);
         if (SourceClassifier.allowsAllParameterTaint(kind) && !paramList.isEmpty()) {
             String methodLabel = method != null ? method.getName() : "?";
             log.debug("V2 链首识别到非 Web 入口 {}，按入口参数标污且允许权威判定 method={}",

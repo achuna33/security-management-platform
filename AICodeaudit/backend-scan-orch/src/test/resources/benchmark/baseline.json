@@ -5,23 +5,23 @@
 	"caseCount":198,
 	"parseErrors":0,
 	"overall":{
-		"precision":0.682927,
-		"recall":0.271845,
-		"f1":0.388889,
-		"tp":28,
-		"fp":13,
-		"fn":75,
-		"tn":82
+		"precision":0.978261,
+		"recall":0.436893,
+		"f1":0.604027,
+		"tp":45,
+		"fp":1,
+		"fn":58,
+		"tn":94
 	},
 	"perCategory":{
 		"cmdi":{
-			"precision":0.5,
-			"recall":0.333333,
-			"f1":0.4,
-			"tp":3,
-			"fp":3,
-			"fn":6,
-			"tn":6,
+			"precision":1.0,
+			"recall":0.444444,
+			"f1":0.615385,
+			"tp":4,
+			"fp":0,
+			"fn":5,
+			"tn":9,
 			"sinkModeled":true
 		},
 		"crypto":{
@@ -45,22 +45,22 @@
 			"sinkModeled":false
 		},
 		"ldapi":{
-			"precision":0.333333,
-			"recall":0.5,
-			"f1":0.4,
-			"tp":1,
-			"fp":2,
-			"fn":1,
-			"tn":0,
+			"precision":1.0,
+			"recall":1.0,
+			"f1":1.0,
+			"tp":2,
+			"fp":0,
+			"fn":0,
+			"tn":2,
 			"sinkModeled":true
 		},
 		"pathtraver":{
 			"precision":1.0,
-			"recall":0.2,
-			"f1":0.333333,
-			"tp":2,
+			"recall":0.6,
+			"f1":0.75,
+			"tp":6,
 			"fp":0,
-			"fn":8,
+			"fn":4,
 			"tn":10,
 			"sinkModeled":true
 		},
@@ -75,13 +75,13 @@
 			"sinkModeled":false
 		},
 		"sqli":{
-			"precision":0.875,
-			"recall":0.35,
-			"f1":0.5,
-			"tp":7,
-			"fp":1,
-			"fn":13,
-			"tn":16,
+			"precision":1.0,
+			"recall":0.7,
+			"f1":0.823529,
+			"tp":14,
+			"fp":0,
+			"fn":6,
+			"tn":17,
 			"sinkModeled":true
 		},
 		"trustbound":{
@@ -115,13 +115,13 @@
 			"sinkModeled":true
 		},
 		"xss":{
-			"precision":0.666667,
-			"recall":0.777778,
-			"f1":0.717949,
-			"tp":14,
-			"fp":7,
-			"fn":4,
-			"tn":8,
+			"precision":0.947368,
+			"recall":1.0,
+			"f1":0.972973,
+			"tp":18,
+			"fp":1,
+			"fn":0,
+			"tn":14,
 			"sinkModeled":true
 		}
 	}

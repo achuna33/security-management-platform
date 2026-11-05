@@ -1,5 +1,6 @@
 package com.codeaudit.code_audit_backend.audit.cpg.taintv2;
 
+import com.codeaudit.code_audit_backend.analysis.chain.graph.CallGraphAdjacency;
 import com.codeaudit.code_audit_backend.audit.cpg.CPGFlowService;
 import com.codeaudit.code_audit_backend.audit.cpg.CPGGraph;
 import com.codeaudit.code_audit_backend.scan.ScanStageExecutorService;
@@ -88,7 +89,8 @@ class StainTrackingEngineV2HopMemoTest {
                 cpgFlowService,
                 properties,
                 mock(ClassDecompileCacheService.class),
-                mock(ScanStageExecutorService.class));
+                mock(ScanStageExecutorService.class),
+                mock(CallGraphAdjacency.class));
         ReflectionTestUtils.setField(engine, "uploadFilePath", "/tmp");
         return engine;
     }

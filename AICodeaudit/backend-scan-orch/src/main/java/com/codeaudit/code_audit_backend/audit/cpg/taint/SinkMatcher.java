@@ -22,6 +22,30 @@ public final class SinkMatcher {
     static final String PATTERN_ONLY_SINK_REASON =
             "模式型命中：Sink 为零参数调用，无危险参数位可污染，污点传播/净化判定不适用，按候选处理（需人工确认使用场景）";
 
+    /**
+     * G4（2026-11-04 复核批量排查）：结构性不可利用终局原因——零参数 Sink 且规则声明的危险位
+     * 不含 receiver（receiver 型零参调用如 PreparedStatement.executeQuery() 仍走候选）。
+     * 复核排查实证 17 条该形态复核全为误报方向（nacos HttpSimpleClient/若依异常处理器等）。
+     */
+    static final String UNEXPLOITABLE_ZERO_ARG_REASON =
+            "结构性不可利用：Sink 调用为零实参且规则危险参数位不含 receiver，攻击载荷无承载位（UNEXPLOITABLE，evidence-only）";
+
+    /**
+     * G4：零参数 Sink 是否可签发 UNEXPLOITABLE 终局。
+     * 保守条件：必须持有规则 Sink 规格（未知语义的 Sink 不猜）；receiver 型危险位（-1）除外。
+     */
+    static boolean zeroArgSinkStructurallyUnexploitable(String sinkLogicalId, TaintSinkSpec sinkSpec) {
+        if (sinkLogicalId == null || sinkSpec == null
+                || !TaintSinkSpec.isZeroArgumentSignature(sinkLogicalId)) {
+            return false;
+        }
+        java.util.Set<Integer> dangerous = sinkSpec.dangerousArgumentIndices(sinkLogicalId);
+        // null/空 = 未声明危险位（回退"至少一个实参被污染"）→ 零实参即结构性无承载位；
+        // 含 RECEIVER_INDEX（-1）= receiver 型零参调用（executeQuery 等）→ 保持候选
+        return dangerous == null || dangerous.isEmpty()
+                || !dangerous.contains(Integer.valueOf(TaintSinkSpec.RECEIVER_INDEX));
+    }
+
     /** 末跳/断跳判定结果：命中标志 + 最终 verdict + 降级原因（可空）。 */
     public static final class Outcome {
         private final boolean hit;
@@ -56,9 +80,18 @@ public final class SinkMatcher {
                                           TaintSinkSpec sinkSpec,
                                           boolean assumedSource,
                                           boolean incompleteBinding) {
-        boolean hit = TaintSinkArgumentPolicy.isConfirmedHit(
-                sinkLogicalId, taintedArgumentIndices, sinkSpec.dangerousArgumentIndices(sinkLogicalId));
+        // G4 附带健壮性：无规格（语义未知）时走无目录口径，且不签发 UNEXPLOITABLE（无签发权不猜）
+        boolean hit = sinkSpec != null
+                ? TaintSinkArgumentPolicy.isConfirmedHit(
+                        sinkLogicalId, taintedArgumentIndices, sinkSpec.dangerousArgumentIndices(sinkLogicalId))
+                : TaintSinkArgumentPolicy.isConfirmedHit(sinkLogicalId, taintedArgumentIndices);
         if (!hit && TaintSinkSpec.isZeroArgumentSignature(sinkLogicalId)) {
+            // G4：零参数 + 危险位不含 receiver + 持有规则规格 → UNEXPLOITABLE 终局
+            // （evidence-only 不落漏洞行不进 AI 审计，消灭"到达即候选→人工确认"复核族）；
+            // receiver 型 / 无规格的零参 Sink 维持候选口径
+            if (zeroArgSinkStructurallyUnexploitable(sinkLogicalId, sinkSpec)) {
+                return new Outcome(false, FindingVerdict.UNEXPLOITABLE, UNEXPLOITABLE_ZERO_ARG_REASON);
+            }
             // 模式型短路：零参数 Sink 不存在可污染的实参位，命中结构性不可能；
             // 链已到达 Sink 即按候选处理，避免 verdict 随方法内无关调用摇摆
             return new Outcome(false, FindingVerdict.CANDIDATE, PATTERN_ONLY_SINK_REASON);
@@ -101,7 +134,22 @@ public final class SinkMatcher {
                                             boolean sanitizerIntercepted,
                                             String sinkLogicalId,
                                             TaintBindingCause bindingFailCause) {
+        return evaluateBrokenHop(assumedSource, incompleteBinding, sanitizerIntercepted,
+                sinkLogicalId, bindingFailCause, null);
+    }
+
+    /** 断跳判定（G4 扩参：末跳目标即最终 Sink 时携带 sinkSpec 供零参数终局判定）。 */
+    public static Outcome evaluateBrokenHop(boolean assumedSource,
+                                            boolean incompleteBinding,
+                                            boolean sanitizerIntercepted,
+                                            String sinkLogicalId,
+                                            TaintBindingCause bindingFailCause,
+                                            TaintSinkSpec sinkSpec) {
         if (TaintSinkSpec.isZeroArgumentSignature(sinkLogicalId)) {
+            // G4：与末跳同口径——零参数 + 非 receiver 危险位 + 持规格 → UNEXPLOITABLE 终局
+            if (zeroArgSinkStructurallyUnexploitable(sinkLogicalId, sinkSpec)) {
+                return new Outcome(false, FindingVerdict.UNEXPLOITABLE, UNEXPLOITABLE_ZERO_ARG_REASON);
+            }
             // 模式型短路：Sink 由调用图可达性确认存在（零参数，无实参可污染），
             // 污点断链/净化拦截均不改变结论，统一判候选，消除 SANITIZED/NOT_REACHABLE 摇摆
             return new Outcome(false, FindingVerdict.CANDIDATE, PATTERN_ONLY_SINK_REASON);

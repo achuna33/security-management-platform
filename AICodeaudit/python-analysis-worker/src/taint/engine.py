@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import ast
+import re
 
 from ..rules import sinks as sink_catalog
 from ..rules.rulepack import rule_meta
@@ -102,6 +103,8 @@ class FunctionInfo(object):
         self.is_handler = False
         self.route_method = None
         self.route_path = None
+        # 路由装饰器形态猜的框架（flask/fastapi/web）；django 约定视图（_mark_handler）为 None
+        self.framework = None
         # round1 摘要
         self.param_sinks = {}            # param -> [{'ruleCode','line','expr'}] 参数可触达的 sink
         self.returns_param_taint = False # 参数污点可流到返回值
@@ -119,6 +122,83 @@ def _expr_text(node):
         return None
 
 
+# ---- handler 参数注入播种（各语言 Web 输入源判定调研 §10-2）--------------------
+
+SIMPLE_PARAM_TYPES = frozenset({'str', 'int', 'float', 'bool', 'bytes', 'complex'})
+# 标量集合注解（list[str] 等）按 query 形参处理
+SEQUENCE_PARAM_ANNOTATIONS = frozenset({'List', 'list', 'Set', 'set', 'Tuple', 'tuple', 'Dict', 'dict'})
+REQUEST_PARAM_ANNOTATIONS = frozenset({'Request', 'HttpRequest'})
+# Flask '<var>' / '<int:id>' 与 FastAPI '{var}' / '{var:path}' 两种模板变量形态
+_PATH_VAR_RE = re.compile(r'<(?:[a-zA-Z_][\w]*:)?([A-Za-z_][A-Za-z0-9_]*)\s*>|\{([A-Za-z_][A-Za-z0-9_]*)(?::[^{}]*)?\}')
+
+
+def _annotation_kind(ann):
+    """形参注解 → simple（标量/query）/ model（自定义模型 body 绑定）/ request（载体）/ None（无注解）。"""
+    if ann is None:
+        return None
+    if isinstance(ann, ast.Name):
+        if ann.id in SIMPLE_PARAM_TYPES:
+            return 'simple'
+        if ann.id in REQUEST_PARAM_ANNOTATIONS:
+            return 'request'
+        return 'model'
+    if isinstance(ann, ast.Attribute):
+        return 'request' if ann.attr in REQUEST_PARAM_ANNOTATIONS else 'model'
+    if isinstance(ann, ast.Subscript):
+        base = ann.value.id if isinstance(ann.value, ast.Name) else ''
+        if base == 'Optional':
+            inner = ann.slice
+            if isinstance(inner, ast.Tuple) and inner.elts:
+                inner = inner.elts[0]
+            return _annotation_kind(inner) if isinstance(inner, (ast.Name, ast.Attribute, ast.Subscript)) else 'model'
+        if base in SEQUENCE_PARAM_ANNOTATIONS:
+            return 'simple'
+        return 'model'
+    return 'model'
+
+
+def _handler_param_bindings(analysis, info):
+    """handler 形参 → (name, kind, category) 播种表。
+
+    - 路由模板变量（Flask '/u/<name>'、FastAPI '/u/{name}'）：path 参数，任何装饰器风格都播
+    - fastapi 信号（装饰器猜 fastapi 或文件 import fastapi）：无注解/标量注解 = query 形参；
+      自定义模型 = body 绑定整对象；Request 载体 = 整对象污点
+    - flask/web 风格：除模板变量与 Request 载体外不播（Flask 不注入额外形参，保 precision）
+    """
+    bindings = []
+    path_vars = set()
+    if info.route_path:
+        for m in _PATH_VAR_RE.finditer(info.route_path):
+            path_vars.add(m.group(1) or m.group(2))
+    all_args = info.node.args.posonlyargs + info.node.args.args + info.node.args.kwonlyargs
+    fastapi = info.framework == 'fastapi' or analysis.is_fastapi_file()
+    for arg in all_args:
+        kind_of = _annotation_kind(arg.annotation)
+        if kind_of == 'request':
+            bindings.append((arg.arg, 'WEB_REQUEST', None))
+        elif arg.arg in path_vars:
+            bindings.append((arg.arg, 'HTTP_PARAMETER', 'HTTP_PARAMETER'))
+        elif fastapi:
+            if kind_of in ('simple', None):
+                bindings.append((arg.arg, 'HTTP_PARAMETER', 'HTTP_PARAMETER'))
+            else:
+                bindings.append((arg.arg, 'HTTP_BODY', 'HTTP_BODY'))
+    return bindings
+
+
+def handler_param_taints(analysis, info):
+    """round2 handler 参数注入播种表（调研 §10-2）；非 handler / django 约定视图返回空。"""
+    if not info.is_handler or not info.framework:
+        return {}
+    line = _lineno(info.node)
+    taints = {}
+    for name, kind, category in _handler_param_bindings(analysis, info):
+        taints[name] = Taint(kind, category, line, name, [
+            {'kind': 'source', 'line': line, 'expr': name},
+        ])
+    return taints
+
+
 class FileAnalysis(object):
     """单文件分析上下文：import 表、函数索引、模块级污点变量、findings 收集。"""
 
@@ -128,6 +208,7 @@ class FileAnalysis(object):
         self.max_call_depth = int(self.options.get('maxCallDepth') or MAX_CALL_DEPTH)
         self.imports = {}        # alias -> module（import os / import os as o）
         self.from_imports = {}   # name -> module.name（from os import system）
+        self.request_aliases = set()  # Request 载体形参名（def v(req: Request) → req 视同 request 单例）
         self.functions = {}      # name -> FunctionInfo（后定义覆盖先定义，与运行语义一致）
         self.module_env = {}     # 模块级变量污点
         self.symbols = []
@@ -194,6 +275,34 @@ class FileAnalysis(object):
             return '.'.join(parts)
         return None
 
+    # 源单例归一名表（调研 §10-2）：from flask import request as req 的 from-import 全名
+    REQUEST_IMPORT_FULLNAMES = frozenset({'flask.request'})
+
+    def is_fastapi_file(self):
+        """文件级 FastAPI 强信号（调研 §10-2）：装饰器对象名猜测（app/flask/router/api）
+        对 @app.get 这类两框架同形装饰器不可靠，import fastapi 才是强证据。"""
+        for full in self.from_imports.values():
+            if full == 'fastapi' or full.startswith('fastapi.'):
+                return True
+        for full in self.imports.values():
+            if full == 'fastapi' or full.startswith('fastapi.'):
+                return True
+        return False
+
+    def normalize_source_chain(self, chain):
+        """源属性链归一（调研 §10-2）：import 别名 / flask.request 全限定 / Request 形参别名
+        统一映射为 request 单例——此前链首必须字面是 request，别名与全限定形态全部漏判。"""
+        head, dot, rest = chain.partition('.')
+        full = self.from_imports.get(head)
+        if full in self.REQUEST_IMPORT_FULLNAMES:
+            return 'request' + (dot + rest if dot else '')
+        if full is None and head in self.request_aliases:
+            # def v(req: Request) → req.headers 归一为 request.headers（命中 fastapi 前缀表）
+            return 'request' + (dot + rest if dot else '')
+        if chain.startswith('flask.request'):
+            return chain[len('flask.'):]
+        return chain
+
 
 # ---- 模块结构索引 -----------------------------------------------------------
 
@@ -235,6 +344,10 @@ class ModuleIndexer(ast.NodeVisitor):
 
     def _register_function(self, node):
         params = [a.arg for a in node.args.args]
+        # Request 载体形参别名登记（调研 §10-2）：def v(req: Request) 的 req 视同 request 单例
+        for arg in node.args.posonlyargs + node.args.args + node.args.kwonlyargs:
+            if _annotation_kind(arg.annotation) == 'request':
+                self.a.request_aliases.add(arg.arg)
         qual = '.'.join(self.scope_stack + [node.name]) if self.scope_stack else node.name
         logical_id = 'python:%s#%s' % (self.a.rel, qual)
         info = FunctionInfo(node.name, node, logical_id, params, node.decorator_list)
@@ -292,19 +405,21 @@ class ModuleIndexer(ast.NodeVisitor):
             info.is_handler = True
             info.route_method = method if method != 'route' else 'GET'
             info.route_path = path or '/'
+            info.framework = ('flask' if 'app' in name or 'flask' in name else 'fastapi'
+                              if 'router' in name or 'api' in name else 'web')
             self.a.routes.append({
                 'method': info.route_method,
                 'path': info.route_path,
                 'handlerLogicalId': info.logical_id,
             })
-            self.a.framework_hints.add('flask' if 'app' in name or 'flask' in name else 'fastapi'
-                                       if 'router' in name or 'api' in name else 'web')
+            self.a.framework_hints.add(info.framework or 'web')
 
     def _mark_handler(self, info):
-        """django 视图无装饰器：首参数名为 request → 入口（route path 基线用 '/' 兜底）。"""
+        """django 视图无装饰器：首参数名为 request（或 Request 载体别名）→ 入口（route path 基线用 '/' 兜底）。"""
         if info.is_handler:
             return
-        if info.params and info.params[0] == 'request':
+        if info.params and (info.params[0] == 'request'
+                            or info.params[0] in self.a.request_aliases):
             info.is_handler = True
             info.route_method = 'ANY'
             info.route_path = '/'
@@ -506,9 +621,11 @@ class FunctionAnalyzer(object):
         value_taint = self.eval_taint(node.value)
         if value_taint:
             return value_taint
-        # 框架源单例：request.args / request.GET（from flask import request 或 flask.request）
+        # 框架源单例：request.args / request.GET（from flask import request 或 flask.request）；
+        # 链首经 normalize_source_chain 归一（import 别名 / 全限定 / Request 形参别名 → request）
         chain = self.a.attr_chain(node)
         if chain:
+            chain = self.a.normalize_source_chain(chain)
             for prefix, kind, category in sink_catalog.TAINT_SOURCE_PREFIXES:
                 if chain == prefix or chain.startswith(prefix + '.') or chain.startswith(prefix + '['):
                     line = _lineno(node)
@@ -1080,11 +1197,12 @@ def analyze_file(rel, source, options=None):
             else:
                 info.returns_direct_source = True
 
-    # round2：真实污点正式分析（框架源 + 模块级污点变量）
+    # round2：真实污点正式分析（框架源 + 模块级污点变量 + handler 参数注入播种）
     for name, info in analysis.functions.items():
         analyzer = FunctionAnalyzer(analysis, info.logical_id, analysis.functions,
                                     {}, call_stack=[info.logical_id])
-        analyzer.analyze_function(info.node, {})
+        # 调研 §10-2：FastAPI query/body/path 形参、路由模板变量、Request 载体播种
+        analyzer.analyze_function(info.node, handler_param_taints(analysis, info))
         analysis.findings.extend(analyzer.sink_findings)
         analysis.calls.extend(analyzer.local_calls)
 

@@ -463,8 +463,12 @@ public class FindingEvidencePersistenceService {
         Map<String, Object> coverage = new LinkedHashMap<String, Object>();
         // Deep language workers currently provide project-local evidence; heap, dynamic dispatch
         // and whole-pipeline coverage remain partial, so the envelope must not claim completeness.
-        coverage.put("complete", Boolean.FALSE);
-        coverage.put("reason", coverageReason(finding));
+        // TODO-194：携带可达性证明的 finding 例外——NOT_REACHABLE 为四事实证明性终局，
+        // 该 finding 的证据集对"不可达"这一结论是完备的，AI 审计守门据此放行否定结论。
+        boolean reachabilityProven = finding != null && finding.getReachabilityProof() != null
+                && !finding.getReachabilityProof().isEmpty();
+        coverage.put("complete", Boolean.valueOf(reachabilityProven));
+        coverage.put("reason", reachabilityProven ? "REACHABILITY_PROVEN" : coverageReason(finding));
         envelope.put("coverage", coverage);
         envelope.put("finding", finding);
         if (callGraphJson != null) {

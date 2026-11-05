@@ -145,6 +145,59 @@ class SourceClassifierTest {
                         + " public void ping() { String ip = getPara(\"ip\"); } }", false));
     }
 
+    @Test
+    void methodScopedMarkersDoNotLeakFromSiblingMethods() {
+        // 各语言 Web 输入源判定调研 §10-1：类内兄弟方法出现 ObjectInputStream，本方法（链首）
+        // 方法块干净 → 不再误判 DESERIALIZATION（此前整类 contains，该档 allowsAllParameterTaint
+        // =true，会把全参当权威污点产出 PROVEN——确定性误报）
+        String loaderClass = "public class Loader {\n"
+                + "  private Object readLegacy(InputStream in) throws Exception {\n"
+                + "    return new java.io.ObjectInputStream(in).readObject(); }\n"
+                + "  public String render(String tpl) { return tpl; } }";
+        assertEquals(SourceClassifier.SourceKind.ASSUMED_ALL_PARAMS, SourceClassifier.classify(
+                null, Collections.singletonList(param("tpl", "String")),
+                loaderClass, true, null,
+                "public String render(String tpl) { return tpl; }"));
+        // 本方法自身方法块含反序列化用法 → 仍判 DESERIALIZATION
+        assertEquals(SourceClassifier.SourceKind.DESERIALIZATION, SourceClassifier.classify(
+                null, Collections.singletonList(param("in", "java.io.InputStream")),
+                loaderClass, false, null,
+                "private Object readLegacy(InputStream in) throws Exception {\n"
+                        + "  return new java.io.ObjectInputStream(in).readObject(); }"));
+        // 兄弟方法的方法级注解（@KafkaListener）不再给本方法 MQ 档（同为全参权威污点误报面）
+        String mqClass = "public class Mq {\n"
+                + "  @KafkaListener(topics=\"t\") public void onMessage(String msg) { }\n"
+                + "  public String format(String v) { return v; } }";
+        assertEquals(SourceClassifier.SourceKind.ASSUMED_ALL_PARAMS, SourceClassifier.classify(
+                null, Collections.singletonList(param("v", "String")),
+                mqClass, true, null,
+                "public String format(String v) { return v; }"));
+        // 类域标记不受收窄影响：类级 @RocketMQMessageListener 仍给类内方法 MQ 档
+        assertEquals(SourceClassifier.SourceKind.MQ, SourceClassifier.classify(
+                null, Collections.singletonList(param("v", "String")),
+                "@RocketMQMessageListener(topic=\"t\")\npublic class Mq2 {\n"
+                        + "  public String format(String v) { return v; } }",
+                true, null,
+                "public String format(String v) { return v; }"));
+        // JAX-RS 动词/参数注解同为方法域：兄弟资源方法的 @GET 不再给本方法 WEB 档；
+        // 本方法自身带 @GET/@QueryParam 时照常 WEB_REQUEST
+        String verbsClass = "public class S {\n"
+                + "  @GET public String find(@QueryParam(\"q\") String q) { return q; }\n"
+                + "  public String util(String v) { return v; } }";
+        assertEquals(SourceClassifier.SourceKind.ASSUMED_ALL_PARAMS, SourceClassifier.classify(
+                null, Collections.singletonList(param("v", "String")),
+                verbsClass, true, null,
+                "public String util(String v) { return v; }"));
+        assertEquals(SourceClassifier.SourceKind.WEB_REQUEST, SourceClassifier.classify(
+                null, Collections.singletonList(param("q", "String")),
+                verbsClass, true, null,
+                "@GET public String find(@QueryParam(\"q\") String q) { return q; }"));
+        // 方法文本缺失（null）回落整类文本（旧行为回归闸）
+        assertEquals(SourceClassifier.SourceKind.DESERIALIZATION, SourceClassifier.classify(
+                null, Collections.singletonList(param("tpl", "String")),
+                loaderClass, true, null, null));
+    }
+
     private static CodeParser.ParameterInfo param(String name, String type) {
         CodeParser.ParameterInfo p = new CodeParser.ParameterInfo();
         p.setName(name);

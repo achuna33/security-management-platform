@@ -77,6 +77,11 @@ public class SupplementMethodService {
                     || ProjectArchiveSession.looksLikeScriptSourceHint(methodHint)
                     || ProjectArchiveSession.looksLikeGoSourceHint(methodHint);
             if (wholeFileHint ? classQuota >= 2 : processed >= MAX_METHODS_PER_ROUND) {
+                // G12（2026-11-05 残行总结）：配额满时明示而非沉默——残行证词
+                // 「候选类连续两轮列入 requested_methods 但未回传且未被声明不存在」的根因
+                // 即此静默 break 被模型误读为「代码包中不存在」。
+                appendSupplementLine(chunks, "【本轮补码配额已满：剩余请求未处理，"
+                        + "请下一轮继续点名重试（并非项目代码包中不存在）】");
                 break;
             }
             if (wholeFileHint) {
@@ -115,18 +120,37 @@ public class SupplementMethodService {
             }
 
             String sig = frame.getLogicalSignature();
-            if (supplemented.contains(sig)) {
+            // G2（2026-11-04 复核批量排查）：去重只在「真实送达过代码块」时生效——
+            // 旧逻辑在取码前就记账，首轮 MISSING（如 python 帧方法体为空）后签名被永久拉黑，
+            // 后续请求全部 ALREADY_SENT 且不带块（P115 全部复核的「补码死锁」形态）。
+            if (supplemented.contains(sig) && StringUtils.hasText(frame.getMethodBlock())) {
                 alreadyProvided++;
+                // TODO-129 同款：ALREADY_SENT 也重发既有块，防轮次沉默被误读为「代码包中不存在」
+                String reChunk = callChainCodeExtractor.buildSupplementCodeBlocks(
+                        CallChainFrame.builder()
+                                .logicalSignature(frame.getLogicalSignature())
+                                .normalizedSignature(frame.getNormalizedSignature())
+                                .className(frame.getClassName())
+                                .methodName(frame.getMethodName())
+                                .file(frame.getFile())
+                                .line(frame.getLine())
+                                .role(frame.getRole())
+                                .codeSource(CallChainFrame.CodeSource.PROJECT)
+                                .fullCode(true)
+                                .methodBlock(frame.getMethodBlock())
+                                .index(frame.getIndex())
+                                .build());
+                appendSupplementLine(chunks, reChunk);
                 items.add(SupplementMethodItem.builder()
                         .requested(hint)
                         .resolvedSignature(sig)
                         .status(SupplementMethodStatus.ALREADY_SENT)
-                        .message("本会话已补发过该方法")
+                        .message("本会话已补发过该方法（重发既有块）")
+                        .chunk(reChunk)
                         .build());
                 continue;
             }
 
-            supplemented.add(sig);
             String fullBlock = frame.getMethodBlock();
             if (!StringUtils.hasText(fullBlock)) {
                 // 内容库优先(docs/supplement-code-store-design.md §6.2):Router 为双链路唯一取码源,
@@ -141,6 +165,8 @@ public class SupplementMethodService {
             }
 
             if (StringUtils.hasText(fullBlock)) {
+                // 只有成功送达才记账（G2：MISSING 不再占用去重名额，下轮可重试）
+                supplemented.add(sig);
                 ctx.applyMethodBlockToFrame(frame, fullBlock);
                 callChainCodeExtractor.refreshPromptPayload(ctx);
                 String chunk = callChainCodeExtractor.buildSupplementCodeBlocks(
@@ -284,7 +310,13 @@ public class SupplementMethodService {
         // 证据闭包未命中帧：归档也无 → OUT_OF_CLOSURE（禁止当「不是漏洞」的未知）
         // TODO-121 S3：零命中时附相近类名候选，把模型从盲猜变定向重试
         String near = nearClassCandidatesGuidance(archiveSession, methodHint);
-        String msg = "【无法提供请求方法: " + methodHint + "；未在项目代码包中找到该方法的实现】"
+        // G6（2026-11-04 复核批量排查）：制品全文检索确认缺失 = 排除性证据，不是信息缺口——
+        // 模型可据此下「制品内无此文件（如无 web.xml/SecurityConfig=无鉴权配置）」类终局，
+        // 不必因「拿不到」悬置复核（P98 巡检 11 条 SUPPLEMENT_UNRESOLVED 卡死形态）。
+        String confirmedAbsent = near.isEmpty() && archiveSession != null && archiveSession.isZipReady()
+                ? "；已检索全部制品条目，确认不存在该类/文件（可作为排除性证据使用，例如确认制品内无对应鉴权/配置定义）"
+                : "";
+        String msg = "【无法提供请求方法: " + methodHint + "；未在项目代码包中找到该方法的实现" + confirmedAbsent + "】"
                 + (near.isEmpty() ? "" : "\n" + near);
         return SupplementMethodItem.builder()
                 .requested(methodHint)

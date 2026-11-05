@@ -710,6 +710,72 @@ public class CallChainCodeExtractor {
         return suffix;
     }
 
+    /**
+     * G2（2026-11-04）：PYTHON_SAST 方法块解析（python:相对路径#函数 或 python:相对路径#Class.method）。
+     * 与 PHP 同款：loadScriptSourceResource 取整文件 → def 行定位 → 40 行切片；
+     * 找不到 def 行退整文件（fixture 级小文件可全文回传）。
+     */
+    private String resolvePythonScriptBlock(ProjectArchiveSession session,
+                                            String logicalSignature,
+                                            String entryHint,
+                                            String lineHint) {
+        String file = pythonFilePath(logicalSignature, entryHint);
+        if (!StringUtils.hasText(file) || session == null) {
+            return null;
+        }
+        ProjectArchiveSession.TextResourceResult text = session.loadScriptSourceResource(file);
+        if (text == null || !StringUtils.hasText(text.getContent())) {
+            return null;
+        }
+        String method = pythonMethodName(logicalSignature);
+        if (!StringUtils.hasText(method)) {
+            return text.getContent();
+        }
+        Integer center = parsePositiveLine(lineHint);
+        if (center == null) {
+            center = findPythonDefLine(text.getContent(), method);
+        }
+        if (center == null) {
+            return text.getContent();
+        }
+        return sliceAroundLine(text.getContent(), center.intValue(), 40);
+    }
+
+    private static String pythonFilePath(String logicalSignature, String entryHint) {
+        if (StringUtils.hasText(entryHint) && entryHint.toLowerCase(java.util.Locale.ROOT).endsWith(".py")
+                && entryHint.indexOf('#') < 0) {
+            return entryHint.trim();
+        }
+        if (!AuditLanguageResolver.isPythonSignature(logicalSignature)) {
+            return entryHint;
+        }
+        String rest = logicalSignature.substring(AuditLanguageResolver.PYTHON_SIGNATURE_PREFIX.length());
+        int hash = rest.indexOf('#');
+        return hash >= 0 ? rest.substring(0, hash) : rest;
+    }
+
+    private static String pythonMethodName(String logicalSignature) {
+        String raw = phpMethodName(logicalSignature);
+        if (!StringUtils.hasText(raw)) {
+            return "";
+        }
+        // Class.method → method（def 声明在类体内，方法名匹配末段）
+        int dot = raw.lastIndexOf('.');
+        return dot >= 0 ? raw.substring(dot + 1) : raw;
+    }
+
+    private static Integer findPythonDefLine(String content, String method) {
+        String[] lines = content.split("\n", -1);
+        java.util.regex.Pattern pattern = java.util.regex.Pattern.compile(
+                "(async\\s+)?def\\s+" + java.util.regex.Pattern.quote(method) + "\\s*\\(");
+        for (int i = 0; i < lines.length; i++) {
+            if (pattern.matcher(lines[i]).find()) {
+                return Integer.valueOf(i + 1);
+            }
+        }
+        return null;
+    }
+
     private static Integer parsePositiveLine(String lineHint) {
         if (!StringUtils.hasText(lineHint)) {
             return null;
@@ -772,6 +838,11 @@ public class CallChainCodeExtractor {
             }
             if (isPhpFrame(logicalSignature, entryHint)) {
                 return resolvePhpScriptBlock(session, logicalSignature, entryHint, lineHint);
+            }
+            // G2（2026-11-04 复核批量排查）：PYTHON_SAST 逻辑签名（python:相对路径#函数或类.方法）
+            // 此前无人分发，落到 Java 语义必然取空 → 帧方法体永远缺失。与 PHP 同款脚本块解析。
+            if (AuditLanguageResolver.isPythonSignature(logicalSignature)) {
+                return resolvePythonScriptBlock(session, logicalSignature, entryHint, lineHint);
             }
             return session.resolveMethodBlock(logicalSignature, entryHint).getMethodBlock();
         }

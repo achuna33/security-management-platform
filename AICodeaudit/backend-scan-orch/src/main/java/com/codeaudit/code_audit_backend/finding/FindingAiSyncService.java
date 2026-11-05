@@ -1,5 +1,7 @@
 package com.codeaudit.code_audit_backend.finding;
 
+import com.alibaba.fastjson2.JSON;
+import com.alibaba.fastjson2.JSONObject;
 import com.codeaudit.code_audit_backend.model.ProjectFinding;
 import com.codeaudit.code_audit_backend.repository.ProjectFindingRepository;
 import lombok.RequiredArgsConstructor;
@@ -13,11 +15,40 @@ import java.time.LocalDateTime;
 @RequiredArgsConstructor
 public class FindingAiSyncService {
 
+    private static final String CONCLUSION_NEEDS_REVIEW = "需要人工复核";
+
     private final FindingRegistryProperties properties;
     private final FindingAiSuggestionMapper suggestionMapper;
     private final ProjectFindingRepository projectFindingRepository;
     private final FindingActivityService findingActivityService;
     private final FindingDiffResultCache findingDiffResultCache;
+
+    /**
+     * 复核分桶码解析（TODO-121 S5c 透出）：优先取守门改写 JSON 的 review_reason_code；
+     * 无码但归一化结论为「需要人工复核」= 模型自请复核/中间态 → MODEL_UNCERTAIN；
+     * 终局结论（存在漏洞/不是漏洞）返回 null。
+     * G9（2026-11-04）：public 化供 backend 批量重审筛选复用（与台账落库同一解析口径）。
+     */
+    public static String resolveReviewReasonCode(String aiAuditResult, String aiAuditConclusion) {
+        if (StringUtils.hasText(aiAuditResult)) {
+            String trimmed = aiAuditResult.trim();
+            if (trimmed.startsWith("{")) {
+                try {
+                    JSONObject json = JSON.parseObject(trimmed);
+                    String code = json != null ? json.getString("review_reason_code") : null;
+                    if (StringUtils.hasText(code)) {
+                        return code.trim();
+                    }
+                } catch (Exception ignore) {
+                    // 非 JSON / 半截 JSON：落入结论推导
+                }
+            }
+        }
+        if (aiAuditConclusion != null && aiAuditConclusion.contains(CONCLUSION_NEEDS_REVIEW)) {
+            return "MODEL_UNCERTAIN";
+        }
+        return null;
+    }
 
     @Transactional
     public void syncAiAuditResult(ProjectFinding finding,
@@ -29,6 +60,7 @@ public class FindingAiSyncService {
         }
         finding.setAiAuditResult(aiAuditResult);
         finding.setAiAuditConclusion(aiAuditConclusion);
+        finding.setReviewReasonCode(resolveReviewReasonCode(aiAuditResult, aiAuditConclusion));
         String suggested = suggestionMapper.suggestStatus(aiAuditConclusion, aiAuditResult);
         finding.setAiSuggestedStatus(suggested);
         finding.setUpdatedAt(LocalDateTime.now());
@@ -67,7 +99,8 @@ public class FindingAiSyncService {
         if (!properties.isAiAutoApplySuggestion()) {
             String suggested = suggestionMapper.suggestStatus(aiAuditConclusion, aiAuditResult);
             projectFindingRepository.updateAiAuditById(
-                    findingId, aiAuditResult, aiAuditConclusion, suggested, LocalDateTime.now());
+                    findingId, aiAuditResult, aiAuditConclusion, suggested,
+                    resolveReviewReasonCode(aiAuditResult, aiAuditConclusion), LocalDateTime.now());
             return;
         }
         projectFindingRepository.findById(findingId).ifPresent(finding ->

@@ -1,6 +1,7 @@
 package com.codeaudit.code_audit_backend.audit.cpg.taintv2;
 
 import com.codeaudit.code_audit_backend.analysis.FindingVerdict;
+import com.codeaudit.code_audit_backend.analysis.chain.graph.CallGraphAdjacency;
 import com.codeaudit.code_audit_backend.audit.cpg.CPGFlowService;
 import com.codeaudit.code_audit_backend.audit.cpg.CPGGraph;
 import com.codeaudit.code_audit_backend.audit.cpg.taint.TaintFindingKeys;
@@ -58,7 +59,8 @@ class StainTrackingEngineV2DetailedTest {
                 mock(CPGFlowService.class),
                 properties,
                 mock(ClassDecompileCacheService.class),
-                mock(ScanStageExecutorService.class));
+                mock(ScanStageExecutorService.class),
+                mock(CallGraphAdjacency.class));
         ReflectionTestUtils.setField(engine, "uploadFilePath", tempDir.toString());
 
         TaintTrackingReport report = engine.parseDetailed(7, relationships());
@@ -304,7 +306,8 @@ class StainTrackingEngineV2DetailedTest {
                 cpgFlowService,
                 properties,
                 new ClassDecompileCacheService(256),
-                ScanStageExecutorService.direct());
+                ScanStageExecutorService.direct(),
+                mock(CallGraphAdjacency.class));
         ReflectionTestUtils.setField(engine, "uploadFilePath", tempDir.toString());
         return engine;
     }
@@ -322,7 +325,8 @@ class StainTrackingEngineV2DetailedTest {
                 cpgFlowService,
                 properties,
                 mock(ClassDecompileCacheService.class),
-                mock(ScanStageExecutorService.class));
+                mock(ScanStageExecutorService.class),
+                mock(CallGraphAdjacency.class));
         ReflectionTestUtils.setField(engine, "uploadFilePath", tempDir.toString());
         return engine;
     }

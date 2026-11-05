@@ -43,6 +43,7 @@ public class EntryPatrolJobService {
     private final EntryInventoryService entryInventoryService;
     private final com.codeaudit.code_audit_backend.finding.CrossStreamMergeService crossStreamMergeService;
     private final com.codeaudit.code_audit_backend.finding.FindingMergeService findingMergeService;
+    private final EntryPatrolDeepAuditService entryPatrolDeepAuditService;
 
     private final ConcurrentHashMap<Long, AtomicBoolean> activeCancels = new ConcurrentHashMap<Long, AtomicBoolean>();
 
@@ -131,6 +132,8 @@ public class EntryPatrolJobService {
                     log.warn("[EntryPatrol] 巡检后台账合并失败（不阻断批次）projectId={} reason={}",
                             projectId, mergeEx.getMessage());
                 }
+                // 两段式深审：confirmed/review 权限类行 → 根因级定向复核（开关默认关）
+                entryPatrolDeepAuditService.runQuietly(projectId);
             }
         });
         return new PatrolJobStartResult(jobId, session != null ? session.getId() : null);
@@ -205,7 +208,7 @@ public class EntryPatrolJobService {
     public Map<String, Object> getJobResults(Long jobId) {
         EntryPatrolJob job = jobRepository.findById(jobId)
                 .orElseThrow(() -> new IllegalArgumentException("job not found: " + jobId));
-        List<EntryPatrolResult> rows = resultRepository.findByJobIdOrderByIdAsc(jobId);
+        List<EntryPatrolResult> rows = resultRepository.findLatestRowsByJobId(jobId);
         Map<String, Object> m = new HashMap<String, Object>();
         m.put("jobId", jobId);
         m.put("projectId", job.getProjectId());
@@ -269,6 +272,10 @@ public class EntryPatrolJobService {
         m.put("priorityScore", r.getPriorityScore());
         m.put("verdict", r.getVerdict());
         m.put("category", r.getCategory());
+        // rule_code 列后补——存量行（列增前落库）由 category 兜底还原同一合成码
+        m.put("ruleCode", r.getRuleCode() != null ? r.getRuleCode()
+                : (r.getCategory() != null && !r.getCategory().trim().isEmpty()
+                        ? EntryPatrolOrchestrator.patrolRuleCode(r.getCategory()) : null));
         m.put("severity", r.getSeverity());
         m.put("detail", r.getDetail());
         m.put("authzPresent", r.getAuthzPresent());
@@ -276,6 +283,7 @@ public class EntryPatrolJobService {
         m.put("authzDetail", r.getAuthzDetail());
         m.put("ownershipBinding", r.getOwnershipBinding());
         m.put("clientTrustViolation", r.getClientTrust());
+        m.put("controlEffective", r.getControlEffective());
         m.put("riskEvidence", r.getRiskEvidence());
         m.put("fixSuggestions", r.getFixSuggestions());
         m.put("defectComponents", parseJsonArray(r.getComponentsJson()));
@@ -283,8 +291,24 @@ public class EntryPatrolJobService {
         m.put("vulnerabilityId", r.getVulnerabilityId());
         m.put("tokens", r.getTokens());
         m.put("durationMs", r.getDurationMs());
+        // 两段式深审结论（未深审为 null）
+        m.put("deepVerdict", r.getDeepVerdict());
+        m.put("deepResult", parseJsonObject(r.getDeepResultJson()));
+        m.put("deepVulnerabilityId", r.getDeepVulnerabilityId());
+        m.put("deepAuditedAt", r.getDeepAuditedAt());
         m.put("createdAt", r.getCreatedAt());
         return m;
+    }
+
+    private static Object parseJsonObject(String json) {
+        if (json == null || json.trim().isEmpty()) {
+            return null;
+        }
+        try {
+            return com.alibaba.fastjson2.JSON.parse(json);
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     private static List<Object> parseJsonArray(String json) {

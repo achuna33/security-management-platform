@@ -1,0 +1,12 @@
+{
+  "author": "整改-2026-11-03（零提示自主发现能力，Nacos CVE-2021-29442 基准）",
+  "fileCount": 1,
+  "importedAt": "2026-11-03T18:05:00.000000000+08:00",
+  "originalFilename": "source-grounded-audit.zip",
+  "reviewStatus": "CONFIRMED",
+  "reviewedAt": "2026-11-03T18:05:00.000000000+08:00",
+  "reviewedBy": "admin",
+  "skillId": "source-grounded-audit",
+  "version": "1.0.0",
+  "zipSha256": "manual"
+}

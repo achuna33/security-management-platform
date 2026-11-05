@@ -104,14 +104,47 @@ public class LocalRagEmbeddingService {
         for (int start = 0; start < texts.size(); start += BATCH) {
             int end = Math.min(texts.size(), start + BATCH);
             List<String> batch = texts.subList(start, end);
-            List<float[]> vectors = OpenAiCompatibleEmbeddingClient.embed(
-                    cfg.getEndpoint(), cfg.getApiKey(), model, batch);
+            List<float[]> vectors = null;
+            try {
+                vectors = OpenAiCompatibleEmbeddingClient.embed(
+                        cfg.getEndpoint(), cfg.getApiKey(), model, batch);
+            } catch (Exception e) {
+                log.warn("上游 embeddings 失败，本批回退哈希 start={} size={} err={}",
+                        start, batch.size(), e.getMessage());
+            }
             if (vectors == null || vectors.size() != batch.size()) {
-                log.warn("上游 embeddings 失败，本批回退哈希 start={} size={}", start, batch.size());
                 out.addAll(hashAll(batch));
             } else {
                 out.addAll(vectors);
             }
+        }
+        return out;
+    }
+
+    /**
+     * 构建期变体：texts 中 null 条目（调用方已判定跳过向量化的压缩产物）不上送，
+     * 结果对应位置返回 null（索引侧留空向量，检索时哈希兜底）——既不消耗上游
+     * 配额，也不会像哈希回退那样混入与语义索引不同空间的向量。
+     */
+    public List<float[]> embedTextsSkipNulls(List<String> texts, Long projectId) {
+        if (texts == null || texts.isEmpty()) {
+            return Collections.emptyList();
+        }
+        List<Integer> realIdx = new ArrayList<Integer>();
+        List<String> real = new ArrayList<String>();
+        for (int i = 0; i < texts.size(); i++) {
+            if (texts.get(i) != null) {
+                realIdx.add(i);
+                real.add(texts.get(i));
+            }
+        }
+        List<float[]> out = new ArrayList<float[]>(Collections.nCopies(texts.size(), (float[]) null));
+        if (real.isEmpty()) {
+            return out;
+        }
+        List<float[]> embedded = embedTexts(real, embeddingModelName(projectId));
+        for (int j = 0; j < realIdx.size() && j < embedded.size(); j++) {
+            out.set(realIdx.get(j), embedded.get(j));
         }
         return out;
     }
@@ -135,6 +168,44 @@ public class LocalRagEmbeddingService {
             return HashedEmbedding.embed(text);
         }
         return one.get(0);
+    }
+
+    /**
+     * 严格版查询嵌入：上游失败返回 null（不回退哈希）。
+     * 语义检索的索引向量与查询向量必须同空间——上游失败时哈希向量与索引向量
+     * 空间不匹配，余弦相似度退化为噪声，混合评分反而劣于纯关键词检索。
+     * 检索方拿到 null 应降级为纯关键词模式（embedWeight 置 0）。
+     */
+    public float[] embedQueryStrict(String text, String indexSource, String indexModel) {
+        if (!SOURCE_OPENAI.equals(indexSource)) {
+            return HashedEmbedding.embed(text);
+        }
+        String model = StringUtils.hasText(indexModel) ? indexModel.trim() : embeddingModelName(null);
+        List<float[]> one;
+        try {
+            one = embedTextsStrict(Collections.singletonList(text == null ? "" : text), model);
+        } catch (Exception e) {
+            log.warn("查询 embedding 失败，检索将降级纯关键词 err={}", e.getMessage());
+            return null;
+        }
+        if (one == null || one.isEmpty() || one.get(0) == null) {
+            return null;
+        }
+        return one.get(0);
+    }
+
+    /** embedTexts 的严格版：上游失败直接抛出（不回退哈希），供查询侧判空降级。 */
+    private List<float[]> embedTextsStrict(List<String> texts, String model) {
+        SharedModelConfig cfg = resolve();
+        if (cfg == null || !cfg.isOk() || cfg.getProtocol() != LlmProtocol.OPENAI_COMPATIBLE) {
+            return null;
+        }
+        List<float[]> vectors = OpenAiCompatibleEmbeddingClient.embed(
+                cfg.getEndpoint(), cfg.getApiKey(), model, texts);
+        if (vectors == null || vectors.size() != texts.size()) {
+            return null;
+        }
+        return vectors;
     }
 
     /** 项目级嵌入模型覆盖；null/空/读配置失败均返回 null（跟随系统绑定）。 */

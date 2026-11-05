@@ -27,6 +27,12 @@ public final class NodeSourceEntryExtractor {
     private static final Pattern EXPRESS_MIDDLEWARE = Pattern.compile(
             "\\b(?:app|router)\\.use\\s*\\(\\s*(?:['\"]([^'\"]+)['\"]\\s*,\\s*)?(\\w+)");
 
+    /** 具名回调引用：app.get('/x', handler[, ...])——入口名用真实 handler 函数名
+     * （各语言 Web 输入源判定调研 §10-4：此前恒取路由末段，logicalId 与 worker
+     * findings 的 handler 名脱钩，跨流合并键失真）。 */
+    private static final Pattern NAMED_HANDLER_ARG = Pattern.compile(
+            "\\s*,\\s*(\\w+)\\s*[,)]");
+
     /** HTTP 动词映射 */
     private static final List<String> VERBS = java.util.Arrays.asList(
             "get", "post", "put", "delete", "patch");
@@ -49,10 +55,14 @@ public final class NodeSourceEntryExtractor {
                 record.setEntryKind(EntryRecord.EntryKind.ANNOTATION_ROUTE);
                 record.setHttpMethod(verb);
                 record.setRoute(path);
-                // 入口名：路由路径最后一段（/admin/users/all → all）
-                String[] segments = path.split("/");
-                String name = segments.length > 0 ? segments[segments.length - 1] : "handler";
-                if (name.isEmpty()) { name = "handler"; }
+                // 入口名：优先真实 handler 函数名（app.get('/x', handler)）；
+                // 匿名回调（(req,res)=>）无可解析名，回落路由末段（/admin/users/all → all）
+                String name = namedHandlerAfter(line, route.end());
+                if (name == null) {
+                    String[] segments = path.split("/");
+                    name = segments.length > 0 ? segments[segments.length - 1] : "handler";
+                    if (name.isEmpty()) { name = "handler"; }
+                }
                 record.setClassName(name);
                 record.setMethodName(name);
                 record.setFilePath(filePath);
@@ -91,6 +101,21 @@ public final class NodeSourceEntryExtractor {
             }
         }
         return records;
+    }
+
+    /** 路由路径实参之后找具名回调引用（app.get('/x', handler) → handler）；匿名/数组中间件返回 null。
+     * lookingAt 锚定首个实参——find 会跳到 (req, res) 内层逗号误捕 res。 */
+    private static String namedHandlerAfter(String line, int fromIndex) {
+        Matcher named = NAMED_HANDLER_ARG.matcher(line);
+        named.region(fromIndex, line.length());
+        if (named.lookingAt()) {
+            String candidate = named.group(1);
+            // 'function'/'async' 是 function 表达式前缀，非回调名
+            if (!"function".equals(candidate) && !"async".equals(candidate)) {
+                return candidate;
+            }
+        }
+        return null;
     }
 
     private static void fillProfile(EntryRecord record, String name, String path, String source, int declLine) {

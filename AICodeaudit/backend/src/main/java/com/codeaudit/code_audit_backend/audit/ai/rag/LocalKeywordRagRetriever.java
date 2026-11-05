@@ -45,9 +45,12 @@ public class LocalKeywordRagRetriever implements RagRetriever {
             return Collections.emptyList();
         }
         String source = index.getEmbeddingSource();
+        // 严格查询向量：上游 embedding 失败返回 null（而非哈希回退——哈希向量与
+        // 语义索引向量空间不匹配，余弦噪声会污染混合评分），此时降级纯关键词检索
         float[] queryVec = embeddingService != null
-                ? embeddingService.embedQuery(query.getQuery(), source, index.getEmbeddingModel())
+                ? embeddingService.embedQueryStrict(query.getQuery(), source, index.getEmbeddingModel())
                 : HashedEmbedding.embed(query.getQuery());
+        boolean vectorUsable = queryVec != null;
         List<RagHit> hits = new ArrayList<RagHit>();
         for (LocalRagChunk chunk : index.getChunks()) {
             if (chunk == null || chunk.getText() == null) {
@@ -61,15 +64,22 @@ public class LocalKeywordRagRetriever implements RagRetriever {
                 }
             }
             double keyword = overlap / (double) queryTokens.size();
-            float[] docVec = chunk.getEmbedding();
-            if (docVec == null || docVec.length == 0) {
-                docVec = HashedEmbedding.embed(chunk.getText());
+            double cosine = 0d;
+            if (vectorUsable) {
+                float[] docVec = chunk.getEmbedding();
+                if (docVec == null || docVec.length == 0) {
+                    docVec = HashedEmbedding.embed(chunk.getText());
+                }
+                cosine = HashedEmbedding.cosine(queryVec, docVec);
             }
-            double cosine = HashedEmbedding.cosine(queryVec, docVec);
             RagRetrievalSettings weights = resolveSettings(query.getProjectId());
             double score = weights.keywordWeight * keyword + weights.embedWeight * Math.max(0d, cosine);
             double minScore = query.getMinScore() > 0d ? query.getMinScore() : weights.minScore;
-            if (score >= minScore && (overlap > 0 || cosine > 0.15d)) {
+            // 纯关键词降级：不再要求 cosine>0.15（向量不可用时该条件必然挡掉全部命中）
+            boolean hit = vectorUsable
+                    ? (score >= minScore && (overlap > 0 || cosine > 0.15d))
+                    : (score >= minScore && overlap > 0);
+            if (hit) {
                 hits.add(new RagHit(chunk.getPath(), chunk.getText(), score));
             }
         }

@@ -123,6 +123,34 @@ class TaintEngineCase(unittest.TestCase):
         json.dumps(self.facts, ensure_ascii=False)
 
 
+class HandlerParamInjectionCase(unittest.TestCase):
+    """调研 §10-2：框架 handler 参数注入（FastAPI query/body/path、Request 载体）与
+    request 别名/全限定形态的源识别回归。"""
+
+    @classmethod
+    def setUpClass(cls):
+        root = os.path.dirname(os.path.abspath(__file__))
+        cls.param_facts = analyze_project(os.path.join(root, 'fixtures', 'param_injection'), {})
+        cls.alias_facts = analyze_project(os.path.join(root, 'fixtures', 'alias_source'), {})
+
+    def test_fastapi_param_injection_is_proven(self):
+        cmd = [f for f in self.param_facts['findings']
+               if f['ruleCode'] == 'python-command-injection' and f['file'] == 'app.py']
+        self.assertTrue(cmd, 'param_injection 应命中命令注入: %s' % self.param_facts['findings'])
+        proven_lines = {f['line'] for f in cmd if f['verdict'] == 'PROVEN'}
+        # 4 个 sink：path 变量 ×1、query 形参 ×1、模型 body ×1、Request 载体 ×1
+        self.assertEqual(len(proven_lines), 4, 'PROVEN sink 数: %s' % self.param_facts['findings'])
+        for f in cmd:
+            if f['verdict'] == 'PROVEN':
+                self.assertEqual(f.get('sourceKind'), 'WEB_REQUEST',
+                                 '参数注入源应标 WEB_REQUEST: %s' % f)
+
+    def test_request_alias_and_qualified_chain_is_proven(self):
+        cmd = [f for f in self.alias_facts['findings']
+               if f['ruleCode'] == 'python-command-injection' and f['verdict'] == 'PROVEN']
+        self.assertEqual(len(cmd), 2, '别名/全限定两路均应 PROVEN: %s' % self.alias_facts['findings'])
+
+
 class DetectorSemanticsCase(unittest.TestCase):
     """单规则语义微测试（正/反例同文件对照）。"""
 

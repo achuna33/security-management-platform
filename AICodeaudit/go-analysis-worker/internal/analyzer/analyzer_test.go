@@ -65,6 +65,52 @@ func runQuery(db *sql.DB, query string) {
 	}
 }
 
+// 调研 §10-2：binding 调用（c.ShouldBindJSON(&payload)）把请求体写进指针实参指向的
+// 结构体——污点必须落到 payload 变量（payload.Name 到 sink 的链路），而非只挂返回值 err。
+func TestAnalyzeBindPointerArgumentCarriesSourceTaint(t *testing.T) {
+	root := t.TempDir()
+	writeGoFile(t, root, "go.mod", "module example.com/audit\n\ngo 1.22\n")
+	writeGoFile(t, root, "bind.go", `package audit
+
+import (
+	"database/sql"
+
+	"github.com/gin-gonic/gin"
+)
+
+type BindPayload struct {
+	Name string
+}
+
+func BindHandler(c *gin.Context, db *sql.DB) {
+	var p BindPayload
+	_ = c.ShouldBindJSON(&p)
+	runBindQuery(db, "SELECT * FROM users WHERE name = '"+p.Name+"'")
+}
+
+func runBindQuery(db *sql.DB, query string) {
+	_, _ = db.Query(query)
+}
+`)
+	result, err := New().Analyze(context.Background(), model.AnalysisRequest{
+		AnalysisRunID: "bind-run", Engine: "GO_DEEP", ArtifactPath: root, Language: "go",
+		ModelPackVersion: "test-pack",
+	})
+	if err != nil {
+		t.Fatalf("Analyze() error = %v", err)
+	}
+	if len(result.Findings) != 1 {
+		t.Fatalf("Findings = %#v", result.Findings)
+	}
+	finding := result.Findings[0]
+	if finding.RuleCode != "go-sql-injection" {
+		t.Fatalf("unexpected finding: %#v", finding)
+	}
+	if len(finding.Evidence) == 0 || finding.Evidence[0].Attributes["sourceKind"] != "WEB_REQUEST" {
+		t.Fatalf("binding 源应标 WEB_REQUEST: %#v", finding.Evidence)
+	}
+}
+
 func TestAnalyzeReportsDirectWeakCryptoPattern(t *testing.T) {
 	root := t.TempDir()
 	writeGoFile(t, root, "crypto.go", `package audit

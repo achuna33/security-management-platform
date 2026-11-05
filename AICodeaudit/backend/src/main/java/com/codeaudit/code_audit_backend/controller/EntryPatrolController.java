@@ -1,6 +1,7 @@
 package com.codeaudit.code_audit_backend.controller;
 
 import com.codeaudit.common.error.ErrorResponses;
+import com.codeaudit.code_audit_backend.audit.patrol.EntryPatrolDeepAuditService;
 import com.codeaudit.code_audit_backend.audit.patrol.EntryPatrolJobService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -26,6 +27,31 @@ import java.util.Map;
 public class EntryPatrolController {
 
     private final EntryPatrolJobService entryPatrolJobService;
+    private final EntryPatrolDeepAuditService entryPatrolDeepAuditService;
+
+    /** 两段式深审（鉴权 fail-open 专项）：手动触发第一段 confirmed/review 权限类行的根因级复核。 */
+    @PostMapping("/deep-audit")
+    public ResponseEntity<?> triggerDeepAudit(@RequestParam Long projectId) {
+        try {
+            return ResponseEntity.ok(entryPatrolDeepAuditService.triggerAsync(projectId));
+        } catch (Exception e) {
+            log.error("发起深审失败 projectId={}: {}", projectId, e.getMessage(), e);
+            return ResponseEntity.badRequest().body(ErrorResponses.of(
+                    com.codeaudit.common.error.ErrorCode.BAD_REQUEST, "发起深审失败: " + e.getMessage()));
+        }
+    }
+
+    /** 深审结果查询：统计 + 逐行深审结论（trigger_params/bypass_path/poc_request）。 */
+    @GetMapping("/deep-audit")
+    public ResponseEntity<?> deepAuditResults(@RequestParam Long projectId) {
+        try {
+            return ResponseEntity.ok(entryPatrolDeepAuditService.deepResults(projectId));
+        } catch (Exception e) {
+            log.error("深审结果查询失败 projectId={}: {}", projectId, e.getMessage(), e);
+            return ResponseEntity.badRequest().body(ErrorResponses.of(
+                    com.codeaudit.common.error.ErrorCode.BAD_REQUEST, "深审结果查询失败: " + e.getMessage()));
+        }
+    }
 
     @PostMapping("/jobs")
     public ResponseEntity<?> startJob(@RequestParam Long projectId,

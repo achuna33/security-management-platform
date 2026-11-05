@@ -556,8 +556,18 @@ public class DefaultCodeParser implements CodeParser {
                             if (member.isMethodDeclaration()) {
                                 com.github.javaparser.ast.body.MethodDeclaration md = member.asMethodDeclaration();
                                 if (md.getBody().isPresent()) {
+                                    // 第四轮能力提升：常量条件折叠——在克隆体上剪枝（定分支 if/三元
+                                    // 只保留命中支），原树与共享实例状态零触碰；失败退回原始方法体
+                                    com.github.javaparser.ast.stmt.BlockStmt walkBody = md.getBody().get();
+                                    try {
+                                        com.github.javaparser.ast.stmt.BlockStmt prunedBody = walkBody.clone();
+                                        pruneConstantConditions(prunedBody);
+                                        walkBody = prunedBody;
+                                    } catch (Exception foldError) {
+                                        log.debug("常量条件折叠失败（退回原始方法体）: {}", foldError.getMessage());
+                                    }
                                     // 遍历方法体中的所有语句
-                                    for (com.github.javaparser.ast.stmt.Statement stmt : md.getBody().get().getStatements()) {
+                                    for (com.github.javaparser.ast.stmt.Statement stmt : walkBody.getStatements()) {
                                         processStatement(stmt, method, dataFlowRelations, importMap, variableTypes);
                                     }
                                 }
@@ -1099,7 +1109,26 @@ public class DefaultCodeParser implements CodeParser {
                 // 添加循环变量到类型映射
                 variableTypes.put(varName, varType);
             }
-            
+
+            // 第四轮能力提升：迭代集合 → 循环变量的数据流关系。for (Cookie c : cookies)
+            // 此前不生成 cookies→c 关系——循环变量承接集合元素污点的链路结构性断链
+            // （如 cookie 数组迭代后 c.getValue() 恒判干净）。保守整组语义，与 D-III 数组写侧口径一致。
+            for (com.github.javaparser.ast.body.VariableDeclarator varDecl : varDeclExpr.getVariables()) {
+                String loopVarName = varDecl.getNameAsString();
+                int iterLine = toRealLine(stmt.getBegin().map(p -> p.line).orElse(method.getStartLine()), method);
+                for (String iterVar : extractVariablesFromExpression(foreachStmt.getIterable())) {
+                    String iterDisplay = variableTypes.containsKey(iterVar)
+                            ? variableTypes.get(iterVar) + " " + iterVar : iterVar;
+                    String loopDisplay = variableTypes.containsKey(loopVarName)
+                            ? variableTypes.get(loopVarName) + " " + loopVarName : loopVarName;
+                    CodeParser.DataFlowRelation elementRelation = new CodeParser.DataFlowRelation();
+                    elementRelation.setSourceVariable(iterDisplay);
+                    elementRelation.setTargetVariable(loopDisplay);
+                    elementRelation.setLine(iterLine);
+                    dataFlowRelations.add(elementRelation);
+                }
+            }
+
             // 处理循环表达式（集合或数组）
             processExpression(foreachStmt.getIterable(), method, dataFlowRelations, stmt, importMap, variableTypes);
             
@@ -1667,8 +1696,508 @@ public class DefaultCodeParser implements CodeParser {
         else if (expr.isCastExpr()) {
             variables.addAll(extractVariablesFromExpression(expr.asCastExpr().getExpression()));
         }
+        // 处理三元条件表达式（第四轮能力提升）：cond ? a : b 两支叶子都参与关系闭包。
+        // 此前整表达式被丢弃——bar = cond ? "const" : param 的 param 支结构性丢失（FN）；
+        // 常量条件可折叠时由方法体剪枝（pruneConstantConditions）先收敛为单支，
+        // 不可折叠的动态条件保持双支 may 语义（D3 路径敏感的保守近似）。
+        else if (expr.isConditionalExpr()) {
+            com.github.javaparser.ast.expr.ConditionalExpr conditionalExpr = expr.asConditionalExpr();
+            variables.addAll(extractVariablesFromExpression(conditionalExpr.getThenExpr()));
+            variables.addAll(extractVariablesFromExpression(conditionalExpr.getElseExpr()));
+            // 条件中的变量不算数据流源（条件读取≠赋值传播）
+        }
+        // 处理数组读取表达式（第四轮能力提升）：param = values[0] 此前整表达式被丢弃，
+        // 以数组变量为源（保守：任一元素污点即整组可能污点，与 D-III 写侧口径一致）
+        else if (expr.isArrayAccessExpr()) {
+            variables.addAll(extractVariablesFromExpression(expr.asArrayAccessExpr().getName()));
+        }
+        // 处理括号表达式（第四轮能力提升）：((7 * 42) - num) 形态此前被丢弃
+        else if (expr.isEnclosedExpr()) {
+            variables.addAll(extractVariablesFromExpression(expr.asEnclosedExpr().getInner()));
+        }
 
         return variables;
+    }
+
+    // ------------------------------------------------------------------
+    // 常量条件折叠（第四轮能力提升）
+    // ------------------------------------------------------------------
+
+    /**
+     * 方法体常量条件剪枝（第四轮能力提升）：在<b>克隆</b>的方法体上做两件事——
+     * <ol>
+     *   <li>三元常量折叠：{@code cond ? a : b} 条件可求值 → 收敛为命中支；</li>
+     *   <li>if 常量剪枝：{@code if (常量条件)} 只保留命中分支（含 else-if 链与嵌套块）。</li>
+     * </ol>
+     * 背景：OWASP 语料大量 {@code (7*42)-num > 200 ? "const" : param} 形态的定分支
+     * 赋值——双支 may 合并是结构性误报源（常量支命中时污点支仍参与传播），不提取则
+     * 是结构性漏报源（param 支丢失）。本方法实现 D3（路径敏感）的窄近似：
+     * <b>仅折叠编译期可求值的条件</b>（字面量算术 + 方法内 int/long 常量表），
+     * 动态条件保持既有双支 may 语义不变。线程安全：全部状态为方法内局部量，
+     * 不触碰实例字段（本类存在长生命周期实例，见 CPGParserEngine）。
+     */
+    private void pruneConstantConditions(com.github.javaparser.ast.stmt.BlockStmt body) {
+        ConstEnv env = collectConstants(body);
+        foldConstantTernaries(body, env);
+        pruneStatementList(body.getStatements(), env);
+    }
+
+    /**
+     * 方法体编译期常量环境（第五轮扩展）：int/long、String、char 三类字面量常量表。
+     * 整方法体一趟收集（声明顺序无关近似——晚于使用点声明的常量也可见，罕见且无害），
+     * 供常量条件折叠（if/三元）与常量 switch 选择器折叠（{@code char c = "ABC".charAt(1);
+     * switch (c)}）求值。
+     */
+    private static final class ConstEnv {
+        final Map<String, Long> ints = new HashMap<>();
+        final Map<String, String> strings = new HashMap<>();
+        final Map<String, Character> chars = new HashMap<>();
+    }
+
+    /** 收集方法体内三类字面量常量声明（{@code int num = 86; String s = "x"; char c = s.charAt(0);}）。 */
+    private ConstEnv collectConstants(com.github.javaparser.ast.stmt.BlockStmt body) {
+        ConstEnv env = new ConstEnv();
+        for (com.github.javaparser.ast.expr.VariableDeclarationExpr decl
+                : body.findAll(com.github.javaparser.ast.expr.VariableDeclarationExpr.class)) {
+            String type = decl.getElementType().asString().split("<")[0].trim();
+            String normalized = type.contains(".")
+                    ? type.substring(type.lastIndexOf('.') + 1) : type;
+            for (com.github.javaparser.ast.body.VariableDeclarator declarator : decl.getVariables()) {
+                if (!declarator.getInitializer().isPresent()) {
+                    continue;
+                }
+                com.github.javaparser.ast.expr.Expression init = declarator.getInitializer().get();
+                String name = declarator.getNameAsString();
+                if ("int".equals(normalized) || "long".equals(normalized)
+                        || "Integer".equals(normalized) || "Long".equals(normalized)) {
+                    Long value = evalConstLong(init, env.ints);
+                    if (value != null) {
+                        env.ints.put(name, value);
+                    }
+                } else if ("String".equals(normalized)) {
+                    String value = evalConstString(init, env);
+                    if (value != null) {
+                        env.strings.put(name, value);
+                    }
+                } else if ("char".equals(normalized) || "Character".equals(normalized)) {
+                    Character value = evalConstChar(init, env);
+                    if (value != null) {
+                        env.chars.put(name, value);
+                    }
+                }
+            }
+        }
+        return env;
+    }
+
+    /** 三元常量折叠：循环替换可求值条件的三元为命中支（至多 5 轮，覆盖嵌套三元）。 */
+    private void foldConstantTernaries(com.github.javaparser.ast.stmt.BlockStmt body,
+                                       ConstEnv env) {
+        for (int round = 0; round < 5; round++) {
+            boolean replaced = false;
+            for (com.github.javaparser.ast.expr.ConditionalExpr ternary
+                    : new ArrayList<>(body.findAll(com.github.javaparser.ast.expr.ConditionalExpr.class))) {
+                Boolean folded = evalConstBool(ternary.getCondition(), env.ints);
+                if (folded != null) {
+                    com.github.javaparser.ast.expr.Expression taken = folded.booleanValue()
+                            ? ternary.getThenExpr()
+                            : ternary.getElseExpr();
+                    // taken 已是三元子节点，replace 需无父节点的克隆
+                    replaced |= ternary.replace(taken.clone());
+                }
+            }
+            if (!replaced) {
+                break;
+            }
+        }
+    }
+
+    /** 语句列表级剪枝：折叠结果为 null（假条件无 else）时移除该语句。 */
+    private void pruneStatementList(List<com.github.javaparser.ast.stmt.Statement> statements,
+                                    ConstEnv env) {
+        for (int i = 0; i < statements.size(); i++) {
+            com.github.javaparser.ast.stmt.Statement pruned =
+                    pruneStatement(statements.get(i), env);
+            if (pruned != null) {
+                statements.set(i, pruned);
+            } else {
+                statements.remove(i);
+                i--;
+            }
+        }
+    }
+
+    /**
+     * 单语句剪枝：常量 if 折叠为命中分支（递归处理嵌套）；不可折叠的 if 递归其分支
+     * （含 else-if 链）；其余复合语句（for/while/try/foreach 的块体）经 findAll 递归。
+     * 已知边界：循环/try 的<b>非块单语句体</b>内嵌常量 if 不剪枝（保持 may 语义，语料罕见）。
+     */
+    private com.github.javaparser.ast.stmt.Statement pruneStatement(
+            com.github.javaparser.ast.stmt.Statement stmt, ConstEnv env) {
+        if (stmt.isIfStmt()) {
+            com.github.javaparser.ast.stmt.IfStmt ifStmt = stmt.asIfStmt();
+            Boolean folded = evalConstBool(ifStmt.getCondition(), env.ints);
+            if (folded != null) {
+                com.github.javaparser.ast.stmt.Statement taken = folded.booleanValue()
+                        ? ifStmt.getThenStmt()
+                        : (ifStmt.getElseStmt().isPresent() ? ifStmt.getElseStmt().get() : null);
+                return taken != null ? pruneStatement(taken, env) : null;
+            }
+            // 不可折叠：递归两个分支（else-if 链由 pruneStatement(IfStmt) 自然展开）
+            ifStmt.setThenStmt(nullSafeBlock(pruneStatement(ifStmt.getThenStmt(), env)));
+            if (ifStmt.getElseStmt().isPresent()) {
+                ifStmt.setElseStmt(nullSafeBlock(pruneStatement(ifStmt.getElseStmt().get(), env)));
+            }
+            return stmt;
+        }
+        if (stmt.isSwitchStmt()) {
+            // 第五轮：常量 switch 折叠——选择器为编译期可求值常量（char/int/String）时
+            // 只保留命中 case 的语句序列（含 fall-through 穿透与 break 终止、default 兜底）。
+            // OWASP 语料 guess.charAt(1)→'B' 选安全分支形态的 may 全分支合并是
+            // BenchmarkTest00934/01967/02495 三例误报的共因。
+            com.github.javaparser.ast.stmt.Statement folded =
+                    foldConstantSwitch(stmt.asSwitchStmt(), env);
+            if (folded != null) {
+                return pruneStatement(folded, env);
+            }
+            // 不可折叠：递归各 case 体（case 体非 BlockStmt，findAll(BlockStmt) 覆盖不到）
+            for (com.github.javaparser.ast.stmt.SwitchEntry entry : stmt.asSwitchStmt().getEntries()) {
+                com.github.javaparser.ast.NodeList<com.github.javaparser.ast.stmt.Statement> entryStmts =
+                        entry.getStatements();
+                for (int i = 0; i < entryStmts.size(); i++) {
+                    com.github.javaparser.ast.stmt.Statement pruned = pruneStatement(entryStmts.get(i), env);
+                    if (pruned != null) {
+                        entryStmts.set(i, pruned);
+                    } else {
+                        entryStmts.remove(i);
+                        i--;
+                    }
+                }
+            }
+            return stmt;
+        }
+        if (stmt.isBlockStmt()) {
+            pruneStatementList(stmt.asBlockStmt().getStatements(), env);
+            return stmt;
+        }
+        // 其余复合语句：递归所有嵌套块体（for/while/do/foreach/try 的 {} 体）
+        for (com.github.javaparser.ast.stmt.BlockStmt block : stmt.findAll(com.github.javaparser.ast.stmt.BlockStmt.class)) {
+            pruneStatementList(block.getStatements(), env);
+        }
+        return stmt;
+    }
+
+    /**
+     * 常量 switch 折叠（第五轮）：选择器编译期可求值 → 返回只含命中路径语句的块
+     * （语句内部递归剪枝）；选择器非常量返回 null（调用方保持原 switch 的 may 语义）。
+     * fall-through 语义：命中 case 起逐语句收集，遇无标签 break 终止（丢弃 break 本身）；
+     * 无命中走 default；均无则空块。
+     */
+    private com.github.javaparser.ast.stmt.Statement foldConstantSwitch(
+            com.github.javaparser.ast.stmt.SwitchStmt switchStmt, ConstEnv env) {
+        com.github.javaparser.ast.expr.Expression selector = switchStmt.getSelector();
+        Character selChar = evalConstChar(selector, env);
+        Long selInt = selChar == null ? evalConstLong(selector, env.ints) : null;
+        String selString = (selChar == null && selInt == null) ? evalConstString(selector, env) : null;
+        if (selChar == null && selInt == null && selString == null) {
+            return null;
+        }
+        java.util.List<com.github.javaparser.ast.stmt.Statement> taken =
+                new ArrayList<com.github.javaparser.ast.stmt.Statement>();
+        boolean entered = false;
+        com.github.javaparser.ast.stmt.SwitchEntry defaultEntry = null;
+        for (com.github.javaparser.ast.stmt.SwitchEntry entry : switchStmt.getEntries()) {
+            if (entry.getLabels().isEmpty()) {
+                defaultEntry = entry;
+                continue;
+            }
+            if (!entered && entryMatches(entry, selChar, selInt, selString, env)) {
+                entered = true;
+            }
+            if (entered) {
+                for (com.github.javaparser.ast.stmt.Statement entryStmt : entry.getStatements()) {
+                    if (isPlainBreak(entryStmt)) {
+                        return blockOfPruned(taken, env); // break：终止 fall-through 收集
+                    }
+                    taken.add(entryStmt);
+                }
+            }
+        }
+        if (!entered) {
+            if (defaultEntry == null) {
+                return new com.github.javaparser.ast.stmt.BlockStmt(); // 无命中无 default：switch 无效果
+            }
+            for (com.github.javaparser.ast.stmt.Statement entryStmt : defaultEntry.getStatements()) {
+                if (isPlainBreak(entryStmt)) {
+                    break;
+                }
+                taken.add(entryStmt);
+            }
+        }
+        return blockOfPruned(taken, env);
+    }
+
+    private boolean entryMatches(com.github.javaparser.ast.stmt.SwitchEntry entry,
+                                 Character selChar, Long selInt, String selString, ConstEnv env) {
+        for (com.github.javaparser.ast.expr.Expression label : entry.getLabels()) {
+            if (selChar != null) {
+                Character labelChar = evalConstChar(label, env);
+                if (labelChar != null && labelChar.equals(selChar)) {
+                    return true;
+                }
+            } else if (selInt != null) {
+                Long labelInt = evalConstLong(label, env.ints);
+                if (labelInt != null && labelInt.equals(selInt)) {
+                    return true;
+                }
+            } else {
+                String labelString = evalConstString(label, env);
+                if (labelString != null && labelString.equals(selString)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private boolean isPlainBreak(com.github.javaparser.ast.stmt.Statement stmt) {
+        return stmt.isBreakStmt() && !stmt.asBreakStmt().getLabel().isPresent();
+    }
+
+    /** 收集语句装配为已剪枝块（空 case 命中 → 空块）。 */
+    private com.github.javaparser.ast.stmt.BlockStmt blockOfPruned(
+            java.util.List<com.github.javaparser.ast.stmt.Statement> taken, ConstEnv env) {
+        com.github.javaparser.ast.stmt.BlockStmt block = new com.github.javaparser.ast.stmt.BlockStmt();
+        for (com.github.javaparser.ast.stmt.Statement stmt : taken) {
+            com.github.javaparser.ast.stmt.Statement pruned = pruneStatement(stmt, env);
+            if (pruned != null) {
+                block.addStatement(pruned);
+            }
+        }
+        return block;
+    }
+
+    /** 分支剪枝结果为 null（假条件无 else）时以空块占位（IfStmt 分支不可为 null）。 */
+    private com.github.javaparser.ast.stmt.Statement nullSafeBlock(
+            com.github.javaparser.ast.stmt.Statement stmt) {
+        return stmt != null ? stmt : new com.github.javaparser.ast.stmt.BlockStmt();
+    }
+
+    /**
+     * 整型常量求值：字面量 / 常量表变量 / 一元正负 / 四则与移位、位运算 / 括号。
+     * 任何不可求值节点返回 null（调用方按未知处理）。
+     */
+    private Long evalConstLong(com.github.javaparser.ast.expr.Expression expr,
+                               Map<String, Long> intConstants) {
+        if (expr == null) {
+            return null;
+        }
+        if (expr.isIntegerLiteralExpr()) {
+            try {
+                return Long.parseLong(expr.asIntegerLiteralExpr().getValue());
+            } catch (NumberFormatException e) {
+                return null;
+            }
+        }
+        if (expr.isLongLiteralExpr()) {
+            String value = expr.asLongLiteralExpr().getValue();
+            if (value.endsWith("L") || value.endsWith("l")) {
+                value = value.substring(0, value.length() - 1);
+            }
+            try {
+                return Long.parseLong(value);
+            } catch (NumberFormatException e) {
+                return null;
+            }
+        }
+        if (expr.isEnclosedExpr()) {
+            return evalConstLong(expr.asEnclosedExpr().getInner(), intConstants);
+        }
+        if (expr.isUnaryExpr()) {
+            com.github.javaparser.ast.expr.UnaryExpr unary = expr.asUnaryExpr();
+            Long value = evalConstLong(unary.getExpression(), intConstants);
+            if (value == null) {
+                return null;
+            }
+            if (unary.getOperator() == com.github.javaparser.ast.expr.UnaryExpr.Operator.PLUS) {
+                return value;
+            }
+            if (unary.getOperator() == com.github.javaparser.ast.expr.UnaryExpr.Operator.MINUS) {
+                return -value.longValue();
+            }
+            return null;
+        }
+        if (expr.isBinaryExpr()) {
+            com.github.javaparser.ast.expr.BinaryExpr binary = expr.asBinaryExpr();
+            Long left = evalConstLong(binary.getLeft(), intConstants);
+            Long right = evalConstLong(binary.getRight(), intConstants);
+            if (left == null || right == null) {
+                return null;
+            }
+            switch (binary.getOperator()) {
+                case PLUS: return left.longValue() + right.longValue();
+                case MINUS: return left.longValue() - right.longValue();
+                case MULTIPLY: return left.longValue() * right.longValue();
+                case DIVIDE: return right.longValue() == 0 ? null : left.longValue() / right.longValue();
+                case REMAINDER: return right.longValue() == 0 ? null : left.longValue() % right.longValue();
+                case LEFT_SHIFT: return left.longValue() << right.longValue();
+                case SIGNED_RIGHT_SHIFT: return left.longValue() >> right.longValue();
+                case UNSIGNED_RIGHT_SHIFT: return left.longValue() >>> right.longValue();
+                case BINARY_AND: return left.longValue() & right.longValue();
+                case BINARY_OR: return left.longValue() | right.longValue();
+                case XOR: return left.longValue() ^ right.longValue();
+                default: return null;
+            }
+        }
+        if (expr.isNameExpr()) {
+            return intConstants.get(expr.asNameExpr().getNameAsString());
+        }
+        return null;
+    }
+
+    /**
+     * 字符串常量求值（第五轮）：字符串字面量 / 常量表变量。拼接表达式不求值（返回 null）。
+     */
+    private String evalConstString(com.github.javaparser.ast.expr.Expression expr, ConstEnv env) {
+        if (expr == null) {
+            return null;
+        }
+        if (expr.isStringLiteralExpr()) {
+            return expr.asStringLiteralExpr().getValue();
+        }
+        if (expr.isNameExpr()) {
+            return env.strings.get(expr.asNameExpr().getNameAsString());
+        }
+        return null;
+    }
+
+    /**
+     * 字符常量求值（第五轮）：字符字面量（含常见转义）/ 常量表变量 /
+     * {@code strConst.charAt(intConst)}（字符串常量按位取字符）。供常量 switch 折叠。
+     */
+    private Character evalConstChar(com.github.javaparser.ast.expr.Expression expr, ConstEnv env) {
+        if (expr == null) {
+            return null;
+        }
+        if (expr.isCharLiteralExpr()) {
+            return unescapeCharLiteral(expr.asCharLiteralExpr().getValue());
+        }
+        if (expr.isNameExpr()) {
+            return env.chars.get(expr.asNameExpr().getNameAsString());
+        }
+        if (expr.isEnclosedExpr()) {
+            return evalConstChar(expr.asEnclosedExpr().getInner(), env);
+        }
+        if (expr.isMethodCallExpr()) {
+            com.github.javaparser.ast.expr.MethodCallExpr call = expr.asMethodCallExpr();
+            if ("charAt".equals(call.getNameAsString()) && call.getArguments().size() == 1
+                    && call.getScope().isPresent() && call.getScope().get().isNameExpr()) {
+                String receiver = env.strings.get(call.getScope().get().asNameExpr().getNameAsString());
+                Long index = evalConstLong(call.getArguments().get(0), env.ints);
+                if (receiver != null && index != null
+                        && index.longValue() >= 0 && index.longValue() < receiver.length()) {
+                    return Character.valueOf(receiver.charAt(index.intValue()));
+                }
+            }
+            return null;
+        }
+        return null;
+    }
+
+    /** 字符字面量文本（可能带引号或转义）→ Character；不可识别返回 null。 */
+    private static Character unescapeCharLiteral(String raw) {
+        if (raw == null || raw.isEmpty()) {
+            return null;
+        }
+        String value = raw;
+        if (value.length() >= 3 && value.startsWith("'") && value.endsWith("'")) {
+            value = value.substring(1, value.length() - 1);
+        }
+        if (value.isEmpty()) {
+            return null;
+        }
+        if (value.startsWith("\\") && value.length() >= 2) {
+            switch (value.charAt(1)) {
+                case 'n': return Character.valueOf('\n');
+                case 't': return Character.valueOf('\t');
+                case 'r': return Character.valueOf('\r');
+                case '\\': return Character.valueOf('\\');
+                case '\'': return Character.valueOf('\'');
+                case '"': return Character.valueOf('"');
+                default: return null;
+            }
+        }
+        if (value.length() == 1) {
+            return Character.valueOf(value.charAt(0));
+        }
+        return null;
+    }
+
+    /**
+     * 布尔常量求值：字面量 / 逻辑非 / 逻辑与或（短路语义）/ 数值比较（==、!=、>、<、>=、<=）。
+     * 比较两侧走 {@link #evalConstLong}（数值口径）；任一侧不可求值返回 null。
+     */
+    private Boolean evalConstBool(com.github.javaparser.ast.expr.Expression expr,
+                                  Map<String, Long> intConstants) {
+        if (expr == null) {
+            return null;
+        }
+        if (expr.isBooleanLiteralExpr()) {
+            return Boolean.valueOf(expr.asBooleanLiteralExpr().getValue());
+        }
+        if (expr.isEnclosedExpr()) {
+            return evalConstBool(expr.asEnclosedExpr().getInner(), intConstants);
+        }
+        if (expr.isUnaryExpr()
+                && expr.asUnaryExpr().getOperator() == com.github.javaparser.ast.expr.UnaryExpr.Operator.LOGICAL_COMPLEMENT) {
+            Boolean value = evalConstBool(expr.asUnaryExpr().getExpression(), intConstants);
+            return value == null ? null : Boolean.valueOf(!value.booleanValue());
+        }
+        if (expr.isBinaryExpr()) {
+            com.github.javaparser.ast.expr.BinaryExpr binary = expr.asBinaryExpr();
+            switch (binary.getOperator()) {
+                case AND: {
+                    Boolean left = evalConstBool(binary.getLeft(), intConstants);
+                    Boolean right = evalConstBool(binary.getRight(), intConstants);
+                    if (Boolean.FALSE.equals(left) || Boolean.FALSE.equals(right)) {
+                        return Boolean.FALSE;
+                    }
+                    return left != null && right != null ? Boolean.valueOf(left.booleanValue() && right.booleanValue()) : null;
+                }
+                case OR: {
+                    Boolean left = evalConstBool(binary.getLeft(), intConstants);
+                    Boolean right = evalConstBool(binary.getRight(), intConstants);
+                    if (Boolean.TRUE.equals(left) || Boolean.TRUE.equals(right)) {
+                        return Boolean.TRUE;
+                    }
+                    return left != null && right != null ? Boolean.valueOf(left.booleanValue() || right.booleanValue()) : null;
+                }
+                case EQUALS:
+                case NOT_EQUALS:
+                case GREATER:
+                case GREATER_EQUALS:
+                case LESS:
+                case LESS_EQUALS: {
+                    Long left = evalConstLong(binary.getLeft(), intConstants);
+                    Long right = evalConstLong(binary.getRight(), intConstants);
+                    if (left == null || right == null) {
+                        return null;
+                    }
+                    int compare = Long.compare(left.longValue(), right.longValue());
+                    switch (binary.getOperator()) {
+                        case EQUALS: return Boolean.valueOf(compare == 0);
+                        case NOT_EQUALS: return Boolean.valueOf(compare != 0);
+                        case GREATER: return Boolean.valueOf(compare > 0);
+                        case GREATER_EQUALS: return Boolean.valueOf(compare >= 0);
+                        case LESS: return Boolean.valueOf(compare < 0);
+                        default: return Boolean.valueOf(compare <= 0);
+                    }
+                }
+                default:
+                    return null;
+            }
+        }
+        return null;
     }
     
 

@@ -552,7 +552,7 @@ function extractWithTs(ts, root, file, rel, text, symbols, calls, functions, par
     ts.forEachChild(node, (c) => visit(c, owner));
   }
   visit(sf, null);
-  markHandlersFromText(functions, text);
+  markHandlersFromText(functions, rel, text);
 }
 
 function markLastAnonymousHandler(functions, rel, node, sf, ts, callee, args, pendingRoutes) {
@@ -579,11 +579,20 @@ function markLastAnonymousHandler(functions, rel, node, sf, ts, callee, args, pe
   }
 }
 
-function markHandlersFromText(functions, text) {
+// 路由挂载强证据（各语言 Web 输入源判定调研 §10-1）：文件内须存在真实挂载调用
+// （app/router/server/api/fastify.get(...)、.use(...) 等）——此前只要求文本出现
+// "express|koa|fastify" 字样，纯工具模块（仅 require 过框架）里参数名撞 req/ctx
+// 的内部函数会被整批误标 handler 并播种 HTTP 污点。
+// functions 是跨文件累积数组：挂载证据必须限定在本文件（fn.file === rel），否则
+// B 文件的真实挂载会给 A 文件的 req 命名函数误标（跨文件串标）。
+const ROUTE_MOUNT_TEXT = /\b(?:app|router|server|api|fastify)\s*\.\s*(?:get|post|put|delete|patch|head|options|all|use)\s*\(/;
+
+function markHandlersFromText(functions, rel, text) {
   for (let i = 0; i < functions.length; i++) {
     const fn = functions[i];
     if (fn.isHandler) continue;
-    if (/\b(req|ctx|request)\b/.test(fn.params[0] || '') && /express|koa|fastify|app\.(get|post|use)/.test(text)) {
+    if (fn.file === rel
+        && /\b(req|ctx|request)\b/.test(fn.params[0] || '') && ROUTE_MOUNT_TEXT.test(text)) {
       fn.isHandler = true;
     }
   }
@@ -1004,14 +1013,36 @@ function analyzeFunction(fn, sanitizerFnNames, reqProps) {
   };
 }
 
+// 解构赋值目标名提取（调研 §10-2）：const {a} / {a: alias} / {a = 1} / [a, b] 一层解构。
+// 此前 LHS 只认单标识符，const {cmd} = req.body 的 cmd 后续链路全部漏判（PHP 侧早已支持）。
+function destructureNames(target) {
+  const m = target.match(/^\{([^{}]*)\}$|^\[([^[\]]*)\]$/);
+  if (!m) return [];
+  const inner = (m[1] != null ? m[1] : m[2] || '').trim();
+  if (!inner) return [];
+  return inner.split(',').map((part) => {
+    let seg = part.trim();
+    // {a: alias} 绑定 alias；{a = 1} / [a = 1] 默认值取 a
+    if (seg.includes(':')) seg = seg.split(':')[1];
+    seg = seg.split('=')[0];
+    return seg.trim();
+  }).filter((n) => /^[A-Za-z_$][\w$]*$/.test(n));
+}
+
 function propagateAssignments(body, taint, sanitizerFnNames) {
-  const re = /(?:const|let|var)\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*([^;]+)/g;
+  const re = /(?:const|let|var)\s+([A-Za-z_$][\w$]*|\{[^{}]*\}|\[[^[\]]*\])\s*=\s*([^;]+)/g;
   let m;
   while ((m = re.exec(body))) {
     const kinds = exprTaint(m[2], taint, sanitizerFnNames);
     if (kinds.length) {
       // TODO-138：RHS 直接引用 req/ctx 属性时记录细档，供 sink 实参为变量别名时回查
-      taint[m[1]] = { kinds: kinds, category: exprSourceCategory(m[2]) };
+      const entry = { kinds: kinds, category: exprSourceCategory(m[2]) };
+      const names = destructureNames(m[1]);
+      if (names.length) {
+        for (let i = 0; i < names.length; i++) taint[names[i]] = entry;
+      } else {
+        taint[m[1]] = entry;
+      }
     }
   }
 }

@@ -11,6 +11,8 @@ sources:
       - "[FromBody]"
       - "[FromRoute]"
       - "[FromHeader]"
+      - "[FromForm]"
+      - "IFormFile"
     frameworks: [aspnet-core, aspnet-mvc, webforms]
   - id: classic_asp_request
     patterns:

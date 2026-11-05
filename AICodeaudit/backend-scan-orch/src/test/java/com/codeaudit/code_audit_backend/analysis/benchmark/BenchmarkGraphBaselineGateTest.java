@@ -38,6 +38,11 @@ class BenchmarkGraphBaselineGateTest {
         try (PrintWriter writer = new PrintWriter(out, StandardCharsets.UTF_8.name())) {
             writer.write(json);
         }
+        // 第四轮归因基建：逐例判定明细（不入 golden，仅供 fp/fn 人工归因）
+        File verdictsOut = new File("target/benchmark-case-verdicts.json");
+        try (PrintWriter writer = new PrintWriter(verdictsOut, StandardCharsets.UTF_8.name())) {
+            writer.write(report.toCaseVerdictsJson());
+        }
         // 检测器非平凡：总体应有真阳性且建模类目有命中
         assertTrue(report.overall.tp > 0, "污点核应检出真阳性（tp=0 说明检测器失效）");
         int modeledDetections = 0;

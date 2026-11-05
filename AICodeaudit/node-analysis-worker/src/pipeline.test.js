@@ -31,6 +31,8 @@ function run() {
   testCrossFileChainCarriesNodesEdgesAndRouteEntry();
   testSameFrameHandlerChainIsSingleNode();
   testJsxTsxFilesAreScannedAndChained();
+  testHandlerNameCollisionNeedsRouteMountEvidence();
+  testDestructuredReqSourceIsProven();
   console.log('pipeline tests ok');
 }
 
@@ -72,6 +74,33 @@ function testCrossFileChainCarriesNodesEdgesAndRouteEntry() {
     '中间帧全为 propagation: ' + JSON.stringify(deepKinds));
   assert.strictEqual(deepKinds[deepKinds.length - 1], 'sink');
   assert.strictEqual(deepChain.edges.length, deepChain.nodes.length - 1);
+}
+
+// 各语言 Web 输入源判定调研 §10-1：markHandlersFromText 需路由挂载强证据——
+// 文件内仅有框架字样（require('express')）而无挂载调用时，参数名撞 req/ctx 的
+// 内部工具函数不得被标 handler 播种 HTTP 污点；真实挂载（对照组）保持 PROVEN。
+function testHandlerNameCollisionNeedsRouteMountEvidence() {
+  const facts = analyzeProject(path.join(__dirname, '..', 'fixtures', 'handler-collision'));
+  const findings = facts.findings || [];
+  assert.ok(!findings.some((f) => f.verdict === 'PROVEN'
+      && String(f.file || '').indexOf('no-route-util.js') >= 0),
+    '无路由挂载的 req 命名工具函数不应 PROVEN: ' + JSON.stringify(findings));
+  const proven = findings.filter((f) => f.verdict === 'PROVEN'
+      && String(f.file || '').indexOf('with-route.js') >= 0);
+  assert.ok(proven.length >= 1, '真实挂载的 handler 应保持 PROVEN: ' + JSON.stringify(findings));
+}
+
+// 调研 §10-2：解构赋值形态的 req 源（const {cmd} = req.body 等）此前 LHS 只认
+// 单标识符，解构出的变量后续到 sink 的链路全断。
+function testDestructuredReqSourceIsProven() {
+  const facts = analyzeProject(path.join(__dirname, '..', 'fixtures', 'destructuring'));
+  const proven = (facts.findings || []).filter((f) =>
+    f.ruleCode === 'js-command-injection' && f.verdict === 'PROVEN');
+  // 三路：对象解构 / 数组解构（经中间变量）/ 重命名解构
+  assert.strictEqual(proven.length, 3,
+    '三路解构源均应 PROVEN: ' + JSON.stringify(facts.findings));
+  assert.ok(proven.every((f) => f.sourceKind === 'WEB_REQUEST'),
+    '解构源应标 WEB_REQUEST: ' + JSON.stringify(proven));
 }
 
 // N1：同帧 handler→sink 单节点链（零边）——entry 来自 handler 路由。

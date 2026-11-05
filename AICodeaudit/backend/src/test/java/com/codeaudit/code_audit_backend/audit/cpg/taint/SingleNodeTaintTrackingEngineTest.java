@@ -36,7 +36,9 @@ class SingleNodeTaintTrackingEngineTest {
         Fixture fixture = fixture();
         StainTrackingEngineV2 engine = new StainTrackingEngineV2(
                 fixture.projectConfigService, mock(CPGFlowService.class), fixture.properties,
-                mock(ClassDecompileCacheService.class), mock(ScanStageExecutorService.class));
+                mock(ClassDecompileCacheService.class), mock(ScanStageExecutorService.class),
+                // TODO-194 B 侧新增依赖（邻接图）：单节点用例不触图路径，mock 即可
+                mock(com.codeaudit.code_audit_backend.analysis.chain.graph.CallGraphAdjacency.class));
         ReflectionTestUtils.setField(engine, "uploadFilePath", tempDir.toString());
 
         TaintTrackingReport report = engine.parseDetailed(7, fixture.relationships);

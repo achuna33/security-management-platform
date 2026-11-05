@@ -908,7 +908,9 @@ public class AstInstructionMethodCallGraphGenerator extends MethodCallGraphGener
         if (!currentPackageName.isEmpty() && !raw.isEmpty() && Character.isUpperCase(raw.charAt(0))) {
             return resolveIndexedTypeName(currentPackageName + "." + raw);
         }
-        return resolveIndexedTypeName(raw);
+        // TODO-195：裸简名兜底改为上下文许可绑定——防增量子集索引下同名异包类的伪唯一候选
+        return MethodCallGraphGenerator.resolveIndexedTypeNameWithContext(
+                getGlobalDeclarationIndex(), raw, importMap, currentPackageName);
     }
 
     /**

@@ -28,6 +28,10 @@ public interface CallGraphAdjacency {
         String origin;
         /** 启发式桥接边（接口桥/反射）标记。 */
         boolean heuristic;
+        /** TODO-194：边来源标签（SOURCE/BYTECODE/SYNTHETIC，可能多条逗号拼接）；反射增强器合成边含 SYNTHETIC。 */
+        String sources;
+        /** TODO-194：合成边成因（reflection-dynamic-fallback 等）；非合成边为 null。 */
+        String syntheticReason;
     }
 
     @Value

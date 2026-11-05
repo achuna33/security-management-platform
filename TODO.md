@@ -9,7 +9,26 @@
 6. **待办完成即更新本文件（强制）**：验收通过后必须在同一次提交（或紧随其后的提交）中回写本台账——改状态、写完成内容与验证结果、追加「提交记录」。只合代码不回写台账视为未完成。
 7. **分支命名**：任务分支按 `<type>/<todo 编号>-<英文短横线 slug>` 命名（如 `feat/todo-054-java-inspect-worker`），主干唯一为 `main`，规则详见 `CONTRIBUTING.md`「分支命名」。
 
-来源：Java 引擎剩余缺口开发方案（S1–S7）及 Security Agent 阶段 5.3 收尾。  
+来源：Java 引擎剩余缺口开发方案（S1–S7）及 Security Agent 阶段 5.3 收尾。
+
+### TODO-196 [~] 复核批量排查闭环——全库 936 条复核画像 + 系统性缺口 G1~G10 全修 + 分桶批量重审入口（2026-11-04 立题）
+- 负责人：本轮开发（ZCode 会话）
+- 背景：用户令「检查漏洞库人工复核漏洞、批量排查信息不足项、优化 Agent」。按 `manual-review-analysis` 技能（复核=信息缺口）全库排查 936 条复核行，产出《docs/复核批量排查-2026-11-04.md》：**60%（564 条）根因是路径审计失败被无声转复核**（P69 PKIX 证书 947 次/P61 限流 261 次/P72 配额 56 次），并非证据缺口；其余族三态分流（误报 ~160：Minidao 反射常量选择子/jeecg 生成模板/nacos 测试源码/i18n 文案等；存在漏洞 ~150：jimureport executeSelectApi SSRF 链/upload 拼接穿越/jeecg 字典 ${} 注入等，证据链全部闭合）。
+- 交付（缺口全修，backend+scan-orch+frontend）：
+  - [x] G1 失败可辨识：`VulnerabilityAuditPathService` 聚合器对 failed/skipped 路径合成 `PATH_AUDIT_FAILED[errorCode]`，`reviewReasonCode` 新增独立桶（不再伪装 EVIDENCE_GAP）；前端 `reviewReason.ts` 增 infra 桶中文映射。
+  - [x] G9 分桶批量重审入口：`POST /hit-defects/jobs` 新增 `reviewReasonCodes` 参数 → `HitDefectAuditOptions` → `auditBatch` 候选按「结论=需要人工复核 且 桶码∈集合」收窄（复用 public 化的 `FindingAiSyncService.resolveReviewReasonCode`）；筛选即重审语义（service 层固化 force）；前端 ProjectFindingsBoard 复核筛选态新增「批量重审复核项」按钮。
+  - [x] G2 Python 补码死锁（P115 全军覆没根因）：`SupplementMethodService` 去重记账移至取码成功后（MISSING 不再永久拉黑签名）+ ALREADY_SENT 重发既有块；`CallChainCodeExtractor` 新增 `python:` 签名脚本块解析（对齐 PHP：loadScriptSourceResource→def 行定位→40 行切片）；`ProjectArchiveSession.SCRIPT_SOURCE_EXTS` 补 `.py`。
+  - [x] G6 确认缺失=排除性证据：双链路 miss 文案在「零相近候选 + 制品可用」时明示「已检索全部制品条目，确认不存在（可作排除性证据）」——P98 巡检 11 条 `SUPPLEMENT_UNRESOLVED[web.xml/SecurityConfig]` 卡死形态。
+  - [x] G3+G5 扫描源豁免：`ScanSourceExemptionPolicy`（src/test 目录、code-template 模板、`${entityName}Mapper.xml`/`[1-n]` 文件名形态）挂 `SastRuleNeo4jEngine` 落库闸，sourceExempted 计数入汇总日志——nacos 测试源 4 条、jeecg 生成模板 63 条两族复核的根治。
+  - [x] G4 零参数 sink 终局：`FindingVerdict` 新增 `UNEXPLOITABLE`（结构性不可利用，与 NOT_REACHABLE 区分；evidence-only）；`SinkMatcher` 末跳/断跳对「零实参 + 危险位不含 receiver + 持规格」签发终局（receiver 型 executeQuery 零参调用维持候选）；`TaintConfidencePolicy` 同档否定封顶。
+  - [x] G8 反射族守门豁免（对齐 JWT 先例）：`shouldForceNeedsReview` 对 REFLECTION 族「方法体已送达（未缺码/未截断）」放行否定结论——MinidaoInterceptor 18 条（map 值=服务端常量、方法名=bean 自身字段名拼装）复核族根治。
+  - [x] G7 配置凭据值形态：`ConfigHardcodedCredentialDetector` 排除含 CJK/`{0}` 占位符的 i18n 文案值（若依 messages.properties 4 条）。
+  - [x] G10 单帧自包含守门豁免（回测发现）：帧数≤1 + 引擎证据在场（区别零调用者型）+ 代码未缺失/未截断 → 放行否定结论——P91 语料 intval 整数化否定（模型三条件逐行引用）曾被 METHOD_PATH_ONLY 守门错误改写。
+- 验证：新增 `ReviewGapFixEngineRegressionTest` 7 例 + `ReviewGapFixBackendRegressionTest` 7 例全绿；回归 EvidenceGuard/Candidate/VulnerabilityAuditPathService/Supplement 全家桶/TaintEvidenceVerdictPolicy/ConfigHardcodedCredentialDetector 共 70+ 例全绿；tsc 零错。**端到端**：重建 a6-verify 镜像后，P102 复核 1→0（新入口试点）、P91 复核 6→0（G10 生效实证）。
+- **回测收口（2026-11-04 20:25 战役完成，服务端任务全部 success）**：全库「需要人工复核」**949 → 723（清 226，-24%）**。整项目清零：P102（1→0）、P91（6→0，G10 生效实证）、P115（13→0，G2 Python 死锁修复端到端实证）；大幅出清：P61 168→97、P72 257→196、P117 82→67、P116 83→72。**残行 723 构成**（G1 分桶生效后的诚实画像）：EVIDENCE_GAP 281（其中 LEXICAL_SUFFIX_MISS 174/RELATED_METHOD_UNRESOLVED 84——反编译制品的真实引擎证据边界，静态分析极限而非链路缺陷）、PATH_AUDIT_FAILED 157（重审中新生的基础设施失败，**可再跑一轮同入口定向重审**——这正是 G1+G9 的设计闭环）、OLD_NO_REASON 219（部分行被第三方库/依赖代码豁免闸门跳过未派发 + 聚合旧格式残留）、MODEL_UNCERTAIN 30 + SUPPLEMENT_* 32 + UNPARSEABLE 4。逐项目 before/after 见 /tmp/review-triage/campaign.log。
+- 残余缺口：P98 部署侧网关鉴权需运维确认；P118（rptengine 反编译制品）80 条重审零出清——LEXICAL_SUFFIX_MISS 族引擎证据边界，属静态分析极限，建议按族人工归档或反编译源重建语料；PATH_AUDIT_FAILED 157 可择时再跑一轮。
+- 关联：排查报告《docs/复核批量排查-2026-11-04.md》（分流清单+证据链+残余缺口）；**残行信息供给总结《docs/复核残行信息供给总结-2026-11-05.md》**——723 残行三分解（297 模型已答被守门拦/72 真缺信息/354 未派发），提出 G11 证据质量豁免（三条件齐全+行号可校验+引擎已知边界 → 守门放行否定）与五项信息供给方案（调用方清单自动附带/候选类免配额直送/配置文件主动注入/路由鉴权映射表/净化语义知识卡），全落地理论出清至 ~100 条内。
+  
 2026-09-19 对照代码与 `AICodeaudit/更新日志.md` 核实：TODO-020～028 均已落地。设计细节见各方案文档，勿把本文件写成设计文档。  
 2026-09-20：扫描引擎专项能力增强问题台账已入库，实现未认领，见 TODO-030。
 
@@ -84,6 +103,44 @@
   - **写入侧归一（另议，建议独立小项）**：最小修为上传响应补 `fileUuidWithExtension` 字段或在保存侧归一（入参无扩展名时按 `file_info.file_path` 文件名回填）；属 API 契约小改，不阻塞本项。
 - 验收标准：#98/#99 台账 Tab 可见巡检行并参与处置状态流转；看板 kind 维度聚合正确；自动关闭不误伤巡检行（无扫描任务可比对时跳过）；单测覆盖合并幂等/重复巡检 occurrence 累计。（已达成，见收口说明）
 - 下一步：写入侧 file_uuid 归一为独立小项（上传响应补带扩展名字段或保存侧归一），另行立项。
+
+### TODO-193 [x] 污点引擎第四轮基准驱动能力提升——逐例归因基建 + 常量折叠/同文件 helper 摘要/净化直连剔除/sink 面扩展（2026-11-03 立题并收口，同日第五轮续收残余 FP）
+- 负责人：本轮开发（ZCode 会话）
+- 背景：系统问题探索发现 findings.md D1–D15 清单已过时（9 项带修复标记落地），当前真实短板是 R 0.272 远差于 P 0.683 且 fp/fn 无法逐例归因（runner 只有聚合计数）。本轮沿用基准驱动方法论（母方案 §实施现状注记第四轮），先补归因基建再以归因驱动改造。
+- 交付（五项，均 scan-orch）：
+  - [x] 归因基建：`BenchmarkTaintEngineRunner` 逐例判定明细（testName/category/outcome/hitSpec/verdict/error → `toCaseVerdictsJson` 落 `target/benchmark-case-verdicts.json`，不入 golden——`toBaselineJson` 字节级零漂移先行验证）。
+  - [x] 引擎·常量条件折叠（D3 路径敏感窄近似）：`DefaultCodeParser` 克隆方法体剪枝（三元/若语句编译期可求值只保留命中支；字面量算术 + 方法内 int/long 常量表；克隆体+局部量线程安全，长生命周期实例零触碰）+ 三元两支关系提取 + `values[0]` 数组元素读取 + foreach 迭代集合→循环变量关系。
+  - [x] 引擎·同文件 helper 摘要：新 `SameFileMethodSummarizer`（形参污点可达 return 的保守 may 判定，CLEAN 才收窄；与核同口径 ContainerTaintLedger + 内置净化白名单；零形参访问器豁免——spring-xml 框架绑定字段流；多载取脏合并）+ `SingleMethodTaintAnalyzer.dropCleanHelperArgResultBridges`（CLEAN helper 调用行 arg→result 直连桥剔除）。
+  - [x] 引擎·TT-01 移植 + 账本强更新：`removeSanitizerBypassBridges`（`var x=sanitize(a)` 直连边剔除，(line,source,argIndex) 对齐，与 CPGFlowService 生产链路同构）+ `ContainerTaintLedger` clean 读同步出 reads（线序终态强更新）。
+  - [x] 目录/规则·sink 面：execute/executeQuery 接收者类型交替（PreparedStatement/CallableStatement 零参执行 receiver 污点路径，两份目录 `[-1,0]` 槽位置于通用条目前防前缀遮蔽）；executeUpdate 2 参重入（逐 spec tp2/fp0）；JdbcTemplate queryForList/queryForObject（tp3/fp0、tp2/fp2——fp 均上游形态）；FileOutputStream 写面。
+- 指标：**P 0.683→0.900、R 0.272→0.437、F1 0.389→0.588、tp 28→45、fp 13→5**（对最初基线累计 R 7.6×/F1 5.5×）；框架统计门禁 taint 口径字节级恢复 golden、line 口径全面提升（sqli 3→8 tp 等），双 golden 再生过门禁。
+- 验收：scan-orch 1121/0 全绿（含新增 `SingleMethodTaintAnalyzerRound4RegressionTest` 9 例机制锁定：常量折叠双方向/helper 摘要三态/数组读/foreach/账本强更新）；backend 污点族绿（SqlInjectionDetectorTest 单失败经 stash 对照实证为改动前已红的存量，与本轮无关——见台账存量失败清单）。
+- 剩余 5 fp 归因（下一轮候选）：01771/02495/00894 跨类反射与 helper 复杂形态（跨类体不可见）、01967（helper 净化语义保守穿透侧）、00934（常量 switch——需字符串常量传播 + charAt 折叠）；建样式例：容器按位跨方法（02114 形态）、D6 作用域/D14 跨跳字段传播（架构专项另立）。
+- **第五轮收口（2026-11-03 同日续：残余 fp 5→1）**：①常量 switch 折叠（`ConstEnv` 三表 int/String/char + `strConst.charAt(i)` 求值 + 命中 case 选择含 fall-through/break/default 语义）——00934/01967/02495 三例同因一次修复；②载体吞入调用 call→result 豁免（`removeCarrierOnlyCallResults`，全载体实参才豁免、混合实参保持穿透、摘要器同口径）——00894。指标 **P 0.900→0.978、F1 0.588→0.604、fp 5→1（tp 45 无损）**；对最初基线累计 P 0.667→0.978 / R 7.5× / F1 5.6× / fp 3→1。唯一残留 01771 落档为语料边界（ThingFactory `Class.forName(thing.properties)` 运行时反射，实现体在语料外部，单文件口径结构性不可见；多文件分析独立方向）。回归：scan-orch 1132/0 全绿（新增 Round5 回归 4 例）；双 golden 再生过门禁。
+
+### TODO-194 [x] 引擎可达性证明——私有方法死代码四事实证明，CANDIDATE+ASSUMED_SOURCE 终局 NOT_REACHABLE 不再进人工复核（2026-11-04 立题并收口）
+- 负责人：本轮开发（ZCode 会话）
+- 背景：AVUL-SAST-00017416 复核分析（jimureport-1.7.8 `desreport.util.l.c(String)` 命令注入候选，实为 private static 零调用者的机器指纹死代码）暴露系统性缺口——可达性证明是全称否命题，链路上无人有权签发：引擎调用图对反射不完备只敢给 CANDIDATE+`ASSUMED_SOURCE_ALL_PARAMS`；模型补码后判"不是漏洞"但守门（`shouldForceNeedsReview`：否定结论×证据不全→强制复核）不采信降级证据上的机器反驳。人工复核成为唯一签发机制。
+- 方案：复核分析结论的两条根治路线之"引擎直接终局"（用户决策：证明成立→NOT_REACHABLE evidence-only，不生成漏洞单、不进 AI 审计、零 LLM 成本；FindingEvidence 保留完整证明可查）。
+- 交付（均 scan-orch + backend 读侧）：
+  - [x] `PrivateMethodReachabilityProver` + `ReachabilityProof`（audit/cpg/taint）：四事实全成立才签发——①制品内声明源码可得且 AST 定位到目标方法（嵌套类按顶层文件加载，nestmates 天然覆盖）；②`private`（Java 访问控制语言规则）；③声明文件内零调用点（MethodCallExpr 名+参数个数——重载按元数消歧、方法引用、`getDeclaredMethod/getMethod("名")` 字符串字面量反射；注释/普通字符串天然不误报）；④图上零入边矛盾（跨声明顶层类 CALLS 边 / 反射合成边 / 类内边与 AST 矛盾，任一存在即弃证）。任一事实失败/未知→SKIP 维持现状（全程保守）；开关 `audit.taint-tracking.reachability-prover-enabled` 默认开。
+  - [x] 引擎收尾批处理：`StainTrackingEngineV2.applyReachabilityProving`（runDetailed 后、制品会话内；触发面=CANDIDATE/INCONCLUSIVE×`ASSUMED_SOURCE_ALL_PARAMS`，根方法跨规则负缓存去重；被假链剪枝键跳过）+ `TaintTrackingReport.withReachabilityProofs/lookupReachabilityProof` 通道。
+  - [x] 落库侧终局改写：`PrivateMethodReachabilityProver.applyFindingOverride`（仅凌驾 CANDIDATE/INCONCLUSIVE；清降级原因、confidence 归位否定刻度）挂钩 `SastRuleNeo4jEngine.saveScanResultToDatabase`（reachabilityProvenCount 计数入汇总日志）与 `ScanPipelineWorker` 制品检测器通道；`UnifiedFinding.reachabilityProof` 字段 + `FindingEvidencePersistenceService.toEvidenceJson` 携带证明时 `coverage.complete=true`（reason=REACHABILITY_PROVEN）→ NOT_REACHABLE 走 `FindingVerdictGate` 既有 evidence-only 语义。
+  - [x] backend 读侧（纵深防御，供历史重审等证明携带场景）：`AuditEvidenceContextService.parse` 证明在场即 evidenceComplete（`shouldForceNeedsReview` 零改动——本就按完备性放行否定结论）+ `formatEvidence` 渲染 `reachabilityProof:` 四事实单行摘要供模型直接引用。
+- 验收：`PrivateMethodReachabilityProverTest` 14 例（PROVEN/类内调用点/public/跨类边/反射边/图-AST 矛盾/源码缺失/重载元数消歧/嵌套类/字符串反射/descriptor 参数计数/shouldAttempt/override 凌驾边界/report 查表）；backend `AuditEvidenceContextServiceTest` 证明携带→evidenceComplete+渲染；EvidenceGuardTest 既有语义无回归。
+- 配套：B 侧 `Neo4jAdjacencyProvider.CALLERS_CYPHER` 增选 `r.sources/r.syntheticReason`（CallerEdge 新字段，供证明器识别反射/合成边）。
+
+### TODO-195 [x] 混淆类名消歧——单字母类跨包碰撞的读侧误拼 + 写侧伪唯一盲绑 + 增量子集索引不完备（2026-11-04 立题并收口）
+- 负责人：本轮开发（ZCode 会话）
+- 背景：同 17416 案例——`common.util.l` 与 `desreport.util.l` 同名单字母类导致调用链帧误拼。探查结论：Neo4j 节点本体 FQN 安全，错拼发生在三处：读侧 `ArtifactFindingCallGraphResolver` 简名兜底保留全部候选（每个候选都是遍历根）+ `Neo4jAdjacencyProvider` 后缀/前缀模糊匹配对裸简名键放行；写侧 `resolveIndexedTypeName` 简名唯一候选盲绑（增量子集预扫描下"唯一"是伪唯一）；增量预扫描只扫子集使歧义守卫看不到第二个候选。
+- 交付（四点，均 scan-orch）：
+  - [x] 读侧邻接守卫：`Neo4jAdjacencyProvider.isPackageQualified`——sepKey 后缀与重载前缀模糊匹配仅对包限定键放行（类段含 `.`），裸简名键（`l.c(...)`）精确等值仍可用、模糊路径失配（null sepKey）+ 前缀回退跳过；AI 工具传简名得到诚实空结果而非跨包猜测。
+  - [x] 读侧 resolver 消歧：`ArtifactFindingCallGraphResolver.disambiguateSameSimpleNameCandidates`——只保留顶部同分候选；顶部跨包时按 finding 文件路径推导包过滤（candidateScore 新增包匹配 +80）；仍无法消歧→宁缺勿错返回空（退单节点 fallback，不编造调用栈）。
+  - [x] 写侧绑定守卫：`MethodCallGraphGenerator.resolveIndexedTypeNameWithContext`——裸简名唯一候选绑定须调用方上下文许可（同包 / 显式·通配 import 值或其嵌套类 / java.lang），否则返回原样（弃边）而非盲绑；接入 `buildCalledMethodKey`（JavaParser 算法）与 `AstInstructionMethodCallGraphGenerator.resolveTypeFqn` 兜底（生产默认 AST 算法）两处危险点。
+  - [x] 增量预扫描碰撞完备：`CallGraphParseService.withSameSimpleNameCollisions`——按条目名免费探测同名碰撞（Java 顶层类名=文件名），未变更同名条目补进预扫描输入（`parseArtifactSplitWithoutPersist` 增 prescanFiles 通道，解析范围仍只有子集，成本只增碰撞文件）；`entrySimpleTypeName` 剔除 `$` 嵌套与异后缀。
+- 验收：`SimpleNameCollisionGoldenTest` 4 例（全量索引边锚定 import 的 FQN / 部分索引拒绝伪唯一盲绑不出错边 / 碰撞补扫后双候选可见 / 无碰撞零成本）+ `Neo4jAdjacencyKeyQualificationTest` 8 例 + `ArtifactFindingCallGraphResolverTest` 扩 2 例（包匹配唯一定位 / 无包信号宁缺勿错）。
+- 回归：scan-orch 全量 **1163/0** 全绿；`BenchmarkGraphBaselineGateTest` 双门禁通过（B3 弃边无精度/召回超限回退）；backend audit-ai 族 **278/0** 全绿。
+- 端到端（project 117 jimureport-1.7.8-src 覆盖重扫 task 495，本地 docker）：①重建图 `desreport.util.l.c(Ljava/lang/String;)` **0 条 CALLS 入边**（读/写侧消歧后无跨类误拼）；②该 sink 两条链路证据行终局 **NOT_REACHABLE**，evidence_json 携带完整四事实证明（`coverage.complete=true`/`REACHABILITY_PROVEN`）、**vulnerability_id=NULL 不生成漏洞单不进 AI 审计**；③存量 AVUL-SAST-00017416/17400 自动流转 `fixed_candidate`（absence 生命周期，无需人工关闭）；④任务内仅有的 6 条 method=c 新漏洞单均属 `desreport.util.q`（public 在用方法，与 l.c 无关）。
 
 ### TODO-060 [x] 跨引擎可信度评分对齐 Java 主引擎（2026-11-01 核实收口）
 - 负责人：本轮开发（ZCode 会话）

@@ -23,6 +23,20 @@ class NodeCsharpEntryExtractorTest {
     }
 
     @Test
+    void expressNamedHandlerUsesFunctionName() {
+        // 调研 §10-4：具名回调引用的入口名应取真实 handler 函数名（跨流合并键对齐），
+        // 匿名回调保持路由末段回落。
+        String src = "const app = express();\n"
+            + "app.get('/orders/:orderId', getOrderDetail);\n"
+            + "app.post('/admin/users/all', (req, res) => { res.json({}); });\n";
+        List<EntryRecord> entries = NodeSourceEntryExtractor.extract(src, "server.js");
+        assertTrue(entries.stream().anyMatch(e -> "getOrderDetail".equals(e.getMethodName())
+                && e.getLogicalId().contains("#getOrderDetail#")), "具名回调应取函数名");
+        assertTrue(entries.stream().anyMatch(e -> "all".equals(e.getMethodName())
+                && "POST".equals(e.getHttpMethod())), "匿名回调回落路由末段");
+    }
+
+    @Test
     void expressMiddlewareExtracted() {
         String src = "const { roleGuard } = require('./auth');\n"
             + "const app = express();\n"

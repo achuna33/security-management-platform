@@ -22,6 +22,7 @@ public final class FindingVerdictGate {
     public static boolean isEvidenceOnly(FindingVerdict verdict) {
         return verdict == FindingVerdict.SANITIZED
                 || verdict == FindingVerdict.NOT_REACHABLE
+                || verdict == FindingVerdict.UNEXPLOITABLE
                 || verdict == FindingVerdict.INCONCLUSIVE;
     }
 

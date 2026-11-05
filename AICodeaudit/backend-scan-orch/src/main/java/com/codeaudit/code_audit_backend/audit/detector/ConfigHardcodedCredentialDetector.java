@@ -62,6 +62,15 @@ public class ConfigHardcodedCredentialDetector implements SecurityIssueDetector 
             "^(?:true|false|yes|no|on|off|none|null|~|\\d+|0x[0-9a-fA-F]+)$",
             Pattern.CASE_INSENSITIVE
     );
+    /**
+     * G7（2026-11-04 复核批量排查）：i18n 文案值形态——含 CJK 字符或 MessageFormat 占位符
+     * （{0}/{1}）的值是自然语言提示语而非凭据（若依 messages.properties
+     * 「user.password.not.match=用户不存在/密码错误」误报 4 条复核的根因）。
+     * 真实凭据不会包含 CJK。
+     */
+    private static final Pattern NATURAL_LANGUAGE_VALUE = Pattern.compile(
+            "[\\u4e00-\\u9fff]|\\{\\d}"
+    );
     /** SQL 日志泄露：spring.jpa.show-sql=true 会把含参数的 SQL 打进日志。 */
     private static final Pattern SHOW_SQL_ENABLED = Pattern.compile(
             "(?i)^\\s*(?:spring\\.)?jpa\\.show[-_.]?sql\\s*[=:]\\s*true\\s*$"
@@ -127,6 +136,10 @@ public class ConfigHardcodedCredentialDetector implements SecurityIssueDetector 
             return false;
         }
         if (PLACEHOLDER_VALUE.matcher(trimmed).matches() || BOOLEAN_OR_NUMERIC.matcher(trimmed).matches()) {
+            return false;
+        }
+        // G7：i18n 提示语文案（含 CJK / {0} 占位符）不是凭据
+        if (NATURAL_LANGUAGE_VALUE.matcher(trimmed).find()) {
             return false;
         }
         String lower = trimmed.toLowerCase(Locale.ROOT);

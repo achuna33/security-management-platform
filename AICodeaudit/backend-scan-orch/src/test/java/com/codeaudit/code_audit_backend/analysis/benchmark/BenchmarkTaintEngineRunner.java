@@ -40,16 +40,27 @@ public final class BenchmarkTaintEngineRunner {
         SINK_SPECS.put("sqli", Arrays.asList(
                 // 能力提升（2026-10-23）：matchesSink 方法名回退检查按完整方法名字面包含匹配，
                 // execute.* 覆盖不了 executeQuery——独立建模。executeUpdate/prepareStatement
-                // 经逐 spec tp/fp 归因剔除（fp>tp 增量：safe 用例经变换函数后污点仍传到 sink）
-                spec(9001, "java\\.sql\\.Statement\\.execute\\b.*", "java.sql.Statement.execute(Ljava/lang/String;)Z"),
-                spec(9014, "java\\.sql\\.Statement\\.executeQuery.*", "java.sql.Statement.executeQuery(Ljava/lang/String;)Ljava/sql/ResultSet;")));
+                // 经逐 spec tp/fp 归因剔除（fp>tp 增量：safe 用例经变换函数后污点仍传到 sink）。
+                // 第四轮（2026-11）：execute/executeQuery 接收者类型交替扩展
+                // PreparedStatement/CallableStatement——零参 execute()/executeQuery() 执行的是
+                // prepareStatement/prepareCall 构造期拼接的污点 SQL（receiver 污点路径，
+                // 目录槽位 [-1,0]）；executeUpdate 以 2 参形态重入（列名数组），逐 spec 归因；
+                // JdbcTemplate queryForList/queryForObject 的 receiver 常为静态字段
+                // （DatabaseHelper.JDBCtemplate），类型解析不可得——模式按方法名直配。
+                spec(9001, "java\\.sql\\.(Statement|PreparedStatement|CallableStatement)\\.execute\\b.*", "java.sql.Statement.execute(Ljava/lang/String;)Z"),
+                spec(9014, "java\\.sql\\.(Statement|PreparedStatement|CallableStatement)\\.executeQuery.*", "java.sql.Statement.executeQuery(Ljava/lang/String;)Ljava/sql/ResultSet;"),
+                spec(9018, "java\\.sql\\.Statement\\.executeUpdate.*", "java.sql.Statement.executeUpdate(Ljava/lang/String;[Ljava/lang/String;)I"),
+                spec(9019, "\\.queryForList\\b.*", "org.springframework.jdbc.core.JdbcTemplate.queryForList(Ljava/lang/String;)Ljava/util/List;"),
+                spec(9020, "\\.queryForObject\\b.*", "org.springframework.jdbc.core.JdbcTemplate.queryForObject(Ljava/lang/String;Ljava/lang/Class;)Ljava/lang/Object;")));
         SINK_SPECS.put("cmdi", Arrays.asList(
                 sanitizedSpec(9002, "java\\.lang\\.Runtime\\.exec.*", "java.lang.Runtime.exec(Ljava/lang/String;)Ljava/lang/Process;"),
                 sanitizedSpec(9003, "java\\.lang\\.ProcessBuilder\\.start.*", "java.lang.ProcessBuilder.start()Ljava/lang/Process;")));
         SINK_SPECS.put("pathtraver", Arrays.asList(
                 spec(9004, "java\\.io\\.FileInputStream.*", "java.io.FileInputStream.<init>(Ljava/lang/String;)V"),
                 spec(9005, "java\\.io\\.FileReader.*", "java.io.FileReader.<init>(Ljava/lang/String;)V"),
-                spec(9006, "java\\.nio\\.file\\.Files\\.read.*", "java.nio.file.Files.readAllBytes(Ljava/nio/file/Path;)[B")));
+                spec(9006, "java\\.nio\\.file\\.Files\\.read.*", "java.nio.file.Files.readAllBytes(Ljava/nio/file/Path;)[B"),
+                // 第四轮：写面（OWASP pathtraver 口径含写；生产目录 fileoutputstream [0] 已有）
+                spec(9015, "java\\.io\\.FileOutputStream.*", "java.io.FileOutputStream.<init>(Ljava/lang/String;)V")));
         SINK_SPECS.put("xss", Arrays.asList(
                 // 能力提升（2026-10-23）：拆为单方法名规则——matchesSink 的方法名回退检查按
                 // ".方法名" 字面包含匹配，交替组 (print|write|println) 同时破坏 find() 与回退匹配
@@ -115,25 +126,31 @@ public final class BenchmarkTaintEngineRunner {
             for (BenchmarkExpectedResults.Entry e : entries) {
                 File f = new File(casesDir, e.testName + ".java");
                 String source = new String(Files2.readAllBytes(f), StandardCharsets.UTF_8);
-                boolean detected;
+                Detection det;
                 try {
                     CodeParser.ParseResult parsed = new DefaultCodeParser().parseSourceCode(source);
-                    detected = detect(parsed, source, e.testName, e.category);
+                    det = detect(parsed, source, e.testName, e.category);
                 } catch (Exception parseError) {
                     report.parseErrors++;
-                    detected = false; // 解析失败按未检出计（如实进 fn/tn，不抛断整轮）
+                    // 解析失败按未检出计（如实进 fn/tn，不抛断整轮）
+                    det = new Detection(false, null, null,
+                            "parse:" + parseError.getClass().getSimpleName());
                 }
                 Cell cell = report.overall;
                 Cell cat = report.perCategory.computeIfAbsent(e.category, k -> new Cell());
-                if (detected && e.realVulnerability) {
-                    cell.tp++; cat.tp++;
-                } else if (detected) {
-                    cell.fp++; cat.fp++;
+                String outcome;
+                if (det.detected && e.realVulnerability) {
+                    cell.tp++; cat.tp++; outcome = "tp";
+                } else if (det.detected) {
+                    cell.fp++; cat.fp++; outcome = "fp";
                 } else if (e.realVulnerability) {
-                    cell.fn++; cat.fn++;
+                    cell.fn++; cat.fn++; outcome = "fn";
                 } else {
-                    cell.tn++; cat.tn++;
+                    cell.tn++; cat.tn++; outcome = "tn";
                 }
+                report.caseVerdicts.add(new CaseVerdict(
+                        e.testName, e.category, e.realVulnerability, outcome,
+                        det.hitSpec, det.verdict, det.error));
             }
         } finally {
             TaintSinkCatalog.resetForTests();
@@ -147,13 +164,14 @@ public final class BenchmarkTaintEngineRunner {
     }
 
     /** 类目任一 sink 规则判 PROVEN/CANDIDATE 即检出（与 InternalFastBenchmarkGate 同判定）。 */
-    private static boolean detect(CodeParser.ParseResult parsed, String source,
-                                  String testName, String category) {
+    private static Detection detect(CodeParser.ParseResult parsed, String source,
+                                    String testName, String category) {
         List<TaintSinkSpec> specs = SINK_SPECS.get(category);
         if (specs == null) {
-            return false;
+            return new Detection(false, null, null, "no-sink-model");
         }
         String methodEntry = testName + ".doPost";
+        String firstError = null;
         for (TaintSinkSpec spec : specs) {
             try {
                 SingleMethodTaintAnalyzer.Result result =
@@ -162,14 +180,55 @@ public final class BenchmarkTaintEngineRunner {
                     com.codeaudit.code_audit_backend.analysis.FindingVerdict verdict = result.getVerdict();
                     if (verdict == com.codeaudit.code_audit_backend.analysis.FindingVerdict.PROVEN
                             || verdict == com.codeaudit.code_audit_backend.analysis.FindingVerdict.CANDIDATE) {
-                        return true;
+                        return new Detection(true, spec.getSinkLogicalId(), verdict.name(), null);
                     }
                 }
-            } catch (Exception ignored) {
-                // 单条规格异常按未命中继续（不掩盖其余规格）
+            } catch (Exception specError) {
+                // 单条规格异常按未命中继续（不掩盖其余规格），但记录首个异常供归因
+                if (firstError == null) {
+                    firstError = spec.getClass().getSimpleName() + ":"
+                            + specError.getClass().getSimpleName();
+                }
             }
         }
-        return false;
+        return new Detection(false, null, null, firstError);
+    }
+
+    /** 单用例检出明细（归因用）：是否检出 + 命中规格 + 判定档 + 失败原因线索。 */
+    static final class Detection {
+        final boolean detected;
+        final String hitSpec;
+        final String verdict;
+        final String error;
+
+        Detection(boolean detected, String hitSpec, String verdict, String error) {
+            this.detected = detected;
+            this.hitSpec = hitSpec;
+            this.verdict = verdict;
+            this.error = error;
+        }
+    }
+
+    /** 逐例判定行（第四轮归因基建）：不进 golden baseline，仅落 target/ 供人工归因。 */
+    public static final class CaseVerdict {
+        public final String testName;
+        public final String category;
+        public final boolean realVulnerability;
+        public final String outcome; // tp / fp / fn / tn
+        public final String hitSpec;
+        public final String verdict;
+        public final String error;
+
+        CaseVerdict(String testName, String category, boolean realVulnerability, String outcome,
+                    String hitSpec, String verdict, String error) {
+            this.testName = testName;
+            this.category = category;
+            this.realVulnerability = realVulnerability;
+            this.outcome = outcome;
+            this.hitSpec = hitSpec;
+            this.verdict = verdict;
+            this.error = error;
+        }
     }
 
     /** manifest 解析（与 RegexSinkBenchmarkRunnerTest 同源格式，fastjson 正规解析）。 */
@@ -242,6 +301,8 @@ public final class BenchmarkTaintEngineRunner {
         public String manifestSha256;
         public final Cell overall = new Cell();
         public final Map<String, Cell> perCategory = new java.util.TreeMap<String, Cell>();
+        /** 逐例判定（manifest 顺序，确定性）：仅归因用，不入 golden。 */
+        public final List<CaseVerdict> caseVerdicts = new ArrayList<CaseVerdict>();
 
         /** golden baseline JSON（字段顺序固定、无时间戳——确定性字节级可复现）。 */
         public String toBaselineJson() {
@@ -259,6 +320,31 @@ public final class BenchmarkTaintEngineRunner {
                 cats.put(e.getKey(), cat);
             }
             root.put("perCategory", cats);
+            return com.alibaba.fastjson2.JSON.toJSONString(root, com.alibaba.fastjson2.JSONWriter.Feature.PrettyFormat);
+        }
+
+        /**
+         * 逐例判定 JSON（第四轮归因基建）：manifest 顺序、字段顺序固定、无时间戳——
+         * 与 baseline golden 同源的确定性口径，但只落 target/ 供人工 fp/fn 归因，不入库为 golden。
+         */
+        public String toCaseVerdictsJson() {
+            List<Map<String, Object>> rows = new ArrayList<Map<String, Object>>(caseVerdicts.size());
+            for (CaseVerdict v : caseVerdicts) {
+                Map<String, Object> row = new LinkedHashMap<String, Object>();
+                row.put("testName", v.testName);
+                row.put("category", v.category);
+                row.put("realVulnerability", v.realVulnerability);
+                row.put("outcome", v.outcome);
+                row.put("hitSpec", v.hitSpec);
+                row.put("verdict", v.verdict);
+                row.put("error", v.error);
+                rows.add(row);
+            }
+            Map<String, Object> root = new LinkedHashMap<String, Object>();
+            root.put("schema", "benchmark-case-verdicts/1");
+            root.put("manifestSha256", manifestSha256);
+            root.put("caseCount", caseVerdicts.size());
+            root.put("verdicts", rows);
             return com.alibaba.fastjson2.JSON.toJSONString(root, com.alibaba.fastjson2.JSONWriter.Feature.PrettyFormat);
         }
 

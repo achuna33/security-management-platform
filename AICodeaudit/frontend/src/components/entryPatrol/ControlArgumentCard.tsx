@@ -5,7 +5,7 @@ import {
   SafetyOutlined, WarningOutlined,
 } from '@ant-design/icons';
 import {
-  CATEGORY_ZH, OWASP_OF, type EvidenceRef, type PatrolResultRow,
+  CATEGORY_ZH, OWASP_OF, VERDICT_LABEL, type EvidenceRef, type PatrolResultRow,
 } from './types';
 
 /**
@@ -60,6 +60,19 @@ const EVIDENCE_KIND_ZH: Record<string, string> = {
   http_packet: '请求包',
   tool_trace: '检索',
 };
+
+/** 类短名：org.jeecg.modules.x.JimReportConfiguration → JimReportConfiguration */
+export function classShort(className?: string | null): string {
+  if (!className) return '';
+  return className.split(/[.$]/).filter(Boolean).pop() ?? className;
+}
+
+/** 入口显示名：JimReportConfiguration#a()；无类名时退化为 method() */
+export function entryLabel(row: Pick<PatrolResultRow, 'className' | 'methodName'>): string {
+  const cls = classShort(row.className);
+  const method = row.methodName || '未知方法';
+  return cls ? `${cls}#${method}()` : `${method}()`;
+}
 
 type Props = {
   row: PatrolResultRow;
@@ -122,36 +135,67 @@ const ControlArgumentCard: React.FC<Props> = ({
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-      {/* 头部：入口 + 类别 + 判定 */}
-      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-        <Typography.Text code style={{ fontSize: 13 }}>
-          {row.methodName || '未知方法'}()
-        </Typography.Text>
-        <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-          {[row.httpMethod, row.route].filter(Boolean).join(' ') || row.filePath || '（无显式路由）'}
-        </Typography.Text>
-        {row.severity ? <Tag color={SEVERITY_COLOR[row.severity] ?? 'default'}>{row.severity}</Tag> : null}
-        {row.category ? (
-          <Tooltip title={OWASP_OF[row.category] ?? ''}>
-            <Tag>{CATEGORY_ZH[row.category] ?? row.category}</Tag>
+      {/* 头部：入口 + 类别 + 判定（两行——标题行绑定入口，次行给完整定位） */}
+      <div style={{ borderBottom: '1px solid rgba(128,128,128,0.2)', paddingBottom: 10 }}>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+          <Tooltip title={row.className || row.filePath || undefined}>
+            <Typography.Text code style={{ fontSize: 13, fontWeight: 600 }}>
+              {entryLabel(row)}
+            </Typography.Text>
           </Tooltip>
-        ) : null}
-        <Tag color={VERDICT_COLOR[row.verdict] ?? 'default'}>{row.verdict}</Tag>
-        {!compact && (
-          <Space style={{ marginLeft: 'auto' }}>
-            {onViewSource && (
-              <Button size="small" icon={<CodeOutlined />} onClick={() => onViewSource(row)}>
-                查看源码
-              </Button>
-            )}
-            {onAdopt && row.verdict === 'confirmed' && (
-              <Button size="small" type="primary" onClick={() => onAdopt(row)}>采信 Agent 论证</Button>
-            )}
-            {onReject && (row.verdict === 'confirmed' || row.verdict === 'review') && (
-              <Button size="small" onClick={() => onReject(row)}>驳回</Button>
-            )}
-          </Space>
-        )}
+          {row.severity ? <Tag color={SEVERITY_COLOR[row.severity] ?? 'default'}>{row.severity}</Tag> : null}
+          {row.category ? (
+            <Tooltip title={OWASP_OF[row.category] ?? ''}>
+              <Tag>{CATEGORY_ZH[row.category] ?? row.category}</Tag>
+            </Tooltip>
+          ) : null}
+          {row.ruleCode ? (
+            <Tooltip title="巡检合成规则码（与漏洞台账 slink 同构，非 SAST 规则中心编号）">
+              <Tag style={{ fontFamily: 'monospace', fontSize: 11 }}>{row.ruleCode}</Tag>
+            </Tooltip>
+          ) : null}
+          <Tag color={VERDICT_COLOR[row.verdict] ?? 'default'}>{VERDICT_LABEL[row.verdict] ?? row.verdict}</Tag>
+          {!compact && (
+            <Space style={{ marginLeft: 'auto' }}>
+              {onViewSource && (
+                <Button size="small" icon={<CodeOutlined />} onClick={() => onViewSource(row)}>
+                  查看源码
+                </Button>
+              )}
+              {onAdopt && row.verdict === 'confirmed' && (
+                <Button size="small" type="primary" onClick={() => onAdopt(row)}>采信 Agent 论证</Button>
+              )}
+              {onReject && (row.verdict === 'confirmed' || row.verdict === 'review') && (
+                <Button size="small" onClick={() => onReject(row)}>驳回</Button>
+              )}
+            </Space>
+          )}
+        </div>
+        <div
+          style={{
+            marginTop: 4,
+            fontSize: 11,
+            color: 'rgba(128,128,128,1)',
+            fontFamily: 'monospace',
+            display: 'flex',
+            gap: 10,
+            flexWrap: 'wrap',
+            wordBreak: 'break-all',
+          }}
+        >
+          {row.filePath && (
+            <span>
+              {row.filePath}{row.line != null ? `:${row.line}` : ''}
+            </span>
+          )}
+          {(row.httpMethod || row.route) && (
+            <span>
+              {[row.httpMethod, row.route].filter(Boolean).join(' ')}
+            </span>
+          )}
+          {row.framework && <span>{row.framework}</span>}
+          {!row.filePath && !row.route && !row.httpMethod && <span>（无显式路由）</span>}
+        </div>
       </div>
 
       {/* 缺陷构成（§9.2 复合缺陷） */}
@@ -219,16 +263,36 @@ const ControlArgumentCard: React.FC<Props> = ({
       {otherRefs.length > 0 && (
         <div>
           <Typography.Title level={5} style={{ marginBottom: 6 }}>证据引用</Typography.Title>
-          <Space direction="vertical" style={{ width: '100%' }} size={4}>
+          <Space direction="vertical" style={{ width: '100%' }} size={6}>
             {otherRefs.map((e, i) => (
-              <div key={i} style={{ fontSize: 12, display: 'flex', gap: 8, alignItems: 'baseline' }}>
-                <Tag style={{ marginInlineEnd: 0, flexShrink: 0 }}>
-                  {EVIDENCE_KIND_ZH[e.kind ?? 'code_ref'] ?? e.kind}
-                </Tag>
-                <Typography.Text code style={{ fontSize: 11 }}>{e.ref}</Typography.Text>
-                <span style={{ color: 'rgba(128,128,128,1)' }}>
-                  {e.quote || e.note || ''}
-                </span>
+              <div
+                key={i}
+                style={{
+                  fontSize: 12,
+                  borderLeft: '2px solid rgba(22,119,255,0.35)',
+                  paddingLeft: 8,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 2,
+                  minWidth: 0,
+                }}
+              >
+                <div style={{ display: 'flex', gap: 6, alignItems: 'center', minWidth: 0 }}>
+                  <Tag style={{ marginInlineEnd: 0, flexShrink: 0 }}>
+                    {EVIDENCE_KIND_ZH[e.kind ?? 'code_ref'] ?? e.kind}
+                  </Tag>
+                  <Typography.Text
+                    code
+                    style={{ fontSize: 11, wordBreak: 'break-all', minWidth: 0, whiteSpace: 'normal' }}
+                  >
+                    {e.ref}
+                  </Typography.Text>
+                </div>
+                {(e.quote || e.note) && (
+                  <div style={{ color: 'rgba(128,128,128,1)', wordBreak: 'break-word', lineHeight: 1.6 }}>
+                    {e.quote || e.note}
+                  </div>
+                )}
               </div>
             ))}
           </Space>

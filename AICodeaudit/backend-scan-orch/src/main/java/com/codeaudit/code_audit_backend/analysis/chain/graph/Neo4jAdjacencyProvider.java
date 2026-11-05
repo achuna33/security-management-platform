@@ -27,6 +27,8 @@ public class Neo4jAdjacencyProvider implements CallGraphAdjacency {
      * TODO-121 S7：节点匹配放宽。实测存量图 :Method.key 多数为 NULL（canonical 回填未全量），
      * 仅按 key 精确匹配会静默空结果；改为 key/id/logicalId 等值 + id 后缀（projectId␟logicalId）
      * 四路匹配，模型传逻辑签名即可命中（含同名重载合并）。fromKey 同理 coalesce 三路取值。
+     * TODO-194：增选 r.sources/r.syntheticReason——可达性证明器据此识别反射/合成边。
+     * TODO-195：sepKey 后缀匹配仅对包限定键放行（裸简名键跨包碰撞会误拼链，传 null 使该路失配）。
      */
     private static final String CALLERS_CYPHER =
             "MATCH (to:Method) WHERE to.key = $key OR to.id = $key OR to.logicalId = $key "
@@ -34,6 +36,7 @@ public class Neo4jAdjacencyProvider implements CallGraphAdjacency {
                     + "MATCH (from:Method)-[r:CALLS]->(to) "
                     + "RETURN coalesce(from.key, from.logicalId, from.id) AS fromKey, "
                     + "r.kind AS kind, r.origin AS origin, "
+                    + "r.sources AS sources, r.syntheticReason AS syntheticReason, "
                     + "r.heuristic AS heuristic ORDER BY fromKey";
 
     private static final String ENTRY_CYPHER =
@@ -52,6 +55,7 @@ public class Neo4jAdjacencyProvider implements CallGraphAdjacency {
                     + "MATCH (from:Method)-[r:CALLS]->(to) "
                     + "RETURN coalesce(from.key, from.logicalId, from.id) AS fromKey, "
                     + "r.kind AS kind, r.origin AS origin, "
+                    + "r.sources AS sources, r.syntheticReason AS syntheticReason, "
                     + "r.heuristic AS heuristic ORDER BY fromKey";
 
     private static final char NODE_KEY_SEPARATOR = '\u001f';
@@ -100,9 +104,13 @@ public class Neo4jAdjacencyProvider implements CallGraphAdjacency {
         String key = nodeKey.trim();
         Map<String, Object> params = new HashMap<String, Object>();
         params.put("key", key);
-        params.put("sepKey", String.valueOf(NODE_KEY_SEPARATOR) + key);
+        // TODO-195：类段无包名的裸简名键（如 "l.c(...)"）不做后缀/前缀模糊匹配——
+        // 单字母混淆类名跨包碰撞时会把无关类的调用者拼进链；精确等值匹配保持可用
+        boolean packageQualified = isPackageQualified(key);
+        params.put("sepKey", packageQualified
+                ? String.valueOf(NODE_KEY_SEPARATOR) + key : null);
         List<CallerEdge> edges = toEdges(neo4jService.executeQuery(CALLERS_CYPHER, params));
-        if (edges.isEmpty()) {
+        if (edges.isEmpty() && packageQualified) {
             String prefix = overloadPrefix(key);
             if (prefix != null) {
                 Map<String, Object> prefixParams = new HashMap<String, Object>();
@@ -111,6 +119,24 @@ public class Neo4jAdjacencyProvider implements CallGraphAdjacency {
             }
         }
         return edges;
+    }
+
+    /**
+     * TODO-195：键的类段是否包限定（类段自身含 {@code .}，即至少 包.类 两段）。
+     * 取首个 {@code (} 前的方法头、最后一个 {@code .} 之前的类段判断；
+     * 嵌套类按其外层包名判断（org.foo.Bar$Inner.m 的类段 org.foo.Bar$Inner 合格）。
+     */
+    static boolean isPackageQualified(String nodeKey) {
+        if (nodeKey == null || nodeKey.isEmpty()) {
+            return false;
+        }
+        int paren = nodeKey.indexOf('(');
+        String head = paren > 0 ? nodeKey.substring(0, paren) : nodeKey;
+        int lastDot = head.lastIndexOf('.');
+        if (lastDot <= 0) {
+            return false;
+        }
+        return head.substring(0, lastDot).indexOf('.') > 0;
     }
 
     /** 精确未命中时的重载前缀：带描述符取「类.方法(」，裸 FQN.方法 追加「(」。 */
@@ -141,6 +167,9 @@ public class Neo4jAdjacencyProvider implements CallGraphAdjacency {
                         .kind(row.get("kind") == null ? "UNKNOWN" : String.valueOf(row.get("kind")))
                         .origin(row.get("origin") == null ? "SAST_SEEDED" : String.valueOf(row.get("origin")))
                         .heuristic(Boolean.TRUE.equals(row.get("heuristic")))
+                        .sources(row.get("sources") == null ? null : String.valueOf(row.get("sources")))
+                        .syntheticReason(row.get("syntheticReason") == null
+                                ? null : String.valueOf(row.get("syntheticReason")))
                         .build());
             }
         }

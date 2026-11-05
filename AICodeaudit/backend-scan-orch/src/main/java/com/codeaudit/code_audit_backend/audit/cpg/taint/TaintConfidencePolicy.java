@@ -138,11 +138,13 @@ public final class TaintConfidencePolicy {
                 gapCreditRatio, summary.getBindingCauseCounts());
     }
 
-    /** 否定性判定（不可达/已净化）：漏洞不成立的结论，可信度按低档封顶。 */
+    /** 否定性判定（不可达/已净化/结构性不可利用）：漏洞不成立的结论，可信度按低档封顶。 */
     private static boolean isNegativeVerdict(
             com.codeaudit.code_audit_backend.analysis.FindingVerdict verdict) {
         return verdict == com.codeaudit.code_audit_backend.analysis.FindingVerdict.NOT_REACHABLE
-                || verdict == com.codeaudit.code_audit_backend.analysis.FindingVerdict.SANITIZED;
+                || verdict == com.codeaudit.code_audit_backend.analysis.FindingVerdict.SANITIZED
+                // G4（2026-11-04）：UNEXPLOITABLE 与 NOT_REACHABLE 同为否定性事实
+                || verdict == com.codeaudit.code_audit_backend.analysis.FindingVerdict.UNEXPLOITABLE;
     }
 
     /** 未确认封顶（百分比）：全部链均为否定性判定时再降到否定性封顶（仅未确认链使用）。 */

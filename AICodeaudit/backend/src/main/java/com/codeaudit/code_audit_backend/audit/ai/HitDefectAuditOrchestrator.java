@@ -503,6 +503,44 @@ public class HitDefectAuditOrchestrator {
             log.warn("指定漏洞未命中候选 projectId={} defectIds={}", projectId, selectedIds);
         }
 
+        // G9（2026-11-04 复核批量排查）：按复核分桶码定向重审——筛选激活时只保留
+        // 「结论=需要人工复核 且 桶码∈集合」的行（旧格式无码行按 MODEL_UNCERTAIN 口径归桶，
+        // 与台账 FindingAiSyncService 同一解析函数）。筛选即显式点名语义：不再受 skipAudited 影响。
+        if (options.getReviewReasonCodes() != null && !options.getReviewReasonCodes().isEmpty()) {
+            java.util.Set<String> wanted = new java.util.HashSet<>();
+            for (String code : options.getReviewReasonCodes()) {
+                if (code != null && !code.trim().isEmpty()) {
+                    wanted.add(code.trim());
+                }
+            }
+            int before = candidates.size();
+            candidates = candidates.stream()
+                    .filter(v -> {
+                        if (v == null || !AiAuditAnswerParser.CONCLUSION_NEEDS_REVIEW.equals(
+                                v.getAiAuditConclusion() == null ? null : v.getAiAuditConclusion().trim())) {
+                            return false;
+                        }
+                        String code = com.codeaudit.code_audit_backend.finding.FindingAiSyncService
+                                .resolveReviewReasonCode(v.getAiAuditResult(), v.getAiAuditConclusion());
+                        return code != null && wanted.contains(code);
+                    })
+                    .collect(Collectors.toList());
+            log.info("[复核定向重审] 桶筛选生效 projectId={} buckets={} 候选 {} -> {}",
+                    projectId, wanted, before, candidates.size());
+            if (candidates.isEmpty()) {
+                // 空命中也留痕（走既有空批次收尾路径，BATCH_COMPLETE 由 auditTargets.isEmpty() 分支记录）
+                aiAuditLogService.record(AiAuditLogRecord.of(
+                                AiAuditLogEventType.BATCH_COMPLETE, AiAuditLogEventType.STATUS_SUCCESS)
+                        .operator(operator)
+                        .projectId(projectId)
+                        .systemId(batchSystemId)
+                        .sessionId(sessionId)
+                        .scene(scene)
+                        .detail("reviewReasonCodes", String.join(",", wanted))
+                        .detail("reason", "no_matching_review_rows"));
+            }
+        }
+
         List<Map<String, Object>> defectMaps = candidates.stream()
                 .map(this::toDefectMap)
                 .collect(Collectors.toList());
@@ -2154,6 +2192,11 @@ public class HitDefectAuditOrchestrator {
                     || ProjectArchiveSession.looksLikeScriptSourceHint(methodHint)
                     || ProjectArchiveSession.looksLikeGoSourceHint(methodHint);
             if (wholeFileHint ? classQuota >= 2 : methodQuota >= 8) {
+                // G12（双链路对齐）：配额满时明示而非沉默跳过，防被模型误读为「不存在」
+                if (chunks.length() == 0 || !chunks.toString().contains("补码配额已满")) {
+                    appendSupplementLine(chunks, "【本轮补码配额已满：" + methodHint
+                            + " 等剩余请求未处理，请下一轮继续点名重试（并非项目代码包中不存在）】");
+                }
                 continue;
             }
             if (wholeFileHint) {
@@ -2246,8 +2289,13 @@ public class HitDefectAuditOrchestrator {
                                     : fuzzyChunk.startsWith("【请求 ") ? "alreadySent" : "fuzzyHit", 1);
                 } else {
                     String near = SupplementMethodService.nearClassCandidatesGuidance(archiveSession, methodHint);
+                    // G6（双链路对齐）：零相近候选 + 制品可用 = 确认缺失（排除性证据，见 SupplementMethodService 同款注释）
+                    String confirmedAbsent = near.isEmpty() && archiveSession != null && archiveSession.isZipReady()
+                            ? "；已检索全部制品条目，确认不存在该类/文件（可作为排除性证据使用，例如确认制品内无对应鉴权/配置定义）"
+                            : "";
                     appendSupplementLine(chunks, "【无法提供请求方法: " + methodHint
-                            + "；未在项目代码包中找到该方法的实现】" + (near.isEmpty() ? "" : "\n" + near));
+                            + "；未在项目代码包中找到该方法的实现" + confirmedAbsent + "】"
+                            + (near.isEmpty() ? "" : "\n" + near));
                     bumpStat(supplementStats, "miss", 1);
                 }
                 continue;
@@ -3476,6 +3524,76 @@ public class HitDefectAuditOrchestrator {
 
     static boolean shouldForceNeedsReview(CallChainAuditContext context, String conclusion,
                                           boolean evidenceGuardEnabled) {
+        return shouldForceNeedsReview(context, conclusion, evidenceGuardEnabled, null);
+    }
+
+    /**
+     * G11（2026-11-05 残行总结）：证据质量豁免——带 parsed 答案的守门口径。
+     * 残行画像：297 条被拦否定中 293 条带三条件结构化证据+行号引用，守门原因 TOP
+     * （LEXICAL_SUFFIX_MISS 87 / ASSUMED_SOURCE 80 / METHOD_PATH_ONLY 42 / 单节点 36）
+     * 全部是「引擎在反编译制品上的已知极限」而非模型信息不足——用引擎极限否决模型的
+     * 逐行证据方向反了。满足 {@link #groundedNegativeExemption} 时放行否定终局。
+     */
+    static boolean shouldForceNeedsReview(CallChainAuditContext context, String conclusion,
+                                          boolean evidenceGuardEnabled,
+                                          AiAuditAnswerParser.ParsedAiAnswer parsed) {
+        boolean base = shouldForceNeedsReviewBase(context, conclusion, evidenceGuardEnabled);
+        if (!base) {
+            return false;
+        }
+        return !groundedNegativeExemption(context, conclusion, parsed);
+    }
+
+    /** G11：模型「有据否定」判定——三条件显式作答 + 证据带行号引用 + 无未决请求 + 非 SQLi 族。 */
+    static boolean groundedNegativeExemption(CallChainAuditContext context, String conclusion,
+                                             AiAuditAnswerParser.ParsedAiAnswer parsed) {
+        if (parsed == null || !isNegativeConclusion(conclusion) || !parsed.hasDefinitiveConclusion()) {
+            return false;
+        }
+        // 模型仍声明需要更多信息（含半截点名）：不豁免
+        if (parsed.needMoreInformation || (parsed.requestedMethods != null && !parsed.requestedMethods.isEmpty())) {
+            return false;
+        }
+        // SQL 注入族维持既有精度闸门（守门上下文无 severity，CRITICAL 面主要落在 SQLi 族）
+        String type = context.getType() == null ? "" : context.getType().toUpperCase(java.util.Locale.ROOT);
+        if (type.contains("SQL")) {
+            return false;
+        }
+        String ans = parsed.cleanAnswer == null ? "" : parsed.cleanAnswer;
+        // 三条件显式作答（字段在 STRICT_TOP_LEVEL_FIELDS 契约内）
+        if (!(ans.contains("taint_source_ok") && ans.contains("reaches_sink_ok")
+                && ans.contains("no_effective_sanitizer_ok"))) {
+            return false;
+        }
+        // 三条证据非空，且至少一条带行号引用（:123 / 第N行 / L123 / 行N）——可机械校验的「引用了代码」
+        String aEv = extractJsonStringValueLoose(ans, "taint_source_evidence");
+        String bEv = extractJsonStringValueLoose(ans, "reaches_sink_evidence");
+        String cEv = extractJsonStringValueLoose(ans, "sanitizer_evidence");
+        if (isBlank(aEv) || isBlank(bEv) || isBlank(cEv)) {
+            return false;
+        }
+        java.util.regex.Pattern lineRef = java.util.regex.Pattern.compile(
+                ":[0-9]{1,5}|第[0-9]{1,5}行|[Ll][0-9]{1,5}\\b|[0-9]{1,5}\\s*行");
+        return lineRef.matcher(aEv).find() || lineRef.matcher(bEv).find() || lineRef.matcher(cEv).find();
+    }
+
+    private static boolean isBlank(String v) {
+        return v == null || v.trim().isEmpty();
+    }
+
+    /** 从模型答案文本粗提取 JSON 字符串字段值（宽松：JSON 值含转义时截断到首个未闭合引号前）。 */
+    private static String extractJsonStringValueLoose(String text, String field) {
+        if (text == null) {
+            return null;
+        }
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("\"" + field + "\"\\s*[:：]\\s*\"((?:[^\"\\\\]|\\\\.)*)\"")
+                .matcher(text);
+        return m.find() ? m.group(1) : null;
+    }
+
+    static boolean shouldForceNeedsReviewBase(CallChainAuditContext context, String conclusion,
+                                              boolean evidenceGuardEnabled) {
         if (!evidenceGuardEnabled) {
             return false;
         }
@@ -3486,6 +3604,29 @@ public class HitDefectAuditOrchestrator {
         // prompt 中已含 JWT 范式提示，不因调用链证据不完整而强制复核
         String findingType = context.getType();
         if (findingType != null && findingType.toUpperCase().contains("JWT")) {
+            return false;
+        }
+        // G8（2026-11-04 复核批量排查）：反射族单方法语义豁免（对齐 JWT 先例）——
+        // 反射注入的成立与否取决于选择子/实参语义，均在 SINK 方法体内可见即可判定
+        // （实证：MinidaoInterceptor.setFieldValue 的 map 值为服务端常量（getUsername/Date）、
+        // Method 名由 bean 自身声明字段名拼装 setXxx——选择子与实参均无外部可控位，18 条复核
+        // 全为误报方向）。链路证据降级（ASSUMED_SOURCE 等）只说明入口发现不全，不应否决
+        // 基于方法体的否定结论。条件：判定所需代码未缺失且上下文未截断。
+        if (findingType != null && findingType.toUpperCase().contains("REFLECTION")
+                && !context.isMissingCode()
+                && !context.isContextTruncated()) {
+            return false;
+        }
+        // G10（2026-11-04 复核批量排查回测发现）：单帧自包含豁免——帧数 ≤1（source/sink 同在
+        // sink 方法体内，如 PHP 单节点用例）且引擎证据在场（区别于零调用者型：后者证据不可用、
+        // 模型无从判断可达性，护栏仍须拦）且判定代码未缺失/未截断时，五要素全部在可见代码内，
+        // 模型逐条件引用行号的否定结论有据。实证：P91 语料 intval 整数化否定（模型三条件证据
+        // 完整）被 METHOD_PATH_ONLY 守门错误改写为复核，6 条。
+        AuditEvidenceContext g10Evidence = context.getAuditEvidence();
+        if (context.getFrames() != null && context.getFrames().size() <= 1
+                && g10Evidence != null && g10Evidence.isAvailable()
+                && !context.isMissingCode()
+                && !context.isContextTruncated()) {
             return false;
         }
         AuditEvidenceContext evidence = context.getAuditEvidence();
@@ -3517,7 +3658,7 @@ public class HitDefectAuditOrchestrator {
     static String forcedReviewReason(CallChainAuditContext auditContext, String modelConclusion,
                                      boolean evidenceGuardEnabled,
                                      AiAuditAnswerParser.ParsedAiAnswer parsed, String supplementOutcome) {
-        if (shouldForceNeedsReview(auditContext, modelConclusion, evidenceGuardEnabled)) {
+        if (shouldForceNeedsReview(auditContext, modelConclusion, evidenceGuardEnabled, parsed)) {
             return reviewGuardReason(auditContext);
         }
         if (!AiAuditAnswerParser.isTerminalConclusionValue(modelConclusion)) {
@@ -3555,11 +3696,18 @@ public class HitDefectAuditOrchestrator {
     /**
      * TODO-121 S5c：review_reason → 机器可读分桶码。
      * SUPPLEMENT_UNRESOLVED / SUPPLEMENT_EXHAUSTED（送码失败，可修）、EVIDENCE_GAP（证据客观
-     * 缺失，静态边界）、MODEL_UNCERTAIN（模型未决）、CONCLUSION_UNPARSEABLE（无法解析）。
+     * 缺失，静态边界）、MODEL_UNCERTAIN（模型未决）、CONCLUSION_UNPARSEABLE（无法解析）、
+     * PATH_AUDIT_FAILED / PATH_AUDIT_SKIPPED（2026-11-04 G1：审计基础设施故障，非证据缺口，重审可解）。
      */
     public static String reviewReasonCode(String reason) {
         if (reason == null) {
             return "MODEL_UNCERTAIN";
+        }
+        if (reason.contains("PATH_AUDIT_FAILED")) {
+            return "PATH_AUDIT_FAILED";
+        }
+        if (reason.contains("PATH_AUDIT_SKIPPED")) {
+            return "PATH_AUDIT_SKIPPED";
         }
         if (reason.contains("SUPPLEMENT_UNRESOLVED")) {
             return "SUPPLEMENT_UNRESOLVED";

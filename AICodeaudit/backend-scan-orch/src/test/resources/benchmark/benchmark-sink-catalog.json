@@ -3,6 +3,10 @@
   "defaultArgs": [0],
   "sinks": [
     { "match": "processbuilder.start", "args": [-1], "note": "命令在 receiver 上" },
+    { "match": "preparedstatement.execute", "args": [0, -1], "note": "第四轮：零参 execute() 执行构造期拼接 SQL——receiver 污点=prepareStatement(污点 sql) 的返回值，-1 槽位承接（须排在 java.sql.statement. 通用条目之前，防首条命中遮蔽）" },
+    { "match": "callablestatement.executequery", "args": [0, -1], "note": "第四轮：零参 executeQuery() 同理（prepareCall 污点 SQL）" },
+    { "match": "queryforlist", "args": [0], "note": "第四轮：JdbcTemplate queryForList（receiver 常为静态字段，类型解析不可得，按方法名直配）" },
+    { "match": "queryforobject", "args": [0], "note": "第四轮：同 queryForList" },
     { "match": "java.sql.statement.", "args": [0], "note": "SQL 文本参数" },
     { "match": "java.sql.preparedstatement.", "args": [0] },
     { "match": "java.sql.connection.preparestatement", "args": [0] },

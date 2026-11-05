@@ -282,8 +282,10 @@ public sealed class CompilationTaintEngine
 
     private static string Rel(string path) => path.Replace('\\', '/');
 
-    /** 种子源参数：入参为 HttpRequest/HttpContext、带 From* 绑定特性，或 Razor Pages
-     * handler（OnGet/OnPost/OnPostAsync… 的简单类型形参由模型绑定自 query/route/form）；
+    /** 种子源参数：入参为 HttpRequest/HttpContext/IFormFile、带 From* 绑定特性，或 Razor Pages
+     * handler（OnGet/OnPost/OnPostAsync… 的简单类型形参由模型绑定自 query/route/form），或
+     * MVC/API 控制器公共 action（Controller/ControllerBase 派生或 *Controller 命名约定）的
+     * 简单类型形参（约定模型绑定，无 [From*] 特性的 Index(string q) 此前整体漏判）；
      * 返回种子集（区别于 incoming）。 */
     private static HashSet<ISymbol> SeedSourceParameters(IMethodSymbol? symbol, HashSet<ISymbol> tainted)
     {
@@ -293,11 +295,21 @@ public sealed class CompilationTaintEngine
             return seeded;
         }
         var isRazorHandler = IsRazorPageHandler(symbol.Name);
+        var isControllerAction = symbol.DeclaredAccessibility == Accessibility.Public
+                                 && !symbol.IsStatic
+                                 && IsMvcControllerType(symbol.ContainingType);
         foreach (var param in symbol.Parameters)
         {
             var typeName = param.Type.ToDisplayString();
             if (typeName.Contains("HttpRequest", StringComparison.Ordinal)
                 || typeName.Contains("HttpContext", StringComparison.Ordinal))
+            {
+                tainted.Add(param);
+                seeded.Add(param);
+                continue;
+            }
+            // IFormFile（含集合/包装）：文件上传形参，此前无任何处理（调研 §10-2）
+            if (typeName.Contains("IFormFile", StringComparison.Ordinal))
             {
                 tainted.Add(param);
                 seeded.Add(param);
@@ -314,8 +326,8 @@ public sealed class CompilationTaintEngine
                     break;
                 }
             }
-            // Razor Pages：handler 简单类型形参（string/int/…）全部按模型绑定视作 Web 输入
-            if (!bound && isRazorHandler && IsSimpleBindableType(typeName))
+            // Razor Pages / MVC 控制器 action：简单类型形参（string/int/…）按模型绑定视作 Web 输入
+            if (!bound && (isRazorHandler || isControllerAction) && IsSimpleBindableType(typeName))
             {
                 bound = true;
             }
@@ -326,6 +338,24 @@ public sealed class CompilationTaintEngine
             }
         }
         return seeded;
+    }
+
+    /** MVC/API 控制器类型判定：基类链含 Controller/ControllerBase，或 *Controller 命名约定
+     *（缺 AspNetCore 引用的 error-type 场景下基类不可解析，命名约定兜底，与
+     * RoslynAnalyzer 约定路由提取同口径）。 */
+    private static bool IsMvcControllerType(INamedTypeSymbol? type)
+    {
+        while (type != null)
+        {
+            var n = type.Name ?? "";
+            if (n is "Controller" or "ControllerBase"
+                || n.EndsWith("Controller", StringComparison.Ordinal))
+            {
+                return true;
+            }
+            type = type.BaseType;
+        }
+        return false;
     }
 
     private static bool IsRazorPageHandler(string methodName)
@@ -799,7 +829,22 @@ public sealed class CompilationTaintEngine
             if (op is IPropertyReferenceOperation prop)
             {
                 var n = prop.Property?.Name ?? "";
-                return n is "Query" or "Form" or "Headers" or "Cookies" or "Item" or "QueryString";
+                if (n == "Item")
+                {
+                    // Item 是所有索引器的属性名（dict["k"] / Configuration["k"] / ViewData["x"] 都叫 Item），
+                    // 整名当源会把任意索引器访问误判为 Web 输入（各语言 Web 输入源判定调研 §10-1）。
+                    // 仅当索引器声明在请求集合/请求对象上（Request["id"] 的 HttpRequest 索引器、
+                    // Request.Query["x"] 的 IQueryCollection 索引器）才算源；request.Query["x"]
+                    // 的常规链路由接收者传播（IsTainted(prop.Instance)）承载，不依赖这里。
+                    var owner = prop.Property?.ContainingType?.Name ?? "";
+                    return owner.Contains("Request") || owner.Contains("HttpContext")
+                           || owner.Contains("Query") || owner.Contains("Header")
+                           || owner.Contains("Cookie") || owner.Contains("Form")
+                           || owner.Contains("Route");
+                }
+                // Items（HttpContext.Items）是请求作用域键值存储，常承载中间件写入的用户输入——
+                // 属性名匹配，粒度远窄于"任意索引器"
+                return n is "Query" or "Form" or "Headers" or "Cookies" or "Items" or "QueryString";
             }
             return false;
         }

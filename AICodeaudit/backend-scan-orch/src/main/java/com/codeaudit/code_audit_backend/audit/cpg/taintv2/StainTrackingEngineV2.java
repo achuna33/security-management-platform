@@ -1,10 +1,13 @@
 package com.codeaudit.code_audit_backend.audit.cpg.taintv2;
 
 import com.codeaudit.code_audit_backend.analysis.FindingVerdict;
+import com.codeaudit.code_audit_backend.analysis.chain.graph.CallGraphAdjacency;
 import com.codeaudit.code_audit_backend.audit.cpg.CPGFlowService;
 import com.codeaudit.code_audit_backend.audit.cpg.CPGGraph;
 import com.codeaudit.code_audit_backend.audit.cpg.taint.ChainTrace;
 import com.codeaudit.code_audit_backend.audit.cpg.taint.EvidenceAggregator;
+import com.codeaudit.code_audit_backend.audit.cpg.taint.PrivateMethodReachabilityProver;
+import com.codeaudit.code_audit_backend.audit.cpg.taint.ReachabilityProof;
 import com.codeaudit.code_audit_backend.audit.cpg.taint.SinkMatcher;
 import com.codeaudit.code_audit_backend.audit.cpg.taint.TaintArtifactSession;
 import com.codeaudit.code_audit_backend.audit.cpg.taint.TaintBindingCause;
@@ -56,6 +59,8 @@ public class StainTrackingEngineV2 {
     private final TaintTrackingProperties taintTrackingProperties;
     private final ClassDecompileCacheService classDecompileCacheService;
     private final ScanStageExecutorService scanStageExecutorService;
+    /** TODO-194：可达性证明的图入边查询缝（Neo4j 实现；测试可注入内存实现）。 */
+    private final CallGraphAdjacency callGraphAdjacency;
 
     @Value("${uploadFilePath}")
     private String uploadFilePath;
@@ -137,6 +142,9 @@ public class StainTrackingEngineV2 {
             if (!prunedQualifiedKeys.isEmpty()) {
                 result = result.withPrunedKeys(prunedQualifiedKeys);
             }
+            // TODO-194：私有方法可达性证明——开放态（CANDIDATE/INCONCLUSIVE）+ 假设源降级的链，
+            // 根方法四事实证明成立则签发证明；落库侧据此终局 NOT_REACHABLE（不进 AI 审计）
+            result = applyReachabilityProving(result, works, artifactSession, prunedQualifiedKeys);
             log.info("污点追踪完成，共 {} 条结果", result.getLegacyVerdicts().size());
             log.info("event=taint.hop-memo hits={} misses={} entries={}",
                     hopMemoHits.get(), hopMemoMisses.get(), hopResultMemo.size());
@@ -162,6 +170,65 @@ public class StainTrackingEngineV2 {
             this.keptWorks = keptWorks;
             this.prunedQualifiedKeys = prunedQualifiedKeys;
         }
+    }
+
+    /**
+     * TODO-194：引擎收尾可达性证明批处理。触发面 = 判定 CANDIDATE/INCONCLUSIVE 且降级原因含
+     * {@code ASSUMED_SOURCE_ALL_PARAMS} 的 finding（根方法无真实污点源的签名形态）；
+     * 同一根方法跨规则/跨链只证明一次（含负缓存）。四事实任一失败/未知即不产出（保守，
+     * 维持原判定）。被假链剪枝裁掉的键跳过（落库侧先行跳过，证明无意义）。
+     */
+    private TaintTrackingReport applyReachabilityProving(TaintTrackingReport report,
+                                                         List<ChainWork> works,
+                                                         TaintArtifactSession artifactSession,
+                                                         java.util.Set<String> prunedQualifiedKeys) {
+        if (report == null || works == null || works.isEmpty()
+                || !taintTrackingProperties.isReachabilityProverEnabled()) {
+            return report;
+        }
+        PrivateMethodReachabilityProver prover = new PrivateMethodReachabilityProver(callGraphAdjacency);
+        Map<String, Map<String, Object>> proofs = new HashMap<String, Map<String, Object>>();
+        // 根方法 → 证明（null = 已证不可证明，负缓存防同根重跑）
+        Map<String, ReachabilityProof> proofByRoot = new HashMap<String, ReachabilityProof>();
+        for (ChainWork work : works) {
+            if (work == null || work.stainClassTrack == null || work.stainClassTrack.isEmpty()) {
+                continue;
+            }
+            String qualifiedKey = TaintFindingKeys.qualified(work.ruleId, work.vulnKey);
+            if (proofs.containsKey(qualifiedKey)
+                    || (prunedQualifiedKeys != null && prunedQualifiedKeys.contains(qualifiedKey))) {
+                continue;
+            }
+            FindingVerdict verdict = report.lookupVerdict(work.ruleId,
+                    java.util.Collections.singletonList(work.vulnKey));
+            String reason = report.lookupReason(work.ruleId, work.vulnKey);
+            if (!PrivateMethodReachabilityProver.shouldAttempt(verdict, reason)) {
+                continue;
+            }
+            String rootLogicalId = work.stainClassTrack.get(0);
+            if (!proofByRoot.containsKey(rootLogicalId)) {
+                ReachabilityProof candidate = null;
+                try {
+                    candidate = prover.prove(rootLogicalId, artifactSession);
+                } catch (Exception proveError) {
+                    log.warn("可达性证明异常（不阻断，维持原判定）root={}: {}",
+                            rootLogicalId, safeMessage(proveError));
+                }
+                proofByRoot.put(rootLogicalId, candidate);
+            }
+            ReachabilityProof proof = proofByRoot.get(rootLogicalId);
+            if (proof != null) {
+                proofs.put(qualifiedKey, proof.toMap());
+                log.info("event=taint.reachability-proven method={} finding={} verdict={}",
+                        rootLogicalId, qualifiedKey, verdict);
+            }
+        }
+        if (proofs.isEmpty()) {
+            return report;
+        }
+        log.info("event=taint.reachability-proving provenFindings={} distinctRoots={}",
+                proofs.size(), proofByRoot.size());
+        return report.withReachabilityProofs(proofs);
     }
 
     /**
@@ -940,7 +1007,8 @@ public class StainTrackingEngineV2 {
                     SinkMatcher.Outcome outcome = SinkMatcher.evaluateBrokenHop(
                             assumedSource, incompleteBinding, hopResult.isSanitizerIntercepted(),
                             !iterator.hasNext() ? nextEntryName : null,
-                            hopResult.getBindingFailCause());
+                            hopResult.getBindingFailCause(),
+                            !iterator.hasNext() ? work.sinkSpec : null);
                     aggregator.settle(work.ruleId, work.vulnKey, trace, outcome);
                     trace.markBroken(hopIndex);
                     return;

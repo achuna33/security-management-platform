@@ -21,12 +21,21 @@ class EntryPatrolEvidenceGuardTest {
                                                           java.util.List<String> layers, String detail,
                                                           String riskEvidence, String ownership,
                                                           String clientTrust) {
+        return parsed(category, authzPresent, layers, detail, riskEvidence, ownership, clientTrust, null);
+    }
+
+    /** 四元组变体：controlEffective 为 null 时省略字段（老格式答案回放）。 */
+    private static EntryPatrolAnswerParser.Parsed parsed(String category, String authzPresent,
+                                                          java.util.List<String> layers, String detail,
+                                                          String riskEvidence, String ownership,
+                                                          String clientTrust, String controlEffective) {
         String json = "{\"verdict\":\"存在漏洞\",\"vuln_category\":\"" + category + "\","
                 + "\"authz_present\":\"" + authzPresent + "\","
                 + "\"authz_evidence\":{\"layers\":" + com.alibaba.fastjson2.JSON.toJSONString(layers)
                 + ",\"detail\":\"" + detail + "\"},"
                 + "\"ownership_binding\":\"" + ownership + "\","
                 + "\"client_trust_violation\":\"" + clientTrust + "\","
+                + (controlEffective != null ? "\"control_effective\":\"" + controlEffective + "\"," : "")
                 + "\"risk_evidence\":\"" + riskEvidence + "\"}";
         EntryPatrolAnswerParser.Parsed parsed = EntryPatrolAnswerParser.parse(json);
         if (parsed.isParseFailed()) {
@@ -84,5 +93,37 @@ class EntryPatrolEvidenceGuardTest {
         assertNull(EntryPatrolOrchestrator.evidenceGuard(parsed(
                 "AUTH_BYPASS", "否", Arrays.asList("NOT_FOUND"), "已检索 SecurityConfig/拦截器零命中",
                 SOLID_EVIDENCE, "未知", "否")));
+    }
+
+    /**
+     * 第三通道：控制本体无效（control_effective=否）——2026-11-03 项目 117 复核行归因补齐。
+     * 控制面组件（拦截器/签名器本体）的缺陷论证形态：控制存在（authz=是）但实现可伪造/空转，
+     * 曾因两条确认通道都不匹配被误降 review。
+     */
+    @Test
+    void authzFamilyAcceptsControlInvalidChannel() {
+        String controlInvalidEvidence = "签名密钥为随制品公开的硬编码常量且配置读取为死代码，"
+                + "任何持有制品者可离线伪造合法签名，校验可被无条件绕过";
+        // 通过：authz=是 + trust=否 + control_effective=否 + 实质论证（项目 117 签名拦截器形态）
+        assertNull(EntryPatrolOrchestrator.evidenceGuard(parsed(
+                "AUTH_BYPASS", "是", Collections.singletonList("INTERCEPTOR"),
+                "已读 preHandle 源码：DEFAULT_SECRET 硬编码拼接 MD5",
+                controlInvalidEvidence, "未知", "否", "否")));
+        // 拒绝：control_effective 未评估（未知）——控制存在且未证明无效，不得确认
+        assertNotNull(EntryPatrolOrchestrator.evidenceGuard(parsed(
+                "AUTH_BYPASS", "是", Collections.singletonList("INTERCEPTOR"), "读过源码",
+                controlInvalidEvidence, "未知", "否", "未知")));
+        // 拒绝：老格式答案（无 control_effective 字段）行为不变
+        assertNotNull(EntryPatrolOrchestrator.evidenceGuard(parsed(
+                "AUTH_BYPASS", "是", Collections.singletonList("INTERCEPTOR"), "读过源码",
+                controlInvalidEvidence, "未知", "否")));
+        // 拒绝：通道命中但论证过短（证据下限对三条通道一致）
+        assertNotNull(EntryPatrolOrchestrator.evidenceGuard(parsed(
+                "AUTH_BYPASS", "是", Collections.singletonList("INTERCEPTOR"), "读过源码",
+                THIN_EVIDENCE, "未知", "否", "否")));
+        // IDOR 不受该通道影响（属主门独立）
+        assertNotNull(EntryPatrolOrchestrator.evidenceGuard(parsed(
+                "IDOR", "是", Collections.singletonList("INTERCEPTOR"), "读过源码",
+                SOLID_EVIDENCE, "是", "否", "否")));
     }
 }

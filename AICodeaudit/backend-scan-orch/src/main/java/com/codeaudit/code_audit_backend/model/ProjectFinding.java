@@ -68,6 +68,12 @@ public class ProjectFinding {
     @Column(name = "ai_audit_conclusion", columnDefinition = "MEDIUMTEXT")
     private String aiAuditConclusion;
 
+    /** 复核分桶码（TODO-121 S5c 透出）：SUPPLEMENT_UNRESOLVED / SUPPLEMENT_EXHAUSTED /
+     *  EVIDENCE_GAP / MODEL_UNCERTAIN / CONCLUSION_UNPARSEABLE；终局结论为 null。
+     *  供台账统计与前端分流（此前白名单归一化只留三值文本，复核原因对用户不可见）。 */
+    @Column(name = "review_reason_code", length = 64)
+    private String reviewReasonCode;
+
     @Column(name = "ai_suggested_status", length = 32)
     private String aiSuggestedStatus;
 

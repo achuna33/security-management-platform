@@ -61,4 +61,12 @@ public class UnifiedFinding {
      */
     @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
     private java.util.Map<String, Object> patrolEvidence;
+    /**
+     * TODO-194：私有方法可达性证明（四事实结构化 JSON：kind/method/declaredIn/modifiers/
+     * inClassCallSites/inClassInEdges/crossClassInEdges/reflectionInEdges），随 evidence
+     * envelope 落库。存在即表示该 finding 的 NOT_REACHABLE 为证明性终局（coverage.complete=true），
+     * AI 审计读侧据此把 evidenceComplete 置真、守门放行否定结论。
+     */
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    private java.util.Map<String, Object> reachabilityProof;
 }

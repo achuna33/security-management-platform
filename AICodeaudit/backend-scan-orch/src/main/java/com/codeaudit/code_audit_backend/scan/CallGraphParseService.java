@@ -219,7 +219,8 @@ public class CallGraphParseService {
         CallGraphArtifactSplit split = CallGraphArtifactSplit.split(subset, language);
         logSplitDecision(projectId, split, language);
 
-        ParseSplitResult parsed = parseArtifactSplitWithoutPersist(split, projectId, listener);
+        ParseSplitResult parsed = parseArtifactSplitWithoutPersist(split, projectId, listener,
+                withSameSimpleNameCollisions(fileBytesMap, subset));
         assertIncrementalParseSucceeded(projectId, parsed.stats);
 
         persistIncrementalCallGraph(projectId, listener, parsed.accumulator,
@@ -240,6 +241,65 @@ public class CallGraphParseService {
                 projectId, subset.size(), classesToReplace.size(), stats.toLogLine());
         emitQualityWarningIfNeeded(projectId, stats);
         return stats;
+    }
+
+    /**
+     * TODO-195(B4)：同名碰撞补扫——增量子集只含变更文件，若制品里其他包还有同名类
+     * （Java 顶层类名 = 文件名，按条目名即可免费探测），全局声明索引的简名唯一性
+     * 就是伪唯一（只登记了子集里那一个）。把未变更的同名条目一并补进预扫描输入，
+     * 使歧义守卫看到全部候选；解析范围仍只有子集（成本只增补扫的碰撞文件）。
+     */
+    static Map<String, byte[]> withSameSimpleNameCollisions(Map<String, byte[]> fullMap,
+                                                            Map<String, byte[]> subset) {
+        if (fullMap == null || subset == null || subset.isEmpty() || fullMap.size() <= subset.size()) {
+            return subset;
+        }
+        java.util.Set<String> subsetSimpleNames = new java.util.HashSet<String>();
+        for (String entry : subset.keySet()) {
+            String simple = entrySimpleTypeName(entry);
+            if (simple != null) {
+                subsetSimpleNames.add(simple);
+            }
+        }
+        if (subsetSimpleNames.isEmpty()) {
+            return subset;
+        }
+        Map<String, byte[]> prescanMap = new java.util.LinkedHashMap<String, byte[]>(subset);
+        int supplemented = 0;
+        for (Map.Entry<String, byte[]> entry : fullMap.entrySet()) {
+            if (subset.containsKey(entry.getKey())) {
+                continue;
+            }
+            String simple = entrySimpleTypeName(entry.getKey());
+            if (simple != null && subsetSimpleNames.contains(simple)) {
+                prescanMap.put(entry.getKey(), entry.getValue());
+                supplemented++;
+            }
+        }
+        if (supplemented > 0) {
+            log.info("增量调用图：同名碰撞补扫 {} 个未变更条目进预扫描索引（子集简名={}）",
+                    supplemented, subsetSimpleNames);
+        }
+        return prescanMap;
+    }
+
+    /** 条目名 → 顶层类型简名（仅 .java/.class；其他类型返回 null）。 */
+    private static String entrySimpleTypeName(String entryName) {
+        if (entryName == null) {
+            return null;
+        }
+        String normalized = entryName.replace('\\', '/');
+        String base = normalized.endsWith(".java")
+                ? normalized.substring(0, normalized.length() - 5)
+                : normalized.endsWith(".class")
+                ? normalized.substring(0, normalized.length() - 6)
+                : null;
+        if (base == null) {
+            return null;
+        }
+        int slash = base.lastIndexOf('/');
+        String name = slash >= 0 ? base.substring(slash + 1) : base;
+        return name.isEmpty() || name.contains("$") ? null : name;
     }
 
     private void assertIncrementalParseSucceeded(Long projectId, CallGraphParseStats stats) {
@@ -274,14 +334,27 @@ public class CallGraphParseService {
     private ParseSplitResult parseArtifactSplitWithoutPersist(CallGraphArtifactSplit split,
                                                               Long projectId,
                                                               CallGraphProgressListener listener) throws Exception {
+        return parseArtifactSplitWithoutPersist(split, projectId, listener, null);
+    }
+
+    /**
+     * TODO-195(B4)：prescanFiles 覆盖预扫描输入（可为 null = 用解析文件自身）——
+     * 增量模式传入"子集 + 同名碰撞补扫条目"，使全局声明索引的简名歧义守卫看到全部候选。
+     */
+    private ParseSplitResult parseArtifactSplitWithoutPersist(CallGraphArtifactSplit split,
+                                                              Long projectId,
+                                                              CallGraphProgressListener listener,
+                                                              Map<String, byte[]> prescanFiles) throws Exception {
         switch (split.getMode()) {
             case SOURCE_ONLY:
                 log.info("[java源码] 规范化后 .java 文件数: {}", split.getJavaFiles().size());
-                return parseJavaSourceWithoutPersist(split.getJavaFiles(), projectId, listener);
+                return parseJavaSourceWithoutPersist(split.getJavaFiles(), projectId, listener,
+                        prescanFiles != null ? prescanFiles : split.getJavaFiles());
             case BYTECODE_ONLY:
-                return parseBytecodeWithoutPersist(split.getClassFiles(), projectId, listener);
+                return parseBytecodeWithoutPersist(split.getClassFiles(), projectId, listener,
+                        prescanFiles != null ? prescanFiles : split.getClassFiles());
             case MIXED:
-                return parseMixedWithoutPersist(split, projectId, listener);
+                return parseMixedWithoutPersist(split, projectId, listener, prescanFiles);
             default:
                 throw new IllegalStateException("未知调用图分流模式: " + split.getMode());
         }
@@ -290,9 +363,16 @@ public class CallGraphParseService {
     private ParseSplitResult parseJavaSourceWithoutPersist(Map<String, byte[]> fileBytesMap,
                                                            Long projectId,
                                                            CallGraphProgressListener listener) throws Exception {
+        return parseJavaSourceWithoutPersist(fileBytesMap, projectId, listener, fileBytesMap);
+    }
+
+    private ParseSplitResult parseJavaSourceWithoutPersist(Map<String, byte[]> fileBytesMap,
+                                                           Long projectId,
+                                                           CallGraphProgressListener listener,
+                                                           Map<String, byte[]> prescanFiles) throws Exception {
         List<String> javaEntries = new ArrayList<String>(fileBytesMap.keySet());
         final Map<String, String> sharedGlobalIndex =
-                methodCallGraphService.preScanAllDeclarations(fileBytesMap);
+                methodCallGraphService.preScanAllDeclarations(prescanFiles);
         final JavaSourceCallGraphAlgorithm algorithm = resolveJavaSourceCallGraphAlgorithm();
         final boolean printGraphLogEnabled = isPrintGraphLogEnabled();
         CallGraphProjectAccumulator accumulator = new CallGraphProjectAccumulator();
@@ -313,10 +393,17 @@ public class CallGraphParseService {
     private ParseSplitResult parseBytecodeWithoutPersist(Map<String, byte[]> fileBytesMap,
                                                          Long projectId,
                                                          CallGraphProgressListener listener) throws Exception {
+        return parseBytecodeWithoutPersist(fileBytesMap, projectId, listener, fileBytesMap);
+    }
+
+    private ParseSplitResult parseBytecodeWithoutPersist(Map<String, byte[]> fileBytesMap,
+                                                         Long projectId,
+                                                         CallGraphProgressListener listener,
+                                                         Map<String, byte[]> prescanFiles) throws Exception {
         List<String> classEntries = new ArrayList<String>(fileBytesMap.keySet());
         final boolean printGraphLogEnabled = isPrintGraphLogEnabled();
         final Map<String, String> sharedGlobalIndex =
-                methodCallGraphService.preScanAllDeclarations(fileBytesMap);
+                methodCallGraphService.preScanAllDeclarations(prescanFiles);
         CallGraphProjectAccumulator accumulator = new CallGraphProjectAccumulator();
         ParseProgressScope progressScope = new ParseProgressScope(projectId, listener, classEntries.size());
         CallGraphParseStats stats = runParsePhase(
@@ -335,10 +422,18 @@ public class CallGraphParseService {
     private ParseSplitResult parseMixedWithoutPersist(CallGraphArtifactSplit split,
                                                       Long projectId,
                                                       CallGraphProgressListener listener) throws Exception {
+        return parseMixedWithoutPersist(split, projectId, listener, null);
+    }
+
+    private ParseSplitResult parseMixedWithoutPersist(CallGraphArtifactSplit split,
+                                                      Long projectId,
+                                                      CallGraphProgressListener listener,
+                                                      Map<String, byte[]> prescanFiles) throws Exception {
         final boolean printGraphLogEnabled = isPrintGraphLogEnabled();
         final JavaSourceCallGraphAlgorithm algorithm = resolveJavaSourceCallGraphAlgorithm();
         final Map<String, String> sharedGlobalIndex =
-                methodCallGraphService.preScanAllDeclarations(combineSplitFiles(split));
+                methodCallGraphService.preScanAllDeclarations(
+                        prescanFiles != null ? prescanFiles : combineSplitFiles(split));
 
         List<String> javaEntries = new ArrayList<String>(split.getJavaFiles().keySet());
         List<String> classEntries = new ArrayList<String>(split.getClassFiles().keySet());

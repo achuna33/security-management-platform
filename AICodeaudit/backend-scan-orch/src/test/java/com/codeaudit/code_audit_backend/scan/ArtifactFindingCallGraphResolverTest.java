@@ -243,6 +243,65 @@ class ArtifactFindingCallGraphResolverTest {
         assertEquals("exact#find", resolved.get(0).getId());
     }
 
+    /**
+     * TODO-195：同名混淆类消歧——两个包各有一类 l（AVUL-SAST-00017416 的
+     * common.util.l / desreport.util.l 碰撞形态），按 finding 文件路径推导的包
+     * 选定同包候选，不再把两个类的链都拼进调用栈。
+     */
+    @Test
+    void disambiguatesSameSimpleNameAcrossPackagesByFilePathPackage() {
+        MethodRepository methodRepository = mock(MethodRepository.class);
+        when(methodRepository.findByProjectIdAndClassNameAndMethodName(
+                ArgumentMatchers.anyLong(), anyString(), anyString()))
+                .thenReturn(Collections.<Method>emptyList());
+        when(methodRepository.findByProjectIdAndSimpleClassNameAndMethodName(
+                eq(1L), eq("l"), eq("c")))
+                .thenReturn(Arrays.asList(
+                        method("proj#common", "c", "org.foo.common.util.l"),
+                        method("proj#desreport", "c", "org.foo.desreport.util.l")));
+
+        ArtifactFindingCallGraphResolver resolver = new ArtifactFindingCallGraphResolver(
+                methodRepository, null, null);
+
+        com.codeaudit.code_audit_backend.dto.VulnerabilityDTO dto =
+                new com.codeaudit.code_audit_backend.dto.VulnerabilityDTO();
+        dto.setFile("org/foo/desreport/util/l.java");
+        dto.setMethodName("c");
+
+        List<Method> resolved = ReflectionTestUtils.invokeMethod(
+                resolver, "resolveSinkMethods", 1L, dto, "");
+
+        assertEquals(1, resolved.size(), "文件路径包 org.foo.desreport.util 应唯一定位 desreport 候选");
+        assertEquals("proj#desreport", resolved.get(0).getId());
+    }
+
+    /** TODO-195：同名跨包且无包信号（文件无目录）→ 宁缺勿错返回空，不编造调用栈。 */
+    @Test
+    void ambiguousSimpleNameWithoutPackageSignalReturnsNoChain() {
+        MethodRepository methodRepository = mock(MethodRepository.class);
+        when(methodRepository.findByProjectIdAndClassNameAndMethodName(
+                ArgumentMatchers.anyLong(), anyString(), anyString()))
+                .thenReturn(Collections.<Method>emptyList());
+        when(methodRepository.findByProjectIdAndSimpleClassNameAndMethodName(
+                eq(1L), eq("l"), eq("c")))
+                .thenReturn(Arrays.asList(
+                        method("proj#common", "c", "org.foo.common.util.l"),
+                        method("proj#desreport", "c", "org.foo.desreport.util.l")));
+
+        ArtifactFindingCallGraphResolver resolver = new ArtifactFindingCallGraphResolver(
+                methodRepository, null, null);
+
+        com.codeaudit.code_audit_backend.dto.VulnerabilityDTO dto =
+                new com.codeaudit.code_audit_backend.dto.VulnerabilityDTO();
+        dto.setFile("l.java");
+        dto.setMethodName("c");
+
+        List<Method> resolved = ReflectionTestUtils.invokeMethod(
+                resolver, "resolveSinkMethods", 1L, dto, "");
+
+        assertTrue(resolved.isEmpty(), "跨包碰撞无法消歧 → 返回空（单节点 fallback），不拼接错误链");
+    }
+
     private ArtifactFindingCallGraphResolver resolver() {
         return new ArtifactFindingCallGraphResolver(null, null, null);
     }

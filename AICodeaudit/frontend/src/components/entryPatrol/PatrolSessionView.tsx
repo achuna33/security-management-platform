@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Alert, Button, Descriptions, Progress, Space, Tag, Typography } from 'antd';
 import { ArrowRightOutlined, RadarChartOutlined } from '@ant-design/icons';
 import { getPatrolJobResults, getPatrolJobStatus } from './api';
+import { entryLabel } from './ControlArgumentCard';
 import type { PatrolJobBrief, PatrolResultsResponse } from './types';
 
 /**
@@ -108,7 +109,7 @@ const PatrolSessionView: React.FC<Props> = ({ jobId, projectId, onViewCoverage }
                 >
                   {r.verdict === 'confirmed' ? '确认' : (r.verdict === 'review' ? '复核' : 'safe')}
                 </Tag>
-                <Typography.Text code style={{ fontSize: 12 }}>{r.methodName || r.logicalId}</Typography.Text>
+                <Typography.Text code style={{ fontSize: 12 }}>{entryLabel(r)}</Typography.Text>
                 <Typography.Text type="secondary" style={{ fontSize: 11, flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                   {r.category ?? ''}{r.route ? ` · ${r.route}` : ''}
                 </Typography.Text>

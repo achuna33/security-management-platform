@@ -1549,6 +1549,21 @@ func (s *analysisState) inspectCallEffects(
 				}
 			}
 		}
+		// 调研 §10-2：binding 调用（c.ShouldBindJSON(&payload) 族）是 Web 输入源，但污点
+		// 此前只随调用返回值（err）走——框架实际把请求体写进指针实参指向的结构体，
+		// payload.Name 流到 sink 的链路整体漏判。这里把源 origin 写入 &x 实参的目标变量。
+		if origins, ok := s.sourceOriginsForCall(function, call); ok {
+			compactCall := strings.ToLower(strings.ReplaceAll(formatNode(s.fset, call), " ", ""))
+			if strings.Contains(compactCall, ".bind(") || strings.Contains(compactCall, ".shouldbind") {
+				for _, arg := range call.Args {
+					if unary, isAddr := arg.(*ast.UnaryExpr); isAddr && unary.Op == token.AND {
+						if path := accessPath(unary.X); path != "" {
+							taints.set(path, origins)
+						}
+					}
+				}
+			}
+		}
 		if len(candidates) > 0 {
 			for _, local := range candidates {
 				if local.callee.id == function.id {
@@ -2899,7 +2914,7 @@ func matchesAnyPattern(text string, patterns []string) bool {
 var webSourceIndicators = []string{
 	".url.query().get(", ".formvalue(", ".postformvalue(", ".pathvalue(",
 	".header.get(", ".cookie(", ".query(", ".defaultquery(", ".param(",
-	".postform(", ".getheader(", ".bind(", ".shouldbind",
+	".postform(", ".getheader(", ".bind(", ".shouldbind", ".bindjson(",
 	".queryparam(", ".queryparams(", ".getstring(", ".getstrings(",
 	".input().query(", ".input().get(",
 }

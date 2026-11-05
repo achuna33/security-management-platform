@@ -390,6 +390,11 @@ public final class ContainerTaintLedger {
                 reads.put(targetVar, reason);
             } else if (!state.seeds.contains(targetVar)) {
                 state.tainted.remove(targetVar); // 干净读：出污点集（种子除外）
+                // 第四轮：干净读同步出 reads 输出（线序强更新）——同一变量先污点读
+                // 后干净读（bar = m.get("keyB"); bar = m.get("keyA") 形态）此前 reads
+                // 仍持旧污点判定，调用方按种子喂给 fixpoint 产生结构性误报
+                // （OWASP BenchmarkTest00513/01943 家族）。reads 取线序终态口径。
+                reads.remove(targetVar);
             }
             return true;
         }

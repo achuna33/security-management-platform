@@ -183,6 +183,18 @@ public class EntryInventoryService {
                         break;
                     }
                     entries.addAll(CsharpSourceEntryExtractor.extract(readText(zip, entry), name));
+                } else if (name.endsWith(".php")) {
+                    // PHP 入口提取（调研 §10-4：Route:: 定义 + ThinkPHP 控制器约定路由）
+                    if (++fileCount[0] > MAX_FILES) {
+                        break;
+                    }
+                    entries.addAll(PHPSourceEntryExtractor.extract(readText(zip, entry), name));
+                } else if (name.endsWith(".py")) {
+                    // Python 入口提取（调研 §10-4：装饰器路由 + Django path()）
+                    if (++fileCount[0] > MAX_FILES) {
+                        break;
+                    }
+                    entries.addAll(PythonSourceEntryExtractor.extract(readText(zip, entry), name));
                 } else if (name.endsWith(".xml")) {
                     // TODO-191 PR-F：配置声明式入口并轨（web.xml/struts/spring-xml/dubbo）
                     appendConfigEntries(fileNameOf(name), readText(zip, entry), entries);
@@ -205,8 +217,7 @@ public class EntryInventoryService {
                         continue;
                     }
                     collectDirectory(child, entries, fileCount);
-                } else if ((name.endsWith(".java") || name.endsWith(".go"))
-                        && Files.size(child) <= MAX_SOURCE_BYTES) {
+                } else if (isSupportedSource(name) && Files.size(child) <= MAX_SOURCE_BYTES) {
                     if (++fileCount[0] > MAX_FILES) {
                         log.warn("[EntryInventory] 文件数超上限截断 path={}", dir);
                         return;
@@ -214,9 +225,7 @@ public class EntryInventoryService {
                     String source = new String(Files.readAllBytes(child), StandardCharsets.UTF_8);
                     String relative = dir.relativize(child.getParent() != null ? child.getParent() : child).toString();
                     String path = relative.isEmpty() ? name : relative.replace('\\', '/') + "/" + name;
-                    entries.addAll(name.endsWith(".java")
-                            ? AnnotationRouteEntryExtractor.extract(source, path)
-                            : GoSourceEntryExtractor.extract(source, path));
+                    entries.addAll(extractByExtension(name, source, path));
                 }
             }
         }
@@ -245,6 +254,35 @@ public class EntryInventoryService {
     private static String fileNameOf(String entryName) {
         int slash = Math.max(entryName.lastIndexOf('/'), entryName.lastIndexOf('\\'));
         return slash >= 0 ? entryName.substring(slash + 1) : entryName;
+    }
+
+    /** 目录采集支持的语言面（与 collectZip 分支对齐：调研 §10-4 前 js/ts/cs/php/py 目录形态缺失）。 */
+    private static boolean isSupportedSource(String name) {
+        return name.endsWith(".java") || name.endsWith(".go") || name.endsWith(".js")
+                || name.endsWith(".ts") || name.endsWith(".cs") || name.endsWith(".php")
+                || name.endsWith(".py");
+    }
+
+    private static List<EntryRecord> extractByExtension(String name, String source, String path) {
+        if (name.endsWith(".java")) {
+            return AnnotationRouteEntryExtractor.extract(source, path);
+        }
+        if (name.endsWith(".go")) {
+            return GoSourceEntryExtractor.extract(source, path);
+        }
+        if (name.endsWith(".js") || name.endsWith(".ts")) {
+            return NodeSourceEntryExtractor.extract(source, path);
+        }
+        if (name.endsWith(".cs")) {
+            return CsharpSourceEntryExtractor.extract(source, path);
+        }
+        if (name.endsWith(".php")) {
+            return PHPSourceEntryExtractor.extract(source, path);
+        }
+        if (name.endsWith(".py")) {
+            return PythonSourceEntryExtractor.extract(source, path);
+        }
+        return java.util.Collections.emptyList();
     }
 
     /** 配置声明式入口并轨（ProjectGlobalContextService 同款嗅探路由，简化复用解析器）。 */

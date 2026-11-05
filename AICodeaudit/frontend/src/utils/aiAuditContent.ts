@@ -247,6 +247,33 @@ export function hasAiAuditContent(
   );
 }
 
+/** 复核分桶码（TODO-121 S5c 透出）：守门改写的 JSON 带 review_reason_code；
+ *  无码但结论为「需要人工复核」= 模型自请复核/中间态 → MODEL_UNCERTAIN；终局结论返回 null。 */
+export function extractReviewReasonCode(
+  aiAuditResult?: string | null,
+  aiAuditConclusion?: string | null
+): string | null {
+  const parsed = parseAiAuditResult(aiAuditResult);
+  const code = parsed?.parsedJson?.review_reason_code;
+  if (typeof code === 'string' && code.trim()) {
+    return code.trim();
+  }
+  const conclusion = extractAiAuditConclusion(aiAuditResult, aiAuditConclusion);
+  if (conclusion && conclusion.includes('人工复核')) {
+    return 'MODEL_UNCERTAIN';
+  }
+  return null;
+}
+
+/** 分桶码 → 前端短标签（中文）。 */
+export const REVIEW_REASON_LABELS: Record<string, string> = {
+  SUPPLEMENT_UNRESOLVED: '送码未解析',
+  SUPPLEMENT_EXHAUSTED: '补码用尽',
+  EVIDENCE_GAP: '证据缺口',
+  MODEL_UNCERTAIN: '模型未决',
+  CONCLUSION_UNPARSEABLE: '解析失败',
+};
+
 export type ParsedStreamingThinkTags = {
   thinking: string;
   answer: string;

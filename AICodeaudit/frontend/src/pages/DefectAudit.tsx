@@ -62,7 +62,12 @@ import {
 import { get } from '../utils/api';
 import BatchReportModal from '../components/BatchReportModal';
 import BlackboardSummaryBadge from '../components/BlackboardSummaryBadge';
-import { extractAiAuditConclusion, hasAiAuditContent } from '../utils/aiAuditContent';
+import {
+  extractAiAuditConclusion,
+  extractReviewReasonCode,
+  hasAiAuditContent,
+  REVIEW_REASON_LABELS,
+} from '../utils/aiAuditContent';
 import { buildDefectAuditUserQuestion } from '../utils/defectPanelHistory';
 import {
   buildSourceCacheKey,
@@ -1163,15 +1168,29 @@ const DefectAudit: React.FC = () => {
           );
         }
         const resolved = getAiConclusionTagPropsFromRecord(record.aiAuditResult, record.aiAuditConclusion);
+        // 复核分桶（TODO-121 S5c 透出）：复核 Tag 下追加分桶原因，四类可分流处理
+        const reasonCode = extractReviewReasonCode(record.aiAuditResult, record.aiAuditConclusion);
+        const reasonLabel = reasonCode ? REVIEW_REASON_LABELS[reasonCode] || reasonCode : null;
         return (
-          <Tag
-            color={resolved.color}
-            style={{ fontSize: 11, padding: '0 6px', borderRadius: 4, maxWidth: 100, cursor: 'pointer' }}
-            title={resolved.label}
-            onClick={() => openAiAuditDrawer(record)}
-          >
-            {resolved.label}
-          </Tag>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 2, alignItems: 'flex-start' }}>
+            <Tag
+              color={resolved.color}
+              style={{ fontSize: 11, padding: '0 6px', borderRadius: 4, maxWidth: 100, cursor: 'pointer' }}
+              title={resolved.label}
+              onClick={() => openAiAuditDrawer(record)}
+            >
+              {resolved.label}
+            </Tag>
+            {reasonLabel && (
+              <Tag
+                color="default"
+                style={{ fontSize: 10, padding: '0 4px', borderRadius: 4, lineHeight: '16px', marginInlineEnd: 0 }}
+                title={`复核原因分桶：${reasonCode}——送码未解析/补码用尽（可修）、证据缺口（静态边界）、模型未决、解析失败`}
+              >
+                {reasonLabel}
+              </Tag>
+            )}
+          </div>
         );
       },
     },

@@ -115,7 +115,8 @@ public final class SingleMethodTaintAnalyzer {
             }
             if (tainted.isEmpty() && method.getParameters() != null && !method.getParameters().isEmpty()) {
                 SourceClassifier.SourceKind identified = SourceClassifier.classify(
-                        webSources, method.getParameters(), fullCode, false, frameworkSourceEntries);
+                        webSources, method.getParameters(), fullCode, false, frameworkSourceEntries,
+                        method.getMethodBlock());
                 for (CodeParser.ParameterInfo parameter : method.getParameters()) {
                     tainted.put(parameter.getName(), parameter.getType());
                 }
@@ -146,7 +147,8 @@ public final class SingleMethodTaintAnalyzer {
         // 供置信度多档基础分使用（此前单方法链恒走两档回退，同一入口两种分数）
         // （剪枝门跳过分类——gateLastHop 只消费 verdict，不消费入口档位）
         final String entryKind = forceAllParamsTainted ? null : SourceClassifier.classify(
-                webSources, method.getParameters(), fullCode, assumedSource, frameworkSourceEntries).name();
+                webSources, method.getParameters(), fullCode, assumedSource, frameworkSourceEntries,
+                method.getMethodBlock()).name();
         // TODO-138：Web 源细档类别（header/cookie/param/body/...），与多跳链首同口径
         final java.util.Set<String> entryCategories = forceAllParamsTainted || webSources.isEmpty()
                 ? java.util.Collections.<String>emptySet()
@@ -155,6 +157,27 @@ public final class SingleMethodTaintAnalyzer {
         List<CodeParser.DataFlowRelation> relations = fullCode != null
                 ? parser.analyzeDataFlow(method, fullCode)
                 : parser.analyzeDataFlow(method);
+        // 第四轮能力提升：同文件 helper 摘要——「确认干净」的 helper（净化语义在
+        // 同文件方法体内，如 ESAPI 编码/常量条件选常量支）返回值不再穿透污点。
+        // 未登记的 helper（可达污点/不可判）保持既有穿透行为，语义只收窄不放宽。
+        Map<String, Boolean> sameFileCleanHelpers = fullCode != null
+                ? SameFileMethodSummarizer.summarizeCleanHelpers(parseResult, fullCode, method.getName())
+                : Collections.<String, Boolean>emptyMap();
+        if (!sameFileCleanHelpers.isEmpty()) {
+            // parser 的类型导向 arg→result 直连桥（第三轮②）绕过方法键把实参污点直连
+            // 返回值变量——须把 CLEAN helper 调用行上的直连桥一并拦截，否则摘要失效
+            relations = dropCleanHelperArgResultBridges(relations, sameFileCleanHelpers);
+        }
+        // 第四轮：净化调用直连边剔除（TT-01 移植到单方法核）——var x = sanitize(a) 的
+        // arg→result 直连边 a→x 绕过净化调用键（拦截只作用于方法键目标），生产链路
+        // CPGFlowService.removeSanitizerBypassEdges 已有同构修复，核内此前缺失
+        relations = removeSanitizerBypassBridges(relations,
+                TaintSanitizerRegistry.create(sinkSpec.getSanitizerPattern()));
+        // 第五轮：载体吞入调用的 call→result 污点豁免——new X(request) 形态「吞入 Web
+        // 载体即污点返回值」是整对象过近似的残留面（包装器实例的污点应经点名读动词
+        // 进 webSources，泛名取值如 OWASP 助手 getTheValue 返回硬编码常量）。
+        // 只豁免「全部实参均为载体对象」的调用；混合实参（request+param 等）保持穿透。
+        relations = removeCarrierOnlyCallResults(relations);
         Set<String> taintedMethods = new HashSet<String>();
         Set<String> cleanValues = new HashSet<String>();
         Set<Integer> sinkIndices = new LinkedHashSet<Integer>();
@@ -224,7 +247,14 @@ public final class SingleMethodTaintAnalyzer {
                     incomplete = true;
                 }
                 if (targetIsMethod) {
-                    changed |= taintedMethods.add(target);
+                    // 第四轮：同文件 helper 摘要判干净 → 该调用键入 cleanValues（后续
+                    // [method]helper → var 的 call→result 关系因源在 cleanValues 而不污染），
+                    // 替代「任一实参污点 ⇒ 返回值污点」的无差别穿透
+                    if (Boolean.TRUE.equals(sameFileCleanHelpers.get(methodSimpleName(target)))) {
+                        cleanValues.add(target);
+                    } else {
+                        changed |= taintedMethods.add(target);
+                    }
                 } else {
                     String targetName = variableName(target);
                     if (!targetName.isEmpty()) {
@@ -286,7 +316,8 @@ public final class SingleMethodTaintAnalyzer {
                                         List<com.codeaudit.code_audit_backend.analysis.framework.FrameworkModelEntry> frameworkSourceEntries) {
         return withEntryKind(result, SourceClassifier.classify(
                 webSources, method != null ? method.getParameters() : null,
-                fullCode, assumedSource, frameworkSourceEntries).name(),
+                fullCode, assumedSource, frameworkSourceEntries,
+                method != null ? method.getMethodBlock() : null).name(),
                 java.util.Collections.<String>emptySet());
     }
 
@@ -499,6 +530,159 @@ public final class SingleMethodTaintAnalyzer {
             }
         }
         return false;
+    }
+
+    /** 调用键的方法简单名（[method]new Test().doSomething() → doSomething），供同文件 helper 摘要匹配。 */
+    private static String methodSimpleName(String methodKey) {
+        String text = methodKey.replace("[method]", "");
+        int open = text.indexOf('(');
+        if (open > 0) {
+            text = text.substring(0, open);
+        }
+        int dot = text.lastIndexOf('.');
+        return dot >= 0 ? text.substring(dot + 1) : text;
+    }
+
+    /**
+     * 删除「CLEAN helper 调用」行上的 arg→result 直连桥（第四轮）：parser 的类型导向
+     * 直连（形如 {@code param → bar}、带 argIndex、目标为普通变量）与 helper 摘要
+     * 无关地把实参污点接到返回值变量，绕过方法键拦截——按「CLEAN helper 调用键所在行」
+     * 对齐删除（同一语句的关系共享同一 line）。同 line 其它语句的直连误删面：
+     * Java 同行多语句罕见，且误删只影响该行直连（污点仍可经方法键路径传播）。
+     */
+    private static List<CodeParser.DataFlowRelation> dropCleanHelperArgResultBridges(
+            List<CodeParser.DataFlowRelation> relations, Map<String, Boolean> cleanHelpers) {
+        Set<Integer> cleanHelperCallLines = new HashSet<Integer>();
+        for (CodeParser.DataFlowRelation relation : relations) {
+            String target = relation.getTargetVariable();
+            if (target != null && target.contains("[method]") && relation.getLine() > 0
+                    && Boolean.TRUE.equals(cleanHelpers.get(methodSimpleName(clean(target))))) {
+                cleanHelperCallLines.add(Integer.valueOf(relation.getLine()));
+            }
+        }
+        if (cleanHelperCallLines.isEmpty()) {
+            return relations;
+        }
+        List<CodeParser.DataFlowRelation> filtered = new java.util.ArrayList<CodeParser.DataFlowRelation>(relations.size());
+        for (CodeParser.DataFlowRelation relation : relations) {
+            boolean argResultBridge = relation.getArgIndex() >= 0
+                    && relation.getTargetVariable() != null
+                    && !relation.getTargetVariable().contains("[method]");
+            if (argResultBridge && cleanHelperCallLines.contains(Integer.valueOf(relation.getLine()))) {
+                continue; // CLEAN helper 调用行上的直连桥：丢弃
+            }
+            filtered.add(relation);
+        }
+        return filtered;
+    }
+
+    /**
+     * 净化调用的 arg→result 直连边剔除（第四轮，TT-01 同构）：parser 为
+     * {@code var x = sanitize(a)} 生成直连边 {@code a→x}（带 argIndex、目标为普通变量），
+     * 绕过净化调用键的拦截（拦截只作用于方法键目标）——按 (line, source, argIndex)
+     * 与被拦截的实参关系对齐删除（与 CPGFlowService.removeSanitizerBypassEdges 同口径）。
+     */
+    static List<CodeParser.DataFlowRelation> removeSanitizerBypassBridges(
+            List<CodeParser.DataFlowRelation> relations, TaintSanitizerRegistry registry) {
+        Set<String> sanitizerHits = new HashSet<String>();
+        for (CodeParser.DataFlowRelation relation : relations) {
+            String target = relation.getTargetVariable();
+            if (target != null && target.contains("[method]")
+                    && SanitizerInterceptionPolicy.intercepts(registry, clean(target))) {
+                sanitizerHits.add(relation.getLine() + ":" + clean(relation.getSourceVariable())
+                        + ":" + relation.getArgIndex());
+            }
+        }
+        if (sanitizerHits.isEmpty()) {
+            return relations;
+        }
+        List<CodeParser.DataFlowRelation> filtered = new java.util.ArrayList<CodeParser.DataFlowRelation>(relations.size());
+        for (CodeParser.DataFlowRelation relation : relations) {
+            boolean argResultBridge = relation.getArgIndex() >= 0
+                    && relation.getTargetVariable() != null
+                    && !relation.getTargetVariable().contains("[method]");
+            if (argResultBridge && sanitizerHits.contains(relation.getLine() + ":"
+                    + clean(relation.getSourceVariable()) + ":" + relation.getArgIndex())) {
+                continue; // 净化调用实参的直连边：丢弃
+            }
+            filtered.add(relation);
+        }
+        return filtered;
+    }
+
+    /**
+     * 载体对象判定（与 DefaultCodeParser.isCarrierObjectDisplay 同源复刻——跨包 private
+     * 不可见，两侧语义须同步演化）：Web 载体（request/response/session/context/principal）
+     * 的污点应经「读取方法」（getParameter/getHeader 等点名读动词）进入，而非整对象传播。
+     */
+    static boolean isCarrierObjectDisplay(String display) {
+        if (display == null) {
+            return false;
+        }
+        int lastSpace = display.lastIndexOf(' ');
+        if (lastSpace <= 0) {
+            return false; // 裸变量名，无类型信息
+        }
+        String type = display.substring(0, lastSpace);
+        return type.endsWith("HttpServletRequest") || type.endsWith("ServletRequest")
+                || type.endsWith("HttpServletResponse") || type.endsWith("ServletResponse")
+                || type.endsWith("ServletContext") || type.endsWith("HttpSession")
+                || type.endsWith("Principal");
+    }
+
+    /**
+     * 载体吞入调用的 call→result 边剔除（第五轮）：{@code scr = new X(request)} 的
+     * call→result 边把「吞入 Web 载体」直接物化为返回值变量污点，是包装器整对象
+     * 过近似（第三轮②已排除其 arg→result 直连，此处补 call→result 面）的结构残留
+     * ——泛名取值（getTheValue 等）随后经接收者污点穿透产生误报
+     * （OWASP BenchmarkTest00894：getTheValue 返回硬编码常量的「安全源」语义）。
+     * 口径：仅当该调用「全部实参均为载体对象」才豁免（混合实参保持穿透）；
+     * 点名读动词（getTheParameter/getTheCookie 等）走 webSources 显式路径不受影响。
+     */
+    static List<CodeParser.DataFlowRelation> removeCarrierOnlyCallResults(
+            List<CodeParser.DataFlowRelation> relations) {
+        Map<String, List<String>> callArgs = new HashMap<String, List<String>>();
+        for (CodeParser.DataFlowRelation relation : relations) {
+            if (relation.getArgIndex() >= 0
+                    && relation.getTargetVariable() != null
+                    && relation.getTargetVariable().contains("[method]")) {
+                String key = relation.getLine() + ":" + clean(relation.getTargetVariable());
+                List<String> args = callArgs.get(key);
+                if (args == null) {
+                    args = new java.util.ArrayList<String>();
+                    callArgs.put(key, args);
+                }
+                args.add(clean(relation.getSourceVariable()));
+            }
+        }
+        if (callArgs.isEmpty()) {
+            return relations;
+        }
+        List<CodeParser.DataFlowRelation> filtered = new java.util.ArrayList<CodeParser.DataFlowRelation>(relations.size());
+        for (CodeParser.DataFlowRelation relation : relations) {
+            boolean callToResult = relation.getArgIndex() < 0
+                    && relation.getSourceVariable() != null
+                    && relation.getSourceVariable().contains("[method]")
+                    && relation.getTargetVariable() != null
+                    && !relation.getTargetVariable().contains("[method]");
+            if (callToResult) {
+                List<String> args = callArgs.get(relation.getLine() + ":" + clean(relation.getSourceVariable()));
+                if (args != null && !args.isEmpty()) {
+                    boolean allCarriers = true;
+                    for (String arg : args) {
+                        if (!isCarrierObjectDisplay(arg)) {
+                            allCarriers = false;
+                            break;
+                        }
+                    }
+                    if (allCarriers) {
+                        continue; // 全载体实参调用的返回值：不继承污点
+                    }
+                }
+            }
+            filtered.add(relation);
+        }
+        return filtered;
     }
 
     private static String variableName(String value) {
