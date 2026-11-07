@@ -11,6 +11,7 @@ import com.codeaudit.code_audit_backend.service.impl.ProjectConfigServiceImpl;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PutMapping;
@@ -79,6 +80,10 @@ public class ModelConfigController {
 
     @PutMapping
     @Transactional
+    // 2026-11-06 权限排查：本写接口落系统级模型选择（注册表激活时直写用途绑定，
+    // 与 AiModelSettingsController.PUT /settings 同一能力面），此前无任何角色门禁——
+    // 普通 USER 可改全局审计/RAG 模型选择。对齐邻居口径：ADMIN 起。
+    @PreAuthorize("hasAnyAuthority('ROLE_SUPER_ADMIN','ROLE_ADMIN')")
     public ResponseEntity<Map<String, Object>> saveConfig(@RequestBody Map<String, String> body) {
         String llmRag = body.getOrDefault("llmModelRag", "");
         String llmAudit = body.getOrDefault("llmModelAudit", "");

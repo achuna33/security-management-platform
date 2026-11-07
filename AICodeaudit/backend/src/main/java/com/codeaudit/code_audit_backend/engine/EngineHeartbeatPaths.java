@@ -14,7 +14,20 @@ public final class EngineHeartbeatPaths {
     private EngineHeartbeatPaths() {
     }
 
+    /**
+     * 2026-11-06 权限排查修复：归一化尾部斜杠后比较。Spring 5.3（Boot 2.7）尾斜杠
+     * 匹配默认开启——{@code /internal/engine-heartbeat/} 同样命中控制器映射，但旧的
+     * 全等比较使 token 过滤器 shouldNotFilter 判否：尾斜杠变体绕过 X-Heartbeat-Token
+     * 边界，落到 anyRequest().authenticated() 后任一平台 JWT 持有者即可注册引擎。
+     */
     public static boolean isIngest(String method, String path) {
-        return "POST".equalsIgnoreCase(method) && INGEST.equals(path);
+        if (!"POST".equalsIgnoreCase(method) || path == null || path.isEmpty()) {
+            return false;
+        }
+        String normalized = path;
+        while (normalized.endsWith("/") && normalized.length() > 1) {
+            normalized = normalized.substring(0, normalized.length() - 1);
+        }
+        return INGEST.equals(normalized);
     }
 }

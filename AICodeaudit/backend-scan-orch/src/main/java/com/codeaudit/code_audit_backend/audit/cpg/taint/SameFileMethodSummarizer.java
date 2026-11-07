@@ -67,7 +67,11 @@ public final class SameFileMethodSummarizer {
             // 访问器（getX）返回的是字段——字段污点由框架绑定注入（TODO-186 访问器
             // 伪源语义承载，如 SpringXml SearchForm.getKeyword），摘要会把它误判 CLEAN
             // 而误杀（框架统计基准 spring-xml 三例回归的根因）。
+            // 2026-11-05 修复：零参载在场时该名字整体投 FALSE（不登记 CLEAN）——
+            // 调用侧按简单名匹配，同名混载（f(String) 净化型 + f() 访问器）会把
+            // obj.f() 的 receiver/字段污点传播也判成 CLEAN（漏报方向）。
             if (helper.getParameters() == null || helper.getParameters().isEmpty()) {
+                merged.put(helper.getName(), Boolean.FALSE);
                 continue;
             }
             if (helper.getBody() == null || helper.getBody().trim().isEmpty()) {

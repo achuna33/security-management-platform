@@ -96,8 +96,43 @@ export type PatrolJobBrief = {
   failedCount?: number | null;
   totalCount?: number | null;
   resultSummary?: string | null;
+  /** 每任务 token 预算快照（null = 不限量，永不熔断） */
+  tokenBudget?: number | null;
+  /** 任务累计 token（结果行 tokens 汇总） */
+  tokenUsed?: number | null;
   createdAt?: string | null;
 };
+
+/** resultSummary JSON（PR-H1 三态 + 2026-11-07 预算可解释字段） */
+export type PatrolJobSummary = {
+  total?: number;
+  confirmed?: number;
+  rejected?: number;
+  review?: number;
+  skipped?: number;
+  failed?: number;
+  state?: string;
+  /** 实际累计 token */
+  budgetUsed?: number;
+  /** 快照阈值（null = 不限量） */
+  budgetLimit?: number | null;
+};
+
+/** 解析 resultSummary（旧摘要非 JSON 时返回 null，调用方降级） */
+export function parsePatrolSummary(raw?: string | null): PatrolJobSummary | null {
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw) as PatrolJobSummary;
+  } catch {
+    return null;
+  }
+}
+
+/** 熔断跳过原因前缀（后端 EntryPatrolOrchestrator.TOKEN_BUDGET_CIRCUIT_BREAK 同锚点） */
+export const TOKEN_BUDGET_CIRCUIT_BREAK = 'TOKEN_BUDGET_CIRCUIT_BREAK';
+
+/** 摘要 state 文案 → 熔断收尾判定（tokenBudget=null 的任务永不出现） */
+export const CIRCUIT_BREAK_STATE = 'token 预算熔断收尾';
 
 /** 入口清单行（GET /entries，entry_inventory） */
 export type EntryInventoryRow = {

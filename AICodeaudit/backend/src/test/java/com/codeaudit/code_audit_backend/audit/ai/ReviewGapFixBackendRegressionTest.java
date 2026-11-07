@@ -193,6 +193,30 @@ class ReviewGapFixBackendRegressionTest {
                 .build();
     }
 
+    /** G13：代码引用形态（无行号）的有据否定也应放行——残行实测 224 条此形态，96% 引用了代码。 */
+    @Test
+    void g13CodeCitationWithoutLineNumberPasses() {
+        String json = "{\"is_vulnerable\":\"不是漏洞！\","
+                + "\"taint_source_ok\":\"是\",\"taint_source_evidence\":\"FileReadController.uploadFileConcurrent 以 @PostMapping(\\\"/upload\\\") 接收 multipart\","
+                + "\"reaches_sink_ok\":\"是\",\"reaches_sink_evidence\":\"service 层 saveOrUpload(file) 透传至存储\","
+                + "\"no_effective_sanitizer_ok\":\"否\",\"sanitizer_evidence\":\"validateFile 内 ALLOWED_EXTENSIONS 白名单校验后 return 结果\","
+                + "\"need_more_information\":false,\"status\":\"success\"}";
+        AiAuditAnswerParser.ParsedAiAnswer parsed = AiAuditAnswerParser.parse(json);
+        assertTrue(HitDefectAuditOrchestrator.groundedNegativeExemption(
+                        contextForG11("ARBITRARY_FILE_UPLOAD"), "不是漏洞！", parsed),
+                "G13：证据引用 @注解/方法调用/白名单语句（无行号）→ 有据否定放行");
+
+        // 仍是纯散文（无行号也无代码形态）时不放行
+        String prose = "{\"is_vulnerable\":\"不是漏洞！\","
+                + "\"taint_source_ok\":\"是\",\"taint_source_evidence\":\"输入看起来不可控\","
+                + "\"reaches_sink_ok\":\"是\",\"reaches_sink_evidence\":\"数据应该到不了\","
+                + "\"no_effective_sanitizer_ok\":\"否\",\"sanitizer_evidence\":\"感觉有防护\","
+                + "\"need_more_information\":false,\"status\":\"success\"}";
+        assertFalse(HitDefectAuditOrchestrator.groundedNegativeExemption(
+                        contextForG11("ARBITRARY_FILE_UPLOAD"), "不是漏洞！", AiAuditAnswerParser.parse(prose)),
+                "G13：纯散文证据（无行号无代码形态）→ 不放行");
+    }
+
     @Test
     void g11BlockedWhenEvidenceFieldsMissing() {
         String json = "{\"is_vulnerable\":\"不是漏洞！\",\"taint_source_ok\":\"是\","

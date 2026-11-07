@@ -4,9 +4,19 @@
  * 后端 forcedReviewReason v2 产出 `主码[;后缀归因]` 形态（如
  * `MODEL_UNCERTAIN_NOT_TERMINAL;SUPPLEMENT_UNRESOLVED[validateFile]`），此前前端整串
  * 裸显内部码，人工复核台账无法直接读。此处映射为中文解释并保留原始码便于排查。
+ *
+ * TODO-198 码表单一化：本表是全前端唯一 reason 码表（aiAuditContent.ts re-export），
+ * 覆盖后端全部 reason 字面量并集 + 旧口径短码（extractReviewReasonCode 无码时合成的
+ * MODEL_UNCERTAIN、历史落库的 EVIDENCE_GAP 等）。后端新增桶码须同步本表。
  */
 
-const REVIEW_REASON_LABELS: Record<string, string> = {
+export const REVIEW_REASON_LABELS: Record<string, string> = {
+  // 旧口径短码（历史落库值/无码合成）：
+  SUPPLEMENT_UNRESOLVED: '送码未解析',
+  SUPPLEMENT_EXHAUSTED: '补码用尽',
+  EVIDENCE_GAP: '证据缺口',
+  MODEL_UNCERTAIN: '模型未决',
+  // forcedReviewReason v2 码表：
   MODEL_UNCERTAIN_NOT_TERMINAL: '模型未给出终局结论',
   CONCLUSION_UNPARSEABLE: '模型结论无法解析',
   EVIDENCE_INCOMPLETE: '证据不完整',
@@ -17,6 +27,7 @@ const REVIEW_REASON_LABELS: Record<string, string> = {
   REQUIRED_PROJECT_CODE_MISSING: '项目源码缺失',
   PATH_AUDIT_FAILED: '路径审计失败（基础设施故障，重审可解）',
   PATH_AUDIT_SKIPPED: '路径审计被跳过（非豁免，重审可解）',
+  EXEMPT_CODE_ZONE: '代码豁免区（第三方/依赖代码，不适用 AI 审计）',
 };
 
 const SUPPLEMENT_UNRESOLVED_PREFIX = 'SUPPLEMENT_UNRESOLVED[';
@@ -76,6 +87,9 @@ const REVIEW_BUCKET_LABELS: Record<ReviewBucket, string> = {
 export function reviewBucketOf(reason?: string | null): ReviewBucket {
   if (!reason || !reason.trim()) {
     return 'uncertain';
+  }
+  if (reason.includes('EXEMPT_CODE_ZONE')) {
+    return 'evidence'; // 豁免态只出现在非复核行（结论已是「不适用」），此处仅为码表兜底
   }
   if (reason.includes('PATH_AUDIT_FAILED') || reason.includes('PATH_AUDIT_SKIPPED')) {
     return 'infra';

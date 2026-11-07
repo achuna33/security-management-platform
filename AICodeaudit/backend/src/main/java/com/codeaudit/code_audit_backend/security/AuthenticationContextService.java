@@ -51,6 +51,14 @@ public class AuthenticationContextService implements AuthCacheInvalidator {
         if (snapshot == null) {
             return Optional.empty();
         }
+        // 2026-11-06 权限排查修复：非启用账号的存量 JWT 必须即刻失效——状态此前只在
+        // 密码登录时检查，deactivate 后已发 token 仍全权限可用至自然过期（默认 24h）。
+        // 无 logout/黑名单机制下，这里是吊销的唯一切面；null 状态按 active 容忍（口径
+        // 同 toUser 的 parseUserStatus，兼容历史数据）；inactive 与 locked 均拒绝。
+        if (snapshot.getStatus() != null
+                && !User.UserStatus.active.name().equals(snapshot.getStatus())) {
+            return Optional.empty();
+        }
         Set<String> authorities = loadAuthorities(snapshot.getRoleCode());
         return Optional.of(AuthenticationContext.of(
                 snapshot.getId(),

@@ -44,7 +44,7 @@ public class AuthController {
 
         // 限流（第二类整改）：IP 超速/账号锁定期统一 429 + 模糊消息（防账号枚举）
         long now = System.currentTimeMillis();
-        String clientIp = com.codeaudit.code_audit_backend.security.LoginRateLimiter.clientIp(request);
+        String clientIp = loginRateLimiter.resolveClientIp(request);
         if (loginRateLimiter.isIpRateLimited(clientIp, now)) {
             return ResponseEntity.status(429).body(null);
         }

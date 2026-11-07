@@ -90,6 +90,11 @@ public class UserController {
             if (existing == null) {
                 return ResponseEntity.status(HttpStatus.NOT_FOUND).body(null);
             }
+            // 2026-11-06 权限排查：层级守卫——非超管不得更新同级/更高级账号（旧守卫只看
+            // 角色字段变更，ADMIN 可带 password 覆盖 SUPER_ADMIN 密码实现垂直提权）
+            if (!canOperateOnTarget(existing, authentication)) {
+                return ResponseEntity.status(HttpStatus.FORBIDDEN).body(null);
+            }
             if (!canAssignRequestedRole(existing, user, authentication)) {
                 return ResponseEntity.status(HttpStatus.FORBIDDEN).body(null);
             }
@@ -108,8 +113,13 @@ public class UserController {
      */
     @DeleteMapping("/{id}")
     @PreAuthorize("hasAnyAuthority('ROLE_SUPER_ADMIN','perm:user:delete')")
-    public ResponseEntity<Void> deleteUser(@PathVariable Long id) {
+    public ResponseEntity<Void> deleteUser(@PathVariable Long id, Authentication authentication) {
         try {
+            // 2026-11-06 权限排查：层级守卫（非超管不得删除同级/更高级账号）
+            User existing = userService.getUserById(id);
+            if (existing != null && !canOperateOnTarget(existing, authentication)) {
+                return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
+            }
             userService.deleteUser(id);
             return ResponseEntity.noContent().build();
         } catch (RuntimeException e) {
@@ -124,8 +134,13 @@ public class UserController {
      */
     @PutMapping("/{id}/activate")
     @PreAuthorize("hasAnyAuthority('ROLE_SUPER_ADMIN','perm:user:status')")
-    public ResponseEntity<Void> activateUser(@PathVariable Long id) {
+    public ResponseEntity<Void> activateUser(@PathVariable Long id, Authentication authentication) {
         try {
+            // 2026-11-06 权限排查：层级守卫（非超管不得变更同级/更高级账号状态）
+            User existing = userService.getUserById(id);
+            if (existing != null && !canOperateOnTarget(existing, authentication)) {
+                return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
+            }
             userService.activateUser(id);
             return ResponseEntity.noContent().build();
         } catch (RuntimeException e) {
@@ -140,8 +155,13 @@ public class UserController {
      */
     @PutMapping("/{id}/deactivate")
     @PreAuthorize("hasAnyAuthority('ROLE_SUPER_ADMIN','perm:user:status')")
-    public ResponseEntity<Void> deactivateUser(@PathVariable Long id) {
+    public ResponseEntity<Void> deactivateUser(@PathVariable Long id, Authentication authentication) {
         try {
+            // 2026-11-06 权限排查：层级守卫——非超管禁用超管 = 平台接管（旧口径无任何检查）
+            User existing = userService.getUserById(id);
+            if (existing != null && !canOperateOnTarget(existing, authentication)) {
+                return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
+            }
             userService.deactivateUser(id);
             return ResponseEntity.noContent().build();
         } catch (RuntimeException e) {
@@ -240,7 +260,12 @@ public class UserController {
         return hasAuthority(authentication, "ROLE_SUPER_ADMIN") || hasAuthority(authentication, "perm:role:assign");
     }
 
-    private String resolveRoleCode(User user) {
+    // ── 2026-11-06 权限排查：操作层级守卫 ──────────────────────────────────────
+    // 旧守卫 canAssignRequestedRole 只看「角色是否变更」，不看操作者与目标账号的层级：
+    // ADMIN（默认持有 perm:user:update/status/delete）可对 SUPER_ADMIN 发起不带角色字段的
+    // 更新（请求体带 password 即覆盖密码）或直接 deactivate/delete——完整垂直提权/锁死。
+
+    static String resolveRoleCode(User user) {
         if (user == null) {
             return "USER";
         }
@@ -250,10 +275,48 @@ public class UserController {
         );
     }
 
-    private boolean hasAuthority(Authentication authentication, String authority) {
+    static boolean hasAuthority(Authentication authentication, String authority) {
         return authentication != null
                 && authentication.getAuthorities() != null
                 && authentication.getAuthorities().stream()
                 .anyMatch(item -> authority.equals(item.getAuthority()));
+    }
+
+    /** 角色层级：SUPER_ADMIN=2 / ADMIN=1 / 其他=0（RbacRoleCodes 口径）。 */
+    static int roleRank(String roleCode) {
+        String normalized = RbacRoleCodes.normalizeRoleCode(roleCode);
+        if ("SUPER_ADMIN".equals(normalized)) {
+            return 2;
+        }
+        return "ADMIN".equals(normalized) ? 1 : 0;
+    }
+
+    /** 操作者层级：SUPER_ADMIN=2 / ADMIN=1 / 其他=0（授权面来自认证 authorities）。 */
+    static int operatorRank(Authentication authentication) {
+        if (authentication == null || authentication.getAuthorities() == null) {
+            return 0;
+        }
+        boolean admin = false;
+        for (org.springframework.security.core.GrantedAuthority item : authentication.getAuthorities()) {
+            String name = item.getAuthority();
+            if ("ROLE_SUPER_ADMIN".equals(name)) {
+                return 2;
+            }
+            if ("ROLE_ADMIN".equals(name)) {
+                admin = true;
+            }
+        }
+        return admin ? 1 : 0;
+    }
+
+    /**
+     * 非超管只能操作角色层级<b>严格低于</b>自己的账号：ADMIN 不可改/禁/删超管与同级
+     * ADMIN（防改密提权、防管理面互相锁死）；超管不受限（末位超管保护在 service 层）。
+     */
+    static boolean canOperateOnTarget(User target, Authentication authentication) {
+        if (hasAuthority(authentication, "ROLE_SUPER_ADMIN")) {
+            return true;
+        }
+        return operatorRank(authentication) > roleRank(resolveRoleCode(target));
     }
 }

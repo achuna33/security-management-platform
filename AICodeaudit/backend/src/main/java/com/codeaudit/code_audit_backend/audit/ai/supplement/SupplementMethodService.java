@@ -385,6 +385,11 @@ public class SupplementMethodService {
             if (resource == null || !StringUtils.hasText(resource.getContent())) {
                 return null;
             }
+            if (supplementedSignatures != null) {
+                // G20（TODO-198）：唯一命中整类回传 = 代码已送达（fuzzy: 是去重键，
+                // 多候选也记账，不作送达信号；与 Orchestrator.loadClassBasenameSupplement 同语义）
+                supplementedSignatures.add("fuzzycode:" + simpleName);
+            }
             String correctedFqn = fqnFromEntry(resource.getEntryPath());
             String chunk = "【位置修正】请求 " + methodHint + " 未按精确路径命中；按类名 " + simpleName
                     + " 定位于 " + resource.getEntryPath() + "（后续请按此路径/FQN 引用）\n"

@@ -186,4 +186,60 @@ public class EngineHeartbeatClientTests
         listener.Stop();
         return port;
     }
+
+    // 回归：优雅停机时，末次 shutdown 心跳必须是最后一条到达服务端的心跳。
+    // 若 in-flight 的 normal 心跳后到，服务端会把实例翻回 ONLINE（RESUMED），
+    // 进程退出后被误判 HEARTBEAT_TIMEOUT 红牌并触发 critical 告警。
+    [Fact]
+    public async Task StopAsync_waits_for_in_flight_heartbeat_before_final_shutdown()
+    {
+        var port = FreePort();
+        var received = new List<bool>();
+        var gate = new object();
+        using var listener = new HttpListener();
+        listener.Prefixes.Add($"http://127.0.0.1:{port}/");
+        listener.Start();
+        var acceptLoop = Task.Run(async () =>
+        {
+            for (var i = 0; i < 2; i++)
+            {
+                var ctx = await listener.GetContextAsync();
+                using var reader = new StreamReader(ctx.Request.InputStream, Encoding.UTF8);
+                var body = await reader.ReadToEndAsync();
+                using var json = JsonDocument.Parse(body);
+                var shuttingDown = json.RootElement.GetProperty("shuttingDown").GetBoolean();
+                if (!shuttingDown)
+                {
+                    await Task.Delay(300); // 模拟 in-flight normal 心跳网络延迟
+                }
+                lock (gate)
+                {
+                    received.Add(shuttingDown);
+                }
+                var ok = Encoding.UTF8.GetBytes("{\"accepted\":true}");
+                ctx.Response.StatusCode = 200;
+                ctx.Response.ContentType = "application/json";
+                await ctx.Response.OutputStream.WriteAsync(ok);
+                ctx.Response.Close();
+            }
+        });
+
+        var prevUrl = Environment.GetEnvironmentVariable("ENGINE_HEARTBEAT_SERVER_URL");
+        Environment.SetEnvironmentVariable("ENGINE_HEARTBEAT_SERVER_URL", $"http://127.0.0.1:{port}");
+        try
+        {
+            var service = new EngineHeartbeatService();
+            await service.StartAsync(CancellationToken.None);
+            await Task.Delay(50); // 让首条 normal 心跳处于 in-flight
+            await service.StopAsync(CancellationToken.None);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("ENGINE_HEARTBEAT_SERVER_URL", prevUrl);
+        }
+        await acceptLoop;
+
+        Assert.True(received.Count >= 2);
+        Assert.True(received[^1], $"final heartbeat must be shuttingDown=true, sequence=[{string.Join(",", received)}]");
+    }
 }

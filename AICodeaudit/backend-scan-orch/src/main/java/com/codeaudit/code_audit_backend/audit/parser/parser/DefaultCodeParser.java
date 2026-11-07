@@ -1787,6 +1787,33 @@ public class DefaultCodeParser implements CodeParser {
                 }
             }
         }
+        // 2026-11-05 修复：被重新赋值的变量不是编译期常量——初始化字面量在赋值后失效
+        // （num = Integer.parseInt(...) / num++ 均为 AssignExpr/UnaryExpr 写入，不经声明路径）。
+        // 带旧值折叠 if/三元会剪掉运行时真实执行的分支（安全审计漏报方向），写入过的名字一律出表
+        //（宁少折叠不误剪；声明顺序无关近似维持不变，见类注释）。
+        java.util.Set<String> reassigned = new java.util.HashSet<>();
+        for (com.github.javaparser.ast.expr.AssignExpr assign
+                : body.findAll(com.github.javaparser.ast.expr.AssignExpr.class)) {
+            if (assign.getTarget().isNameExpr()) {
+                reassigned.add(assign.getTarget().asNameExpr().getNameAsString());
+            }
+        }
+        for (com.github.javaparser.ast.expr.UnaryExpr unary
+                : body.findAll(com.github.javaparser.ast.expr.UnaryExpr.class)) {
+            com.github.javaparser.ast.expr.UnaryExpr.Operator op = unary.getOperator();
+            if ((op == com.github.javaparser.ast.expr.UnaryExpr.Operator.POSTFIX_INCREMENT
+                    || op == com.github.javaparser.ast.expr.UnaryExpr.Operator.PREFIX_INCREMENT
+                    || op == com.github.javaparser.ast.expr.UnaryExpr.Operator.POSTFIX_DECREMENT
+                    || op == com.github.javaparser.ast.expr.UnaryExpr.Operator.PREFIX_DECREMENT)
+                    && unary.getExpression().isNameExpr()) {
+                reassigned.add(unary.getExpression().asNameExpr().getNameAsString());
+            }
+        }
+        if (!reassigned.isEmpty()) {
+            env.ints.keySet().removeAll(reassigned);
+            env.strings.keySet().removeAll(reassigned);
+            env.chars.keySet().removeAll(reassigned);
+        }
         return env;
     }
 
@@ -1908,6 +1935,18 @@ public class DefaultCodeParser implements CodeParser {
         com.github.javaparser.ast.stmt.SwitchEntry defaultEntry = null;
         for (com.github.javaparser.ast.stmt.SwitchEntry entry : switchStmt.getEntries()) {
             if (entry.getLabels().isEmpty()) {
+                if (entered) {
+                    // 2026-11-05 修复：default 位于命中 case 之后（中置/后置）且前者无 break 时，
+                    // Java fall-through 会继续执行 default 体——此前无条件 continue 把这些语句
+                    // 丢了（欠近似漏报方向）；已进入收集阶段后 default 与普通 case 同收集。
+                    for (com.github.javaparser.ast.stmt.Statement entryStmt : entry.getStatements()) {
+                        if (isPlainBreak(entryStmt)) {
+                            return blockOfPruned(taken, env);
+                        }
+                        taken.add(entryStmt);
+                    }
+                    continue;
+                }
                 defaultEntry = entry;
                 continue;
             }

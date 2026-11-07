@@ -10,6 +10,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -53,6 +54,7 @@ type Client struct {
 	total    atomic.Int32
 	lastOK   atomic.Int64
 	stop     chan struct{}
+	loopWG   sync.WaitGroup
 	http     *http.Client
 }
 
@@ -77,9 +79,6 @@ func FromEnv(engineCode string, port int, version, contract string, load func() 
 
 func New(cfg Config) *Client {
 	host, _ := os.Hostname()
-	if host == "" {
-		host, _ = os.Hostname()
-	}
 	if addrs, err := net.InterfaceAddrs(); err == nil && host == "" && len(addrs) > 0 {
 		host = addrs[0].String()
 	}
@@ -100,15 +99,20 @@ func (c *Client) Start() {
 		log.Printf("ENGINE_HEARTBEAT_SERVER_URL empty; heartbeat client not started")
 		return
 	}
+	c.loopWG.Add(1)
 	go c.loop()
 }
 
+// Stop 先等循环退出（含 in-flight 的 normal 心跳落地）再发末次心跳：
+// 若 shutdown 心跳先于 in-flight normal 心跳到达，服务端会把它翻回 ONLINE
+// （RESUMED），进程退出后被误判 HEARTBEAT_TIMEOUT 红牌并触发 critical 告警。
 func (c *Client) Stop() {
 	select {
 	case <-c.stop:
 	default:
 		close(c.stop)
 	}
+	c.loopWG.Wait()
 	_ = c.SendOnce(true)
 }
 
@@ -174,6 +178,7 @@ func (c *Client) BuildPayload(shuttingDown bool) Payload {
 }
 
 func (c *Client) loop() {
+	defer c.loopWG.Done()
 	for {
 		_ = c.SendOnce(false)
 		delay := c.nextDelay()

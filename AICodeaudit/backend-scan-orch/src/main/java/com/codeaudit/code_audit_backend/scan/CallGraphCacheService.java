@@ -21,6 +21,12 @@ public class CallGraphCacheService {
 
     private static final String FINGERPRINT_PREFIX = "cg:v2:";
 
+    /**
+     * 建图器版本（TODO-198）：参与复用指纹哈希。解析器算法、边建模、类名消歧等
+     * 建图语义变更时必须递增本版本，否则同制品存量图在分析器升级后永不重建。
+     */
+    static final String GRAPH_BUILDER_VERSION = "v1-2026-11-06";
+
     private final ProjectConfigRepository projectConfigRepository;
     private final MethodRepository methodRepository;
     private final CallGraphSemanticProfileProvider semanticProfileProvider;
@@ -142,7 +148,8 @@ public class CallGraphCacheService {
         if (!StringUtils.hasText(contentSha256) || profile == null) {
             throw new IllegalArgumentException("contentSha256 和 semanticProfile 不能为空");
         }
-        String input = contentSha256.trim().toLowerCase() + "\n" + profile.getCanonical();
+        String input = GRAPH_BUILDER_VERSION + "\n"
+                + contentSha256.trim().toLowerCase() + "\n" + profile.getCanonical();
         return FINGERPRINT_PREFIX + CallGraphSemanticProfile.sha256(input);
     }
 

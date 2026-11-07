@@ -29,9 +29,17 @@ public final class PythonSourceEntryExtractor {
     private static final Pattern METHODS_KW = Pattern.compile(
             "methods\\s*=\\s*\\[\\s*['\"](\\w+)['\"]");
 
-    /** Django 注册：path('x/<int:id>', views.fn) / re_path(...)——捕获 1=视图函数名。 */
+    /**
+     * Django 注册：path('x/&lt;int:id&gt;', views.fn) / re_path(r'^x$', views.fn)——捕获 1=视图函数名。
+     * 2026-11-05 修复：①允许字符串前缀（r/b/f/u，re_path 规范形态 r'^…$' 此前永不匹配→入口漏采）；
+     * ②include('app.urls') / admin.site.urls 是子路由挂载非视图，调用侧按名排除。
+     */
     private static final Pattern DJANGO_PATH = Pattern.compile(
-            "\\b(?:re_)?path\\s*\\(\\s*['\"][^'\"]*['\"]\\s*,\\s*(?:[\\w.]+\\.)?(\\w+)");
+            "\\b(?:re_)?path\\s*\\(\\s*[rRbBuUfF]{0,2}['\"][^'\"]*['\"]\\s*,\\s*(?:[\\w.]+\\.)?(\\w+)");
+
+    /** 子路由挂载形态的第二实参名（include / admin.site.urls 的尾段）——非视图函数，跳过。 */
+    private static final java.util.Set<String> NON_VIEW_SECOND_ARGS = new java.util.HashSet<>(
+            java.util.Arrays.asList("include", "urls"));
 
     /** def 声明（含 async）。 */
     private static final Pattern FUNC_DEF = Pattern.compile(
@@ -73,7 +81,7 @@ public final class PythonSourceEntryExtractor {
                 continue;
             }
             Matcher django = DJANGO_PATH.matcher(lines[i]);
-            if (django.find()) {
+            if (django.find() && !NON_VIEW_SECOND_ARGS.contains(django.group(1))) {
                 records.add(build("django", "ANY", null, django.group(1), filePath, i + 1, lines));
             }
         }

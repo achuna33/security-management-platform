@@ -60,6 +60,10 @@ public interface EntryPatrolResultRepository extends JpaRepository<EntryPatrolRe
             + "ORDER BY r.id ASC")
     List<EntryPatrolResult> findLatestJobResultsByProject(@Param("projectId") Long projectId);
 
+    /** 批次累计 token（job 状态 tokenUsed 字段数据源，TODO-163 成本记账同源）。 */
+    @Query("SELECT COALESCE(SUM(r.tokens), 0) FROM EntryPatrolResult r WHERE r.jobId = :jobId")
+    long sumTokensByJobId(@Param("jobId") Long jobId);
+
     /**
      * 两段式深审候选（最新批次去重后的当前行）：权限类目 + confirmed/review + 未深审。
      * 同一 logicalId 跨批次只取最新一行——深审针对入口当前状态，旧批次行不重复消费。

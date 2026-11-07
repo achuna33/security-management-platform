@@ -69,15 +69,23 @@ public class EngineHeartbeatClient {
     @PreDestroy
     public void stop() {
         running = false;
+        // 先等循环线程退出（含 in-flight 的 normal 心跳落地），再发末次心跳：
+        // 若 shutdown 心跳先于 in-flight normal 心跳到达，服务端会把它翻回 ONLINE（RESUMED），
+        // 进程退出后被误判 HEARTBEAT_TIMEOUT 红牌并触发 critical 告警。
+        if (loopThread != null) {
+            loopThread.interrupt();
+            try {
+                loopThread.join(8500);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
         if (StringUtils.hasText(serverUrl)) {
             try {
                 sendOnce(true);
             } catch (Exception e) {
                 log.warn("final heartbeat failed: {}", e.getMessage());
             }
-        }
-        if (loopThread != null) {
-            loopThread.interrupt();
         }
     }
 

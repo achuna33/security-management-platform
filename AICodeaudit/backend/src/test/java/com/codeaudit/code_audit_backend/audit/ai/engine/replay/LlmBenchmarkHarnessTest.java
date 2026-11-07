@@ -63,7 +63,10 @@ class LlmBenchmarkHarnessTest {
                 ? Integer.getInteger("llm.bench.seedLimit") : null;
 
         System.setProperty("benchmark.replay.mode", mode);
-        System.setProperty("benchmark.replay.dir", "target/llm-bench-fixtures");
+        // replay 用已解析的夹具目录（入库目录优先），record 才写录制临时目录——
+        // 固定 target/ 会在干净环境（夹具已入库但未录制）直接IllegalStateException（2026-11-05 修复）
+        System.setProperty("benchmark.replay.dir",
+                "replay".equals(mode) ? fixturesDir.toString() : recorded.toString());
         try {
             com.codeaudit.code_audit_backend.audit.ai.engine.AuditLlmClient client =
                     LlmBenchmarkHarness.benchClient();

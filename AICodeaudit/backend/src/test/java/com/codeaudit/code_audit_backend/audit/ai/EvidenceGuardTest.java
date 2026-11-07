@@ -6,8 +6,12 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -84,5 +88,97 @@ class EvidenceGuardTest {
         String docker = new String(Files.readAllBytes(dockerProps), StandardCharsets.UTF_8);
         assertTrue(docker.contains("${AI_AUDIT_EVIDENCE_GUARD_ENABLED:true}"),
                 "docker profile 护栏默认必须开启（env 未设时）");
+    }
+
+    // ── G20（TODO-198 守门标记动态消除）：信封标记只作初值，本轮送达后动态消除 ──
+
+    /** 无补码帧形态：信封缺码 + 未补 → 维持守门（动态视图不放松基线）。 */
+    private static CallChainAuditContext guardedMissingCodeContext() {
+        CallChainFrame missing = CallChainFrame.builder()
+                .logicalSignature("com.foo.Bar.baz()V")
+                .className("com.foo.Bar")
+                .methodName("baz")
+                .role(CallChainFrame.FrameRole.INTERMEDIATE)
+                .index(0)
+                .build();
+        CallChainFrame sink = CallChainFrame.builder()
+                .logicalSignature("com.foo.Sink.exec()V")
+                .className("com.foo.Sink")
+                .methodName("exec")
+                .role(CallChainFrame.FrameRole.SINK)
+                .methodBlock("sink code")
+                .index(1)
+                .build();
+        return CallChainAuditContext.builder()
+                .auditEvidence(completeEvidence())
+                .chainFrames(Arrays.asList(missing, sink))
+                .missingCode(true)
+                .build();
+    }
+
+    @Test
+    void g20FrameDeliveryClearsMissingCodeGuard() {
+        CallChainAuditContext ctx = guardedMissingCodeContext();
+        assertTrue(HitDefectAuditOrchestrator.shouldForceNeedsReview(ctx, "不是漏洞", true),
+                "信封缺码未补 → 维持守门");
+        // 模拟本轮补码成功：applyMethodBlockToFrame 把代码写回链帧
+        CallChainFrame missing = ctx.getChainFrames().get(0);
+        ctx.applyMethodBlockToFrame(missing, "public void baz() { /* delivered */ }");
+        assertFalse(HitDefectAuditOrchestrator.shouldForceNeedsReview(ctx, "不是漏洞", true, null, null),
+                "帧已补码 → 缺码守门动态消除（G20）");
+    }
+
+    @Test
+    void g20SupplementedSignatureClearsUnresolvedRelatedGuard() {
+        CallChainAuditContext ctx = CallChainAuditContext.builder()
+                .auditEvidence(completeEvidence())
+                .unresolvedRelatedMethods(Arrays.asList("com.foo.Bar.baz()V"))
+                .build();
+        assertTrue(HitDefectAuditOrchestrator.shouldForceNeedsReview(ctx, "不是漏洞", true),
+                "未解析相关方法未送达 → 维持守门");
+        Set<String> delivered = new HashSet<>();
+        delivered.add("com.foo.Bar.baz()V");
+        assertFalse(HitDefectAuditOrchestrator.shouldForceNeedsReview(
+                ctx, "不是漏洞", true, null, delivered),
+                "签名已送达 → 未解析守门动态消除（G20）");
+        assertNull(HitDefectAuditOrchestrator.forcedReviewReason(
+                        ctx, AiAuditAnswerParser.CONCLUSION_NOT_VULNERABLE, true, null, null, delivered),
+                "送达后否定结论可作为终局落库（guardReason=null）");
+    }
+
+    @Test
+    void g20WholeClassDeliveryCoversFrameSignatures() {
+        // 整类回传 class:FQN 覆盖该类全部方法（含嵌套类 $ 剥层）
+        Set<String> delivered = new HashSet<>();
+        delivered.add("class:com.foo.Outer");
+        CallChainAuditContext nested = CallChainAuditContext.builder()
+                .auditEvidence(completeEvidence())
+                .unresolvedRelatedMethods(Arrays.asList("com.foo.Outer$Inner.run()V"))
+                .build();
+        assertFalse(HitDefectAuditOrchestrator.shouldForceNeedsReview(
+                        nested, "不是漏洞", true, null, delivered),
+                "外部类整类回传覆盖嵌套类方法（G19+G20）");
+        CallChainAuditContext flat = CallChainAuditContext.builder()
+                .auditEvidence(completeEvidence())
+                .unresolvedRelatedMethods(Arrays.asList("com.foo.Outer.run()V"))
+                .build();
+        assertFalse(HitDefectAuditOrchestrator.shouldForceNeedsReview(
+                        flat, "不是漏洞", true, null, delivered),
+                "整类回传覆盖同类方法签名");
+    }
+
+    @Test
+    void g20FuzzyDedupeKeyIsNotDeliveryButFuzzycodeIs() {
+        CallChainAuditContext ctx = guardedMissingCodeContext();
+        Set<String> dedupeOnly = new HashSet<>();
+        dedupeOnly.add("fuzzy:Bar"); // 多候选清单也记账的去重键，不代表代码已送达
+        assertTrue(HitDefectAuditOrchestrator.shouldForceNeedsReview(
+                        ctx, "不是漏洞", true, null, dedupeOnly),
+                "fuzzy: 去重键不作送达信号——候选清单≠代码");
+        Set<String> delivered = new HashSet<>();
+        delivered.add("fuzzycode:Bar"); // 唯一命中整类回传的正向记账键
+        assertFalse(HitDefectAuditOrchestrator.shouldForceNeedsReview(
+                        ctx, "不是漏洞", true, null, delivered),
+                "fuzzycode: 唯一命中整类回传 → 守门动态消除（G20）");
     }
 }

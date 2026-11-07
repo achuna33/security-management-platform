@@ -198,7 +198,10 @@ class AuthzLlmBenchmarkHarnessTest {
         Integer limit = Integer.getInteger("llm.authz.limit") != null
                 ? Integer.getInteger("llm.authz.limit") : null;
         System.setProperty("benchmark.replay.mode", mode);
-        System.setProperty("benchmark.replay.dir", recorded.toString());
+        // replay 用已解析的夹具目录（入库目录优先），record 才写录制临时目录——
+        // 固定 recorded 路径在干净环境（夹具已入库但未本地录制）直接 IllegalStateException（2026-11-05 修复）
+        System.setProperty("benchmark.replay.dir",
+                "replay".equals(mode) ? fixturesDir.toString() : recorded.toString());
         try {
             AuditLlmClient client = LlmBenchmarkHarness.benchClient();
             client = BenchmarkReplayClient.wrapIfEnabled(client);

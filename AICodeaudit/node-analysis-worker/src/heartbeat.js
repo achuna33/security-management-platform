@@ -21,6 +21,7 @@ function createHeartbeat(options) {
   let lastOkEpochMs = 0;
   let timer = null;
   let stopped = false;
+  let inFlight = null;
 
   function buildPayload(shuttingDown) {
     const snap = load() || {};
@@ -111,17 +112,33 @@ function createHeartbeat(options) {
     }
     const tick = () => {
       if (stopped) return;
-      sendOnce(false).then(() => {
-        if (stopped) return;
-        timer = setTimeout(tick, nextDelayMs());
-      });
+      // 同步异常（如 serverUrl 非法导致 new URL() 抛错）也要吞掉并继续调度，
+      // 否则心跳链会静默断掉，进程存活却永远不再上报（服务端误判离线）。
+      let sending;
+      try {
+        sending = sendOnce(false);
+      } catch (err) {
+        recordFail(err && err.message ? err.message : String(err));
+        sending = Promise.resolve(false);
+      }
+      inFlight = Promise.resolve(sending)
+        .catch(() => undefined)
+        .then(() => {
+          inFlight = null;
+          if (stopped) return;
+          timer = setTimeout(tick, nextDelayMs());
+        });
     };
     tick();
   }
 
-  function stop() {
+  // 先停调度、等 in-flight 的 normal 心跳落地，再发末次心跳：
+  // 若 shutdown 心跳先于 in-flight normal 心跳到达，服务端会把它翻回 ONLINE
+  // （RESUMED），进程退出后被误判 HEARTBEAT_TIMEOUT 红牌并触发 critical 告警。
+  async function stop() {
     stopped = true;
     if (timer) clearTimeout(timer);
+    if (inFlight) await inFlight;
     return sendOnce(true);
   }
 

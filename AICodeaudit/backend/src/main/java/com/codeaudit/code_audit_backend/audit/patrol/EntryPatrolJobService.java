@@ -39,6 +39,7 @@ public class EntryPatrolJobService {
     private final EntryPatrolJobRepository jobRepository;
     private final EntryPatrolResultRepository resultRepository;
     private final EntryPatrolOrchestrator entryPatrolOrchestrator;
+    private final EntryPatrolSettingsService entryPatrolSettingsService;
     private final AiChatSessionService aiChatSessionService;
     private final EntryInventoryService entryInventoryService;
     private final com.codeaudit.code_audit_backend.finding.CrossStreamMergeService crossStreamMergeService;
@@ -68,6 +69,13 @@ public class EntryPatrolJobService {
 
     public PatrolJobStartResult createAndStart(Long projectId, Integer concurrency,
                                                Integer priorityFloor, Integer maxEntries) {
+        // 预算快照（设计 §1/§2.2）：创建时读系统设置——任务中途改设置不影响在跑任务
+        Long tokenBudget = null;
+        try {
+            tokenBudget = entryPatrolSettingsService.resolveTokenBudgetPerJob();
+        } catch (Exception e) {
+            log.warn("[EntryPatrol] 巡检 Token 预算设置读取失败（按不限量处理）: {}", e.getMessage());
+        }
         EntryPatrolJob job = new EntryPatrolJob();
         job.setProjectId(projectId);
         job.setStatus(EntryPatrolJob.JobStatus.pending);
@@ -75,6 +83,7 @@ public class EntryPatrolJobService {
         opts.put("concurrency", concurrency);
         opts.put("priorityFloor", priorityFloor);
         opts.put("maxEntries", maxEntries);
+        opts.put("tokenBudget", tokenBudget);
         job.setOptionsJson(opts.toJSONString());
         job = jobRepository.save(job);
         final Long jobId = job.getId();
@@ -101,6 +110,7 @@ public class EntryPatrolJobService {
                 .concurrency(concurrency)
                 .priorityFloor(priorityFloor)
                 .maxEntries(maxEntries)
+                .tokenBudget(tokenBudget)
                 .cancelFlag(cancelFlag)
                 .build();
 
@@ -155,10 +165,26 @@ public class EntryPatrolJobService {
         m.put("failedCount", job.getFailedCount());
         m.put("cancelRequested", job.getCancelRequested());
         m.put("resultSummary", job.getResultSummary());
+        // 预算可解释性（设计 §2.4）：快照阈值（null=不限量）+ 任务累计 token
+        m.put("tokenBudget", snapshotTokenBudget(job));
+        m.put("tokenUsed", resultRepository.sumTokensByJobId(jobId));
         m.put("errorMessage", job.getErrorMessage());
         m.put("createdAt", job.getCreatedAt());
         m.put("updatedAt", job.getUpdatedAt());
         return m;
+    }
+
+    /** 从 optionsJson 快照还原预算（null=不限量；旧批次无该键 → null）。 */
+    static Long snapshotTokenBudget(EntryPatrolJob job) {
+        String json = job.getOptionsJson();
+        if (json == null || json.trim().isEmpty()) {
+            return null;
+        }
+        try {
+            return com.alibaba.fastjson2.JSON.parseObject(json).getLong("tokenBudget");
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     public List<Map<String, Object>> recentJobs(Long projectId, int limit) {
@@ -176,6 +202,9 @@ public class EntryPatrolJobService {
             m.put("reviewCount", job.getReviewCount());
             m.put("rejectedCount", job.getRejectedCount());
             m.put("totalCount", job.getTotalCount());
+            m.put("resultSummary", job.getResultSummary());
+            m.put("tokenBudget", snapshotTokenBudget(job));
+            m.put("tokenUsed", resultRepository.sumTokensByJobId(job.getId()));
             m.put("createdAt", job.getCreatedAt());
             out.add(m);
         }

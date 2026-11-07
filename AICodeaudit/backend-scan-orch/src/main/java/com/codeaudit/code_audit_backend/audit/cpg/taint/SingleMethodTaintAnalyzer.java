@@ -532,15 +532,35 @@ public final class SingleMethodTaintAnalyzer {
         return false;
     }
 
-    /** 调用键的方法简单名（[method]new Test().doSomething() → doSomething），供同文件 helper 摘要匹配。 */
+    /**
+     * 调用键的方法简单名（[method]new Test().doSomething() / [method]helper(a).doSomething()
+     * → doSomething），供同文件 helper 摘要匹配。
+     * 2026-11-05 修复：旧实现取第一个 '(' 前的头段——链式键会取到中间环节名
+     * （helper(a).doSomething() → "helper"），CLEAN 摘要按错名误杀实为传播的末跳
+     * （漏报方向）；改为前向扫描定位<b>最后一个顶层 '('</b>（最终调用的实参括号，
+     * 实参内嵌套括号/点号不影响），再取其前最后一个 '.' 之后的标识符段。
+     */
     private static String methodSimpleName(String methodKey) {
         String text = methodKey.replace("[method]", "");
-        int open = text.indexOf('(');
-        if (open > 0) {
-            text = text.substring(0, open);
+        int depth = 0;
+        int finalCallParen = -1;
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c == '(') {
+                if (depth == 0) {
+                    finalCallParen = i;
+                }
+                depth++;
+            } else if (c == ')' && depth > 0) {
+                depth--;
+            }
         }
-        int dot = text.lastIndexOf('.');
-        return dot >= 0 ? text.substring(dot + 1) : text;
+        if (finalCallParen < 0) {
+            return text; // 无括号：非调用键，原样返回（旧口径）
+        }
+        String head = text.substring(0, finalCallParen);
+        int dot = head.lastIndexOf('.');
+        return dot >= 0 ? head.substring(dot + 1) : head;
     }
 
     /**

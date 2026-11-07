@@ -233,6 +233,18 @@ public class ProjectArchiveSession implements AutoCloseable {
             return Collections.emptyList();
         }
         List<String> hits = classBasenameIndex().get(simpleName.trim());
+        if ((hits == null || hits.isEmpty()) && simpleName.indexOf('$') >= 0) {
+            // G19（2026-11-07）：嵌套类点名回退——Outer$Inner 无独立源码文件（栖身 Outer.java），
+            // basename 索引天然查不到；回退按外层类名查顶层文件（P119 HostReactor$UpdateTask
+            // 补码失败致 SQLi 复核滞留的根因）。整类源码回传后模型可自行定位内部类。
+            String outer = simpleName.trim();
+            int depth = 0;
+            while (outer.indexOf('$') >= 0 && depth < 4) {
+                outer = outer.substring(0, outer.indexOf('$'));
+                hits = classBasenameIndex().get(outer);
+                depth++;
+            }
+        }
         if (hits == null || hits.isEmpty()) {
             return Collections.emptyList();
         }
@@ -346,6 +358,36 @@ public class ProjectArchiveSession implements AutoCloseable {
                 ZipEntry ze = en.nextElement();
                 String n = ze.getName();
                 if (!ze.isDirectory() && isSourceTextEntry(n)) {
+                    paths.add(ArchiveEntryUtils.normalizeEntryPath(n));
+                }
+            }
+            return paths;
+        }
+    }
+
+    /**
+     * G16（2026-11-06 残行总结 §2.4）：配置文件条目清单（application/bootstrap/config 族
+     * yml/yaml/properties）——供审计 prompt 部署态判定主动注入；模型可按清单点名补码取全文。
+     */
+    public List<String> listConfigEntryPaths(int maxPaths) {
+        if (!isZipReady() || maxPaths <= 0) {
+            return Collections.emptyList();
+        }
+        synchronized (zipLock) {
+            List<String> paths = new ArrayList<>();
+            Enumeration<? extends ZipEntry> en = zipFile.entries();
+            while (en.hasMoreElements() && paths.size() < maxPaths) {
+                ZipEntry ze = en.nextElement();
+                String n = ze.getName();
+                if (ze.isDirectory()) {
+                    continue;
+                }
+                String lower = ArchiveEntryUtils.normalizeEntryPath(n).toLowerCase(Locale.ROOT);
+                String base = lower.substring(lower.lastIndexOf('/') + 1);
+                if ((base.startsWith("application") || base.startsWith("bootstrap")
+                        || base.startsWith("config"))
+                        && (lower.endsWith(".yml") || lower.endsWith(".yaml")
+                            || lower.endsWith(".properties"))) {
                     paths.add(ArchiveEntryUtils.normalizeEntryPath(n));
                 }
             }

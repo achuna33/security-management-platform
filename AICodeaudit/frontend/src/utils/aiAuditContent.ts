@@ -265,14 +265,9 @@ export function extractReviewReasonCode(
   return null;
 }
 
-/** 分桶码 → 前端短标签（中文）。 */
-export const REVIEW_REASON_LABELS: Record<string, string> = {
-  SUPPLEMENT_UNRESOLVED: '送码未解析',
-  SUPPLEMENT_EXHAUSTED: '补码用尽',
-  EVIDENCE_GAP: '证据缺口',
-  MODEL_UNCERTAIN: '模型未决',
-  CONCLUSION_UNPARSEABLE: '解析失败',
-};
+/** 分桶码 → 前端短标签（中文）。TODO-198 单一化：码表移至 reviewReason.ts 并扩为
+ *  后端 15 码并集（含 PATH_AUDIT_*、EXEMPT_CODE_ZONE 等 v2 桶码），此处同源 re-export。 */
+export { REVIEW_REASON_LABELS } from './reviewReason';
 
 export type ParsedStreamingThinkTags = {
   thinking: string;

@@ -448,7 +448,10 @@ public class SqlInjectionDetector implements SecurityIssueDetector {
         Matcher matcher = pattern.matcher(semanticText);
         while (matcher.find()) {
             // type 组字符类含逗号（泛型用），会贪婪吞过参数分隔符（@QueryParam(...) String name, Connection c
-            // → group(3) 误取 connection）。剥泛型后若仍含逗号，按最后一段重解析真实绑定变量。
+            // → group(3) 误取 connection）。剥泛型后若仍含逗号，按最后一段重解析真实绑定变量，
+            // 且豁免判定的类型同样取 head 段去掉尾部变量名——否则 "Integer id, Statement " 整段
+            // 参与判型，数值绑定豁免在多参数形态下永远失效（2026-11-05 排查：该形态自 3be3ec04
+            // 逗号修正起持续误报）。
             String typeText = matcher.group(2);
             String variableName = matcher.group(3);
             int comma = firstCommaOutsideGenerics(typeText);
@@ -457,6 +460,10 @@ public class SqlInjectionDetector implements SecurityIssueDetector {
                 String name = lastIdentifierOf(head);
                 if (name != null && !name.isEmpty()) {
                     variableName = name;
+                    String headType = head.substring(0, head.length() - name.length()).trim();
+                    if (!headType.isEmpty()) {
+                        typeText = headType;
+                    }
                 }
             }
             if (!isSqlSafeBoundType(typeText)

@@ -39,6 +39,14 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
         if (EngineHeartbeatPaths.isIngest(request.getMethod(), path)) {
             return true;
         }
+        // 2026-11-06 权限排查修复：taint-trace 在 License 旁路清单（未激活/过期仍可看）
+        // 但按 SecurityConfig 口径「需登录」——三层意图此前互相矛盾：本过滤器无条件
+        // 跳过 JWT 解析（不建立认证），而 SecurityConfig 无对应 permitAll，落入
+        // anyRequest().authenticated() → 带合法 token 也恒 401（fail-closed 死锁）。
+        // License 旁路 ≠ 认证旁路：此端点照常走 JWT 认证。
+        if ("GET".equalsIgnoreCase(request.getMethod()) && path.startsWith("/api/taint-trace/vuln/")) {
+            return false;
+        }
         return LicenseBypassRegistry.isAllowedWithoutLicense(request.getMethod(), path);
     }
 

@@ -263,15 +263,15 @@ public class EngineRegistryService {
         instance.setMetaJson(serializeMeta(payload.getMeta()));
     }
 
-    /** 心跳 meta 落库（心跳通道健康统计等）：JSON 序列化 + 长度保护（截断保尾部不抛错）。 */
+    /** 心跳 meta 落库（心跳通道健康统计等）：JSON 序列化 + 长度保护（超长整体丢弃，不落截断后的坏 JSON——那会永远解析失败）。 */
     private static String serializeMeta(java.util.Map<String, Object> meta) {
         if (meta == null || meta.isEmpty()) {
             return null;
         }
         try {
             String json = com.alibaba.fastjson2.JSON.toJSONString(meta);
-            if (json != null && json.length() > 1024) {
-                json = json.substring(0, 1024);
+            if (json == null || json.length() > 1024) {
+                return null;
             }
             return json;
         } catch (Exception e) {

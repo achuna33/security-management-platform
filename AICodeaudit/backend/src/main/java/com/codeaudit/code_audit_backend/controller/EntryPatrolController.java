@@ -3,12 +3,16 @@ package com.codeaudit.code_audit_backend.controller;
 import com.codeaudit.common.error.ErrorResponses;
 import com.codeaudit.code_audit_backend.audit.patrol.EntryPatrolDeepAuditService;
 import com.codeaudit.code_audit_backend.audit.patrol.EntryPatrolJobService;
+import com.codeaudit.code_audit_backend.audit.patrol.EntryPatrolSettingsService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -28,6 +32,27 @@ public class EntryPatrolController {
 
     private final EntryPatrolJobService entryPatrolJobService;
     private final EntryPatrolDeepAuditService entryPatrolDeepAuditService;
+    private final EntryPatrolSettingsService entryPatrolSettingsService;
+
+    /** 巡检系统设置（2026-11-07 设计）：Token 熔断阈值，空/0 = 不限量，仅管理员可改。 */
+    @GetMapping("/settings")
+    @PreAuthorize("hasAnyAuthority('ROLE_SUPER_ADMIN','ROLE_ADMIN')")
+    public ResponseEntity<?> getSettings() {
+        return ResponseEntity.ok(entryPatrolSettingsService.getSettings());
+    }
+
+    /** 保存巡检 Token 预算（每任务）：null/0 = 不限量；对新创建的巡检任务生效（创建时快照）。 */
+    @PutMapping("/settings")
+    @PreAuthorize("hasAnyAuthority('ROLE_SUPER_ADMIN','ROLE_ADMIN')")
+    public ResponseEntity<?> updateSettings(@RequestBody Map<String, Long> body) {
+        Long tokenBudget = body != null ? body.get("tokenBudgetPerJob") : null;
+        try {
+            return ResponseEntity.ok(entryPatrolSettingsService.updateTokenBudgetPerJob(tokenBudget));
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.badRequest().body(ErrorResponses.of(
+                    com.codeaudit.common.error.ErrorCode.BAD_REQUEST, e.getMessage()));
+        }
+    }
 
     /** 两段式深审（鉴权 fail-open 专项）：手动触发第一段 confirmed/review 权限类行的根因级复核。 */
     @PostMapping("/deep-audit")

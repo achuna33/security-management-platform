@@ -11,8 +11,63 @@
 
 来源：Java 引擎剩余缺口开发方案（S1–S7）及 Security Agent 阶段 5.3 收尾。
 
-### TODO-196 [~] 复核批量排查闭环——全库 936 条复核画像 + 系统性缺口 G1~G10 全修 + 分桶批量重审入口（2026-11-04 立题）
+### TODO-199 [x] 权限链路专项排查——认证/RBAC/限流 8 项真缺陷全修（红→绿双证，2026-11-06 立题/收口）
 - 负责人：本轮开发（ZCode 会话）
+- 背景：用户令「排查一下权限相关的 bug」。回路 = 既有安全测试 31 例基线全绿 + 双并行代理通读认证链（JWT 过滤器族/RBAC/缓存/限流/用户管理）+ 自查端点门禁覆盖面（@PreAuthorize 分布与同能力双口径扫描）。
+- 交付（按严重度，backend 模块）：
+  - [x] **B1 垂直提权（高）**：`UserController.updateUser` 守卫只看「角色字段是否变更」，ADMIN 可对 SUPER_ADMIN 发不带角色字段的更新（请求体 password 即覆盖密码，`UserServiceImpl` 无条件 encode）→ 完整接管。修复：①`canOperateOnTarget` 层级守卫（非超管只能操作严格低阶账号）挂 update/delete/activate/deactivate 四口；②service 层末位超管保护（删除/禁用/显式降级最后一个启用超管一律拒绝，纯改密不受影响）。
+  - [x] **B2 禁用账号 JWT 不失效（高）**：`AuthenticationContextService.resolveForJwt` 从不查 status（此前只在密码登录查）→ deactivate 后存量 token 全权限可用至自然过期（默认 24h，无 logout/黑名单）。修复：非 active（inactive/locked）一律拒绝建认证，null 按 active 容忍（历史数据口径）。
+  - [x] **B3 账号锁定大小写绕过（高）**：MySQL ci 排序规则下 Admin/aDmin 与 admin 同账号，但失败计数按原串分桶——每个变体独享 5 次额度，锁定永不累积。修复：限流记账键 trim+小写归一。
+  - [x] **B4 XFF 伪造刷限速（高/组合）**：`clientIp` 无条件采信 X-Forwarded-For 首段（客户端可控）→ 每请求随机 XFF 即新窗口。修复：`auth.login.rate.trusted-proxies` 受信代理门控（默认空=完全不信 XFF；受信时自右向左取首个非受信跳），配置项已入 application.properties 带部署注释。
+  - [x] **A1 心跳 token 尾斜杠绕过（中）**：`EngineHeartbeatPaths.isIngest` 全等比较 vs Spring 5.3 尾斜杠匹配默认开 → `/internal/engine-heartbeat/` 绕过 X-Heartbeat-Token，任一平台 JWT 可注册引擎（注册表投毒 + 探测型 SSRF 面）。修复：归一化尾斜杠后比较。
+  - [x] **C1 系统级模型配置无门禁（中，自查发现）**：`PUT /api/ai-audit/model-config`（注册表激活时直写用途绑定，与 `AiModelSettingsController.PUT /settings` 同能力面）无任何角色门禁，普通 USER 可改全局审计/RAG 模型；唯一前端调用方 AgentModelSetupModal 为死代码（TODO-090 已收敛配置入口）。修复：对齐邻居 `@PreAuthorize`（SUPER_ADMIN/ADMIN）+ 反射契约测试。
+  - [x] **A2 taint-trace 三层口径矛盾（低）**：License 旁路清单含 `GET /api/taint-trace/vuln/`，JwtAuthenticationFilter 无条件按清单跳过认证，而 SecurityConfig 无对应 permitAll（口径：需登录）→ 端点恒 401 死锁。修复：License 旁路 ≠ 认证旁路，该前缀照常走 JWT。
+  - [x] **A4 集成 token 非常数时间比较（低）**：vuln-ops `isAuthorized` 用 `equals`——改 `MessageDigest.isEqual`（对齐心跳过滤器口径）。
+- 验证：新增 7 个测试类 30 例（UserOperationHierarchyGuardTest 6 / AuthenticationContextStatusCheckTest 4 / AuthRateLimiterBypassFixTest 5 / EngineHeartbeatPathsTest 3 / JwtAuthenticationFilterTaintTraceAuthTest 3 / UserServiceImplLastSuperAdminGuardTest 5 / ModelConfigGuardContractTest 1 + 守护用例）。红证两级：API 形状修复编译级红；行为修复断言级红（6 处 BUG 断言在未修复代码全红）。恢复后 30/30 绿，backend 全量 **2628 例 0 失败 0 错误**。
+- 排除项（代理核验 fail-closed，未动）：JWT 签名/exp/算法混淆（jjwt 拒 none/非 HMAC）、CI token（320bit 哈希存储+作用域 fail-closed）、SecurityConfig 匹配顺序、注册自赋 admin、ClearData 权限、上传路径穿越（ArtifactStore.safeResolve 规范化收敛+baseDir 绝对化）、vuln-ops permitAll（自带 token 门禁）。
+- 遗留观察（未动，记录备查）：①ADMIN 不再能管理同级 ADMIN 账号（严格低阶口径，与「角色分配需超管」先例一致，如需同级管理需产品拍板）；②`SecurityAgentSecretCipher` 密钥为空时回落共享 JWT 密钥派生 AES（两安全域共享材料，建议独立配置密钥）；③SSE URL token 白名单按 `/api/ai-audit/` 前缀放行 GET（比注释口径宽）；④`SastRuleController` 20 个写端点无门禁 vs `SastSettingsController` ADMIN——检测规则增删改是否应限 ADMIN 需产品拍板；⑤认证缓存失效回填竞态（TTL 60s 兜底，影响有限）。
+- 提交记录：代码与台账待同一次提交（分支 monthly/2026.11）。
+
+### TODO-198 [x] 速赢三项——CI benchmark 门禁转硬 + 调用图指纹补建图器版本 + 复核码表单一化（2026-11-06 立题/收口）
+- 负责人：本轮开发（ZCode 会话）
+- 背景：用户令「先把最简单的做了」——清三项已登记未立项小项：TODO-162 残留①（CI 观察期当日到期）、2026-11-02 提交记录登记的调用图缓存指纹缺口（不含分析器版本→升级后存量图永不重建）、TODO-197 遗留观察②（前端复核码表仅 5 码回落裸码）。
+- 交付：
+  - [x] **CI benchmark-regression 转硬门禁**：删 job 级 `continue-on-error`（PR-C 2026-10-23 上线、观察期两周整期满）；顺修该 job 内 LLM replay 步骤 YAML 重复键（`working-directory` 出现两次）与转硬后冗余的步骤级 `continue-on-error: false`。`multi-lang-engine-benchmark` 依赖 docker 起 worker、观察期 2026-11-07 期满，注释标注到期日单独转硬（不与纯 JVM job 混转）。
+  - [x] **调用图指纹补建图器版本**：`CallGraphCacheService` 新增 `GRAPH_BUILDER_VERSION`（`v1-2026-11-06`）参与指纹哈希，注释固化「建图语义变更必须递增」纪律；上线即一次性失效全部存量调用图缓存（近期建图/混淆类名消歧语义确有变更，本次冲刷正确）。
+  - [x] **复核码表单一化**：`reviewReason.ts` 码表升格导出并补 4 个旧口径短码（与后端 15 个 reason 字面量并集对齐），`aiAuditContent.ts` 删本地 5 码表改同源 re-export，`DefectAudit.tsx` 分桶 tooltip 补 infra 桶——PATH_AUDIT_FAILED/SKIPPED、EXEMPT_CODE_ZONE 等不再回落裸码（LEXICAL_SUFFIX_MISS 核实为 `TaintBindingCause` 枚举、非 reason 码，无需入表）。
+- 验证：`CallGraphCacheServiceTest` 14/14 绿（新增 1 例回归：无版本旧口径指纹必须不等）；ci.yml ruby YAML 语法校验过（重复键已消除）；frontend `tsc --noEmit` 零错。**诚实记录**：本环境 gh API 不可达（EOF），未逐一核对远端 CI 观察期运行史，转硬依据=A4 §9 两周期满纪律+本地全量绿（TODO-197 复核口径）；若远端观察期存在红，revert 该行即回软门禁。
+- 提交记录：代码与台账待同一次提交（分支 monthly/2026.11）。
+
+### TODO-197 [x] 系统 BUG 排查与修复——全量测试回路 6 红 + 双代理代码审查共 9 项真缺陷全修（2026-11-05 立题/收口）
+- 负责人：本轮开发（ZCode 会话）
+- 背景：用户令「排查系统 BUG 并进行优化」。以全量测试套件为反馈回路（scan-orch 1170 绿 / backend 2598 中 2 失败 + 4 错误），加两个并行审查代理通读 746d0490 新增大文件，共产出 9 项确信缺陷，全部修复并红→绿双证（stash 生产修复后 10 例新回归测试全红、恢复后全绿）。
+- 交付（backend+scan-orch，按影响排序）：
+  - [x] 检测器误报（3be3ec04 引入）：`SqlInjectionDetector.extractAnnotatedVariables` 逗号修正只修了变量名、类型豁免仍评估贪婪污染段（`"Integer id, Statement "`）→ 数值绑定豁免在多参数 handler 永远失效。修复：豁免判定取 head 段去掉尾部变量名的真实类型。`ignoresNumericControllerBindingBeforeSqlConcatenation` 回绿。
+  - [x] 跨模块测试漂移（746d0490 引入）：G4 改 scan-orch `SinkMatcher` 后漏更 backend 消费方测试 `SinkMatcherPatternOnlyTest` → 期望同步 UNEXPLOITABLE 终局 + 无规格回落候选双断言。
+  - [x] 基准夹具指错（a33f6645 引入）：4 个 `*LlmBenchmarkHarnessTest` replay 模式下 `benchmark.replay.dir` 硬指 target 录制目录（夹具已入库未录制时必 IllegalStateException）→ replay 改用已解析 fixturesDir。
+  - [x] 常量折叠脏表（746d0490 引入，FN）：`DefaultCodeParser.collectConstants` 初始化字面量入表后不因 `num = …`/`num++` 失效 → 真实分支被剪。修复：AssignExpr/自增自减目标名一律出表（宁少折叠不误剪；第四/五轮基准回归全绿）。
+  - [x] 链式调用键取名错误（746d0490 引入，FN）：`SingleMethodTaintAnalyzer.methodSimpleName` 取第一个 `(` 前头段 → `helper(a).doSomething()` 取到 "helper"，CLEAN 摘要误杀末跳传播。修复：前向定位最后一个顶层 `(`（最终调用实参括号）再取尾段。
+  - [x] 同名零参重载合并绕过（746d0490 引入，FN 回归窗口）：`SameFileMethodSummarizer` 零参载不投票但注册表按简名键控 → `f(String)` 净化载把 `f()` 访问器一并判 CLEAN。修复：零参载在场即该名投 FALSE（与「更脏优先」一致）。
+  - [x] 中置 default 穿透丢失（746d0490 引入，FN）：`foldConstantSwitch` 已进入收集阶段仍无条件 `continue` 跳过 default 体 → 命中 case 无 break 时 default 语句被丢。修复：entered 后 default 体同收集（break 仍终止）。
+  - [x] Node 入口名取中间件（746d0490 引入，合并键失真）：`namedHandlerAfter` 只取首个具名实参 → `app.get('/x', requireAuth, listUsers)` 入口名为 requireAuth。修复：逐实参推进取最后一个具名实参（Express 语义），匿名回调整体回落路由末段。
+  - [x] Python 提取器两漏（746d0490 引入）：`re_path(r'^…$')` 前缀形态永不匹配（漏采）；`include('app.urls')` 被当视图函数（垃圾条目）。修复：字符串前缀 `[rRbBuUfF]{0,2}` + include/urls 排除表。
+- 验证：新增 `EngineBugfix20261105RegressionTest`（6 例）+ `SourceEntryExtractorBugfix20261105Test`（7 例）；红证 = stash 生产修复后 10 例 BUG 断言全红、3 例守护断言仍绿；恢复后 13/13 绿。backend 全量 2598 例 0 失败 0 错误（此前 2F+4E）；scan-orch 全量回归绿；frontend tsc 零错。
+- 遗留观察（未动，记录备查）：①`SingleMethodTaintAnalyzer` 源播种策略——webSources 非空时跳过 HttpServletRequest 形参的 proven-type 播种，`num=Integer.parseInt(request.getParameter(...))` 后同方法内**内联** `request.getParameter` 直达 sink 的形态不检出（复核时发现的邻近问题，与本轮 9 项无关，涉及超污点权衡需单独设计）；②前端 `aiAuditContent.ts` 的 `REVIEW_REASON_LABELS` 仅 5 码，PATH_AUDIT_*/LEXICAL_SUFFIX_MISS 等回落裸码显示（优雅降级非缺陷）——**已由 TODO-198 于 2026-11-06 补全**（码表单一化至 reviewReason.ts 15 码并集；LEXICAL_SUFFIX_MISS 核实为 TaintBindingCause 枚举非 reason 码）。
+- 提交记录：代码与台账待同一次提交（分支 monthly/2026.11）。
+
+### TODO-198 [x] G19 验证收口 + G20 守门标记动态消除（2026-11-07 立题/收口，编号避让既有 TODO-197）
+- 背景：P119（nacos）剩 4 条复核（截图核对）。G19（嵌套类 `$` 取码回退：`fuzzyFindClassSourceEntries` 逐级剥 `$` 回退外层类源文件）已实现部署、模糊回退测试 5/5 绿，但重审 job 154 验证**阴性**——4 条结论与守门标记原样，#123514 仍报"缺少 HostReactor$UpdateTask 类源码"。
+- 根因（本轮坐实）：**守门标记静态复述**——`缺少类源码/RELATED_METHOD_UNRESOLVED` 来自 finding 落库时的引擎证据信封，每轮审计只复述，补码成功也不消除；日志佐证：#123514 无 SUPPLEMENT_STATS 事件（模型见"缺失"标记直接放弃点名）。另 3 条 SQLi 中 2 条属 G11 策略保留面（SQLi 族不豁免有据否定），合法复核存量。
+- **G20 落地（已部署）**：守门判定与补码会话同步——`shouldForceNeedsReview`/`shouldForceNeedsReviewBase`/`reviewGuardReason`/`forcedReviewReason` 全链新增 `supplementedSignatures` 透传重载（`persistAuditAnswer` 8 调用点随路），消费 `unresolvedRelatedMethods`/`missingCode` 前先经 `effectiveUnresolvedRelatedMethods`/`effectiveMissingCode` 减去本轮已送达签名（ctx 已补帧 methodBlock / 精确签名 / `class:`·`fuzzycode:` 整类回传记账键；`fuzzy:` 去重键不作送达信号，双链路唯一命中整类回传处补记 `fuzzycode:` 正向键——Orchestrator `loadClassBasenameSupplement` + SMS `resolveViaClassBasename` 同语义）；引擎信封标记只作初值不作终值，G8/G10 豁免同步消费动态视图。嵌套类 `$` 剥层匹配外部类整类回传（G19+G20 衔接）。
+- **验证**：EvidenceGuardTest 10/10（新增 G20 四用例：帧送达清缺码/签名送达清未解析/class: 整类覆盖含嵌套剥层/fuzzy:≠送达而 fuzzycode:=送达）+ Candidate/ReviewGapFix 回归 40/40 + 补码族 37/37 + 审计包全量 1285/1285 绿；随镜像部署后 #123514 定向重审（SSE defectIds 单条）：模型行为改善——由"见缺失标记直接放弃"翻转为**有据否定终局**（三条件结构化证据逐条引用 UpdateTask.run 内部语义）。
+- **#123514 终局归因（登记合法存量）**：守门仍拦但通道是**第三条信封通道**——`evidenceComplete=false`（引擎侧方法块提取 16KB/条目上限读不出 20KB+ 的 HostReactor.java，扫描期信封降级"缺少污点追踪所需的类源码或字节码+METHOD_PATH_ONLY"）× SQLi 族 G11 精度闸门（不豁免有据否定）；reason 串无 `REQUIRED_PROJECT_CODE_MISSING`/`RELATED_METHOD_UNRESOLVED` 码——G20 两通道对该条本就干净。该降级形态全库 175 条复核**仅此 1 条**，不开引擎改动（16KB 上限记为已知引擎边界，G21 候选低优）。P119 终态：SQLi 策略保留 3 条（#123513/123514/123517）+ 检测器单节点缺码 1 条（#123516），全部登记不修。
+- 关联：巡检 token 熔断阈值系统设置（用户已开发上线，job 43 验证：tokenBudget=null 不限量 378 万 token 全程无熔断，覆盖 45→59 确认）；巡检无提示自证（job 39 首跑零提示抓出 AuthFilter 三层 fail-open + PoC，输入侧无可复述先验）。
+
+### TODO-196 [x] 复核批量排查闭环——全库复核清零战役 G1~G16 全修收口（2026-11-04 立题，2026-11-06 收口）
+- 负责人：本轮开发（ZCode 会话）
+- **最终战绩：全库「需要人工复核」949 → 175（-81.6%）**，四轮战役+watcher 终跑（11-06 12:11 全部 success）。收口段（G13 放宽+G15 调用方附带+G16 配置注入部署后）：P69 114→76、P116 29→7、P118 23→15、P117 32→27、P68 5→1。
+- **终局归因 v2（175 条）**：合法人工存量 ~81 = SQLi 族策略保守 50（G11 刻意不豁免，精度闸门）+ 部署/运行时态（制品外）25 + 业务语义 4 + 反编译不可恢复 2；agent 侧残余 ~94 = 送达/去重缺口 63 + 调用方深挖（G15 一跳后仍需多跳）24 + 源码断流 4。**初判「真不可判」验证为 ~81 条合法存量边界，agent 侧问题基本清空**。exempt=0：G14 豁免改写未触发（豁免目标在聚合前被去重吞掉——属「送达 63」族的深层管道缺口，遗留为 G17 候选：豁免跳过落痕+去重覆盖回写）。
+- 全链路修复清单：G1 失败分桶 / G2 Python 补码死锁 / G3+G5 扫描源豁免 / G4 UNEXPLOITABLE / G6 排除性证据 / G7 i18n 排除 / G8 反射豁免 / G9 分桶重审入口 / G10 单帧豁免 / G11+G13 证据质量豁免（行号∪代码引用）/ G12 配额明示 / G14 豁免态改写 / G15 调用方自动附带 / G16 配置清单注入；测试族全程绿，工作树随 TODO-194/195 在途代码一并待提交。
 - 背景：用户令「检查漏洞库人工复核漏洞、批量排查信息不足项、优化 Agent」。按 `manual-review-analysis` 技能（复核=信息缺口）全库排查 936 条复核行，产出《docs/复核批量排查-2026-11-04.md》：**60%（564 条）根因是路径审计失败被无声转复核**（P69 PKIX 证书 947 次/P61 限流 261 次/P72 配额 56 次），并非证据缺口；其余族三态分流（误报 ~160：Minidao 反射常量选择子/jeecg 生成模板/nacos 测试源码/i18n 文案等；存在漏洞 ~150：jimureport executeSelectApi SSRF 链/upload 拼接穿越/jeecg 字典 ${} 注入等，证据链全部闭合）。
 - 交付（缺口全修，backend+scan-orch+frontend）：
   - [x] G1 失败可辨识：`VulnerabilityAuditPathService` 聚合器对 failed/skipped 路径合成 `PATH_AUDIT_FAILED[errorCode]`，`reviewReasonCode` 新增独立桶（不再伪装 EVIDENCE_GAP）；前端 `reviewReason.ts` 增 infra 桶中文映射。
@@ -28,6 +83,11 @@
 - **回测收口（2026-11-04 20:25 战役完成，服务端任务全部 success）**：全库「需要人工复核」**949 → 723（清 226，-24%）**。整项目清零：P102（1→0）、P91（6→0，G10 生效实证）、P115（13→0，G2 Python 死锁修复端到端实证）；大幅出清：P61 168→97、P72 257→196、P117 82→67、P116 83→72。**残行 723 构成**（G1 分桶生效后的诚实画像）：EVIDENCE_GAP 281（其中 LEXICAL_SUFFIX_MISS 174/RELATED_METHOD_UNRESOLVED 84——反编译制品的真实引擎证据边界，静态分析极限而非链路缺陷）、PATH_AUDIT_FAILED 157（重审中新生的基础设施失败，**可再跑一轮同入口定向重审**——这正是 G1+G9 的设计闭环）、OLD_NO_REASON 219（部分行被第三方库/依赖代码豁免闸门跳过未派发 + 聚合旧格式残留）、MODEL_UNCERTAIN 30 + SUPPLEMENT_* 32 + UNPARSEABLE 4。逐项目 before/after 见 /tmp/review-triage/campaign.log。
 - 残余缺口：P98 部署侧网关鉴权需运维确认；P118（rptengine 反编译制品）80 条重审零出清——LEXICAL_SUFFIX_MISS 族引擎证据边界，属静态分析极限，建议按族人工归档或反编译源重建语料；PATH_AUDIT_FAILED 157 可择时再跑一轮。
 - 关联：排查报告《docs/复核批量排查-2026-11-04.md》（分流清单+证据链+残余缺口）；**残行信息供给总结《docs/复核残行信息供给总结-2026-11-05.md》**——723 残行三分解（297 模型已答被守门拦/72 真缺信息/354 未派发），提出 G11 证据质量豁免（三条件齐全+行号可校验+引擎已知边界 → 守门放行否定）与五项信息供给方案（调用方清单自动附带/候选类免配额直送/配置文件主动注入/路由鉴权映射表/净化语义知识卡），全落地理论出清至 ~100 条内。
+- **G11+G12 落地与三轮战役收口（2026-11-05）**：G11 证据质量豁免（`groundedNegativeExemption`：三条件显式作答+证据行号引用+无未决请求+非 SQLi → 放行有据否定，测试 4 用例锁定）+ G12 补码配额明示（双链路，超配额明示待重试防误读不存在）随 a6-verify 部署；campaign3 覆盖全部残桶（令牌过期致 P69/61/72 补发一轮，job131-133 全 success）。**累计 949 → 619（-35%）**：P61 97→69 / P118 80→68（上轮零出清族被 G11 打开）/ P119 52→35 / P70 12→4 / P69 114→105 / P72 196→192。**终局归因（619 条逐条判定，见总结文档 ⭐ 节）**：真不可判仅 2 条（0.3%）；其余 = 判定标准口径 311（50%——其中 224 条被 G11「行号机械校验」拦下的有据否定，96% 实际引用代码形态，放宽为行号∪代码引用形态可再放 ~216）+ 管道送达 228（37%——222 条旧格式行重审未触达的行-目标绑定缺口 + 22 条反复失败）+ 信息供给 78（13%——调用方图内可查 73/源码断流 5）。**结论：非"判断不了"，是"签发口径+送达管道"**；下一步杠杆排序：G11 校验放宽 > 行-目标绑定修复 > 调用方自动附带。
+- **G13 落地 + 228 未触达根因坐实（2026-11-05 晚）**：G13 校验放宽（行号 ∪ 代码引用形态：@注解/关键字语句/new 类型/方法调用点，纯散文不放行；测试 12/12+守门 6/6 绿）随镜像部署，campaign4 全桶重审启动。**未触达 228 根因**：抽样 #123416（ruoyi.common 框架模块）路径 updated_at 停在 11-04、defect 级零审计日志——第三方/依赖代码豁免闸门在派发前静默丢弃且无任何落痕，行上滞留旧复核结论永不清理（P72 整制品为第三方库，豁免面最大）。**G14 立项**：①豁免跳过必须落痕（audit_log + 目标级事件）②全路径豁免的行，其滞留「需要人工复核」结论应被显式改写为豁免态（如「不适用：第三方代码豁免」）而非永久滞留复核池。
+- **G14 落地（2026-11-05 深夜，代码就绪待部署）**：`VulnerabilityAuditPathService.aggregateAndPersistIfReady` 的 ALL_PATHS_EXEMPT 分支从「静默 return null」改为**豁免态改写**——行当前为「需要人工复核」时写入 `不适用（代码豁免）` 结论 + `EXEMPT_CODE_ZONE` 桶聚合 JSON（终局结论不动）；`reviewReasonCode` 新增 EXEMPT_CODE_ZONE 桶；前端 `classifyAiConclusion` 将豁免态归入「不是漏洞」口径组展示（不占复核池）、`reviewReason.ts` 补码表。tsc 零错 + 守门/聚合测试 18/18 绿。**部署时序**：campaign4（G13 镜像）跑完后再重建部署（批次队列在内存，重启即断），随后对豁免重灾项目（P72/P61/P69）补一轮触发豁免聚合改写。campaign4 中期战果（22:47）：619→583，P101/P107 清零、P98 11→8、P70/P68 各清至 1/5。
+- **G15 落地（2026-11-05 深夜，代码就绪待部署）**：源缺口族调用方自动附带（`appendKnownCallersSection`，FULL_ONCE/SEGMENTED 双装配点）——引擎证据降级属污点源族（TAINT_SOURCE/ASSUMED_SOURCE/单节点）或帧数 ≤1 时，首轮 prompt 自动附 `<known_callers>` 段：图上 sink 一跳 CALLERS ≤10 条（带边类型/启发式桥接标记），零调用者时明示反射/回调/死代码方向并引导 verify_no_callers——残行证词「上游调用方未知无法点名」73 条的根治，把「你去找」变「给你看」。图不可用/异常静默跳过（纯增益）。编译+守门/回归 18/18 绿。
+- **自动接力（watcher.sh，2026-11-06 凌晨生效）**：campaign4 结束后自动重建部署 G14+G15 → 豁免重灾项目（72/61/69/116/117/118/119/68）补跑 → 终值与豁免态计数落 `/tmp/review-triage/final_count.txt`。campaign4 战果（23:57）：619→**552**，P119 35→6、P101/P107 清零、P98/P68/P70 清至 8/5/1。
   
 2026-09-19 对照代码与 `AICodeaudit/更新日志.md` 核实：TODO-020～028 均已落地。设计细节见各方案文档，勿把本文件写成设计文档。  
 2026-09-20：扫描引擎专项能力增强问题台账已入库，实现未认领，见 TODO-030。
@@ -1494,7 +1554,7 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
   - [x] **×3 终版四指标（多数一致口径）**：GATEKEEPER 召回 0.917/规则外 1.000*/误报 0.000/tokens 197,887；PLAN_ROAM 召回 0.850/规则外 0.857/误报 0.020/tokens 300,986（巡检成本贵 52%）；G5Δ=−0.067 如实落档；variance 3/360=0.8%（结论级稳定性 99.2%）。*口径：守门人「规则外 1.000」为复核给定候选的上界语义，系统级规则外召回=PLAN_ROAM 的 0.857；「种子粒度上给定候选复核易于自由发现、跨方法/跨文件真实项目的巡检相对优势」留待图引擎口径对照（母方案落档）。
   - [x] **M0 收尾三件**：①CI `benchmark-regression` job 增 LLM replay 步骤（离线入库夹具跑四指标，非 continue-on-error——夹具+结构锁即防退化门禁）；②报告页回退接线（运行时 outputs 无报告时读入库 `benchmark/llm-latest.json`，部署环境开箱即见 LLM 双模式列）；③**W5/TODO-170 硬前置满足**（母方案 §9：replay 等价裁判就绪即可按 W5 四个 PR 推进内核收敛）。
   - [x] **追加交付（同批入库）——多语言引擎基准轨道（母方案 §10 矩阵落地）**：Go/C#/Node `*EngineBenchmarkRunner`（worker HTTP 契约 POST /worker/v1/analysis-runs + inlineTextArtifacts 真跑，worker 不在线 Assumptions 显式 SKIPPED 不静默绿）+ 各自 `engine-baseline.json` golden + `MultiLanguageSeedEngineSmokeTest` 冒烟 + CI `multi-lang-engine-benchmark` job（拉起真实 worker 跑三语言 golden 门禁）；图引擎第三轮能力提升（`ContainerTaintLedger` 容器污点账本：P 0.683/R 0.272/F1 0.389，对首版基线累计 R 4.7×；顺带修复生产 `TaintSinkCatalog` 前缀遮蔽 bug——print 遮蔽 printf/println、[1,2] 多槽位自加入从未生效）。
-  - [ ] **残留（日程/条件项，不阻塞收口）**：①CI benchmark job 观察期（PR-C 2026-10-23 上线）两周后转硬门禁——约 2026-11-06 删 continue-on-error 并记录理由（A4 §9 纪律）；②双人复核 SOP 于真实样本扩充时执行（本批为合成样本、标注即构造事实，SOP 已落 README）。
+  - [x] **残留（日程/条件项，不阻塞收口）**：①CI benchmark job 观察期（PR-C 2026-10-23 上线）两周后转硬门禁——**2026-11-06 已转硬（TODO-198）**：benchmark-regression 删 continue-on-error（理由=观察期两周整期满+门禁测试随 scan-orch/backend 全量绿；multi-lang job 观察期 2026-11-07 期满，注释已标到期日单独转硬）；②双人复核 SOP 于真实样本扩充时执行（本批为合成样本、标注即构造事实，SOP 已落 README）。
 
 ### TODO-163 [x] A5 双引擎互证——LLM 源复核策略/SAST 传感器/hybrid 冲突队列（2026-10-21；2026-11-03 收口）
 - 负责人：本轮开发（ZCode 会话）；分支：`monthly/2026.11`；方案：同上 §5 A5（P3 双引擎互证不闭环）

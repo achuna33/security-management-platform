@@ -103,19 +103,38 @@ public final class NodeSourceEntryExtractor {
         return records;
     }
 
-    /** 路由路径实参之后找具名回调引用（app.get('/x', handler) → handler）；匿名/数组中间件返回 null。
-     * lookingAt 锚定首个实参——find 会跳到 (req, res) 内层逗号误捕 res。 */
+    /**
+     * 路由路径实参之后找具名回调引用（app.get('/x', mw, handler) → handler）；匿名/数组中间件返回 null。
+     * lookingAt 锚定实参序列逐个推进——find 会跳到 (req, res) 内层逗号误捕 res。
+     * 2026-11-05 修复：旧实现只取首个具名实参，带前置中间件（requireAuth 等，Express
+     * 高价值路由的典型写法）时入口名取到中间件名，logicalId 与 worker findings 跨流
+     * 合并键失真；改为取<b>最后一个</b>具名实参（Express 语义：参数表末尾的函数才是
+     * handler，前面的是中间件），且只有完整走到调用收尾 ')' 才认可——中途遇到匿名
+     * 回调（(req,res)=>）即整体放弃，回落路由末段（不把中间件名当 handler）。
+     */
     private static String namedHandlerAfter(String line, int fromIndex) {
         Matcher named = NAMED_HANDLER_ARG.matcher(line);
-        named.region(fromIndex, line.length());
-        if (named.lookingAt()) {
+        int regionStart = fromIndex;
+        String handler = null;
+        boolean reachedEnd = false;
+        while (true) {
+            named.region(regionStart, line.length());
+            if (!named.lookingAt()) {
+                break;
+            }
             String candidate = named.group(1);
             // 'function'/'async' 是 function 表达式前缀，非回调名
             if (!"function".equals(candidate) && !"async".equals(candidate)) {
-                return candidate;
+                handler = candidate;
             }
+            if (line.charAt(named.end() - 1) == ')') {
+                reachedEnd = true;
+                break;
+            }
+            // 模式以「参数前的逗号」开头——停在结尾逗号上，让下一次匹配从该分隔符继续
+            regionStart = named.end() - 1;
         }
-        return null;
+        return reachedEnd ? handler : null;
     }
 
     private static void fillProfile(EntryRecord record, String name, String path, String source, int declLine) {

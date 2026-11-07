@@ -93,6 +93,11 @@ public sealed class EngineHeartbeatClient
             RecordFail("HTTP " + (int)resp.StatusCode);
             return false;
         }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // 关停取消不是通道故障，不计入失败统计
+            return false;
+        }
         catch (Exception ex)
         {
             RecordFail(ex.Message);
@@ -136,20 +141,9 @@ public sealed class EngineHeartbeatService : IHostedService
     private CancellationTokenSource? _cts;
     private Task? _loop;
 
-    public EngineHeartbeatService(IHostApplicationLifetime lifetime)
+    public EngineHeartbeatService()
     {
         _client = EngineHeartbeatClient.FromEnv(new HttpClient { Timeout = TimeSpan.FromSeconds(5) });
-        lifetime.ApplicationStopping.Register(() =>
-        {
-            try
-            {
-                _client.SendOnce(true).GetAwaiter().GetResult();
-            }
-            catch
-            {
-                // swallow — heartbeat must not block shutdown
-            }
-        });
     }
 
     public Task StartAsync(CancellationToken cancellationToken)
@@ -167,9 +161,20 @@ public sealed class EngineHeartbeatService : IHostedService
     public async Task StopAsync(CancellationToken cancellationToken)
     {
         _cts?.Cancel();
+        // 先等循环退出（含 in-flight 的 normal 心跳落地），再发末次心跳：
+        // 若 shutdown 心跳先于 in-flight normal 心跳到达，服务端会把它翻回 ONLINE
+        // （RESUMED），进程退出后被误判 HEARTBEAT_TIMEOUT 红牌并触发 critical 告警。
         if (_loop != null)
         {
             try { await _loop.ConfigureAwait(false); } catch { /* ignore */ }
+        }
+        try
+        {
+            await _client.SendOnce(true, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch
+        {
+            // swallow — heartbeat must not block shutdown
         }
     }
 

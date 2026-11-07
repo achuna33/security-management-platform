@@ -45,10 +45,31 @@ public class LoginRateLimiter {
     @Value("${auth.login.lock.minutes:15}")
     private long lockMinutes;
 
+    /**
+     * 2026-11-06 权限排查：受信反代清单（逗号分隔 IP，默认空=完全不信 X-Forwarded-For）。
+     * XFF 首段由客户端任意伪造——无条件采信时每请求换一个随机 XFF 即可刷新限速窗口，
+     * IP 限流形同虚设。仅当直连对端（remoteAddr）在受信清单内才从 XFF 还原真实客户端
+     * IP（自右向左跳过受信段，取第一个非受信项；全受信取最左）。
+     */
+    @Value("${auth.login.rate.trusted-proxies:}")
+    private String trustedProxiesConfig;
+
+    private volatile java.util.Set<String> trustedProxies = java.util.Collections.emptySet();
+
     @PostConstruct
     void logConfig() {
-        log.info("[登录限流] ipWindow={}s ipMax={} lockAfterFailures={} lockMinutes={}",
-                ipWindowSeconds, ipMaxAttempts, lockMaxFailures, lockMinutes);
+        java.util.Set<String> parsed = new java.util.HashSet<String>();
+        if (trustedProxiesConfig != null) {
+            for (String part : trustedProxiesConfig.split(",")) {
+                String v = part.trim();
+                if (!v.isEmpty()) {
+                    parsed.add(v);
+                }
+            }
+        }
+        trustedProxies = java.util.Collections.unmodifiableSet(parsed);
+        log.info("[登录限流] ipWindow={}s ipMax={} lockAfterFailures={} lockMinutes={} trustedProxies={}",
+                ipWindowSeconds, ipMaxAttempts, lockMaxFailures, lockMinutes, trustedProxies);
     }
 
     /** IP 是否超速（本次调用即计数——无论后续认证成败）。 */
@@ -69,44 +90,79 @@ public class LoginRateLimiter {
 
     /** 账号当前是否处于锁定期。 */
     public boolean isUsernameLocked(String username, long nowMillis) {
-        if (username == null || username.isEmpty()) {
+        String key = lockKey(username);
+        if (key == null) {
             return false;
         }
-        Long until = lockedUntilByUsername.get(username);
+        Long until = lockedUntilByUsername.get(key);
         return until != null && until > nowMillis;
     }
 
     /** 登录失败记账：达到阈值即锁定。 */
     public void recordFailure(String username, long nowMillis) {
-        if (username == null || username.isEmpty()) {
+        String key = lockKey(username);
+        if (key == null) {
             return;
         }
-        Integer failures = failuresByUsername.merge(username, 1, Integer::sum);
+        Integer failures = failuresByUsername.merge(key, 1, Integer::sum);
         if (failures >= lockMaxFailures) {
-            lockedUntilByUsername.put(username, nowMillis + lockMinutes * 60_000L);
-            failuresByUsername.remove(username);
+            lockedUntilByUsername.put(key, nowMillis + lockMinutes * 60_000L);
+            failuresByUsername.remove(key);
             log.warn("[登录限流] 账号连续失败 {} 次，锁定 {} 分钟 username={}",
-                    lockMaxFailures, lockMinutes, username);
+                    lockMaxFailures, lockMinutes, key);
         }
     }
 
     /** 登录成功：清失败计数（锁定期内的成功不可能发生——调用方先查锁）。 */
     public void recordSuccess(String username) {
-        if (username == null || username.isEmpty()) {
+        String key = lockKey(username);
+        if (key == null) {
             return;
         }
-        failuresByUsername.remove(username);
-        lockedUntilByUsername.remove(username);
+        failuresByUsername.remove(key);
+        lockedUntilByUsername.remove(key);
     }
 
-    /** 反代后真实 IP：XFF 首跳，兜底 remoteAddr。 */
-    public static String clientIp(HttpServletRequest request) {
-        String xff = request.getHeader("X-Forwarded-For");
-        if (xff != null && !xff.trim().isEmpty()) {
-            int comma = xff.indexOf(',');
-            return (comma > 0 ? xff.substring(0, comma) : xff).trim();
+    /**
+     * 账号锁定记账键：trim + 小写归一（2026-11-06 权限排查修复）。
+     * MySQL 默认 ci 排序规则下 {@code Admin/aDmin/ADmin} 与 {@code admin} 是同一账号，
+     * 按提交原串分别记账时每个大小写变体独享失败额度，单账号锁定永远无法累积。
+     */
+    private static String lockKey(String username) {
+        if (username == null) {
+            return null;
         }
-        return request.getRemoteAddr();
+        String trimmed = username.trim();
+        return trimmed.isEmpty() ? null : trimmed.toLowerCase(java.util.Locale.ROOT);
+    }
+
+    /**
+     * 反代后真实客户端 IP（2026-11-06 权限排查修复：XFF 采信改为受信代理门控）。
+     * 仅当直连对端（remoteAddr）配置在 {@code auth.login.rate.trusted-proxies} 时才
+     * 从 XFF 还原：自右向左跳过受信段，取第一个非受信项（单层 nginx
+     * proxy_add_x_forwarded_for 场景即真实客户端）；否则忽略 XFF 用 remoteAddr——
+     * 首段 XFF 客户端可控，无条件采信等于允许伪造轮换刷限速窗口。
+     */
+    public String resolveClientIp(HttpServletRequest request) {
+        String remoteAddr = request.getRemoteAddr();
+        if (remoteAddr == null || !trustedProxies.contains(remoteAddr)) {
+            return remoteAddr != null ? remoteAddr : "";
+        }
+        String xff = request.getHeader("X-Forwarded-For");
+        if (xff == null || xff.trim().isEmpty()) {
+            return remoteAddr;
+        }
+        String[] hops = xff.split(",");
+        for (int i = hops.length - 1; i >= 0; i--) {
+            String hop = hops[i].trim();
+            if (hop.isEmpty()) {
+                continue;
+            }
+            if (!trustedProxies.contains(hop)) {
+                return hop;
+            }
+        }
+        return hops.length > 0 ? hops[0].trim() : remoteAddr;
     }
 
     private static void prune(Deque<Long> window, long thresholdMillis) {

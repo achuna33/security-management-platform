@@ -123,41 +123,57 @@ const UserManagement: React.FC<UserManagementProps> = ({ embedded = false, view 
     }
   };
 
-  const fetchLoginLogs = useCallback(async (page = logPage, size = logPageSize) => {
-    try {
-      setLogLoading(true);
-      const params = new URLSearchParams({
-        page: String(page),
-        size: String(size),
-        sortBy: 'loginTime',
-        sortDir: 'desc',
-      });
-      if (logUsername.trim()) {
-        params.set('username', logUsername.trim());
+  const fetchLoginLogs = useCallback(
+    async (
+      page = logPage,
+      size = logPageSize,
+      overrides?: {
+        username?: string;
+        result?: string;
+        failureReason?: string;
+        dateRange?: [Dayjs, Dayjs] | null;
+      },
+    ) => {
+      try {
+        setLogLoading(true);
+        const username = overrides?.username ?? logUsername;
+        const result = overrides?.result ?? logResult;
+        const failureReason = overrides?.failureReason ?? logFailureReason;
+        const dateRange = overrides ? (overrides.dateRange ?? null) : logDateRange;
+        const params = new URLSearchParams({
+          page: String(page),
+          size: String(size),
+          sortBy: 'loginTime',
+          sortDir: 'desc',
+        });
+        if (username.trim()) {
+          params.set('username', username.trim());
+        }
+        if (result) {
+          params.set('result', result);
+        }
+        if (failureReason) {
+          params.set('failureReason', failureReason);
+        }
+        if (dateRange && dateRange[0]) {
+          params.set('startTime', dateRange[0].startOf('day').format('YYYY-MM-DDTHH:mm:ss'));
+        }
+        if (dateRange && dateRange[1]) {
+          params.set('endTime', dateRange[1].endOf('day').format('YYYY-MM-DDTHH:mm:ss'));
+        }
+        const data: LoginLogPageResult = await get(`/api/login-logs?${params.toString()}`);
+        setLoginLogs(data.content || []);
+        setLogTotal(data.totalElements || 0);
+        setLogPage(data.currentPage ?? page);
+        setLogsLoaded(true);
+      } catch {
+        message.error('获取登录日志失败');
+      } finally {
+        setLogLoading(false);
       }
-      if (logResult) {
-        params.set('result', logResult);
-      }
-      if (logFailureReason) {
-        params.set('failureReason', logFailureReason);
-      }
-      if (logDateRange && logDateRange[0]) {
-        params.set('startTime', logDateRange[0].startOf('day').format('YYYY-MM-DDTHH:mm:ss'));
-      }
-      if (logDateRange && logDateRange[1]) {
-        params.set('endTime', logDateRange[1].endOf('day').format('YYYY-MM-DDTHH:mm:ss'));
-      }
-      const data: LoginLogPageResult = await get(`/api/login-logs?${params.toString()}`);
-      setLoginLogs(data.content || []);
-      setLogTotal(data.totalElements || 0);
-      setLogPage(data.currentPage ?? page);
-      setLogsLoaded(true);
-    } catch {
-      message.error('获取登录日志失败');
-    } finally {
-      setLogLoading(false);
-    }
-  }, [logPage, logPageSize, logUsername, logResult, logFailureReason, logDateRange]);
+    },
+    [logPage, logPageSize, logUsername, logResult, logFailureReason, logDateRange],
+  );
 
   useEffect(() => {
     fetchUsers();
@@ -261,33 +277,29 @@ const UserManagement: React.FC<UserManagementProps> = ({ embedded = false, view 
     setLogFailureReason(undefined);
     setLogDateRange(null);
     setLogPage(0);
-    setLogsLoaded(true);
-    const params = new URLSearchParams({
-      page: '0',
-      size: String(logPageSize),
-      sortBy: 'loginTime',
-      sortDir: 'desc',
+    fetchLoginLogs(0, logPageSize, {
+      username: '',
+      result: undefined,
+      failureReason: undefined,
+      dateRange: null,
     });
-    setLogLoading(true);
-    get(`/api/login-logs?${params.toString()}`)
-      .then((data: LoginLogPageResult) => {
-        setLoginLogs(data.content || []);
-        setLogTotal(data.totalElements || 0);
-        setLogPage(0);
-      })
-      .catch(() => message.error('获取登录日志失败'))
-      .finally(() => setLogLoading(false));
   };
 
-  const getUserRoleCode = (user: User) => user.roleCode || user.role || '';
+  /** 兼容 ROLE_ 前缀的权限风格（如 ROLE_USER），统一归一为裸角色码，便于匹配角色选项。 */
+  const normalizeRoleCode = (raw: string) => {
+    const normalized = raw.toUpperCase();
+    return normalized.startsWith('ROLE_') ? normalized.slice(5) : normalized;
+  };
+
+  const getUserRoleCode = (user: User) => normalizeRoleCode(user.roleCode || user.role || '');
 
   const getRoleLabel = (roleCode: string) => {
-    const normalized = roleCode ? roleCode.toUpperCase() : '';
-    const role = roles.find((item) => item.roleCode === normalized);
+    const normalized = normalizeRoleCode(roleCode);
+    const role = roles.find((item) => item.roleCode.toUpperCase() === normalized);
     if (role) return role.roleName;
-    if (roleCode === 'super_admin') return '超级管理员';
-    if (roleCode === 'admin') return '管理员';
-    if (roleCode === 'user') return '普通用户';
+    if (normalized === 'SUPER_ADMIN') return '超级管理员';
+    if (normalized === 'ADMIN') return '管理员';
+    if (normalized === 'USER') return '普通用户';
     return roleCode || '-';
   };
 
@@ -526,42 +538,8 @@ const UserManagement: React.FC<UserManagementProps> = ({ embedded = false, view 
     </>
   );
 
-  return (
-    <Layout style={{ minHeight: '100vh' }}>
-      <Content style={{ padding: 0 }}>
-        <div
-          style={{
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            marginBottom: '24px',
-          }}
-        >
-          <Title level={2} style={{ margin: 0 }}>
-            <UserOutlined /> 用户管理
-          </Title>
-          {activeTab === 'users' && hasPermission('user:create') && (
-            <Button type="primary" icon={<PlusOutlined />} onClick={handleAdd}>
-              添加用户
-            </Button>
-          )}
-        </div>
-
-        <Tabs
-          activeKey={activeTab}
-          onChange={(key) => {
-            setActiveTab(key);
-            if (key === 'login-logs') {
-              setLogsLoaded(false);
-            }
-          }}
-          items={[
-            { key: 'users', label: '用户列表', children: userListTab },
-            { key: 'login-logs', label: '登录日志', children: loginLogsTab },
-          ]}
-        />
-
-        <Modal
+  const userModal = (
+    <Modal
           title={editingUser ? '编辑用户' : '添加用户'}
           open={open}
           onOk={handleSave}
@@ -633,7 +611,61 @@ const UserManagement: React.FC<UserManagementProps> = ({ embedded = false, view 
               </Select>
             </Form.Item>
           </Form>
-        </Modal>
+    </Modal>
+  );
+
+  // 嵌入「用户与权限」统一页：不渲染独立页头与内层 Tab，由 view 指定面板
+  if (embedded) {
+    return (
+      <div>
+        {activeTab === 'users' && hasPermission('user:create') && (
+          <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 16 }}>
+            <Button type="primary" icon={<PlusOutlined />} onClick={handleAdd}>
+              添加用户
+            </Button>
+          </div>
+        )}
+        {activeTab === 'users' ? userListTab : loginLogsTab}
+        {userModal}
+      </div>
+    );
+  }
+
+  return (
+    <Layout style={{ minHeight: '100vh' }}>
+      <Content style={{ padding: 0 }}>
+        <div
+          style={{
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            marginBottom: '24px',
+          }}
+        >
+          <Title level={2} style={{ margin: 0 }}>
+            <UserOutlined /> 用户管理
+          </Title>
+          {activeTab === 'users' && hasPermission('user:create') && (
+            <Button type="primary" icon={<PlusOutlined />} onClick={handleAdd}>
+              添加用户
+            </Button>
+          )}
+        </div>
+
+        <Tabs
+          activeKey={activeTab}
+          onChange={(key) => {
+            setActiveTab(key);
+            if (key === 'login-logs') {
+              setLogsLoaded(false);
+            }
+          }}
+          items={[
+            { key: 'users', label: '用户列表', children: userListTab },
+            { key: 'login-logs', label: '登录日志', children: loginLogsTab },
+          ]}
+        />
+        {userModal}
       </Content>
     </Layout>
   );

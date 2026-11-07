@@ -39,6 +39,7 @@ import AuditSkillSettingsPanel from './settings/AuditSkillSettings';
 import SkillEngineSettingsPanel from './settings/SkillEngineSettings';
 import AiMemDocumentSettingsPanel from './settings/AiMemDocumentSettings';
 import AiAuditLogsPanel from './settings/AiAuditLogsPanel';
+import PatrolSettingsPanel from './settings/PatrolSettings';
 import SystemAppearanceSettings from '../components/SystemAppearanceSettings';
 import SystemInfoSettings from '../components/SystemInfoSettings';
 import {
@@ -53,6 +54,7 @@ import {
   InfoCircleOutlined,
   KeyOutlined,
   LockOutlined,
+  RadarChartOutlined,
   SafetyCertificateOutlined,
   ScanOutlined,
   StopOutlined,
@@ -128,6 +130,7 @@ const SETTINGS_TAB_KEYS = [
   'ai-providers',
   'ai-config-overview',
   'ai-model',
+  'ai-patrol',
   'audit-skills',
   'skill-engine',
   'ai-mem-docs',
@@ -182,6 +185,7 @@ const SETTINGS_NAV_GROUPS: {
     children: [
       { key: 'ai-config-overview', label: 'AI 配置总览', icon: <UnorderedListOutlined /> },
       { key: 'ai-providers', label: '模型与密钥', icon: <KeyOutlined /> },
+      { key: 'ai-patrol', label: 'AI 巡检', icon: <RadarChartOutlined /> },
     ],
   },
   {
@@ -946,6 +950,10 @@ const Settings: React.FC = () => {
           {
             key: 'ai-model',
             content: <AiModelSettingsPanel />,
+          },
+          {
+            key: 'ai-patrol',
+            content: <PatrolSettingsPanel />,
           },
           {
             key: 'audit-skills',

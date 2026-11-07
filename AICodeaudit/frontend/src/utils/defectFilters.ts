@@ -181,6 +181,8 @@ export const classifyAiConclusion = (record: DefectFilterable): AiConclusionFilt
     return record.aiAuditResult?.trim() ? 'pending' : 'unaudited';
   }
   if (conclusion.includes('不是漏洞')) return 'not_vulnerable';
+  // G14（2026-11-05）：代码豁免态（第三方/依赖区）按"不是漏洞"口径归组展示，不占复核池
+  if (conclusion.includes('不适用') || conclusion.includes('代码豁免')) return 'not_vulnerable';
   if (conclusion.includes('还不确定') || conclusion.includes('需要人工复核')) return 'uncertain';
   if (conclusion.includes('存在漏洞')) return 'vulnerable';
   return 'pending';

@@ -9,7 +9,8 @@ import {
 } from './api';
 import ControlArgumentCard, { entryLabel } from './ControlArgumentCard';
 import {
-  CATEGORY_ZH, type EntryInventoryRow, type PatrolJobBrief, type PatrolResultRow,
+  CATEGORY_ZH, CIRCUIT_BREAK_STATE, TOKEN_BUDGET_CIRCUIT_BREAK, parsePatrolSummary,
+  type EntryInventoryRow, type PatrolJobBrief, type PatrolResultRow,
   type PatrolVerdict,
 } from './types';
 
@@ -110,6 +111,34 @@ const EntryPatrolCoveragePanel: React.FC<Props> = ({ projectId, initialLogicalId
     return filter === 'all' ? list : list.filter((r) => r.verdict === filter);
   }, [rows, filter]);
 
+  /** 选中批次摘要（熔断 Tag 侧注数据源；旧批次 resultSummary 非 JSON 时降级为 null） */
+  const selectedJob = useMemo(
+    () => jobs.find((j) => j.jobId === selectedJobId) ?? null,
+    [jobs, selectedJobId],
+  );
+  const selectedSummary = useMemo(
+    () => parsePatrolSummary(selectedJob?.resultSummary),
+    [selectedJob],
+  );
+  const circuitBroken = selectedSummary?.state === CIRCUIT_BREAK_STATE;
+  const budgetLimit = selectedJob?.tokenBudget ?? selectedSummary?.budgetLimit ?? null;
+
+  /** 入口覆盖（设计 §3.2）：已判定 X/总 Y · 跳过 Z · 熔断 W（W = 熔断跳过行，Z 的子集） */
+  const coverage = useMemo(() => {
+    const list = rows ?? [];
+    const judged = list.filter((r) => r.verdict === 'confirmed' || r.verdict === 'review' || r.verdict === 'rejected').length;
+    const skippedRows = list.filter((r) => r.verdict === 'skipped');
+    const circuitSkipped = skippedRows.filter(
+      (r) => (r.detail ?? '').startsWith(TOKEN_BUDGET_CIRCUIT_BREAK),
+    ).length;
+    return {
+      judged,
+      total: selectedJob?.totalCount ?? list.length,
+      skipped: skippedRows.length,
+      circuit: circuitSkipped,
+    };
+  }, [rows, selectedJob]);
+
   const selectedRow = useMemo(() => {
     const list = rows ?? [];
     if (selectedLogicalId != null) {
@@ -183,7 +212,32 @@ const EntryPatrolCoveragePanel: React.FC<Props> = ({ projectId, initialLogicalId
         <Typography.Text type="secondary" style={{ fontSize: 12 }}>
           入口清单 {inventory.length} · 已巡检 {totalAudited}
         </Typography.Text>
+        {circuitBroken && (
+          <Tooltip title={`累计 token 达预算上限，任务熔断收尾；剩余入口标记跳过（${TOKEN_BUDGET_CIRCUIT_BREAK}）`}>
+            <span>
+              <Tag icon={<WarningOutlined />} color="volcano" style={{ marginInlineEnd: 0 }}>
+                熔断收尾
+              </Tag>
+              <Typography.Text type="secondary" style={{ fontSize: 12, marginLeft: 6 }}>
+                预算 {((selectedJob?.tokenUsed ?? selectedSummary?.budgetUsed) ?? 0).toLocaleString()}
+                {budgetLimit != null ? `/${budgetLimit.toLocaleString()}` : '（旧批次未快照阈值）'}
+              </Typography.Text>
+            </span>
+          </Tooltip>
+        )}
       </Space>
+
+      {/* 入口覆盖（设计 §3.2）：已判定 X/总 Y · 跳过 Z · 熔断 W（token 部分仅新批次有快照） */}
+      <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+        入口覆盖：已判定 {coverage.judged}/总 {coverage.total}
+        {' · '}跳过 {coverage.skipped}
+        {coverage.circuit > 0 ? ` · 熔断 ${coverage.circuit}` : ''}
+        {selectedJob?.tokenBudget != null
+          ? ` · token ${(selectedJob.tokenUsed ?? 0).toLocaleString()}/${selectedJob.tokenBudget.toLocaleString()}`
+          : (selectedJob?.tokenBudget === null && !circuitBroken && (selectedJob?.tokenUsed ?? 0) > 0
+            ? ` · token ${(selectedJob?.tokenUsed ?? 0).toLocaleString()}/不限量`
+            : '')}
+      </Typography.Text>
 
       {/* 覆盖漏斗 */}
       <div>

@@ -80,10 +80,11 @@ jobs:
   # 上的双口径 golden 基线——regex Sink 基线(能力上限锚点)+ 图引擎(单方法污点核)
   # baseline.json golden 比对(manifest 哈希防语料漂移、阈值回退即红、建模类目活性)
   # + INTERNAL_FAST 质量门。纯 JVM 确定性执行,无需 DB/网络。
-  # 观察期纪律(A4 §9):continue-on-error 观察两周后转硬门禁(删除该行须记录理由)。
+  # 2026-11-06 观察期满转硬门禁(TODO-198,按 A4 §9 纪律):PR-C 2026-10-23 上线,
+  # 观察期两周整;门禁测试(BenchmarkGraphBaselineGateTest 等六类 + LLM replay 六类)
+  # 随 scan-orch/backend 全量绿(TODO-197 复核)。删除 continue-on-error 后基准回退即红。
   benchmark-regression:
     runs-on: ubuntu-latest
-    continue-on-error: true
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -109,8 +110,6 @@ jobs:
           -Dtest='LlmBenchFixtureCorpusTest,LlmBenchmarkHarnessTest,RealworldLlmBenchmarkHarnessTest,FrameworksLlmBenchFixtureCorpusTest,FrameworksLlmBenchmarkHarnessTest,AuthzLlmBenchmarkHarnessTest'
           -Dllm.authz.mode=replay
           -Dllm.bench.mode=replay -Dllm.bench.runs=3 -Dllm.fw.mode=replay -Dllm.fw.runs=3
-        working-directory: AICodeaudit
-        continue-on-error: false
         working-directory: AICodeaudit
 
   # TODO-157: 真机 MySQL 8 验证 Dify 遗留库表物理删除迁移。
@@ -193,7 +192,9 @@ jobs:
         working-directory: AICodeaudit
 
   # TODO-162 多语言专属基准（docs/多语言引擎基准设计.md）：Go worker 真跑 golden 门禁 + PHP 独立评测集 strict 回归。
-  # 观察期 continue-on-error 两周（A4 §9 纪律）；Go gate 的 Assumptions 守卫保证 worker 未起时显式 SKIPPED 而非假绿。
+  # 观察期 continue-on-error 两周（A4 §9 纪律，2026-10-24 上线、期满 2026-11-07 转硬门禁——
+  # 本 job 依赖 docker 起 worker，与纯 JVM 的 benchmark-regression 分开关转换，见 TODO-198）；
+  # Go gate 的 Assumptions 守卫保证 worker 未起时显式 SKIPPED 而非假绿。
   multi-lang-engine-benchmark:
     runs-on: ubuntu-latest
     continue-on-error: true

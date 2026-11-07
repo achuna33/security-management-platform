@@ -13,6 +13,7 @@ async function run() {
   await testEmptyUrl();
   await test5xx();
   await testMetaCarriesHealthStats();
+  await testStopWaitsForInFlight();
   console.log('heartbeat tests ok');
 }
 
@@ -128,3 +129,37 @@ run().catch((err) => {
   console.error(err);
   process.exit(1);
 });
+
+// 回归：优雅停机时，末次 shutdown 心跳必须是最后一条到达服务端的心跳。
+// 若 in-flight 的 normal 心跳后到，服务端会把实例翻回 ONLINE（RESUMED），
+// 进程退出后被误判 HEARTBEAT_TIMEOUT 红牌并触发 critical 告警。
+async function testStopWaitsForInFlight() {
+  const received = [];
+  const stub = http.createServer((req, res) => {
+    const chunks = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', () => {
+      const json = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      const respond = () => {
+        received.push(!!json.shuttingDown);
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end('{"accepted":true}');
+      };
+      if (json.shuttingDown) respond();
+      else setTimeout(respond, 300); // 模拟 in-flight normal 心跳网络延迟
+    });
+  });
+  const port = await listen(stub);
+  try {
+    const hb = createHeartbeat({ serverUrl: 'http://127.0.0.1:' + port, token: 'hb-secret', port: 18089 });
+    hb.start();
+    await new Promise((r) => setTimeout(r, 50)); // 让首条 normal 心跳处于 in-flight
+    await hb.stop();
+    await new Promise((r) => setTimeout(r, 50)); // 等服务端记录落地
+    assert.ok(received.length >= 2, 'expected >=2 heartbeats, got ' + received.length);
+    assert.strictEqual(received[received.length - 1], true,
+      'final heartbeat must be shuttingDown=true, sequence=' + JSON.stringify(received));
+  } finally {
+    stub.close();
+  }
+}

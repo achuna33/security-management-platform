@@ -92,6 +92,9 @@ public class UserServiceImpl implements UserService {
             throw new IllegalArgumentException("用户不存在");
         }
         normalizeAndValidateUser(user, false);
+        // 2026-11-06 权限排查：末位超管保护——降级或禁用最后一个启用超管会把平台
+        // 管理面整体锁死（controller 层级守卫之上的纵深防御）
+        assertNotDemotingLastActiveSuperAdmin(existingUser, user);
         String previousUsername = existingUser.getUsername();
         
         // Check if username is taken by another user
@@ -133,6 +136,10 @@ public class UserServiceImpl implements UserService {
         if (existingUser == null) {
             throw new RuntimeException("User not found");
         }
+        // 2026-11-06 权限排查：末位超管保护（删除最后一个启用超管 = 管理面锁死）
+        if (isLastActiveSuperAdmin(existingUser)) {
+            throw new RuntimeException("不能删除最后一个启用状态的超级管理员");
+        }
         userRepository.deleteById(id);
         authCacheInvalidator.invalidateUser(existingUser.getUsername(), existingUser.getId());
     }
@@ -154,9 +161,61 @@ public class UserServiceImpl implements UserService {
         if (user == null) {
             throw new RuntimeException("User not found");
         }
+        // 2026-11-06 权限排查：末位超管保护
+        if (isLastActiveSuperAdmin(user)) {
+            throw new RuntimeException("不能禁用最后一个启用状态的超级管理员");
+        }
         user.setStatus(User.UserStatus.inactive);
         User saved = userRepository.save(user);
         authCacheInvalidator.invalidateUser(saved.getUsername(), saved.getId());
+    }
+
+    /** 目标是否为最后一个启用状态的超管（降级/禁用/删除会造成管理面锁死）。 */
+    private boolean isLastActiveSuperAdmin(User user) {
+        if (user == null || user.getStatus() != User.UserStatus.active) {
+            return false;
+        }
+        if (!"SUPER_ADMIN".equals(RbacRoleCodes.resolveRoleCode(
+                user.getRoleCode(), user.getRole() != null ? user.getRole().name() : null))) {
+            return false;
+        }
+        int activeSuperAdmins = 0;
+        for (User candidate : userRepository.findAll()) {
+            if (candidate.getStatus() == User.UserStatus.active
+                    && "SUPER_ADMIN".equals(RbacRoleCodes.resolveRoleCode(
+                            candidate.getRoleCode(),
+                            candidate.getRole() != null ? candidate.getRole().name() : null))) {
+                activeSuperAdmins++;
+            }
+        }
+        return activeSuperAdmins <= 1;
+    }
+
+    /** updateUser 的末位超管降级/禁用拦截：请求会使其不再是启用超管时校验剩余名额。 */
+    private void assertNotDemotingLastActiveSuperAdmin(User existingUser, User requested) {
+        if (!isLastActiveSuperAdmin(existingUser)) {
+            return;
+        }
+        // 口径对齐 hasRequestedRole：请求未携带角色字段（如仅改密/改邮箱）不算降级
+        boolean demotesRole = hasRequestedRole(requested)
+                && !"SUPER_ADMIN".equals(resolveRequestedRoleCode(requested));
+        boolean deactivates = requested != null && requested.getStatus() == User.UserStatus.inactive;
+        if (demotesRole || deactivates) {
+            throw new IllegalArgumentException("不能降级或禁用最后一个启用状态的超级管理员");
+        }
+    }
+
+    private static String resolveRequestedRoleCode(User requested) {
+        if (requested == null) {
+            return "USER";
+        }
+        if (requested.getRoleCode() != null && !requested.getRoleCode().trim().isEmpty()) {
+            return RbacRoleCodes.normalizeRoleCode(requested.getRoleCode());
+        }
+        if (requested.getRole() != null) {
+            return RbacRoleCodes.normalizeRoleCode(requested.getRole().name());
+        }
+        return "USER";
     }
 
     @Override

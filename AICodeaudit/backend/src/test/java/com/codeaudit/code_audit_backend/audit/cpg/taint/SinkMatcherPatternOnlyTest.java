@@ -66,10 +66,19 @@ class SinkMatcherPatternOnlyTest {
         TaintSinkSpec spec = new TaintSinkSpec(37L,
                 "(?:java.util.Random.(?:<init>|nextInt)).*",
                 "(?:java.security.SecureRandom)", ZERO_ARG_SINK);
+        // G4（2026-11-04 TODO-196）：末跳零实参 + 危险位不含 receiver + 持规格 → UNEXPLOITABLE
+        // 终局（载荷无承载位；与 scan-orch ReviewGapFixEngineRegressionTest 同口径——
+        // 本测试 746d0490 漏同步导致跨模块构建红，2026-11-05 补齐）
         SinkMatcher.Outcome outcome = SinkMatcher.evaluateLastHop(
                 ZERO_ARG_SINK, Collections.<Integer>emptyList(), spec, false, false);
-        assertEquals(FindingVerdict.CANDIDATE, outcome.getVerdict());
-        assertEquals(SinkMatcher.PATTERN_ONLY_SINK_REASON, outcome.getReason());
+        assertEquals(FindingVerdict.UNEXPLOITABLE, outcome.getVerdict());
+        assertEquals(SinkMatcher.UNEXPLOITABLE_ZERO_ARG_REASON, outcome.getReason());
         assertFalse(outcome.isHit());
+        // 无规格（语义未知）不猜：维持候选口径（G4 边界）
+        SinkMatcher.Outcome noSpec = SinkMatcher.evaluateLastHop(
+                ZERO_ARG_SINK, Collections.<Integer>emptyList(), null, false, false);
+        assertEquals(FindingVerdict.CANDIDATE, noSpec.getVerdict());
+        assertEquals(SinkMatcher.PATTERN_ONLY_SINK_REASON, noSpec.getReason());
+        assertFalse(noSpec.isHit());
     }
 }

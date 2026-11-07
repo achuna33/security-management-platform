@@ -82,9 +82,6 @@ public class EntryPatrolOrchestrator {
     @Value("${ai.audit.entry-patrol.priority-floor:3}")
     private int defaultPriorityFloor;
 
-    @Value("${ai.audit.entry-patrol.max-total-tokens:3000000}")
-    private long maxTotalTokens;
-
     @Value("${ai.audit.entry-patrol.default-concurrency:3}")
     private int defaultConcurrency;
 
@@ -100,6 +97,12 @@ public class EntryPatrolOrchestrator {
 
     private static final int MAX_ENTRY_SOURCE_CHARS = 24 * 1024;
 
+    /**
+     * 熔断跳过原因（2026-11-07 设计 §1）：token 预算耗尽后剩余入口的 skipped 行
+     * detail 前缀——覆盖视图「熔断 W」计数与排查锚点。
+     */
+    static final String TOKEN_BUDGET_CIRCUIT_BREAK = "TOKEN_BUDGET_CIRCUIT_BREAK";
+
     @Getter
     @Builder
     public static class EntryPatrolOptions {
@@ -109,8 +112,20 @@ public class EntryPatrolOrchestrator {
         private final Integer concurrency;
         private final Integer priorityFloor;
         private final Integer maxEntries;
+        /**
+         * 每任务 token 预算快照（创建 job 时读系统设置注入，设计 §1/§2.2）：
+         * null/0 = 不限量（永不熔断）；正数 = 累计 token（in+out）达 N 即熔断收尾。
+         */
+        private final Long tokenBudget;
         @Builder.Default
         private final AtomicBoolean cancelFlag = new AtomicBoolean(false);
+    }
+
+    /**
+     * 预算判定（设计 §2.3 三态）：null/0（不限量）恒 false；正数 = 达限熔断。
+     */
+    static boolean tokenBudgetExceeded(Long tokenBudget, long tokensUsed) {
+        return tokenBudget != null && tokenBudget > 0 && tokensUsed >= tokenBudget;
     }
 
     /** 批次进度回调（jobService 的落库实现 + 会话记录桥消费）。 */
@@ -179,7 +194,8 @@ public class EntryPatrolOrchestrator {
         }
         reporter.onStart(entries.size());
         if (entries.isEmpty()) {
-            reporter.onComplete(summary(0, 0, 0, 0, 0, 0, "无满足优先级的入口（floor=" + floor + "）"));
+            reporter.onComplete(summary(0, 0, 0, 0, 0, 0, "无满足优先级的入口（floor=" + floor + "）",
+                    0, options.getTokenBudget()));
             return;
         }
 
@@ -201,16 +217,24 @@ public class EntryPatrolOrchestrator {
         List<Future<?>> futures = new ArrayList<Future<?>>();
         ExecutorService executor = Executors.newFixedThreadPool(concurrency);
         try {
+            int submitted = 0;
             for (EntryRecord entry : entries) {
-                if (options.getCancelFlag().get() || tokensUsed.get() >= maxTotalTokens) {
+                if (options.getCancelFlag().get()
+                        || tokenBudgetExceeded(options.getTokenBudget(), tokensUsed.get())) {
                     break;
                 }
+                submitted++;
                 futures.add(executor.submit(() -> {
                     if (options.getCancelFlag().get()) {
                         skipped.incrementAndGet();
                         int done = processed.incrementAndGet();
                         reporter.onEntryDone(entry.getLogicalId(), "skipped", "已取消");
                         reporter.onProgress(done, entries.size());
+                        return;
+                    }
+                    if (tokenBudgetExceeded(options.getTokenBudget(), tokensUsed.get())) {
+                        markSkipped(options, entry, TOKEN_BUDGET_CIRCUIT_BREAK + ": 累计 token 达预算上限",
+                                skipped, processed, reporter, entries.size());
                         return;
                     }
                     PatrolEntryResult result;
@@ -244,6 +268,14 @@ public class EntryPatrolOrchestrator {
                     reporter.onProgress(done, entries.size());
                 }));
             }
+            // 提交循环熔断/取消中断后：未提交的剩余入口补 skipped 结果行（设计 §1——
+            // 熔断时剩余入口标 skipped，原因 TOKEN_BUDGET_CIRCUIT_BREAK，覆盖漏斗可解释）
+            for (int i = submitted; i < entries.size(); i++) {
+                EntryRecord entry = entries.get(i);
+                String reason = options.getCancelFlag().get()
+                        ? "已取消" : TOKEN_BUDGET_CIRCUIT_BREAK + ": 累计 token 达预算上限";
+                markSkipped(options, entry, reason, skipped, processed, reporter, entries.size());
+            }
             for (Future<?> future : futures) {
                 try {
                     future.get();
@@ -254,15 +286,18 @@ public class EntryPatrolOrchestrator {
             // 批次级失败补跑：LLM 级 3 次尝试只覆盖抛异常；「无答案/解析失败」类 failed
             // （瞬时网络/答案形态问题）在此整入口重派——补跑成功才落新行并回调计数
             for (int round = 0; round < failedEntryRetry && !failedEntries.isEmpty()
-                    && !options.getCancelFlag().get() && tokensUsed.get() < maxTotalTokens; round++) {
+                    && !options.getCancelFlag().get()
+                    && !tokenBudgetExceeded(options.getTokenBudget(), tokensUsed.get()); round++) {
                 List<EntryRecord> retryList = new ArrayList<EntryRecord>(failedEntries.values());
                 List<Future<?>> retryFutures = new ArrayList<Future<?>>();
                 for (EntryRecord entry : retryList) {
-                    if (options.getCancelFlag().get() || tokensUsed.get() >= maxTotalTokens) {
+                    if (options.getCancelFlag().get()
+                            || tokenBudgetExceeded(options.getTokenBudget(), tokensUsed.get())) {
                         break;
                     }
                     retryFutures.add(executor.submit(() -> {
-                        if (options.getCancelFlag().get()) {
+                        if (options.getCancelFlag().get()
+                                || tokenBudgetExceeded(options.getTokenBudget(), tokensUsed.get())) {
                             return;
                         }
                         PatrolEntryResult result;
@@ -314,8 +349,25 @@ public class EntryPatrolOrchestrator {
         String summary = summary(entries.size(), confirmed.get(), rejected.get(),
                 review.get(), skipped.get(), failed.get(),
                 options.getCancelFlag().get() ? "已取消"
-                        : (tokensUsed.get() >= maxTotalTokens ? "token 预算熔断收尾" : "完成"));
+                        : (tokenBudgetExceeded(options.getTokenBudget(), tokensUsed.get())
+                                ? "token 预算熔断收尾" : "完成"),
+                tokensUsed.get(), options.getTokenBudget());
         reporter.onComplete(summary);
+    }
+
+    /**
+     * 标记单入口 skipped（取消/熔断共用）：落 skipped 结果行 + 计数 + 进度回调——
+     * 熔断剩余入口的可解释性（设计 §1：原因 TOKEN_BUDGET_CIRCUIT_BREAK）依赖此行。
+     */
+    private void markSkipped(EntryPatrolOptions options, EntryRecord entry, String reason,
+                             AtomicInteger skipped, AtomicInteger processed,
+                             ProgressReporter reporter, int total) {
+        PatrolEntryResult result = new PatrolEntryResult(entry.getLogicalId(), "skipped", reason, 0);
+        persistResult(options.getJobId(), options.getProjectId(), entry, result);
+        skipped.incrementAndGet();
+        int done = processed.incrementAndGet();
+        reporter.onEntryDone(entry.getLogicalId(), "skipped", reason);
+        reporter.onProgress(done, total);
     }
 
     /** 方法论来源：技能绑定优先（SKILL.md 正文），回落内置 prompt。 */
@@ -792,8 +844,9 @@ public class EntryPatrolOrchestrator {
         return trimmed.substring(0, end);
     }
 
-    private static String summary(int total, int confirmed, int rejected, int review,
-                                  int skipped, int failed, String state) {
+    static String summary(int total, int confirmed, int rejected, int review,
+                          int skipped, int failed, String state,
+                          long budgetUsed, Long budgetLimit) {
         JSONObject json = new JSONObject();
         json.put("total", total);
         json.put("confirmed", confirmed);
@@ -802,6 +855,9 @@ public class EntryPatrolOrchestrator {
         json.put("skipped", skipped);
         json.put("failed", failed);
         json.put("state", state);
+        // 预算可解释性（设计 §2.3）：budgetUsed = 实际累计；budgetLimit = 快照阈值（null=不限量）
+        json.put("budgetUsed", budgetUsed);
+        json.put("budgetLimit", budgetLimit);
         return json.toJSONString();
     }
 }

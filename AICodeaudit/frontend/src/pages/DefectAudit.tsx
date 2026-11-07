@@ -1185,7 +1185,7 @@ const DefectAudit: React.FC = () => {
               <Tag
                 color="default"
                 style={{ fontSize: 10, padding: '0 4px', borderRadius: 4, lineHeight: '16px', marginInlineEnd: 0 }}
-                title={`复核原因分桶：${reasonCode}——送码未解析/补码用尽（可修）、证据缺口（静态边界）、模型未决、解析失败`}
+                title={`复核原因分桶：${reasonCode}——送码未解析/补码用尽（可修）、证据缺口（静态边界）、模型未决、解析失败、路径审计失败（基础设施，重审可解）`}
               >
                 {reasonLabel}
               </Tag>

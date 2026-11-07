@@ -8,6 +8,12 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 import java.net.InetSocketAddress;
+import java.io.InputStream;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -81,4 +87,45 @@ class EngineHeartbeatClientTest {
         assertFalse(client.sendOnce(false));
         assertEquals(1, hits.get());
     }
+
+    // 回归：优雅停机时，末次 shutdown 心跳必须是最后一条到达服务端的心跳。
+    // 若 in-flight 的 normal 心跳后到，服务端会把实例翻回 ONLINE（RESUMED），
+    // 进程退出后被误判 HEARTBEAT_TIMEOUT 红牌并触发 critical 告警。
+    @Test
+    void stopWaitsForInFlightHeartbeatBeforeFinalShutdown() throws Exception {
+        List<Boolean> received = Collections.synchronizedList(new ArrayList<Boolean>());
+        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        // 并发 executor：两条连接独立处理，记录顺序 = 到达顺序（串行会掩盖乱序）
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        server.setExecutor(executor);
+        server.createContext("/internal/engine-heartbeat", exchange -> {
+            InputStream in = exchange.getRequestBody();
+            JsonNode json = new ObjectMapper().readTree(new String(in.readAllBytes(), StandardCharsets.UTF_8));
+            boolean shuttingDown = json.path("shuttingDown").asBoolean(false);
+            if (!shuttingDown) {
+                try {
+                    Thread.sleep(300); // 模拟 in-flight normal 心跳网络延迟
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+            received.add(shuttingDown);
+            byte[] ok = "{\"accepted\":true}".getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, ok.length);
+            exchange.getResponseBody().write(ok);
+            exchange.close();
+        });
+        server.start();
+        int port = server.getAddress().getPort();
+        EngineHeartbeatClient client = new EngineHeartbeatClient(
+                "http://127.0.0.1:" + port, "hb-secret", 15, 18083, mock(AiAuditRunStore.class));
+        client.start();
+        Thread.sleep(50); // 让首条 normal 心跳处于 in-flight
+        client.stop();
+        executor.shutdownNow();
+        assertTrue(received.size() >= 2, "expected >=2 heartbeats, got " + received.size());
+        assertEquals(Boolean.TRUE, received.get(received.size() - 1),
+                "final heartbeat must be shuttingDown=true");
+    }
+
 }

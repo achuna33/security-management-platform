@@ -62,6 +62,28 @@ const getGroup = (code: string) => {
   return MAP[prefix] ?? '其他';
 };
 
+/**
+ * 后端存储的菜单授权含补全的父节点；级联模式的受控 checkedKeys 若直接含父节点，
+ * 会把其下未授权的子菜单也级联显示为选中。因此回显时只保留"整棵子树全选"的父节点，
+ * 部分选中的父节点交给 antd 自动推导为半选状态。
+ */
+const toDisplayCheckedMenus = (storedKeys: string[], menus: MenuItem[]): string[] => {
+  const stored = new Set(storedKeys);
+  const childrenOf = new Map<string, MenuItem[]>();
+  menus.forEach((m) => {
+    if (!m.parentKey) return;
+    const siblings = childrenOf.get(m.parentKey) ?? [];
+    siblings.push(m);
+    childrenOf.set(m.parentKey, siblings);
+  });
+  const isSubtreeChecked = (key: string): boolean => {
+    const children = childrenOf.get(key) ?? [];
+    if (children.length === 0) return true;
+    return children.every((child) => stored.has(child.menuKey) && isSubtreeChecked(child.menuKey));
+  };
+  return storedKeys.filter((key) => isSubtreeChecked(key));
+};
+
 type RolePermissionsProps = {
   /** 嵌入「用户与权限」统一页，不渲染独立页头 */
   embedded?: boolean;
@@ -85,13 +107,21 @@ const RolePermissions: React.FC<RolePermissionsProps> = ({ embedded = false }) =
   const [roleModalOpen, setRoleModalOpen] = useState(false);
   const [editingRole, setEditingRole] = useState<RoleItem | null>(null);
   const [roleSaving, setRoleSaving] = useState(false);
+  const [expandedMenus, setExpandedMenus] = useState<string[]>([]);
   const authRequestId = useRef(0);
+  /** 异步保存/加载响应回来时校验角色未被切换，防止把 A 角色的授权写到 B 角色。 */
+  const selectedRoleRef = useRef(selectedRole);
+  useEffect(() => {
+    selectedRoleRef.current = selectedRole;
+  }, [selectedRole]);
   const canAssign = hasPermission('role:assign');
   const currentRole = roles.find((r) => r.roleCode === selectedRole);
   const isSuperAdmin = selectedRole === 'SUPER_ADMIN';
   const canEditAuth = canAssign && !isSuperAdmin && Boolean(selectedRole);
   const canDeleteCurrent =
     canAssign && Boolean(currentRole) && !currentRole?.builtIn && (currentRole?.userCount ?? 0) === 0;
+  /** 保存/重置进行中锁定角色切换，避免响应回来时面板已切到其他角色。 */
+  const roleSwitchLocked = savingMenu || savingPerm || resetting;
 
   const treeData = useMemo((): MenuTreeNode[] => {
     const map = new Map<string, MenuTreeNode>();
@@ -150,7 +180,7 @@ const RolePermissions: React.FC<RolePermissionsProps> = ({ embedded = false }) =
     }
   }, []);
 
-  const loadRoleAuth = async (code: string) => {
+  const loadRoleAuth = useCallback(async (code: string) => {
     if (!code) {
       setCheckedMenus([]);
       setCheckedPerms([]);
@@ -158,10 +188,13 @@ const RolePermissions: React.FC<RolePermissionsProps> = ({ embedded = false }) =
     }
     const requestId = ++authRequestId.current;
     setAuthLoading(true);
+    // 先清空：请求失败时不能残留上一个角色的勾选，否则会把旧授权保存到当前角色
+    setCheckedMenus([]);
+    setCheckedPerms([]);
     try {
       const auth = await get<RoleAuth>(`/api/rbac/roles/${encodeURIComponent(code)}/authorizations`);
       if (requestId !== authRequestId.current) return;
-      setCheckedMenus(auth.menus ?? []);
+      setCheckedMenus(toDisplayCheckedMenus(auth.menus ?? [], menus));
       setCheckedPerms(auth.permissions ?? []);
     } catch (error) {
       if (requestId === authRequestId.current) {
@@ -170,7 +203,7 @@ const RolePermissions: React.FC<RolePermissionsProps> = ({ embedded = false }) =
     } finally {
       if (requestId === authRequestId.current) setAuthLoading(false);
     }
-  };
+  }, [menus]);
 
   useEffect(() => {
     loadBaseData();
@@ -178,7 +211,12 @@ const RolePermissions: React.FC<RolePermissionsProps> = ({ embedded = false }) =
 
   useEffect(() => {
     loadRoleAuth(selectedRole);
-  }, [selectedRole]);
+  }, [selectedRole, loadRoleAuth]);
+
+  // defaultExpandAll 对异步加载的 treeData 不生效，改用受控 expandedKeys：数据到位后默认全展开
+  useEffect(() => {
+    setExpandedMenus(menus.map((m) => m.menuKey));
+  }, [menus]);
 
   const openCreateRole = () => {
     setEditingRole(null);
@@ -215,6 +253,8 @@ const RolePermissions: React.FC<RolePermissionsProps> = ({ embedded = false }) =
         await loadBaseData(created.roleCode);
       }
     } catch (error) {
+      // 表单校验失败已由字段级提示呈现，不再弹全局错误
+      if (error && typeof error === 'object' && 'errorFields' in error) return;
       message.error(getErrorMessage(error, editingRole ? '更新角色失败' : '创建角色失败'));
     } finally {
       setRoleSaving(false);
@@ -234,13 +274,15 @@ const RolePermissions: React.FC<RolePermissionsProps> = ({ embedded = false }) =
 
   const saveMenus = async () => {
     if (!selectedRole) return;
+    const roleCode = selectedRole;
     setSavingMenu(true);
     try {
       const auth = await put<RoleAuth>(
-        `/api/rbac/roles/${encodeURIComponent(selectedRole)}/menus`,
+        `/api/rbac/roles/${encodeURIComponent(roleCode)}/menus`,
         { items: checkedMenus },
       );
-      setCheckedMenus(auth.menus ?? []);
+      if (selectedRoleRef.current !== roleCode) return;
+      setCheckedMenus(toDisplayCheckedMenus(auth.menus ?? [], menus));
       setCheckedPerms(auth.permissions ?? []);
       message.success('菜单权限已保存');
     } catch (error) {
@@ -252,13 +294,15 @@ const RolePermissions: React.FC<RolePermissionsProps> = ({ embedded = false }) =
 
   const savePerms = async () => {
     if (!selectedRole) return;
+    const roleCode = selectedRole;
     setSavingPerm(true);
     try {
       const auth = await put<RoleAuth>(
-        `/api/rbac/roles/${encodeURIComponent(selectedRole)}/permissions`,
+        `/api/rbac/roles/${encodeURIComponent(roleCode)}/permissions`,
         { items: checkedPerms },
       );
-      setCheckedMenus(auth.menus ?? []);
+      if (selectedRoleRef.current !== roleCode) return;
+      setCheckedMenus(toDisplayCheckedMenus(auth.menus ?? [], menus));
       setCheckedPerms(auth.permissions ?? []);
       message.success('操作权限已保存');
     } catch (error) {
@@ -270,13 +314,15 @@ const RolePermissions: React.FC<RolePermissionsProps> = ({ embedded = false }) =
 
   const resetDefaults = async () => {
     if (!selectedRole) return;
+    const roleCode = selectedRole;
     setResetting(true);
     try {
       const auth = await post<RoleAuth>(
-        `/api/rbac/roles/${encodeURIComponent(selectedRole)}/reset-defaults`,
+        `/api/rbac/roles/${encodeURIComponent(roleCode)}/reset-defaults`,
         {},
       );
-      setCheckedMenus(auth.menus ?? []);
+      if (selectedRoleRef.current !== roleCode) return;
+      setCheckedMenus(toDisplayCheckedMenus(auth.menus ?? [], menus));
       setCheckedPerms(auth.permissions ?? []);
       message.success(currentRole?.builtIn ? '已恢复默认授权' : '已清空自定义角色授权');
     } catch (error) {
@@ -341,7 +387,10 @@ const RolePermissions: React.FC<RolePermissionsProps> = ({ embedded = false }) =
             <button
               key={role.roleCode}
               type="button"
-              onClick={() => setSelectedRole(role.roleCode)}
+              onClick={() => {
+                if (roleSwitchLocked) return;
+                setSelectedRole(role.roleCode);
+              }}
               style={{
                 position: 'relative',
                 width: '100%',
@@ -353,7 +402,7 @@ const RolePermissions: React.FC<RolePermissionsProps> = ({ embedded = false }) =
                 marginBottom: 2,
                 border: 'none',
                 borderRadius: tokens.radius.sm,
-                cursor: 'pointer',
+                cursor: roleSwitchLocked ? 'wait' : 'pointer',
                 textAlign: 'left',
                 background: active ? tokens.color.interactive.selectedBg : 'transparent',
                 transition: 'background 0.12s ease',
@@ -523,7 +572,7 @@ const RolePermissions: React.FC<RolePermissionsProps> = ({ embedded = false }) =
             loading={resetting}
             onClick={resetDefaults}
           >
-            {currentRole?.builtIn === false ? '清空' : '默认'}
+            {currentRole?.builtIn ? '默认' : '清空'}
           </Button>
         </Tooltip>
       </Space>
@@ -575,8 +624,9 @@ const RolePermissions: React.FC<RolePermissionsProps> = ({ embedded = false }) =
             checkedKeys={checkedMenus}
             treeData={treeData}
             onCheck={(keys) => canEditAuth && setCheckedMenus(keys as string[])}
+            onExpand={(keys) => setExpandedMenus(keys as string[])}
+            expandedKeys={expandedMenus}
             style={{ fontSize: 13 }}
-            defaultExpandAll
           />
         ) : (
           <div style={{ textAlign: 'center', color: tokens.color.text.tertiary, padding: '40px 0', fontSize: 13 }}>

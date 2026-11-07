@@ -40,9 +40,13 @@ public class VulnOpsInboundSystemController {
     }
 
     private boolean isAuthorized(String token) {
+        // 2026-11-06 权限排查：token 比较改常数时间（对齐 EngineHeartbeatTokenFilter 的
+        // MessageDigest.isEqual 口径），消除 permitAll 端点上的时序侧信道
         return properties.isEnabled()
                 && StringUtils.hasText(properties.getSyncToken())
                 && StringUtils.hasText(token)
-                && properties.getSyncToken().trim().equals(token.trim());
+                && java.security.MessageDigest.isEqual(
+                        properties.getSyncToken().trim().getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                        token.trim().getBytes(java.nio.charset.StandardCharsets.UTF_8));
     }
 }

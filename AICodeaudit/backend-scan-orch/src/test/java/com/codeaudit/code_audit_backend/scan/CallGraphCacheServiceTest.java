@@ -17,6 +17,7 @@ import java.util.Collections;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -139,6 +140,18 @@ class CallGraphCacheServiceTest {
         assertEquals(70, fingerprint.length());
         assertTrue(fingerprint.length() <= 96);
         assertTrue(fingerprint.startsWith("cg:v2:"));
+    }
+
+    @Test
+    void fingerprintIncludesGraphBuilderVersion_soVersionlessLegacyFingerprintInvalidates() {
+        // TODO-198 回归：指纹不含建图器版本时，分析器升级后同制品存量图永不重建。
+        // 旧口径（无版本入参）指纹必须与新口径不等；GRAPH_BUILDER_VERSION 递增时本断言依然成立。
+        CallGraphSemanticProfile profile = profile("AST", "schema-2");
+        String legacyVersionless = "cg:v2:" + CallGraphSemanticProfile.sha256(
+                "abcdef\n" + profile.getCanonical());
+
+        assertNotEquals(legacyVersionless,
+                CallGraphCacheService.buildCallGraphFingerprint("ABCDEF", profile));
     }
 
     @Test
