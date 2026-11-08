@@ -1,0 +1,8 @@
+{
+  "sampleId": "websocket-ws-safe-const",
+  "countsTowardMetrics": false,
+  "category": "websocket",
+  "vulnerable": false,
+  "expectedFinding": "WebSocket 消息源 → sink（暂缓形态靶点：gorilla ReadMessage/ReadJSON）",
+  "generatedBy": "go-generate-datasets@v1"
+}

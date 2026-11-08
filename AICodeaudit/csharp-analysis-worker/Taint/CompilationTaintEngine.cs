@@ -706,7 +706,10 @@ public sealed class CompilationTaintEngine
                 sanitizers,
                 trace,
                 // TODO-138：sink 语句文本通常内联源表达式（如 Request.Headers[..]），供细档推断
-                syntax.ToString()));
+                syntax.ToString(),
+                // TODO-203：编译期参数种子/属性源均为 Web 请求面（From* 特性/HttpRequest 形参/
+                // Razor 约定/Request 属性白名单）——真实源识别档位优先于文本推断
+                "WEB_REQUEST"));
         }
 
         private string? LogicalId(SyntaxNode syntax)

@@ -1,0 +1,8 @@
+{
+  "sampleId": "grpc-grpc-stream-safe-param",
+  "countsTowardMetrics": false,
+  "category": "grpc",
+  "vulnerable": false,
+  "expectedFinding": "gRPC handler 请求源 → sink（暂缓形态靶点：unary / stream servicer）",
+  "generatedBy": "go-generate-datasets@v1"
+}

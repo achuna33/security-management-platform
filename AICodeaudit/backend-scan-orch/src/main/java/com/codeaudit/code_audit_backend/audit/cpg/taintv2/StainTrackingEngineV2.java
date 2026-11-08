@@ -589,7 +589,9 @@ public class StainTrackingEngineV2 {
                 crossHopState = CrossHopTaintState.fromHopResult(
                         new LinkedHashSet<Integer>(hopResult.getTaintedArgIndices()),
                         hopResult.getTaintedArgVarNames(),
-                        hopResult.getTaintedArgVarTypes());
+                        hopResult.getTaintedArgVarTypes(),
+                        hopResult.getTaintedArgContainerProjections(),
+                        hopResult.getTaintedFieldProjection());
                 if (crossHopState.isEmpty()) {
                     crossHopState = null;
                     nextHopV1Fallback = true;
@@ -821,10 +823,32 @@ public class StainTrackingEngineV2 {
         if (state == null) {
             return "-";
         }
+        // TODO-209/J1：容器键位投影必须进 memo 键——不同投影（污键集不同）若同键会命中同一
+        // 缓存产生不可复现判定（设计稿 §5 风险项：memo 键遗漏是最隐蔽的坑）
+        Map<Integer, Map<String, Boolean>> projections = state.getContainerKeyProjections();
+        String projectionKey;
+        if (projections == null || projections.isEmpty()) {
+            projectionKey = "-";
+        } else {
+            java.util.TreeMap<Integer, java.util.TreeMap<String, Boolean>> sorted =
+                    new java.util.TreeMap<Integer, java.util.TreeMap<String, Boolean>>();
+            for (Map.Entry<Integer, Map<String, Boolean>> e : projections.entrySet()) {
+                sorted.put(e.getKey(), new java.util.TreeMap<String, Boolean>(e.getValue()));
+            }
+            projectionKey = sorted.toString();
+        }
+        // TODO-210/J2：字段槽投影进 memo 键（J1 防串台同款——不同投影不得同键）
+        Map<String, Boolean> fieldProjection = state.getFieldTaintProjection();
+        String fieldKey = fieldProjection == null || fieldProjection.isEmpty()
+                ? "-" : new java.util.TreeMap<String, Boolean>(fieldProjection).toString();
         return indicesKey(state.getTaintedParamIndices()) + "/"
                 + (state.getTaintedArgVarNames() == null ? "-" : new java.util.TreeMap<Integer, String>(state.getTaintedArgVarNames()).toString())
                 + "/"
-                + (state.getTaintedArgVarTypes() == null ? "-" : new java.util.TreeMap<Integer, String>(state.getTaintedArgVarTypes()).toString());
+                + (state.getTaintedArgVarTypes() == null ? "-" : new java.util.TreeMap<Integer, String>(state.getTaintedArgVarTypes()).toString())
+                + "/"
+                + projectionKey
+                + "/"
+                + fieldKey;
     }
 
     private void trackSingleResult(ChainWork work,
@@ -984,7 +1008,9 @@ public class StainTrackingEngineV2 {
                     crossHopState = CrossHopTaintState.fromHopResult(
                             new LinkedHashSet<Integer>(hopResult.getTaintedArgIndices()),
                             hopResult.getTaintedArgVarNames(),
-                            hopResult.getTaintedArgVarTypes());
+                            hopResult.getTaintedArgVarTypes(),
+                            hopResult.getTaintedArgContainerProjections(),
+                            hopResult.getTaintedFieldProjection());
                     if (crossHopState.isEmpty()) {
                         crossHopState = null;
                         nextHopV1Fallback = true;

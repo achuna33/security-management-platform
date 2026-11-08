@@ -1,7 +1,8 @@
 {
 	"schema":"node-engine-baseline/1",
-	"scope":"node-sast-worker/58@enumerate",
+	"scope":"node-sast-worker/58@enumerate+12@pending",
 	"sampleCount":58,
+	"pendingSampleCount":12,
 	"parseErrors":0,
 	"overall":{
 		"precision":1.0,
@@ -69,7 +70,45 @@
 			"tn":1
 		}
 	},
-	"verdictCounts":{
+	"pendingCategories":{
+		"graphql":{
+			"precision":1.0,
+			"recall":0.5,
+			"tp":1,
+			"fp":0,
+			"fn":1,
+			"tn":2
+		},
+		"grpc":{
+			"precision":0.0,
+			"recall":0.0,
+			"tp":0,
+			"fp":0,
+			"fn":2,
+			"tn":2
+		},
+		"websocket":{
+			"precision":0.0,
+			"recall":0.0,
+			"tp":0,
+			"fp":0,
+			"fn":2,
+			"tn":2
+		}
+	},
+	"pendingFnSamples":[
+		"grpc-grpc-vuln",
+		"graphql-apollo-vuln",
+		"websocket-ws-vuln",
+		"websocket-socketio-vuln",
+		"grpc-grpc-inline-vuln"
+	],
+	"pendingFpSamples":[
 		
+	],
+	"verdictCounts":{
+		"CANDIDATE":12,
+		"INCONCLUSIVE":1,
+		"PROVEN":41
 	}
 }

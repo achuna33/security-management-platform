@@ -35,6 +35,18 @@ public class CPGGraph {
      */
     private Map<Integer, String> taintedArgVarTypes = new LinkedHashMap<>();
 
+    /**
+     * TODO-209/J1：污染实参下标 → 容器键位投影（全键位视图：键/位 → 污/净；List 位序用纯数字键）。
+     * ⊤ / 未注册 / 空视图 → 无条目（接收跳整体保守）。flag audit.taint-tracking.container-hop.enabled。
+     */
+    private Map<Integer, Map<String, Boolean>> taintedArgContainerProjections = new LinkedHashMap<>();
+
+    /**
+     * TODO-210/J2（D14）字段槽投影：本类字段名 → 污点（只含污字段，单向加污；receiver 折叠
+     * 裸名，消费侧弱绑定降信）。flag audit.taint-tracking.field-hop-enabled。
+     */
+    private Map<String, Boolean> taintedFieldProjection = new LinkedHashMap<>();
+
     /** True when the hop used all parameters because no explicit external Source was proven. */
     private boolean assumedTaintSource;
 

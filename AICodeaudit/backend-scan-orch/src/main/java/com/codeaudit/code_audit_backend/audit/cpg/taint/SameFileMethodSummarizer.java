@@ -98,6 +98,46 @@ public final class SameFileMethodSummarizer {
     }
 
     /**
+     * TODO-211/J3② 跨类 helper 判净摘要：对制品内跨文件 helper（调用方按简名解析到唯一
+     * 类源码后传入），与同文件版同构（全参种子 fixpoint + 净化拦截 + 容器账本 + 载体豁免）。
+     * 只收窄"确认干净"侧：TRUE 才值得登记（FALSE/null 按既有穿透，语义只收窄不放宽）。
+     *
+     * @param helperSimpleName callee 简单名（用于在 helperClassSource 中定位方法）
+     * @param helperClassSource helper 所在类的完整源码
+     * @return Boolean.TRUE=确认干净；null=不可判/未找到/可达污点（不登记）
+     */
+    public static Boolean summarizeCrossFileCleanHelper(String helperSimpleName, String helperClassSource) {
+        if (helperSimpleName == null || helperClassSource == null || helperClassSource.trim().isEmpty()) {
+            return null;
+        }
+        try {
+            com.codeaudit.code_audit_backend.audit.parser.CodeParser.ParseResult parsed =
+                    new DefaultCodeParser().parseSourceCode(helperClassSource);
+            if (parsed == null || parsed.getMethods() == null) {
+                return null;
+            }
+            // 同名多载合并语义与同文件版一致：任一载不干净即整体不登记（更脏优先）——
+            // 全部载逐一摘要，出现 FALSE 即返回 null（不登记）
+            DefaultCodeParser parser = new DefaultCodeParser();
+            TaintSanitizerRegistry registry = TaintSanitizerRegistry.create(null);
+            boolean seen = false;
+            for (com.codeaudit.code_audit_backend.audit.parser.CodeParser.MethodInfo m : parsed.getMethods()) {
+                if (!helperSimpleName.equals(m.getName())) {
+                    continue;
+                }
+                seen = true;
+                Boolean verdict = summarizeOne(parser, registry, m, helperClassSource);
+                if (!Boolean.TRUE.equals(verdict)) {
+                    return null;
+                }
+            }
+            return seen ? Boolean.TRUE : null;
+        } catch (Exception e) {
+            return null; // 摘要失败不阻断（回退穿透）
+        }
+    }
+
+    /**
      * 单个 helper 摘要：TRUE=确认干净（形参污点到不了 return）；
      * FALSE=可达污点（穿透）；null=不可判（无 return 关系/异常，按穿透）。
      */

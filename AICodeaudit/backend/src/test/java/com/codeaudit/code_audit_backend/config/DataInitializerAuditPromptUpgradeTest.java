@@ -40,6 +40,21 @@ class DataInitializerAuditPromptUpgradeTest {
     }
 
     @Test
+    void shouldUpgrade_whenMissingExploitationGuideMarker() {
+        String withoutExploitGuide = AuditPromptDefaults.DEFAULT_TEMPLATE
+                .replace(AuditPromptDefaults.EXPLOITATION_GUIDE_MARKER, "### 1.5 REMOVED");
+        assertTrue(AuditPromptUpgradePolicy.shouldUpgrade(withoutExploitGuide));
+    }
+
+    @Test
+    void defaultTemplateContainsExploitationGuideRules() {
+        String template = AuditPromptDefaults.DEFAULT_TEMPLATE;
+        assertTrue(template.contains(AuditPromptDefaults.EXPLOITATION_GUIDE_MARKER));
+        assertTrue(template.contains("exploitation_steps"));
+        assertTrue(template.contains("只允许下方 17 个 snake_case 字段"));
+    }
+
+    @Test
     void defaultTemplateContainsTypeSemanticAlignRules() {
         String template = AuditPromptDefaults.DEFAULT_TEMPLATE;
         assertTrue(template.contains(AuditPromptDefaults.TYPE_SEMANTIC_ALIGN_MARKER));

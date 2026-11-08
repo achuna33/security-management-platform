@@ -4,7 +4,6 @@ package handler
 
 import (
 	"net/http"
-	_ "embed"
 )
 
 var db *sql.DB
@@ -12,5 +11,6 @@ var db *sql.DB
 func Handler(w http.ResponseWriter, r *http.Request) {
 	ck, _ := r.Cookie("id")
 	userInput := ck.Value
-	req, _ := http.NewRequest("GET", userInput, nil); _ = req
+	req, _ := http.NewRequest("GET", userInput, nil)
+	_ = req
 }

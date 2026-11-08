@@ -4,12 +4,12 @@ package handler
 
 import (
 	"net/http"
-	_ "embed"
 )
 
 var db *sql.DB
 
 func Handler(w http.ResponseWriter, r *http.Request) {
 	userInput := r.URL.Query().Get("id")
-	resp, _ := http.Get(userInput); defer resp.Body.Close()
+	resp, _ := http.Get(userInput)
+	defer resp.Body.Close()
 }

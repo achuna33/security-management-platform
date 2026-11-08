@@ -1,0 +1,8 @@
+{
+  "sampleId": "deser-yaml-safe01",
+  "countsTowardMetrics": true,
+  "category": "deser-yaml",
+  "vulnerable": false,
+  "expectedFinding": "",
+  "generatedBy": "python-generate-datasets@v1"
+}

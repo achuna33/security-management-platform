@@ -71,21 +71,67 @@ public class ExecutionEventController {
             if (jdbcTemplate == null) {
                 return ResponseEntity.ok(body);
             }
-            List<Map<String, Object>> agentEvents = jdbcTemplate.queryForList(
-                    "SELECT event_type, status, turn_no, tool_name, duration_ms, payload_json "
-                            + "FROM agent_execution_events WHERE defect_id = ? ORDER BY id ASC LIMIT 300",
+            // P5：按最近一次 run 过滤——此前窗口取「最近 60 条日志 + 300 条 Agent 事件」不分轮次，
+            // 批量轮与单发重审轮的事件被拼进同一条 12 相位脊柱（auditComplete/auditFailed 同真、
+            // 契约/发布事件跨轮错配）。DEFECT_AUDIT_START 的 session_id 即一次 auditBatch（一轮）。
+            String latestSessionId = null;
+            List<Map<String, Object>> latestStart = jdbcTemplate.queryForList(
+                    "SELECT session_id FROM ai_audit_logs WHERE defect_id = ? "
+                            + "AND event_type = 'DEFECT_AUDIT_START' AND session_id IS NOT NULL "
+                            + "ORDER BY id DESC LIMIT 1",
                     defectId);
-            List<Map<String, Object>> logEvents = jdbcTemplate.queryForList(
-                    "SELECT event_type, status, session_id, duration_ms, detail_json "
-                    + "FROM ai_audit_logs WHERE defect_id = ? AND event_type IN ("
-                    + "  'DEFECT_AUDIT_START','DEFECT_AUDIT_COMPLETE','DEFECT_AUDIT_FAILED',"
-                    + "  'DEFECT_AUDIT_SKIPPED',"
-                    + "  'CHAIN_CONTRACT_PASSED','CHAIN_CONTRACT_REPAIRED','CHAIN_CONTRACT_VIOLATION',"
-                    + "  'CHAIN_ENUM_MISSING_SAST','CHAIN_FUSION_DEGRADED','CHAIN_FUSION_UNAVAILABLE',"
-                    + "  'CHAIN_CONTRACT_TRUNCATED','CHAIN_SINK_TRUNCATED','CHAIN_FUSION_SHADOW_OBSERVED',"
-                    + "  'EDGE_INTAKE','AUDIT_PUBLISHED') "
-                            + "ORDER BY id DESC LIMIT 60",
+            if (!latestStart.isEmpty() && latestStart.get(0).get("session_id") != null) {
+                latestSessionId = String.valueOf(latestStart.get(0).get("session_id"));
+            }
+            List<Map<String, Object>> agentEvents;
+            // agent 事件的 run 粒度：run_id=defect-audit-{id}-{ts}（recorder 启动时生成，与
+            // 批次 session 不同源）——按该缺陷最新 run_id 取窗口；无事件时回退空窗口
+            String latestAgentRunId = null;
+            List<Map<String, Object>> latestRun = jdbcTemplate.queryForList(
+                    "SELECT run_id FROM agent_execution_events WHERE defect_id = ? "
+                            + "AND run_id IS NOT NULL ORDER BY id DESC LIMIT 1",
                     defectId);
+            if (!latestRun.isEmpty() && latestRun.get(0).get("run_id") != null) {
+                latestAgentRunId = String.valueOf(latestRun.get(0).get("run_id"));
+            }
+            if (latestAgentRunId != null) {
+                agentEvents = jdbcTemplate.queryForList(
+                        "SELECT event_type, status, turn_no, tool_name, duration_ms, payload_json "
+                                + "FROM agent_execution_events WHERE defect_id = ? AND run_id = ? "
+                                + "ORDER BY id ASC LIMIT 300",
+                        defectId, latestAgentRunId);
+            } else {
+                agentEvents = jdbcTemplate.queryForList(
+                        "SELECT event_type, status, turn_no, tool_name, duration_ms, payload_json "
+                                + "FROM agent_execution_events WHERE defect_id = ? ORDER BY id ASC LIMIT 300",
+                        defectId);
+            }
+            List<Map<String, Object>> logEvents;
+            if (latestSessionId != null) {
+                logEvents = jdbcTemplate.queryForList(
+                        "SELECT event_type, status, session_id, duration_ms, detail_json "
+                                + "FROM ai_audit_logs WHERE defect_id = ? AND session_id = ? AND event_type IN ("
+                                + "  'DEFECT_AUDIT_START','DEFECT_AUDIT_COMPLETE','DEFECT_AUDIT_FAILED',"
+                                + "  'DEFECT_AUDIT_SKIPPED',"
+                                + "  'CHAIN_CONTRACT_PASSED','CHAIN_CONTRACT_REPAIRED','CHAIN_CONTRACT_VIOLATION',"
+                                + "  'CHAIN_ENUM_MISSING_SAST','CHAIN_FUSION_DEGRADED','CHAIN_FUSION_UNAVAILABLE',"
+                                + "  'CHAIN_CONTRACT_TRUNCATED','CHAIN_SINK_TRUNCATED','CHAIN_FUSION_SHADOW_OBSERVED',"
+                                + "  'EDGE_INTAKE','AUDIT_PUBLISHED') "
+                                + "ORDER BY id DESC LIMIT 60",
+                        defectId, latestSessionId);
+            } else {
+                logEvents = jdbcTemplate.queryForList(
+                        "SELECT event_type, status, session_id, duration_ms, detail_json "
+                                + "FROM ai_audit_logs WHERE defect_id = ? AND event_type IN ("
+                                + "  'DEFECT_AUDIT_START','DEFECT_AUDIT_COMPLETE','DEFECT_AUDIT_FAILED',"
+                                + "  'DEFECT_AUDIT_SKIPPED',"
+                                + "  'CHAIN_CONTRACT_PASSED','CHAIN_CONTRACT_REPAIRED','CHAIN_CONTRACT_VIOLATION',"
+                                + "  'CHAIN_ENUM_MISSING_SAST','CHAIN_FUSION_DEGRADED','CHAIN_FUSION_UNAVAILABLE',"
+                                + "  'CHAIN_CONTRACT_TRUNCATED','CHAIN_SINK_TRUNCATED','CHAIN_FUSION_SHADOW_OBSERVED',"
+                                + "  'EDGE_INTAKE','AUDIT_PUBLISHED') "
+                                + "ORDER BY id DESC LIMIT 60",
+                        defectId);
+            }
             Collections.reverse(logEvents);
 
             DefectExecutionAssembler assembler = new DefectExecutionAssembler(agentEvents, logEvents);

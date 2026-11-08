@@ -29,7 +29,7 @@ var (
 		"reaches_sink_ok", "reaches_sink_evidence",
 		"no_effective_sanitizer_ok", "sanitizer_evidence",
 		"propagation_path", "core_risk_file", "call_stack_details",
-		"fix_suggestions", "status", "need_more_information",
+		"fix_suggestions", "exploitation_steps", "status", "need_more_information",
 		"information_request_reason", "requested_methods", "method",
 	}
 	strictCallStackDetailFields = []string{"file_path", "function_name", "code_snippet", "issue_description"}
@@ -56,7 +56,7 @@ var (
 	// 文本字段兜底的可识别字段名(与 Java TEXT_FIELD_PATTERN 的名字集一致)。
 	textFieldNames = []string{
 		"is_vulnerable", "isVulnerable", "propagation_path", "core_risk_file",
-		"call_stack_details", "fix_suggestions", "status", "method",
+		"call_stack_details", "fix_suggestions", "exploitation_steps", "status", "method",
 		"need_more_information", "needMoreInformation", "information_request_reason",
 		"more_information_reason", "requested_methods",
 	}
@@ -67,6 +67,7 @@ var (
 		"core_risk_file", "核心风险文件", "关键文件", "风险文件",
 		"call_stack_details", "调用栈", "调用链详情", "证据", "依据", "分析依据", "evidence",
 		"fix_suggestions", "修复建议", "修复方案",
+		"exploitation_steps", "利用方式", "利用步骤", "PoC", "poc_steps", "复现步骤",
 		"recommendation", "建议", "处置建议",
 		"status", "状态",
 		"method", "方法", "风险方法",
@@ -668,7 +669,7 @@ func isStrictJSONObject(object map[string]any) bool {
 		"reaches_sink_ok", "reaches_sink_evidence",
 		"no_effective_sanitizer_ok", "sanitizer_evidence",
 		"propagation_path", "core_risk_file", "fix_suggestions",
-		"information_request_reason", "method",
+		"exploitation_steps", "information_request_reason", "method",
 	} {
 		if _, isString := object[field].(string); !isString {
 			return false
@@ -737,6 +738,12 @@ func isStrictJSONObject(object map[string]any) bool {
 		}
 		if conclusion == ConclusionVulnerable && !allTaintConditionsTrue {
 			return false
+		}
+		// 利用方式一致性门:确认漏洞却未给可复现利用步骤 → 不算合格严格 JSON,触发结构化补全。
+		if conclusion == ConclusionVulnerable {
+			if steps, _ := object["exploitation_steps"].(string); isBlankStr(steps) {
+				return false
+			}
 		}
 		if conclusion == ConclusionNotVulnerable &&
 			(!hasExplicitlyFalseCondition || !hasEvidenceForFalseCondition(object, source, sink, sanitizer)) {

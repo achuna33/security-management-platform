@@ -1,7 +1,8 @@
 {
 	"schema":"csharp-engine-baseline/1",
-	"scope":"csharp-worker/57@enumerate",
+	"scope":"csharp-worker/57@enumerate+12@pending",
 	"sampleCount":57,
+	"pendingSampleCount":12,
 	"parseErrors":0,
 	"overall":{
 		"precision":1.0,
@@ -69,6 +70,43 @@
 			"tn":1
 		}
 	},
+	"pendingCategories":{
+		"graphql":{
+			"precision":0.0,
+			"recall":0.0,
+			"tp":0,
+			"fp":0,
+			"fn":2,
+			"tn":2
+		},
+		"grpc":{
+			"precision":0.0,
+			"recall":0.0,
+			"tp":0,
+			"fp":0,
+			"fn":2,
+			"tn":2
+		},
+		"websocket":{
+			"precision":0.0,
+			"recall":0.0,
+			"tp":0,
+			"fp":0,
+			"fn":2,
+			"tn":2
+		}
+	},
+	"pendingFnSamples":[
+		"websocket-signalr-hub-vuln",
+		"grpc-grpc-unary-vuln",
+		"graphql-hotchocolate-mutation-vuln",
+		"websocket-aspnet-ws-vuln",
+		"graphql-hotchocolate-query-vuln",
+		"grpc-grpc-async-vuln"
+	],
+	"pendingFpSamples":[
+		
+	],
 	"verdictCounts":{
 		
 	}

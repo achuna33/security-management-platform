@@ -1,0 +1,8 @@
+{
+  "sampleId": "xss-v01-fj",
+  "countsTowardMetrics": true,
+  "category": "xss",
+  "vulnerable": true,
+  "expectedFinding": "\u6a21\u677f raw \u8f93\u51fa\uff08python-xss-template\uff09",
+  "generatedBy": "python-generate-datasets@v1"
+}

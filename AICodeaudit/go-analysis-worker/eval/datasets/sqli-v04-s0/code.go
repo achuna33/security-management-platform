@@ -5,12 +5,11 @@ package handler
 import (
 	"database/sql"
 	"net/http"
-	_ "embed"
 )
 
 var db *sql.DB
 
 func Handler(w http.ResponseWriter, r *http.Request) {
 	userInput := r.URL.Query().Get("id")
-	db.QueryContext(r.Context(), "SELECT * FROM t WHERE id='" + userInput + "'")
+	db.QueryContext(r.Context(), "SELECT * FROM t WHERE id='"+userInput+"'")
 }

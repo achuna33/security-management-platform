@@ -17,6 +17,33 @@ import org.springframework.stereotype.Component;
 @ConfigurationProperties(prefix = "audit.taint-tracking")
 public class TaintTrackingProperties {
 
+    /** TODO-209/J1：容器键位跨跳投影（提取+重建）。默认 false 灰度。配置面三形态同键：
+     * Spring 绑定（本类，kebab 平级 audit.taint-tracking.container-hop-enabled）/
+     * 系统属性直读（CPGFlowService 无 Spring 上下文的路径）——两者键保持一致。 */
+    private boolean containerHopEnabled = false;
+
+    public boolean isContainerHopEnabled() {
+        return containerHopEnabled
+                || Boolean.getBoolean("audit.taint-tracking.container-hop-enabled");
+    }
+
+    public void setContainerHopEnabled(boolean containerHopEnabled) {
+        this.containerHopEnabled = containerHopEnabled;
+    }
+
+    /** TODO-210/J2（D14）字段槽跨跳投影。默认 false 灰度；键 audit.taint-tracking.field-hop-enabled
+     *  （Spring kebab 平级绑定与系统属性直读同键，J1 同款三形态一致）。 */
+    private boolean fieldHopEnabled = false;
+
+    public boolean isFieldHopEnabled() {
+        return fieldHopEnabled
+                || Boolean.getBoolean("audit.taint-tracking.field-hop-enabled");
+    }
+
+    public void setFieldHopEnabled(boolean fieldHopEnabled) {
+        this.fieldHopEnabled = fieldHopEnabled;
+    }
+
     /** 并行追踪的调用链数上限（0/1=串行）；TODO-137 起语义升级为自适应并行度的硬顶 */
     private int parallelism = 4;
 

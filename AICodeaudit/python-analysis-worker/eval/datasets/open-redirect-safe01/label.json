@@ -1,0 +1,8 @@
+{
+  "sampleId": "open-redirect-safe01",
+  "countsTowardMetrics": true,
+  "category": "open-redirect",
+  "vulnerable": false,
+  "expectedFinding": "",
+  "generatedBy": "python-generate-datasets@v1"
+}

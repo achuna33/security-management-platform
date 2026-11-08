@@ -55,6 +55,21 @@ public sealed class FactsDocument
 
 public sealed class FindingBuilder
 {
+    // TODO-203 契约第二批：basePercent 刻度（contracts/source-taxonomy-v1 唯一权威定义，
+    // SourceTaxonomyContractTests 断言一致——任一漂移即测试失败）。C# 支持档位：
+    // WEB_REQUEST / UNKNOWN（workerSupport 矩阵；无 ASSUMED 档）。
+    public static readonly IReadOnlyDictionary<string, int> SourceKindBasePercent =
+        new Dictionary<string, int>
+        {
+            ["WEB_REQUEST"] = 50,
+            ["UNKNOWN"] = 20,
+        };
+
+    public static int BasePercentFor(string? sourceKind) =>
+        sourceKind != null && SourceKindBasePercent.TryGetValue(sourceKind, out var basePercent)
+            ? basePercent
+            : 20;
+
     public static Dictionary<string, object?> Create(
         string ruleCode,
         string type,
@@ -70,9 +85,12 @@ public sealed class FindingBuilder
         string? fix = null,
         IEnumerable<string>? sanitizers = null,
         IEnumerable<Dictionary<string, object?>>? trace = null,
-        string? sourceBlob = null)
+        string? sourceBlob = null,
+        string? sourceKindHint = null)
     {
-        var sourceKind = InferSourceKind(message, file);
+        // TODO-203：编译期引擎按参数种子档位传 hint（真实源识别，优先于文本推断）；
+        // 事后文本推断仅 IL 行级等无 hint 路径保留
+        var sourceKind = sourceKindHint ?? InferSourceKind(message, file);
         var sourceCategory = sourceKind == "WEB_REQUEST"
             ? InferSourceCategory(sourceBlob ?? message, file)
             : null;
@@ -157,6 +175,7 @@ public sealed class FindingBuilder
         var breakdown = new Dictionary<string, object?>
         {
             ["score"] = confidence,
+            ["basePercent"] = BasePercentFor(sourceKind), // TODO-203：契约刻度进 scoreBreakdown
             ["propagationRatio"] = proven ? 1.0 : 0.0,
             ["gapCreditRatio"] = 0.0,
             ["sinkConfirmed"] = proven,

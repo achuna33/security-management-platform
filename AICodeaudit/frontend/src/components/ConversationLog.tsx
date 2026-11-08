@@ -4,8 +4,8 @@
  * 特性：运行切换（重审不混排）、轮次分组卡片、thinking/工具参数折叠、
  * 工具返回配对缩进、截断标记、live 模式增量追加（SSE 通知/2s 轮询驱动）。
  */
-import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Collapse, Empty, Select, Spin, Tag, Typography } from 'antd';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Collapse, Empty, Select, Spin, Tag, Tooltip, Typography } from 'antd';
 import { RobotOutlined, UserOutlined, ToolOutlined, SettingOutlined, ThunderboltOutlined } from '@ant-design/icons';
 import { get } from '../utils/api';
 
@@ -97,6 +97,56 @@ const MonoCollapse: React.FC<{ label: string; text: string | null | undefined; m
     />
   );
 };
+
+/**
+ * 长审计输入（system/user prompt）展示：
+ * 默认只显示前几行预览，点击展开后在 480px 滚动窗内阅读全文，并提供复制。
+ * 替代旧的 100~200px 小滚动窗——超长 prompt（数十 KB）不再需要在小窗内滚几十屏。
+ */
+const PromptPre: React.FC<{ text: string; previewLines?: number }> = ({ text, previewLines = 6 }) => {
+  const [expanded, setExpanded] = useState(false);
+  const lines = useMemo(() => text.split('\n'), [text]);
+  const collapsible = lines.length > previewLines;
+  const sizeLabel =
+    text.length >= 1024 ? `${(text.length / 1024).toFixed(1)} KB` : `${text.length} 字符`;
+  return (
+    <div>
+      <pre
+        style={{
+          margin: 0,
+          fontSize: 11,
+          whiteSpace: 'pre-wrap',
+          wordBreak: 'break-word',
+          color: '#595959',
+          maxHeight: expanded ? 480 : undefined,
+          overflow: expanded ? 'auto' : undefined,
+        }}
+      >
+        {expanded || !collapsible ? text : `${lines.slice(0, previewLines).join('\n')}\n…`}
+      </pre>
+      {collapsible ? (
+        <div style={{ display: 'flex', gap: 10, alignItems: 'center', marginTop: 4 }}>
+          <a style={{ fontSize: 11 }} onClick={() => setExpanded((v) => !v)}>
+            {expanded ? '收起' : `展开完整输入（共 ${lines.length} 行 · ${sizeLabel}）`}
+          </a>
+          <Text
+            type="secondary"
+            style={{ fontSize: 11, cursor: 'pointer' }}
+            copyable={{ text, tooltips: ['复制完整输入', '已复制'] }}
+          >
+            复制
+          </Text>
+        </div>
+      ) : null}
+    </div>
+  );
+};
+
+/** 判断 system 消息是否与同轮 user 消息内容完全一致（后端把同一份 prompt 同时记了两条） */
+const isDuplicatedSystemMessage = (msg: ConvMessage, allInTurn: ConvMessage[]): boolean =>
+  msg.role === 'system' &&
+  !!msg.content &&
+  allInTurn.some((m) => m !== msg && m.role === 'user' && m.content === msg.content);
 
 export interface ConversationLogProps {
   defectId: number;
@@ -284,6 +334,20 @@ const ConversationLog: React.FC<ConversationLogProps> = ({
                 const meta = ROLE_META[msg.role] ?? { label: msg.role, color: 'default', icon: null };
                 const isTool = msg.role === 'tool';
                 const hasTokens = msg.promptTokens != null || msg.completionTokens != null;
+                // system 与 user 逐字相同时合并展示，避免同一份超长 prompt 滚两遍
+                if (isDuplicatedSystemMessage(msg, items)) {
+                  return (
+                    <div
+                      key={`${msg.id ?? `${turn}-${i}`}`}
+                      style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '4px 10px' }}
+                    >
+                      <Tag color={meta.color} style={{ margin: 0 }}>{meta.icon} {meta.label}</Tag>
+                      <Text type="secondary" style={{ fontSize: 11 }}>
+                        系统提示与下方用户输入完全一致，已合并展示（可从用户消息复制全文）
+                      </Text>
+                    </div>
+                  );
+                }
                 return (
                   <div
                     key={`${msg.id ?? `${turn}-${i}`}`}
@@ -309,12 +373,18 @@ const ConversationLog: React.FC<ConversationLogProps> = ({
                         <Tag color="orange" style={{ margin: 0, fontSize: 11 }}>{msg.toolName}</Tag>
                       )}
                       {hasTokens && (
-                        <Text type="secondary" style={{ fontSize: 11 }}>
-                          {msg.promptTokens ?? 0}→{msg.completionTokens ?? 0} tok
-                        </Text>
+                        <Tooltip
+                          title={`模型调用 Token 用量：输入 ${(msg.promptTokens ?? 0).toLocaleString()} → 输出 ${(msg.completionTokens ?? 0).toLocaleString()}`}
+                        >
+                          <Text type="secondary" style={{ fontSize: 11 }}>
+                            {(msg.promptTokens ?? 0).toLocaleString()}→{(msg.completionTokens ?? 0).toLocaleString()} tok
+                          </Text>
+                        </Tooltip>
                       )}
                       {msg.durationMs != null && msg.durationMs > 0 && (
-                        <Text type="secondary" style={{ fontSize: 11 }}>{formatMs(msg.durationMs)}</Text>
+                        <Tooltip title="该条消息的模型调用耗时">
+                          <Text type="secondary" style={{ fontSize: 11 }}>{formatMs(msg.durationMs)}</Text>
+                        </Tooltip>
                       )}
                       {msg.model && <Text type="secondary" style={{ fontSize: 10 }}>{msg.model}</Text>}
                     </div>
@@ -351,9 +421,7 @@ const ConversationLog: React.FC<ConversationLogProps> = ({
                           {msg.content}
                         </Paragraph>
                       ) : (
-                        <pre style={{ margin: 0, fontSize: 11, whiteSpace: 'pre-wrap', wordBreak: 'break-word', color: '#595959', maxHeight: msg.role === 'system' ? 100 : 200, overflow: 'auto' }}>
-                          {msg.content}
-                        </pre>
+                        <PromptPre text={msg.content} />
                       )
                     )}
 

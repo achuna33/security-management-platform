@@ -6,7 +6,6 @@ import (
 	"github.com/gin-gonic/gin"
 	"net/http"
 	"regexp"
-	_ "embed"
 )
 
 var db *sql.DB

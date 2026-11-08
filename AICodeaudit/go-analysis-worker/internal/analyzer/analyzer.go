@@ -2912,7 +2912,10 @@ func matchesAnyPattern(text string, patterns []string) bool {
 // TODO-187：echo（.queryparam(/.queryparams()）与 beego（.getstring(/.getstrings(/.input().query()）
 // 框架取参形态补齐——多语言框架基准首跑实证两框架源识别为零。
 var webSourceIndicators = []string{
-	".url.query().get(", ".formvalue(", ".postformvalue(", ".pathvalue(",
+	// TODO-204/G1+G3：r.Form/r.PostForm 字段直读方法形态（.form.get(/.postform.get(）；
+	// 索引形态 r.Form["k"] 是 Subscript 表达式——isSourceCall 只覆盖 CallExpr，索引直读
+	// 需表达式级源识别（登记遗留）；自定义 Form 结构体撞车面由 G3 签名证据降档保护
+	".url.query().get(", ".form.get(", ".postform.get(", ".formvalue(", ".postformvalue(", ".pathvalue(",
 	".header.get(", ".cookie(", ".query(", ".defaultquery(", ".param(",
 	".postform(", ".getheader(", ".bind(", ".shouldbind", ".bindjson(",
 	".queryparam(", ".queryparams(", ".getstring(", ".getstrings(",
@@ -2966,7 +2969,7 @@ func classifySourceCategory(compact string) string {
 		return "HTTP_BODY"
 	}
 	for _, indicator := range []string{".url.query().get(", ".query(", ".defaultquery(", ".param(",
-		".formvalue(", ".postformvalue(", ".postform("} {
+		".formvalue(", ".form.get(", ".postform.get(", ".postformvalue(", ".postform("} {
 		if strings.Contains(compact, indicator) {
 			return "HTTP_PARAMETER"
 		}
@@ -3018,7 +3021,13 @@ func (s *analysisState) classifySource(function *function, call *ast.CallExpr) s
 	}
 	for _, indicator := range webSourceIndicators {
 		if strings.Contains(compact, indicator) {
-			return sourceKindWebRequest
+			// TODO-204/G3 receiver 证据约束：指示器命中但函数无 Web 上下文形参（.query( 撞
+			// ORM 查询包装/自定义 Form 结构体）→ 降 UNKNOWN(20) 不删源——召回由 isSourceCall
+			// 无条件保，档位由签名证据保（与 hasWebHandlerSignature 兜底同源判定）
+			if hasWebHandlerSignature(function) {
+				return sourceKindWebRequest
+			}
+			return sourceKindUnknown
 		}
 	}
 	if hasWebHandlerSignature(function) {
@@ -3032,7 +3041,10 @@ func hasWebHandlerSignature(function *function) bool {
 	if function == nil {
 		return false
 	}
-	for _, marker := range []string{"http.Request", "gin.Context", "echo.Context", "fiber.Ctx"} {
+	// TODO-204/G2：beego（*context.Context 带指针形态——与标准库 context.Context 无指针用法
+	// 区分）与 fasthttp（*fasthttp.RequestCtx）扩容；beego 2.x 的 web.Context 别名形态同族
+	for _, marker := range []string{"http.Request", "gin.Context", "echo.Context", "fiber.Ctx",
+		"*context.Context", "fasthttp.RequestCtx", "web.Context"} {
 		if strings.Contains(function.signature, marker) {
 			return true
 		}

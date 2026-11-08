@@ -6,7 +6,6 @@ import (
 	"database/sql"
 	"github.com/gin-gonic/gin"
 	"net/http"
-	_ "embed"
 )
 
 var db *sql.DB

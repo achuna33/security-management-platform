@@ -1,0 +1,8 @@
+{
+  "sampleId": "codei-safe01",
+  "countsTowardMetrics": true,
+  "category": "codei",
+  "vulnerable": false,
+  "expectedFinding": "",
+  "generatedBy": "python-generate-datasets@v1"
+}

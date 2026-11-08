@@ -76,6 +76,11 @@ public final class NodeEngineBenchmarkRunner {
                     new String(Files.readAllBytes(labelFile.toPath()), StandardCharsets.UTF_8));
             String category = meta.getString("category");
             boolean vulnerable = Boolean.TRUE.equals(meta.getBoolean("vulnerable"));
+            // TODO-202 语料先行解冻：pending 靶点（countsTowardMetrics=false，暂缓形态）不进主指标，
+            // 单独落 pendingCategories——"有靶点没引擎"的 fn 如实落档，作为 P4 解冻批的 recall 基线
+            // 与验收增量来源；引擎补齐后生成器翻 true 进主指标（golden 同步再生）
+            boolean countsTowardMetrics = !meta.containsKey("countsTowardMetrics")
+                    || Boolean.TRUE.equals(meta.getBoolean("countsTowardMetrics"));
 
             JSONArray findings = findingsBySample.get(sampleDir.getName());
             if (findings == null) {
@@ -85,6 +90,10 @@ public final class NodeEngineBenchmarkRunner {
             int candidate = 0;
             for (int i = 0; i < findings.size(); i++) {
                 String verdict = findings.getJSONObject(i).getString("verdict");
+                if (verdict != null && !verdict.isEmpty()) {
+                    Integer prev = report.verdictCounts.get(verdict);
+                    report.verdictCounts.put(verdict, prev == null ? 1 : prev + 1);
+                }
                 if ("PROVEN".equals(verdict)) {
                     proven++;
                 } else if ("CANDIDATE".equals(verdict)) {
@@ -92,22 +101,42 @@ public final class NodeEngineBenchmarkRunner {
                 }
             }
             boolean detected = proven + candidate > 0;
-            report.sampleCount++;
-            Cell overall = report.overall;
-            Cell cat = report.perCategory.computeIfAbsent(category, k -> new Cell());
+            Cell cell;
+            if (countsTowardMetrics) {
+                report.sampleCount++;
+                cell = report.overall;
+            } else {
+                report.pendingSampleCount++;
+                cell = null;
+            }
+            Cell cat = countsTowardMetrics
+                    ? report.perCategory.computeIfAbsent(category, k -> new Cell())
+                    : report.pendingCategories.computeIfAbsent(category, k -> new Cell());
             if (detected && vulnerable) {
-                overall.tp++;
+                if (cell != null) {
+                    cell.tp++;
+                }
                 cat.tp++;
             } else if (detected) {
-                overall.fp++;
+                if (cell != null) {
+                    cell.fp++;
+                    report.fpSamples.add(sampleDir.getName() + "(" + proven + "/" + candidate + ")");
+                } else {
+                    report.pendingFpSamples.add(sampleDir.getName() + "(" + proven + "/" + candidate + ")");
+                }
                 cat.fp++;
-                report.fpSamples.add(sampleDir.getName() + "(" + proven + "/" + candidate + ")");
             } else if (vulnerable) {
-                overall.fn++;
+                if (cell != null) {
+                    cell.fn++;
+                    report.fnSamples.add(sampleDir.getName());
+                } else {
+                    report.pendingFnSamples.add(sampleDir.getName());
+                }
                 cat.fn++;
-                report.fnSamples.add(sampleDir.getName());
             } else {
-                overall.tn++;
+                if (cell != null) {
+                    cell.tn++;
+                }
                 cat.tn++;
             }
         }
@@ -238,18 +267,24 @@ public final class NodeEngineBenchmarkRunner {
 
     public static final class Report {
         public int sampleCount;
+        public int pendingSampleCount;
         public int parseErrors;
         public final Cell overall = new Cell();
         public final Map<String, Cell> perCategory = new TreeMap<String, Cell>();
+        /** 暂缓形态靶点（TODO-202）：不进主指标，"有靶点没引擎"现状落档（解冻批的 recall 基线）。 */
+        public final Map<String, Cell> pendingCategories = new TreeMap<String, Cell>();
         public final List<String> fpSamples = new ArrayList<String>();
         public final List<String> fnSamples = new ArrayList<String>();
+        public final List<String> pendingFnSamples = new ArrayList<String>();
+        public final List<String> pendingFpSamples = new ArrayList<String>();
         public final Map<String, Integer> verdictCounts = new TreeMap<String, Integer>();
 
         public String toBaselineJson() {
             Map<String, Object> root = new LinkedHashMap<String, Object>();
             root.put("schema", "node-engine-baseline/1");
-            root.put("scope", "node-sast-worker/58@enumerate");
+            root.put("scope", "node-sast-worker/58@enumerate+12@pending");
             root.put("sampleCount", sampleCount);
+            root.put("pendingSampleCount", pendingSampleCount);
             root.put("parseErrors", parseErrors);
             root.put("overall", overall.toJson());
             Map<String, Object> cats = new LinkedHashMap<String, Object>();
@@ -257,6 +292,13 @@ public final class NodeEngineBenchmarkRunner {
                 cats.put(e.getKey(), e.getValue().toJson());
             }
             root.put("perCategory", cats);
+            Map<String, Object> pending = new LinkedHashMap<String, Object>();
+            for (Map.Entry<String, Cell> e : pendingCategories.entrySet()) {
+                pending.put(e.getKey(), e.getValue().toJson());
+            }
+            root.put("pendingCategories", pending);
+            root.put("pendingFnSamples", pendingFnSamples);
+            root.put("pendingFpSamples", pendingFpSamples);
             root.put("verdictCounts", verdictCounts);
             return com.alibaba.fastjson2.JSON.toJSONString(root,
                     com.alibaba.fastjson2.JSONWriter.Feature.PrettyFormat);

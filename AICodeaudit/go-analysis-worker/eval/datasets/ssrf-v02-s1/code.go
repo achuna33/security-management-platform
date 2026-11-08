@@ -4,7 +4,6 @@ package handler
 
 import (
 	"net/http"
-	_ "embed"
 )
 
 var db *sql.DB

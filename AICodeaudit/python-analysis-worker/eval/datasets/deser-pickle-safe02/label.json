@@ -1,0 +1,8 @@
+{
+  "sampleId": "deser-pickle-safe02",
+  "countsTowardMetrics": true,
+  "category": "deser-pickle",
+  "vulnerable": false,
+  "expectedFinding": "",
+  "generatedBy": "python-generate-datasets@v1"
+}

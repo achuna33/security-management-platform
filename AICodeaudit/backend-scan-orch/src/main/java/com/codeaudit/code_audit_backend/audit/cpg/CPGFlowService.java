@@ -108,6 +108,17 @@ public class CPGFlowService {
 
         String className = parseResult.getClassName();
 
+        // TODO-210/D14 读侧键归一的字段门控集：`this.x`/`obj.x` 读源与裸键 `x`（写侧
+        // D-III 入表口径）的失配修复——仅末段 ∈ 本类字段表才归一（防 a.b 局部链误归一）。
+        Set<String> hopFieldNames = new HashSet<>();
+        if (parseResult.getFields() != null) {
+            for (CodeParser.FieldInfo f : parseResult.getFields()) {
+                if (f.getName() != null && !f.getName().isEmpty()) {
+                    hopFieldNames.add(f.getName());
+                }
+            }
+        }
+
         // TT-01 修复：跨跳 sanitizer 判定。hopOptions 为 null（mid-chain 全参回退跳）时不判定，
         // 该跳的净化拦截缺失已在诊断 fallback 标记中可见。
         final TaintSanitizerRegistry sanitizerRegistry = hopOptions != null
@@ -163,6 +174,9 @@ public class CPGFlowService {
 
                 CodeParser parser = new com.codeaudit.code_audit_backend.audit.parser.DefaultCodeParser();
 
+                // TODO-209/J1 净读键（cleanValues 口径）：重建段填充；两遍传播与跨跳收集
+                // 用它抵消词边界/containsKey 对 receiver 整体污的拉污（净键读点不传播）
+                Set<String> containerCleanReadKeys = new HashSet<>();
                 if (hopOptions != null && hopOptions.isV2Mode()) {
                     // ── 方案 2：首跳 Web/Request 源；后续跳 incoming ∪ Web ∪ 跨跳变量名 ──
                     V2TaintSourceInitializer.InitialSourceResult initialSources =
@@ -197,6 +211,46 @@ public class CPGFlowService {
                                 : parameters + "," + parameterInfo.getType() + "." + parameterInfo.getName();
                     }
                     syncParamTypesToSourceMap(pollutionSourceMap, paramList);
+                    // TODO-209/J1 接收跳重建（flag 门控）：跨跳容器投影按下标绑形参 → 预置切片
+                    // scan 四参版物化读点（污键读点进污点表；净键见 cleanReadKeys——CPGFlowService
+                    // 传播侧净读通道随步骤 3 收尾件接入，当前先兑现召回精确化）
+                    if (new com.codeaudit.code_audit_backend.audit.cpg.taintv2.TaintTrackingProperties()
+                            .isContainerHopEnabled()
+                            && hopOptions.safeCrossHopState() != null
+                            && !hopOptions.safeCrossHopState().getContainerKeyProjections().isEmpty()) {
+                        java.util.Map<Integer, java.util.Map<String, Boolean>> projections =
+                                hopOptions.safeCrossHopState().getContainerKeyProjections();
+                        java.util.Map<String, java.util.Map<String, Boolean>> presets = new java.util.LinkedHashMap<>();
+                        for (java.util.Map.Entry<Integer, java.util.Map<String, Boolean>> e : projections.entrySet()) {
+                            int boundIdx = e.getKey() != null ? e.getKey().intValue() : -1;
+                            if (boundIdx >= 0 && boundIdx < paramList.size() && e.getValue() != null && !e.getValue().isEmpty()) {
+                                presets.put(paramList.get(boundIdx).getName(), e.getValue());
+                            }
+                        }
+                        if (!presets.isEmpty()) {
+                            com.codeaudit.code_audit_backend.audit.cpg.taint.ContainerTaintLedger.ScanResult scan =
+                                    com.codeaudit.code_audit_backend.audit.cpg.taint.ContainerTaintLedger.scan(
+                                            method, fullCode, pollutionSourceMap.keySet(), presets);
+                            for (java.util.Map.Entry<String, String> read : scan.getReads().entrySet()) {
+                                pollutionSourceMap.putIfAbsent(read.getKey(),
+                                        com.codeaudit.code_audit_backend.audit.cpg.taint.ContainerTaintLedger.TAINT_MARKER);
+                            }
+                            containerCleanReadKeys.addAll(scan.getCleanReadKeys());
+                        }
+                    }
+                    // TODO-210/J2（D14）读侧消费（flag 门控）：字段槽预注入（裸键，与写侧 D-III
+                    // 入表口径一致）+ 弱绑定降信（receiver 折叠——M6 通道，禁权威 PROVEN）
+                    if (new com.codeaudit.code_audit_backend.audit.cpg.taintv2.TaintTrackingProperties().isFieldHopEnabled()
+                            && hopOptions.safeCrossHopState() != null
+                            && !hopOptions.safeCrossHopState().getFieldTaintProjection().isEmpty()) {
+                        for (java.util.Map.Entry<String, Boolean> fe
+                                : hopOptions.safeCrossHopState().getFieldTaintProjection().entrySet()) {
+                            if (Boolean.TRUE.equals(fe.getValue())) {
+                                pollutionSourceMap.putIfAbsent(fe.getKey(), "<unknown>");
+                            }
+                        }
+                        cpgGraph.setIncompleteTaintBinding(true);
+                    }
                 } else {
                     // ── 方案 1（原逻辑）──
                     for (int i = 0; i < paramList.size(); i++) {
@@ -276,9 +330,15 @@ public class CPGFlowService {
 
                     if (srcType1 == CPGNode.NodeType.variableNode) {
                         String varName1 = srcClean1.contains(" ") ? srcClean1.substring(srcClean1.indexOf(" ") + 1) : srcClean1;
-                        src1Tainted = pollutionSourceMap.containsKey(varName1);
+                        // TODO-210/D14：this.field 读源按字段门控归一为裸键（写侧入表口径对齐）
+                        src1Tainted = pollutionSourceMap.containsKey(normalizeFieldKey(varName1, hopFieldNames));
                     } else {
                         src1Tainted = pollutionMethod.contains(srcClean1);
+                    }
+                    // TODO-209/J1 净读豁免：账本键位判净的调用键（m.get("safe")）不作为污点源
+                    // 传播（键口径 = 调用文本，与 relation source 剥 [method] 后一致；失配方向安全）
+                    if (src1Tainted && containerCleanReadKeys.contains(srcClean1)) {
+                        src1Tainted = false;
                     }
 
                     if (!src1Tainted) continue;
@@ -380,13 +440,15 @@ public class CPGFlowService {
                     if (!sourceIsWhitelisted && sourceNodeType == CPGNode.NodeType.variableNode) {
                         if (sourceVar.contains(" ")) {
                             String variableName = sourceVar.substring(sourceVar.indexOf(" ") + 1);
-                            if (pollutionSourceMap.containsKey(variableName)) {
+                            if (pollutionSourceMap.containsKey(variableName)
+                                    || pollutionSourceMap.containsKey(normalizeFieldKey(variableName, hopFieldNames))) {
                                 sourceisTainted = true;
                                 targetisTainted = true;
                             }
                         } else {
                             // P0-3 修复：裸变量名（不含空格/类型声明）也查 pollutionSourceMap
-                            if (pollutionSourceMap.containsKey(sourceVar)) {
+                            if (pollutionSourceMap.containsKey(sourceVar)
+                                    || pollutionSourceMap.containsKey(normalizeFieldKey(sourceVar, hopFieldNames))) {
                                 sourceisTainted = true;
                                 targetisTainted = true;
                             }
@@ -582,7 +644,7 @@ public class CPGFlowService {
                             log.debug("Sink 仅方法名匹配（无类信息）: method={}", kMethod);
                             cpgGraph.setIsContinue(true);
                             collectTaintedArgIndices(cpgGraph, dataFlowRelations, k, pollutionSourceMap,
-                                    pollutionMethod);
+                                    pollutionMethod, method, fullCode, containerCleanReadKeys, hopFieldNames);
                             continue;
                         }
 
@@ -633,7 +695,7 @@ public class CPGFlowService {
                         if (classMatch) {
                             cpgGraph.setIsContinue(true);
                             collectTaintedArgIndices(cpgGraph, dataFlowRelations, k, pollutionSourceMap,
-                                    pollutionMethod);
+                                    pollutionMethod, method, fullCode, containerCleanReadKeys, hopFieldNames);
                         } else {
                             // B2 断因跟踪：方法名命中但类名双失配（接口→实现类 / this / 裸静态名）
                             classNameMismatchSeen = true;
@@ -671,6 +733,9 @@ public class CPGFlowService {
                                 pollutionSourceMap, pollutionMethod);
                     }
                 }
+                // TODO-210/J2：字段槽提取挂 sink 段后（与 sink 命中无关——无 sink 跳的字段写
+                // 同样是跨跳投影来源；dataFlowRelations/pollutionSourceMap 声明层；flag 在函数内）
+                collectFieldProjection(cpgGraph, dataFlowRelations, pollutionSourceMap, hopFieldNames);
             }
         }
 
@@ -985,16 +1050,105 @@ public class CPGFlowService {
 
     private boolean isRelationSourceTainted(CodeParser.DataFlowRelation relation,
             HashMap<String, String> pollutionSourceMap, Set<String> pollutionMethod) {
+        return isRelationSourceTainted(relation, pollutionSourceMap, pollutionMethod, null);
+    }
+
+    /** TODO-209/J1：cleanReadKeys 内的调用键（账本键位判净）不作污点源。 */
+    private boolean isRelationSourceTainted(CodeParser.DataFlowRelation relation,
+            HashMap<String, String> pollutionSourceMap, Set<String> pollutionMethod,
+            Set<String> cleanReadKeys) {
+        return isRelationSourceTainted(relation, pollutionSourceMap, pollutionMethod, cleanReadKeys, null);
+    }
+
+    /** TODO-210/D14：fieldNames 非 null 时 this.field 读源按字段门控归一（提取下跳索引可收字段实参）。 */
+    private boolean isRelationSourceTainted(CodeParser.DataFlowRelation relation,
+            HashMap<String, String> pollutionSourceMap, Set<String> pollutionMethod,
+            Set<String> cleanReadKeys, Set<String> fieldNames) {
         String source = relation.getSourceVariable().trim().replace("[method]", "");
+        if (cleanReadKeys != null && !cleanReadKeys.isEmpty() && cleanReadKeys.contains(source)) {
+            return false;
+        }
         String varName = source.contains(" ") ? source.substring(source.indexOf(" ") + 1) : source;
-        return pollutionSourceMap.containsKey(varName) || pollutionMethod.contains(source);
+        return pollutionSourceMap.containsKey(normalizeFieldKey(varName, fieldNames))
+                || pollutionSourceMap.containsKey(varName)
+                || pollutionMethod.contains(source);
+    }
+
+    /** TODO-210/D14 读侧键归一：`xxx.yyy` 形态且 yyy ∈ 字段表 → 末段裸键；
+     *  其余原样返回（受门控防 a.b 局部链误归一）。static 供测试直测。 */
+    static String normalizeFieldKey(String key, Set<String> fieldNames) {
+        if (fieldNames == null || fieldNames.isEmpty() || key == null) {
+            return key;
+        }
+        int dot = key.lastIndexOf('.');
+        if (dot <= 0 || dot >= key.length() - 1) {
+            return key;
+        }
+        String tail = key.substring(dot + 1).trim();
+        return fieldNames.contains(tail) ? tail : key;
+    }
+
+    /** TODO-209/J1 容器键位投影提取（flag 门控）：实参是已注册且非 ⊤ 的容器 → 全键位视图
+     * 入 CPGGraph.taintedArgContainerProjections；⊤/未注册/空视图不置条目（接收跳整体保守）。
+     * 提取失败静默（账本语义：失败不阻断主分析）。 */
+    private void collectContainerProjection(CPGGraph cpgGraph, int idx, String varName,
+            HashMap<String, String> pollutionSourceMap,
+            CodeParser.MethodInfo method, String fullCode) {
+        if (method == null || fullCode == null
+                || !new com.codeaudit.code_audit_backend.audit.cpg.taintv2.TaintTrackingProperties().isContainerHopEnabled()) {
+            return;
+        }
+        try {
+            Map<String, Boolean> projection = com.codeaudit.code_audit_backend.audit.cpg.taint.ContainerTaintLedger
+                    .extractTaintedProjection(method, fullCode, pollutionSourceMap.keySet(), varName);
+            if (projection != null) {
+                cpgGraph.getTaintedArgContainerProjections().put(idx, projection);
+            }
+        } catch (Exception e) {
+            log.debug("容器键位投影提取失败（idx={} var={}）：{}", idx, varName, e.getMessage());
+        }
+    }
+
+    /** TODO-210/J2（D14）写侧证明（flag 门控）：扫本跳 relations 中"目标是字段表内字段名的
+     *  var→var 关系且源已污"→ 字段槽投影（跳内最后污写胜出=relations 线序天然覆盖；净写不
+     *  put——单向只增不杀，D6 完整作用域留独立方案）。receiver 已折叠（this.f/obj.f→f），
+     *  消费侧弱绑定降信。 */
+    private void collectFieldProjection(CPGGraph cpgGraph,
+            List<CodeParser.DataFlowRelation> dataFlowRelations,
+            HashMap<String, String> pollutionSourceMap,
+            Set<String> hopFieldNames) {
+        if (hopFieldNames.isEmpty() || dataFlowRelations == null
+                || !new com.codeaudit.code_audit_backend.audit.cpg.taintv2.TaintTrackingProperties().isFieldHopEnabled()) {
+            return;
+        }
+        try {
+            for (CodeParser.DataFlowRelation relation : dataFlowRelations) {
+                if (relation.getArgIndex() >= 0 || relation.getTargetVariable() == null) {
+                    continue; // 只看 var→var（赋值）关系
+                }
+                String target = relation.getTargetVariable().trim().replace("[method]", "");
+                if (target.contains("(")) {
+                    continue; // 调用目标非字段写
+                }
+                String fieldName = target.contains(" ") ? target.substring(target.indexOf(" ") + 1) : target;
+                if (!hopFieldNames.contains(fieldName)) {
+                    continue;
+                }
+                if (isRelationSourceTainted(relation, pollutionSourceMap,
+                        java.util.Collections.emptySet(), hopFieldNames)) {
+                    cpgGraph.getTaintedFieldProjection().put(fieldName, Boolean.TRUE);
+                }
+            }
+        } catch (Exception e) {
+            log.debug("字段槽投影提取失败：{}", e.getMessage());
+        }
     }
 
     private void collectTaintedArgIndicesFromSinkCall(CPGGraph cpgGraph,
             List<CodeParser.DataFlowRelation> dataFlowRelations, String nextMethod,
             HashMap<String, String> pollutionSourceMap, Set<String> pollutionMethod) {
         collectTaintedArgIndices(cpgGraph, dataFlowRelations, "." + nextMethod, pollutionSourceMap,
-                pollutionMethod);
+                pollutionMethod, null, null, null, null);
     }
 
     /**
@@ -1006,6 +1160,32 @@ public class CPGFlowService {
             String sinkMethodFQN,
             HashMap<String, String> pollutionSourceMap,
             Set<String> pollutionMethod) {
+        collectTaintedArgIndices(cpgGraph, dataFlowRelations, sinkMethodFQN, pollutionSourceMap,
+                pollutionMethod, null, null, null, null);
+    }
+
+    private void collectTaintedArgIndices(CPGGraph cpgGraph,
+            List<CodeParser.DataFlowRelation> dataFlowRelations,
+            String sinkMethodFQN,
+            HashMap<String, String> pollutionSourceMap,
+            Set<String> pollutionMethod,
+            CodeParser.MethodInfo containerProjectionMethod,
+            String containerProjectionFullCode) {
+        collectTaintedArgIndices(cpgGraph, dataFlowRelations, sinkMethodFQN, pollutionSourceMap,
+                pollutionMethod, containerProjectionMethod, containerProjectionFullCode, null, null);
+    }
+
+    /** TODO-209/J1：containerProjectionCtx 非 null 且 flag 开启时，对命中的容器实参提取键位投影；
+     *  cleanReadKeys 非 null 时净读调用键不作跨跳污点源（净读实参不向下一跳传污点）。 */
+    private void collectTaintedArgIndices(CPGGraph cpgGraph,
+            List<CodeParser.DataFlowRelation> dataFlowRelations,
+            String sinkMethodFQN,
+            HashMap<String, String> pollutionSourceMap,
+            Set<String> pollutionMethod,
+            CodeParser.MethodInfo containerProjectionMethod,
+            String containerProjectionFullCode,
+            Set<String> cleanReadKeys,
+            Set<String> hopFieldNames) {
         // H1 修复：sinkSimpleName 先剥括号，再用精确后缀匹配（".methodName(" 或 ".methodName()"），
         // 防止：① 空串匹配所有 target；② "exec" 误匹配 "execCommand"、"executeRaw" 等。
         String rawSinkPart = sinkMethodFQN.contains(".")
@@ -1041,7 +1221,7 @@ public class CPGFlowService {
             if (!matchesSinkCallTarget(target, sinkSimpleName, sinkSuffix, sinkSuffixNoP)) {
                 continue;
             }
-            if (isRelationSourceTainted(relation, pollutionSourceMap, pollutionMethod)) {
+            if (isRelationSourceTainted(relation, pollutionSourceMap, pollutionMethod, cleanReadKeys, hopFieldNames)) {
                 int idx = relation.getArgIndex();
                 String source = relation.getSourceVariable().trim().replace("[method]", "");
                 String varName = source.contains(" ") ? source.substring(source.indexOf(" ") + 1) : source;
@@ -1049,6 +1229,8 @@ public class CPGFlowService {
                     cpgGraph.getTaintedArgVarNames().put(idx, varName);
                     // B5：携带实参类型（未知为 "<unknown>"），供下一跳弱绑定做类型校验
                     cpgGraph.getTaintedArgVarTypes().put(idx, pollutionSourceMap.get(varName));
+                    collectContainerProjection(cpgGraph, idx, varName, pollutionSourceMap,
+                            containerProjectionMethod, containerProjectionFullCode);
                     log.debug("Sink {} 第 {} 号参数被污染（来源变量={}）", sinkSimpleName, idx, varName);
                 }
             }
@@ -1064,7 +1246,7 @@ public class CPGFlowService {
                 if (!matchesSinkCallTarget(target, sinkSimpleName, sinkSuffix, sinkSuffixNoP)) {
                     continue;
                 }
-                if (isRelationSourceTainted(relation, pollutionSourceMap, pollutionMethod)) {
+                if (isRelationSourceTainted(relation, pollutionSourceMap, pollutionMethod, cleanReadKeys, hopFieldNames)) {
                     int idx = relation.getArgIndex() >= 0 ? relation.getArgIndex() : 0;
                     String source = relation.getSourceVariable().trim().replace("[method]", "");
                     String varName = source.contains(" ") ? source.substring(source.indexOf(" ") + 1) : source;
@@ -1072,6 +1254,8 @@ public class CPGFlowService {
                         cpgGraph.getTaintedArgVarNames().put(idx, varName);
                         // B5：携带实参类型（未知为 "<unknown>"），供下一跳弱绑定做类型校验
                         cpgGraph.getTaintedArgVarTypes().put(idx, pollutionSourceMap.get(varName));
+                        collectContainerProjection(cpgGraph, idx, varName, pollutionSourceMap,
+                                containerProjectionMethod, containerProjectionFullCode);
                         log.debug("Sink {} 降级模式：第 {} 号参数被污染（来源变量={}）", sinkSimpleName, idx, varName);
                     }
                 }

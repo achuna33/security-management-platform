@@ -213,6 +213,47 @@ class AiAuditAnswerParserTest {
     }
 
     @Test
+    void strictJsonAcceptsVulnerableWithExploitationSteps() {
+        String tail = "\"taint_source_ok\":\"是\","
+                + "\"taint_source_evidence\":\"request.getParameter 可控\","
+                + "\"reaches_sink_ok\":\"是\","
+                + "\"reaches_sink_evidence\":\"污点进入 sink\","
+                + "\"no_effective_sanitizer_ok\":\"是\","
+                + "\"sanitizer_evidence\":\"无过滤\","
+                + "\"need_more_information\":false,"
+                + "\"information_request_reason\":\"\","
+                + "\"requested_methods\":[],"
+                + "\"method\":\"\"";
+        String withSteps = strictJson("存在漏洞！", "success", tail)
+                .replace("\"exploitation_steps\":\"\"",
+                        "\"exploitation_steps\":\"1) GET /files?path=../../etc/passwd 2) 响应含 root:! 即成功\"");
+        AiAuditAnswerParser.ParsedAiAnswer parsed =
+                AiAuditAnswerParser.parse(withSteps);
+
+        assertTrue(parsed.isStrictJson());
+        assertEquals("存在漏洞！", parsed.isVulnerable);
+    }
+
+    @Test
+    void strictJsonRejectsVulnerableWithoutExploitationSteps() {
+        AiAuditAnswerParser.ParsedAiAnswer parsed =
+                AiAuditAnswerParser.parse(strictJson("存在漏洞！", "success",
+                        "\"taint_source_ok\":\"是\","
+                                + "\"taint_source_evidence\":\"request.getParameter 可控\","
+                                + "\"reaches_sink_ok\":\"是\","
+                                + "\"reaches_sink_evidence\":\"污点进入 sink\","
+                                + "\"no_effective_sanitizer_ok\":\"是\","
+                                + "\"sanitizer_evidence\":\"无过滤\","
+                                + "\"need_more_information\":false,"
+                                + "\"information_request_reason\":\"\","
+                                + "\"requested_methods\":[],"
+                                + "\"method\":\"\""));
+
+        assertFalse(parsed.isStrictJson());
+        assertFalse(parsed.hasStructuredConclusion());
+    }
+
+    @Test
     void strictJsonRejectsMissingTopLevelFields() {
         String answer = "{\"is_vulnerable\":\"需要人工复核\",\"status\":\"success\",\"method\":\"\"}";
         AiAuditAnswerParser.ParsedAiAnswer parsed = AiAuditAnswerParser.parse(answer);
@@ -423,6 +464,7 @@ class AiAuditAnswerParserTest {
                 + "\"function_name\":\"test\",\"code_snippet\":\"return sink();\","
                 + "\"issue_description\":\"test frame\"}],"
                 + "\"fix_suggestions\":\"补充验证\","
+                + "\"exploitation_steps\":\"\","
                 + "\"status\":\"" + status + "\","
                 + tail
                 + "}";

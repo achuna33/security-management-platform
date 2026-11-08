@@ -3,9 +3,8 @@ package handler
 // 生成样本 go-generate-datasets@v1｜xss/vuln3/src1｜vulnerable
 
 import (
-	"net/http"
 	"fmt"
-	_ "embed"
+	"net/http"
 )
 
 var db *sql.DB

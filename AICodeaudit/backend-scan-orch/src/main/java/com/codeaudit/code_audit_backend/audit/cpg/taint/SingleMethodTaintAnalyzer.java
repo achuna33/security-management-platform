@@ -34,7 +34,24 @@ public final class SingleMethodTaintAnalyzer {
                                  String methodEntry,
                                  TaintSinkSpec sinkSpec,
                                  List<com.codeaudit.code_audit_backend.analysis.framework.FrameworkModelEntry> frameworkSourceEntries) {
-        return analyzeCore(parseResult, fullCode, methodEntry, sinkSpec, frameworkSourceEntries, false);
+        return analyzeCore(parseResult, fullCode, methodEntry, sinkSpec, frameworkSourceEntries, false, null);
+    }
+
+    /**
+     * TODO-211/J3②：跨类 helper 判净注入重载。
+     *
+     * @param crossFileHelperSources 跨类 callee 简名 → helper 所在类完整源码（调用方经
+     *        制品索引解析并缓存；null/空 = 无跨类扩展）。判净结果并入 cleanHelpers 表
+     *        （TRUE only——语义只收窄不放宽，与同文件摘要同向）。
+     */
+    public static Result analyze(CodeParser.ParseResult parseResult,
+                                 String fullCode,
+                                 String methodEntry,
+                                 TaintSinkSpec sinkSpec,
+                                 List<com.codeaudit.code_audit_backend.analysis.framework.FrameworkModelEntry> frameworkSourceEntries,
+                                 java.util.Map<String, String> crossFileHelperSources) {
+        return analyzeCore(parseResult, fullCode, methodEntry, sinkSpec, frameworkSourceEntries, false,
+                crossFileHelperSources);
     }
 
     /**
@@ -85,6 +102,17 @@ public final class SingleMethodTaintAnalyzer {
                                       TaintSinkSpec sinkSpec,
                                       List<com.codeaudit.code_audit_backend.analysis.framework.FrameworkModelEntry> frameworkSourceEntries,
                                       boolean forceAllParamsTainted) {
+        return analyzeCore(parseResult, fullCode, methodEntry, sinkSpec, frameworkSourceEntries,
+                forceAllParamsTainted, null);
+    }
+
+    private static Result analyzeCore(CodeParser.ParseResult parseResult,
+                                      String fullCode,
+                                      String methodEntry,
+                                      TaintSinkSpec sinkSpec,
+                                      List<com.codeaudit.code_audit_backend.analysis.framework.FrameworkModelEntry> frameworkSourceEntries,
+                                      boolean forceAllParamsTainted,
+                                      java.util.Map<String, String> crossFileHelperSources) {
         if (parseResult == null || sinkSpec == null || !sinkSpec.hasSinkPattern()) {
             return Result.inconclusive("缺少单方法 Sink 规则或方法解析结果");
         }
@@ -130,14 +158,17 @@ public final class SingleMethodTaintAnalyzer {
         // 容器污点账本（第三轮能力提升，docs/容器污点账本设计与逐例预测.md）：键/索引敏感的
         // 容器读点判定，替代已移除的 L0 整容器桥——只把「读出污点」并入种子（带账本命中理由），
         // 干净读在桥移除后天然干净。剪枝门（forceAllParamsTainted）不适用（口径是超集假设）。
+        Set<String> containerCleanReadKeys = java.util.Collections.emptySet();
         if (!forceAllParamsTainted && fullCode != null && !tainted.isEmpty()) {
-            Map<String, String> containerReads = ContainerTaintLedger.scan(
-                    method, fullCode, new HashSet<String>(tainted.keySet()));
+            ContainerTaintLedger.ScanResult containerScan = ContainerTaintLedger.scan(
+                    method, fullCode, new HashSet<String>(tainted.keySet()), null);
+            Map<String, String> containerReads = containerScan.getReads();
             for (Map.Entry<String, String> containerRead : containerReads.entrySet()) {
                 if (!tainted.containsKey(containerRead.getKey())) {
                     tainted.put(containerRead.getKey(), ContainerTaintLedger.TAINT_MARKER);
                 }
             }
+            containerCleanReadKeys = containerScan.getCleanReadKeys();
         }
         if (forceAllParamsTainted && tainted.isEmpty()) {
             // 全参强制模式下不应到达（形参非空才进来）；防御性保守返回
@@ -163,6 +194,41 @@ public final class SingleMethodTaintAnalyzer {
         Map<String, Boolean> sameFileCleanHelpers = fullCode != null
                 ? SameFileMethodSummarizer.summarizeCleanHelpers(parseResult, fullCode, method.getName())
                 : Collections.<String, Boolean>emptyMap();
+        // TODO-211/J3②：跨类 helper 判净合流——relations 中的跨类 callee（简名不在本类
+        // 方法集但在注入表内）经同构摘要判净后并入 cleanHelpers（TRUE only，只收窄不放宽）。
+        // callee 识别按 fixpoint 将要消费的方法键简名口径（与 methodSimpleName 同源）。
+        if (crossFileHelperSources != null && !crossFileHelperSources.isEmpty()) {
+            java.util.Set<String> localNames = new HashSet<String>();
+            if (parseResult.getMethods() != null) {
+                for (CodeParser.MethodInfo m : parseResult.getMethods()) {
+                    localNames.add(m.getName());
+                }
+            }
+            List<CodeParser.DataFlowRelation> relationView = relations;
+            for (String callee : crossFileHelperSources.keySet()) {
+                if (localNames.contains(callee) || sameFileCleanHelpers.containsKey(callee)) {
+                    continue; // 同文件优先，不重复
+                }
+                boolean referenced = false;
+                if (relationView != null) {
+                    for (CodeParser.DataFlowRelation r : relationView) {
+                        String tv = r.getTargetVariable();
+                        if (tv != null && tv.contains("[method]") && methodSimpleName(clean(tv)).equals(callee)) {
+                            referenced = true;
+                            break;
+                        }
+                    }
+                }
+                if (!referenced) {
+                    continue;
+                }
+                Boolean crossClean = SameFileMethodSummarizer.summarizeCrossFileCleanHelper(
+                        callee, crossFileHelperSources.get(callee));
+                if (Boolean.TRUE.equals(crossClean)) {
+                    sameFileCleanHelpers.put(callee, Boolean.TRUE);
+                }
+            }
+        }
         if (!sameFileCleanHelpers.isEmpty()) {
             // parser 的类型导向 arg→result 直连桥（第三轮②）绕过方法键把实参污点直连
             // 返回值变量——须把 CLEAN helper 调用行上的直连桥一并拦截，否则摘要失效
@@ -180,6 +246,10 @@ public final class SingleMethodTaintAnalyzer {
         relations = removeCarrierOnlyCallResults(relations);
         Set<String> taintedMethods = new HashSet<String>();
         Set<String> cleanValues = new HashSet<String>();
+        // TODO-209/J1 净读出污点通道：账本键位判净的调用键（m.get("safe")）预置进 cleanValues，
+        // 抵消 isTainted 词边界正则对 receiver 整体污的拉污（\bm\b 匹配）——与 sanitizer/
+        // CLEAN helper 同通道；键失配方向安全（仅 FP 不消减，不产 FN）。
+        cleanValues.addAll(containerCleanReadKeys);
         Set<Integer> sinkIndices = new LinkedHashSet<Integer>();
         Set<Integer> dangerous = sinkSpec.dangerousArgumentIndices(sinkSpec.getSinkLogicalId());
         Map<String, String> receiverTypes = collectReceiverTypes(method);

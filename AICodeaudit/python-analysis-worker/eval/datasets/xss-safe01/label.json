@@ -1,0 +1,8 @@
+{
+  "sampleId": "xss-safe01",
+  "countsTowardMetrics": true,
+  "category": "xss",
+  "vulnerable": false,
+  "expectedFinding": "",
+  "generatedBy": "python-generate-datasets@v1"
+}

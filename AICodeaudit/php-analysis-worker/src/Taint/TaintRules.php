@@ -15,8 +15,11 @@ namespace AICodeaudit\PhpAnalysisWorker\Taint;
  */
 final class TaintRules
 {
-    /** 超全局 Source：$_GET/$_POST/... 任意下标取值即污点（数组粗粒度）。统一小写比较。 */
-    public const SUPER_GLOBALS = ['_get', '_post', '_request', '_cookie', '_files', '_server'];
+    /**
+     * 超全局 Source：$_GET/$_POST/... 任意下标取值即污点（数组粗粒度）。统一小写比较。
+     * TODO-205/P1：$argv（register_argc_argv CLI 参数）——裸变量引用即污点（CLI 输入面）。
+     */
+    public const SUPER_GLOBALS = ['_get', '_post', '_request', '_cookie', '_files', '_server', 'argv'];
 
     /**
      * 方法调用 Source：接收者变量名（小写，含 $this->request 属性链）=> 允许的方法名（小写）。
@@ -27,7 +30,13 @@ final class TaintRules
      */
     public const REQUEST_VAR_METHODS = [
         'request' => ['input', 'get', 'query', 'post', 'all', 'only', 'except', 'param',
-            'getpost', 'getpostget'],
+            'getpost', 'getpostget',
+            // TODO-205/P2：Laravel Request::json($key) 直接调用形态（此前只有 ->json bag 后缀形态）
+            'json'],
+        // TODO-205/P2：常见短名 $req（调研 §3.3-2「$req->input() 变量名不匹配即漏」——
+        // 检出可经参数播种兜住但档位落 UNKNOWN 20，源识别命中后升 WEB_REQUEST 50）
+        'req' => ['input', 'get', 'query', 'post', 'all', 'only', 'except', 'param',
+            'getpost', 'getpostget', 'json'],
         'input' => ['post', 'get', 'get_post', 'cookie', 'server', 'user_agent'],
     ];
 
@@ -44,7 +53,15 @@ final class TaintRules
      * 全局函数 Source（小写函数名；ThinkPHP input()/param()，Laravel 助手 request()；
      * TODO-138：getallheaders()/apache_request_headers() 返回全部 HTTP 请求头，Header 是一等 Web 输入源）。
      */
-    public const SOURCE_FUNCTIONS = ['request', 'input', 'param', 'getallheaders', 'apache_request_headers'];
+    public const SOURCE_FUNCTIONS = ['request', 'input', 'param', 'getallheaders', 'apache_request_headers',
+        // TODO-205/P1：filter_input(INPUT_*, key) 任何 INPUT_* 都读外部输入——无条件源
+        'filter_input'];
+
+    /**
+     * TODO-205/P1 CLI 条件源：函数名 => 须有实参为 STDIN 常量（fgets($fh) 普通文件读非源）。
+     * 与 SOURCE_FUNCTIONS 的区别：非无条件——实参无 STDIN 时按普通调用处理。
+     */
+    public const STDIN_SOURCE_CALLS = ['fgets', 'stream_get_contents', 'fread', 'stream_get_line'];
 
     /**
      * 高阶函数表（T-02）：fn => [回调实参下标, 数据实参下标]。

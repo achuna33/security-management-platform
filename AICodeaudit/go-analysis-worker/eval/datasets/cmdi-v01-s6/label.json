@@ -1,0 +1,8 @@
+{
+  "sampleId": "cmdi-v01-s6",
+  "countsTowardMetrics": true,
+  "category": "cmdi",
+  "vulnerable": true,
+  "expectedFinding": "exec.Command 污点参数（exec.command args[0,2]）",
+  "generatedBy": "go-generate-datasets@v1"
+}

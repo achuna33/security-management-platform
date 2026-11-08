@@ -21,6 +21,7 @@ import ControlArgumentCard from '../components/entryPatrol/ControlArgumentCard';
 import { findPatrolResult } from '../components/entryPatrol/api';
 import type { PatrolResultRow } from '../components/entryPatrol/types';
 import HttpRequestTemplatePanel from '../components/HttpRequestTemplatePanel';
+import AiAuditSummaryCard from '../components/AiAuditSummaryCard';
 
 const { Title, Text } = Typography;
 const { Option } = Select;
@@ -1199,7 +1200,8 @@ const Vulnerabilities: React.FC = () => {
                         <Title level={5} style={{ fontWeight: 600, marginBottom: '8px' }}>
                           AI审查结果
                         </Title>
-                        <Text>{record.aiAuditResult}</Text>
+                        {/* 结构化展示三要素判定/传播路径/调用栈证据；原始 JSON 收进卡片底部折叠 + 复制 */}
+                        <AiAuditSummaryCard aiAuditResult={record.aiAuditResult} />
                       </div>
                     )}
 

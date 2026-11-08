@@ -73,6 +73,61 @@ public class PathVerdictDeriver {
     }
 
     /**
+     * P6：组代表路径被单发 force 重审后，把其派生成员的旧结论零成本再对齐。
+     *
+     * <p>场景：批量审计按语义组派生回填成员后，用户在抽屉里只重审了代表路径（或某成员
+     * 恰为代表）——代表拿到新结论，成员仍持旧派生结论，聚合口径与溯源不一致。派生本就是
+     * 「同语义组共享答案」的复制回填（无 LLM 成本），故代表结论更新后成员应当跟随。</p>
+     *
+     * @return 再派生对齐的成员行（无成员/代表无结论时为空）
+     */
+    public List<VulnerabilityAuditPath> rederiveMembersOfRepresentative(Long representativePathId,
+                                                                        HitDefectAuditModelSnapshot modelSnapshot,
+                                                                        int llmCalls) {
+        if (representativePathId == null) {
+            return Collections.emptyList();
+        }
+        VulnerabilityAuditPath representative = vulnerabilityAuditPathService.findPath(representativePathId);
+        if (representative == null || representative.getVulnerabilityId() == null) {
+            return Collections.emptyList();
+        }
+        String conclusion = representative.getAiAuditConclusion();
+        // 代表无白名单结论（如守卫改写前异常态）时不对齐，交由补审/复核，宁缺毋滥
+        if (conclusion == null || conclusion.trim().isEmpty()) {
+            return Collections.emptyList();
+        }
+        List<VulnerabilityAuditPath> members = new ArrayList<VulnerabilityAuditPath>();
+        for (VulnerabilityAuditPath candidate : vulnerabilityAuditPathService
+                .listActivePaths(representative.getVulnerabilityId())) {
+            if (candidate != null && representativePathId.equals(candidate.getDerivedFrom())
+                    && !representativePathId.equals(candidate.getId())) {
+                members.add(candidate);
+            }
+        }
+        if (members.isEmpty()) {
+            return Collections.emptyList();
+        }
+        String groupKey = members.get(0).getGroupKey();
+        String wrapped = wrapDerivedResult(representative, groupKey, members.size() + 1);
+        List<VulnerabilityAuditPath> rederived = new ArrayList<VulnerabilityAuditPath>(members.size());
+        for (VulnerabilityAuditPath member : members) {
+            try {
+                rederived.add(vulnerabilityAuditPathService.saveDerivedPathResult(
+                        member.getId(), groupKey, representative.getId(),
+                        wrapped, conclusion, modelSnapshot, llmCalls));
+            } catch (Exception e) {
+                log.warn("代表重审后再派生失败 repPathId={} memberPathId={}：{}",
+                        representative.getId(), member.getId(), e.getMessage());
+            }
+        }
+        if (!rederived.isEmpty()) {
+            log.info("[AI审计][路径分组] 代表路径重审后成员再派生对齐 repPathId={} members={}",
+                    representative.getId(), rederived.size());
+        }
+        return rederived;
+    }
+
+    /**
      * 组会话未产出结论（failed/skipped）时给成员同步终态标记——不派生、不继承错误，
      * 由组级补审轮重试后重新派生。
      */

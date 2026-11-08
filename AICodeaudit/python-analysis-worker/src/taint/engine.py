@@ -65,6 +65,22 @@ def coarse_source_kind(kind):
     return COARSE_SOURCE_KINDS.get(kind, kind)
 
 
+# TODO-203 契约第二批：basePercent 维度（contracts/source-taxonomy-v1 唯一权威刻度，
+# tests/test_taxonomy.py 断言与 taxonomy.json 一致——任一漂移即测试失败）。
+# CLI_ARG 是 Python 方言粗档（契约 categories 有 CLI_ARG 细档、kinds 无对应档）→
+# 映射 UNKNOWN(20) 保守值（CLI 输入源置信度低于 Web 入口，与契约 UNKNOWN 档语义吻合）。
+SOURCE_KIND_BASE_PERCENT = {
+    'WEB_REQUEST': 50,
+    'FILE_UPLOAD': 45,
+    'CLI_ARG': 20,
+    'UNKNOWN': 20,
+}
+
+
+def base_percent_for(kind):
+    return SOURCE_KIND_BASE_PERCENT.get(kind, 20)
+
+
 def fine_source_category(kind, category):
     """细档对齐 PHP 契约：HTTP_* 枚举优先；已是粗档名（helper-return 场景）用原 category。"""
     if kind and kind not in COARSE_SOURCE_KINDS.values():
@@ -678,6 +694,13 @@ class FunctionAnalyzer(object):
     def expr_UnaryOp(self, node):
         return self.eval_taint(node.operand)
 
+    def expr_Await(self, node):
+        # TODO-207/Y1 异步源形态：await request.body()/json()（FastAPI/Starlette Request 载体）——
+        # 此前无 expr_Await 分派，Await 落"未知表达式"分支只遍历子节点不返回结果，
+        # `raw = await request.body()` 的源污点被丢弃（fn 根因）。语义：Await 的求值结果
+        # 即其 value 的求值结果（传播、源匹配、sink 判定全部透传）。
+        return self.eval_taint(node.value)
+
     def expr_Call(self, node):
         return self.analyze_call(node)
 
@@ -919,6 +942,7 @@ class FunctionAnalyzer(object):
             'sourceCategory': fine_source_category(taint.source_kind, taint.source_category),
             'scoreBreakdown': {
                 'score': confidence,
+                'basePercent': base_percent_for(coarse_source_kind(taint.source_kind)),
                 'propagationRatio': 1.0 if verdict == 'PROVEN' else 0.0,
                 'gapCreditRatio': 0.0,
                 'sinkConfirmed': verdict == 'PROVEN',
@@ -978,6 +1002,7 @@ class FunctionAnalyzer(object):
             'sourceCategory': fine_source_category(taint.source_kind, taint.source_category),
             'scoreBreakdown': {
                 'score': PROVEN,
+                'basePercent': base_percent_for(coarse_source_kind(taint.source_kind)),
                 'propagationRatio': 1.0,
                 'gapCreditRatio': 0.0,
                 'sinkConfirmed': True,
@@ -1028,6 +1053,7 @@ class FunctionAnalyzer(object):
             'sourceCategory': None,
             'scoreBreakdown': {
                 'score': confidence,
+                'basePercent': base_percent_for('UNKNOWN'),
                 'propagationRatio': 0.0,
                 'gapCreditRatio': 0.0,
                 'sinkConfirmed': False,
@@ -1141,6 +1167,7 @@ class PatternDetector(ast.NodeVisitor):
             'sourceCategory': None,
             'scoreBreakdown': {
                 'score': confidence,
+                'basePercent': base_percent_for('UNKNOWN'),
                 'propagationRatio': 0.0,
                 'gapCreditRatio': 0.0,
                 'sinkConfirmed': confirmed,

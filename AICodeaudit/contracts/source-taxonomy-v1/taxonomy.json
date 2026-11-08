@@ -1,6 +1,6 @@
 {
   "version": "1",
-  "description": "跨语言 Web 输入源(source)分类契约——各语言 worker 的 sourceKind 档位/基础分/封顶规则以本文件为唯一权威定义。权威实现:Java(SourceClassifier)/Go(confidence.go),其余 worker 按 workerSupport 矩阵支持子集。",
+  "description": "跨语言 Web 输入源(source)分类契约——各语言 worker 的 sourceKind 档位/基础分/封顶规则以本文件为唯一权威定义。权威实现:Java(SourceClassifier)/Go(confidence.go),其余 worker 按 workerSupport 矩阵支持子集。方言档注记:Go 的 ENV_CONFIG(20) 是 Go 独有扩展档(与 UNKNOWN 同刻度,taxonomy_test.go 锁定),不入契约 kinds;Python 的 CLI_ARG 粗档映射 UNKNOWN(20)。",
   "kinds": [
     { "name": "WEB_REQUEST", "basePercent": 50, "allParameterTaint": false, "identifiedUntrustedEntry": true },
     { "name": "FILE_UPLOAD", "basePercent": 45, "allParameterTaint": false, "identifiedUntrustedEntry": true },
@@ -23,9 +23,9 @@
   "workerSupport": {
     "java": { "kinds": "all(8)", "basePercent": true, "assumedCap": true, "authority": "SourceClassifier + TaintConfidencePolicy/TaintEvidenceVerdictPolicy" },
     "go": { "kinds": "all(8,与 Java 对齐)", "basePercent": true, "assumedCap": true, "authority": "confidence.go sourceKindBase + verdict.go" },
-    "php": { "kinds": "WEB_REQUEST/FILE_UPLOAD/DESERIALIZATION/UNKNOWN(4)", "basePercent": "display-only(scoreBreakdown)", "assumedCap": "n/a(无 ASSUMED 档)", "authority": "TaintEngine taxonomyFromOrigin" },
-    "node": { "kinds": "WEB_REQUEST/ASSUMED_ALL_PARAMS/UNKNOWN(3)", "basePercent": false, "assumedCap": true, "authority": "pipeline.js" },
-    "csharp": { "kinds": "WEB_REQUEST/UNKNOWN(事后文本推断)", "basePercent": false, "assumedCap": "n/a", "authority": "FactsDocument.InferSourceKind" },
-    "python": { "kinds": "粗档 WEB_REQUEST/FILE_UPLOAD/CLI_ARG + 细档 category", "basePercent": false, "assumedCap": "n/a(无参数回退)", "authority": "engine.py COARSE_SOURCE_KINDS" }
+    "php": { "kinds": "WEB_REQUEST/FILE_UPLOAD/DESERIALIZATION/UNKNOWN(4)", "basePercent": "true(全路径落档:php-hops 按档位/static 路径 UNKNOWN 20;confidence 公式不动——CANDIDATE 0.45 跨引擎校准契约)", "assumedCap": "n/a(无 ASSUMED 档)", "authority": "TaintEngine SOURCE_KIND_BASE_PERCENT + taxonomyFromOrigin" },
+    "node": { "kinds": "WEB_REQUEST/ASSUMED_ALL_PARAMS/UNKNOWN(3)", "basePercent": true, "assumedCap": true, "authority": "pipeline.js SOURCE_KIND_BASE_PERCENT" },
+    "csharp": { "kinds": "WEB_REQUEST/UNKNOWN(编译期种子档位 hint 优先,IL 行级保留事后文本推断)", "basePercent": true, "assumedCap": "n/a", "authority": "FindingBuilder.SourceKindBasePercent" },
+    "python": { "kinds": "粗档 WEB_REQUEST/FILE_UPLOAD/CLI_ARG(→UNKNOWN 20) + 细档 category", "basePercent": true, "assumedCap": "n/a(无参数回退)", "authority": "engine.py SOURCE_KIND_BASE_PERCENT" }
   }
 }

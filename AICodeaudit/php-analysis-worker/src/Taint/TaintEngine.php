@@ -2292,6 +2292,16 @@ final class TaintEngine
         // 用户自定义同名函数遮蔽时降级为普通调用（不误当框架 Source）。
         // T-04 文件级遮蔽：按 PHP 函数解析序（同命名空间 → 全局）以调用文件判定，
         // 不再按项目级名字存在性误杀其他文件的框架 Source
+        // TODO-205/P1：CLI 条件源——fgets(STDIN)/stream_get_contents(STDIN) 族（实参含 STDIN
+        // 常量才为源；fgets($fh) 普通文件读按普通调用处理，kind 归 UNKNOWN 档 CLI 输入面）
+        if (in_array($short, TaintRules::STDIN_SOURCE_CALLS, true)) {
+            foreach (CallArgs::of($node) as $arg) {
+                if ($arg->value instanceof Node\Expr\ConstFetch
+                    && strtolower((string) $arg->value->name) === 'stdin') {
+                    return $this->result(self::KINDS);
+                }
+            }
+        }
         if (in_array($short, TaintRules::SOURCE_FUNCTIONS, true)) {
             $shadowed = $this->index->resolveFunctionTargetFor((string) $state['file'], $target);
             if ($shadowed === null || !isset($this->callables[$shadowed])
@@ -3219,6 +3229,9 @@ final class TaintEngine
         $ratio = $proven ? 1.0 : 0.0;
         $breakdown = [
             'score' => $confidence,
+            // TODO-203：无 origin 路径（模式/无源命中）档位完整化——UNKNOWN 20 契约刻度，
+            // 与有 hops 路径字段对齐（confidence 公式不动：CANDIDATE 0.45 是跨引擎校准契约）
+            'basePercent' => self::SOURCE_KIND_BASE_PERCENT['UNKNOWN'],
             'propagationRatio' => $ratio,
             'gapCreditRatio' => 0.0,
             'sinkConfirmed' => $sinkConfirmed,
@@ -3226,8 +3239,25 @@ final class TaintEngine
             'completedChains' => $proven ? 1 : 0,
             'sinkConfirmedChains' => $proven ? 1 : 0,
             'formula' => 'staticVerdict+binaryRatio',
+            'sourceKind' => 'UNKNOWN',
         ];
         return ['confidence' => $confidence, 'breakdown' => $breakdown];
+    }
+
+    /** TODO-203 契约第二批：basePercent 刻度（contracts/source-taxonomy-v1 唯一权威定义，
+     * tests/SourceTaxonomyContractTest.php 断言一致——任一漂移即测试失败）。PHP 支持档位：
+     * WEB_REQUEST / FILE_UPLOAD / DESERIALIZATION / UNKNOWN（workerSupport 矩阵）。
+     */
+    public const SOURCE_KIND_BASE_PERCENT = [
+        'WEB_REQUEST' => 50,
+        'FILE_UPLOAD' => 45,
+        'DESERIALIZATION' => 35,
+        'UNKNOWN' => 20,
+    ];
+
+    public static function basePercentFor(string $kind): int
+    {
+        return self::SOURCE_KIND_BASE_PERCENT[$kind] ?? 20;
     }
 
     /**
@@ -3242,7 +3272,7 @@ final class TaintEngine
                 continue;
             }
             if (str_contains($expr, '_files') || str_contains($expr, 'uploadedfile')) {
-                return ['kind' => 'FILE_UPLOAD', 'base' => 45, 'category' => 'FILE_UPLOAD'];
+                return ['kind' => 'FILE_UPLOAD', 'base' => self::SOURCE_KIND_BASE_PERCENT['FILE_UPLOAD'], 'category' => 'FILE_UPLOAD'];
             }
             // TODO-138：Header 是一等 Web 输入源——getallheaders()/$_SERVER['HTTP_*']/
             // Symfony ->headers bag/CI3 user_agent 此前不命中任何关键词，落 UNKNOWN（base 20），
@@ -3250,36 +3280,36 @@ final class TaintEngine
             if (str_contains($expr, 'getallheaders') || str_contains($expr, 'apache_request_headers')
                 || str_contains($expr, '->headers') || str_contains($expr, 'user_agent')
                 || ((str_contains($expr, '_server') || str_contains($expr, '->server')) && str_contains($expr, 'http_'))) {
-                return ['kind' => 'WEB_REQUEST', 'base' => 50, 'category' => 'HTTP_HEADER'];
+                return ['kind' => 'WEB_REQUEST', 'base' => self::SOURCE_KIND_BASE_PERCENT['WEB_REQUEST'], 'category' => 'HTTP_HEADER'];
             }
             if (str_contains($expr, '_cookie') || str_contains($expr, '->cookies')) {
-                return ['kind' => 'WEB_REQUEST', 'base' => 50, 'category' => 'COOKIE'];
+                return ['kind' => 'WEB_REQUEST', 'base' => self::SOURCE_KIND_BASE_PERCENT['WEB_REQUEST'], 'category' => 'COOKIE'];
             }
             // ThinkPHP param()/getpost() 为 GET/POST 混合读取，先于 ->request 接收者模式判参数档
             if (str_contains($expr, '->param(') || str_contains($expr, '->getpost')) {
-                return ['kind' => 'WEB_REQUEST', 'base' => 50, 'category' => 'HTTP_PARAMETER'];
+                return ['kind' => 'WEB_REQUEST', 'base' => self::SOURCE_KIND_BASE_PERCENT['WEB_REQUEST'], 'category' => 'HTTP_PARAMETER'];
             }
             if (str_contains($expr, '_post') || str_contains($expr, 'php://input')
                 || str_contains($expr, '->request') || str_contains($expr, '->post(')) {
-                return ['kind' => 'WEB_REQUEST', 'base' => 50, 'category' => 'HTTP_BODY'];
+                return ['kind' => 'WEB_REQUEST', 'base' => self::SOURCE_KIND_BASE_PERCENT['WEB_REQUEST'], 'category' => 'HTTP_BODY'];
             }
             // $_SERVER 非 HTTP_* 项（REQUEST_URI/PATH_INFO 等）仍为攻击者可影响面：kind 保持
             // WEB_REQUEST（召回优先），细档标 SERVER_META；HTTP_* 前缀精确化留 P1
             if (str_contains($expr, '_server') || str_contains($expr, '->server')) {
-                return ['kind' => 'WEB_REQUEST', 'base' => 50, 'category' => 'SERVER_META'];
+                return ['kind' => 'WEB_REQUEST', 'base' => self::SOURCE_KIND_BASE_PERCENT['WEB_REQUEST'], 'category' => 'SERVER_META'];
             }
             if (str_contains($expr, '_get') || str_contains($expr, '_request')
                 || str_contains($expr, '->query(') || str_contains($expr, '->input(')
                 || str_contains($expr, 'request::')
                 || str_contains($expr, '->all(')
                 || str_contains($expr, '->only(') || str_contains($expr, '->except(')) {
-                return ['kind' => 'WEB_REQUEST', 'base' => 50, 'category' => 'HTTP_PARAMETER'];
+                return ['kind' => 'WEB_REQUEST', 'base' => self::SOURCE_KIND_BASE_PERCENT['WEB_REQUEST'], 'category' => 'HTTP_PARAMETER'];
             }
             if (str_contains($expr, 'unserialize') || str_contains($expr, 'json_decode')) {
-                return ['kind' => 'DESERIALIZATION', 'base' => 35, 'category' => 'DESERIALIZATION'];
+                return ['kind' => 'DESERIALIZATION', 'base' => self::SOURCE_KIND_BASE_PERCENT['DESERIALIZATION'], 'category' => 'DESERIALIZATION'];
             }
         }
-        return ['kind' => 'UNKNOWN', 'base' => 20, 'category' => null];
+        return ['kind' => 'UNKNOWN', 'base' => self::SOURCE_KIND_BASE_PERCENT['UNKNOWN'], 'category' => null];
     }
 
     // ---------------------------------------------------------------- Source / 解析辅助

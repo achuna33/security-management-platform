@@ -1,8 +1,9 @@
 import React, { useMemo } from 'react';
-import { Collapse, Empty, Tag, Typography } from 'antd';
+import { Button, Collapse, Empty, Tag, Typography, message } from 'antd';
 import {
   CheckCircleFilled,
   CloseCircleFilled,
+  CopyOutlined,
   QuestionCircleFilled,
   RightOutlined,
 } from '@ant-design/icons';
@@ -43,6 +44,7 @@ const TEXT_FIELD_LABELS: Record<string, string> = {
   evidence: '证据',
   recommendation: '处置建议',
   fix_suggestions: '修复建议',
+  exploitation_steps: '利用方式（PoC）',
   severity: '严重程度',
   propagation_path: '传播路径',
   core_risk_file: '核心风险文件',
@@ -172,6 +174,7 @@ const AiAuditSummaryCard: React.FC<{ aiAuditResult?: string | null }> = ({ aiAud
     const propagationPath =
       record.propagation_path != null ? record.propagation_path : null;
     const fixSuggestions = asString(record.fix_suggestions);
+    const exploitationSteps = asString(record.exploitation_steps);
     const needMoreInfo = record.need_more_information === true;
     const infoRequestReason = asString(record.information_request_reason);
     const callStackDetails = Array.isArray(record.call_stack_details)
@@ -180,9 +183,6 @@ const AiAuditSummaryCard: React.FC<{ aiAuditResult?: string | null }> = ({ aiAud
     const evidenceItems = EVIDENCE_FIELDS.map((field) => ({ ...field, text: asString(record[field.key]) })).filter(
       (item) => item.text
     );
-    if (callStackDetails.length > 0) {
-      evidenceItems.push({ key: 'call_stack', label: '调用栈明细', text: null });
-    }
 
     return (
       <div>
@@ -245,6 +245,61 @@ const AiAuditSummaryCard: React.FC<{ aiAuditResult?: string | null }> = ({ aiAud
           </div>
         )}
 
+        {callStackDetails.length > 0 && (
+          <div style={sectionGap}>
+            <span style={labelStyle}>调用栈证据（逐帧 · 含源码片段）</span>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              {callStackDetails.map((detail, idx) => {
+                const filePath = asString(detail.file_path);
+                const functionName = asString(detail.function_name);
+                const snippet = asString(detail.code_snippet);
+                const description = asString(detail.issue_description);
+                return (
+                  <div
+                    key={idx}
+                    style={{
+                      ...boxStyle,
+                      borderTopLeftRadius: 0,
+                      borderLeft: `3px solid ${idx === 0 ? tokens.color.status.info : tokens.color.border.default}`,
+                    }}
+                  >
+                    <div style={{ display: 'flex', gap: 8, alignItems: 'baseline', flexWrap: 'wrap', marginBottom: 4 }}>
+                      <Text strong style={{ fontSize: 12 }}>帧 {idx + 1}</Text>
+                      <span style={{ ...monoStyle, wordBreak: 'break-all' }} title={functionName ?? filePath ?? undefined}>
+                        {filePath ?? ''}
+                        {functionName ? `${filePath ? ' · ' : ''}${functionName}` : ''}
+                      </span>
+                    </div>
+                    {description && (
+                      <div style={{ fontSize: 12, color: tokens.color.text.secondary, marginBottom: 4 }}>
+                        {description}
+                      </div>
+                    )}
+                    {snippet && <pre style={preStyle}>{snippet}</pre>}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {exploitationSteps && (
+          <div style={sectionGap}>
+            <span style={labelStyle}>🎯 利用方式（PoC 复现）</span>
+            <div
+              style={{
+                ...boxStyle,
+                fontFamily: 'inherit',
+                fontSize: 13,
+                background: tokens.mode === 'dark' ? 'rgba(250, 173, 20, 0.10)' : '#fffbe6',
+                borderLeft: `3px solid ${tokens.color.status.warning}`,
+              }}
+            >
+              {exploitationSteps}
+            </div>
+          </div>
+        )}
+
         {fixSuggestions && (
           <div style={sectionGap}>
             <span style={labelStyle}>修复建议</span>
@@ -262,33 +317,7 @@ const AiAuditSummaryCard: React.FC<{ aiAuditResult?: string | null }> = ({ aiAud
                   {item.label}
                 </Text>
               ),
-              children:
-                item.key === 'call_stack' ? (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                    {callStackDetails.map((detail, idx) => {
-                      const filePath = asString(detail.file_path);
-                      const functionName = asString(detail.function_name);
-                      const snippet = asString(detail.code_snippet);
-                      const description = asString(detail.issue_description);
-                      return (
-                        <div key={idx} style={{ borderTop: idx > 0 ? `1px dashed ${tokens.color.border.divider}` : undefined, paddingTop: idx > 0 ? 10 : 0 }}>
-                          <div style={{ ...monoStyle, marginBottom: 4, wordBreak: 'break-all' }}>
-                            {filePath ? `${filePath}` : ''}
-                            {functionName ? `${filePath ? ' · ' : ''}${functionName}` : ''}
-                          </div>
-                          {description && (
-                            <div style={{ fontSize: 12, color: tokens.color.text.secondary, marginBottom: 4 }}>
-                              {description}
-                            </div>
-                          )}
-                          {snippet && <pre style={preStyle}>{snippet}</pre>}
-                        </div>
-                      );
-                    })}
-                  </div>
-                ) : (
-                  <pre style={preStyle}>{item.text}</pre>
-                ),
+              children: <pre style={preStyle}>{item.text}</pre>,
             }))}
           />
         )}
@@ -314,6 +343,15 @@ const AiAuditSummaryCard: React.FC<{ aiAuditResult?: string | null }> = ({ aiAud
     );
   };
 
+  const handleCopyRaw = async (text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      message.success('已复制到剪贴板');
+    } catch {
+      message.error('复制失败');
+    }
+  };
+
   const rawCollapse = rawJsonText ? (
     <Collapse
       size="small"
@@ -321,9 +359,23 @@ const AiAuditSummaryCard: React.FC<{ aiAuditResult?: string | null }> = ({ aiAud
         {
           key: 'raw',
           label: (
-            <Text type="secondary" style={{ fontSize: 12 }}>
-              查看原始数据（JSON）
-            </Text>
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+              <Text type="secondary" style={{ fontSize: 12 }}>
+                原始数据（JSON，供外部工具分析）
+              </Text>
+              <Button
+                type="link"
+                size="small"
+                icon={<CopyOutlined />}
+                style={{ padding: 0, height: 'auto', fontSize: 12 }}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void handleCopyRaw(rawJsonText);
+                }}
+              >
+                复制 JSON
+              </Button>
+            </span>
           ),
           children: <pre style={preStyle}>{rawJsonText}</pre>,
         },
@@ -336,9 +388,23 @@ const AiAuditSummaryCard: React.FC<{ aiAuditResult?: string | null }> = ({ aiAud
         {
           key: 'raw-text',
           label: (
-            <Text type="secondary" style={{ fontSize: 12 }}>
-              查看评审原文
-            </Text>
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+              <Text type="secondary" style={{ fontSize: 12 }}>
+                评审原文
+              </Text>
+              <Button
+                type="link"
+                size="small"
+                icon={<CopyOutlined />}
+                style={{ padding: 0, height: 'auto', fontSize: 12 }}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void handleCopyRaw(parsed.displayText as string);
+                }}
+              >
+                复制原文
+              </Button>
+            </span>
           ),
           children: <pre style={preStyle}>{parsed.displayText}</pre>,
         },

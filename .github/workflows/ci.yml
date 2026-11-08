@@ -279,6 +279,14 @@ jobs:
           echo "python worker not ready"; docker logs python-worker-bench | tail -20; exit 1
         working-directory: AICodeaudit
 
+      - name: Python engine benchmark gate (golden, TODO-201)
+        run: >
+          mvn -B -pl backend-scan-orch test -DfailIfNoTests=false
+          -Dtest='PythonEngineBenchmarkGateTest'
+          -Dpython.benchmark.worker.url=http://127.0.0.1:18090
+          -Dpython.benchmark.datasets.artifact=/repo/python-analysis-worker/eval/datasets
+        working-directory: AICodeaudit
+
       - name: Multi-lang framework benchmark gate (golden, TODO-187)
         run: >
           mvn -B -pl backend-scan-orch test -DfailIfNoTests=false

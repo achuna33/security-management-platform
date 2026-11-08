@@ -23,6 +23,7 @@ func strictSuccessJSON(t *testing.T, overrides map[string]any) string {
 			map[string]any{"file_path": "a.go", "function_name": "f", "code_snippet": "x", "issue_description": "y"},
 		},
 		"fix_suggestions":            "校验最终路径仍位于根目录内",
+		"exploitation_steps":         "1) GET /files?path=../../etc/passwd 2) 观察响应包含 root:! 即利用成功",
 		"status":                     "success",
 		"need_more_information":      false,
 		"information_request_reason": "",
@@ -59,6 +60,19 @@ func TestParseStrictSuccessJSON(t *testing.T) {
 	}
 }
 
+func TestParseStrictNotVulnerableAllowsEmptySteps(t *testing.T) {
+	answer := ParseAiAnswer(strictSuccessJSON(t, map[string]any{
+		"is_vulnerable": "不是漏洞！", "taint_source_ok": "否",
+		"taint_source_evidence": "入口参数来自硬编码常量", "exploitation_steps": "",
+	}))
+	if !answer.StrictJSON {
+		t.Fatal("不是漏洞允许空 exploitation_steps,应判严格 JSON")
+	}
+	if answer.IsVulnerable != ConclusionNotVulnerable {
+		t.Fatalf("conclusion mismatch: %s", answer.IsVulnerable)
+	}
+}
+
 func TestParseStrictJSONRejections(t *testing.T) {
 	cases := []struct {
 		name string
@@ -83,6 +97,7 @@ func TestParseStrictJSONRejections(t *testing.T) {
 		{"call_stack_detail 字段集不符", strictSuccessJSON(t, map[string]any{
 			"call_stack_details": []any{map[string]any{"file_path": "a.go"}},
 		})},
+		{"存在漏洞但 exploitation_steps 为空", strictSuccessJSON(t, map[string]any{"exploitation_steps": ""})},
 		{"多余顶层字段", strictSuccessJSON(t, map[string]any{"extra": "x"})},
 	}
 	for _, c := range cases {
@@ -96,7 +111,7 @@ func TestParseStrictProcessingJSON(t *testing.T) {
 	processing := strictSuccessJSON(t, map[string]any{
 		"is_vulnerable": "还不确定～", "status": "processing",
 		"need_more_information": true, "information_request_reason": "缺中间跳实现",
-		"requested_methods": []any{"com.x.Foo.bar(I)V"},
+		"requested_methods": []any{"com.x.Foo.bar(I)V"}, "exploitation_steps": "",
 	})
 	answer := ParseAiAnswer(processing)
 	if !answer.StrictJSON {
@@ -111,14 +126,14 @@ func TestParseStrictProcessingJSON(t *testing.T) {
 
 	// processing 无点名(普通中间轮):不得 need_more 且不得有原因
 	plainMiddle := strictSuccessJSON(t, map[string]any{
-		"is_vulnerable": "还不确定～", "status": "processing",
+		"is_vulnerable": "还不确定～", "status": "processing", "exploitation_steps": "",
 	})
 	if answer := ParseAiAnswer(plainMiddle); !answer.StrictJSON {
 		t.Fatal("plain processing middle round must stay strict")
 	}
 	badMiddle := strictSuccessJSON(t, map[string]any{
 		"is_vulnerable": "还不确定～", "status": "processing",
-		"information_request_reason": "想再看看",
+		"information_request_reason": "想再看看", "exploitation_steps": "",
 	})
 	if answer := ParseAiAnswer(badMiddle); answer.StrictJSON {
 		t.Fatal("processing 无点名但带原因:不严格")

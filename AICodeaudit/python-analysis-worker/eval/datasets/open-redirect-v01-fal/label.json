@@ -1,0 +1,8 @@
+{
+  "sampleId": "open-redirect-v01-fal",
+  "countsTowardMetrics": true,
+  "category": "open-redirect",
+  "vulnerable": true,
+  "expectedFinding": "\u7528\u6237\u63a7\u91cd\u5b9a\u5411\uff08python-open-redirect\uff09",
+  "generatedBy": "python-generate-datasets@v1"
+}

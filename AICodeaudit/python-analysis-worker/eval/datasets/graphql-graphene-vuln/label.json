@@ -1,0 +1,8 @@
+{
+  "sampleId": "graphql-graphene-vuln",
+  "countsTowardMetrics": false,
+  "category": "graphql",
+  "vulnerable": true,
+  "expectedFinding": "GraphQL resolver \u53c2\u6570\u6e90 \u2192 sink\uff08\u6682\u7f13\u5f62\u6001\u9776\u70b9\uff1astrawberry / graphene\uff09",
+  "generatedBy": "python-generate-datasets@v1"
+}

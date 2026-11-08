@@ -32,6 +32,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -69,25 +70,155 @@ public final class ContainerTaintLedger {
      * @return 读点变量 → 判定理由（仅含<b>污点</b>读；干净读不出现——桥移除后天然干净）
      */
     public static Map<String, String> scan(CodeParser.MethodInfo method, String fullCode, Set<String> seedTainted) {
+        return scan(method, fullCode, seedTainted, null).getReads();
+    }
+
+    /** scan 结果（TODO-209/J1）：污点读点 + 净读调用键（cleanValues 口径）。 */
+    public static final class ScanResult {
+        private final Map<String, String> reads;
+        private final Set<String> cleanReadKeys;
+
+        ScanResult(Map<String, String> reads, Set<String> cleanReadKeys) {
+            this.reads = reads;
+            this.cleanReadKeys = cleanReadKeys;
+        }
+
+        public Map<String, String> getReads() {
+            return reads;
+        }
+
+        public Set<String> getCleanReadKeys() {
+            return cleanReadKeys;
+        }
+    }
+
+    /**
+     * 线序扫描方法体容器操作（TODO-209/J1 预置重载）。
+     *
+     * @param containerKeyPresets 容器预置切片（形参/变量名 → 污键集合）：跨跳投影在此重建——
+     *                            预注入 Container.keys[污键]=true / sequence[污位]=true，与方法内
+     *                            put 语句同语义参与后续线序/强更新（方法体 new 注册同名容器视为
+     *                            重绑，预置被覆盖——正确语义）。null/空 = 无预置（行为同三参版）。
+     */
+    public static ScanResult scan(CodeParser.MethodInfo method, String fullCode, Set<String> seedTainted,
+            Map<String, Map<String, Boolean>> containerKeyPresets) {
         Map<String, String> reads = new LinkedHashMap<String, String>();
         if (method == null || fullCode == null || fullCode.trim().isEmpty()) {
-            return reads;
+            return new ScanResult(reads, new LinkedHashSet<String>());
+        }
+        Set<String> cleanReadKeys = new LinkedHashSet<String>();
+        try {
+            ParseResult<CompilationUnit> parsed = JavaParsers.light().parse(fullCode);
+            if (!parsed.isSuccessful() || !parsed.getResult().isPresent()) {
+                return new ScanResult(reads, cleanReadKeys);
+            }
+            MethodDeclaration md = findMethod(parsed.getResult().get(), method);
+            if (md == null || !md.getBody().isPresent()) {
+                return new ScanResult(reads, cleanReadKeys);
+            }
+            State state = new State(seedTainted);
+            applyKeyPresets(state, containerKeyPresets);
+            walk(md.getBody().get().getStatements(), state, reads);
+            cleanReadKeys.addAll(state.cleanReadKeys);
+        } catch (Exception e) {
+            // 账本失败不阻断主分析（回退到无账本行为）
+        }
+        return new ScanResult(reads, cleanReadKeys);
+    }
+
+    /**
+     * 对指定容器变量提取污键投影（TODO-209/J1 携带侧）：线序终态下该容器的污键/污位集合。
+     *
+     * <p>语义与保守方向：目标变量的<b>逃逸调用不置 ⊤</b>（提取场景恰恰是"方法把容器传给
+     * 下游"——若照常置 ⊤ 终态快照永远退化为整体污）；其他路径（非常量键污点入账等）仍可
+     * 置 ⊤。返回值：未注册 / ⊤ / 空投影 → null（null = 无精确投影可用，调用方走整体保守）；
+     * 纯数字字符串是 List 位序（与 scan 预置的 parseIndex 同口径）。终态快照对"传参后才
+     * put"的形态过近似（多报污键），方向单调：只少减 FP 不增 FN。
+     */
+    public static Map<String, Boolean> extractTaintedProjection(CodeParser.MethodInfo method, String fullCode,
+            Set<String> seedTainted, String containerVarName) {
+        if (method == null || fullCode == null || fullCode.trim().isEmpty() || containerVarName == null) {
+            return null;
         }
         try {
             ParseResult<CompilationUnit> parsed = JavaParsers.light().parse(fullCode);
             if (!parsed.isSuccessful() || !parsed.getResult().isPresent()) {
-                return reads;
+                return null;
             }
             MethodDeclaration md = findMethod(parsed.getResult().get(), method);
             if (md == null || !md.getBody().isPresent()) {
-                return reads;
+                return null;
             }
             State state = new State(seedTainted);
-            walk(md.getBody().get().getStatements(), state, reads);
+            state.escapeExempt = containerVarName; // 目标逃逸不置 ⊤（见方法注释）
+            walk(md.getBody().get().getStatements(), state, new LinkedHashMap<String, String>());
+            Container c = state.containers.get(containerVarName);
+            if (c == null || c.top) {
+                return null;
+            }
+            // 全键位视图（不只污键）：净键显式入账是接收跳"判净的证据"——只传污键会让未提及
+            // 键在接收跳缺账 → decideGet 走 anyTainted 保守判污（J1 单测逮住的语义缺口）。
+            // 键空间为空（注册但零操作）→ null（无键位信息，整体保守）。
+            Map<String, Boolean> out = new LinkedHashMap<String, Boolean>();
+            for (Map.Entry<String, Boolean> e : c.keys.entrySet()) {
+                out.put(e.getKey(), e.getValue());
+            }
+            for (int i = 0; i < c.sequence.size(); i++) {
+                out.put(String.valueOf(i), c.sequence.get(i));
+            }
+            return out.isEmpty() ? null : out;
         } catch (Exception e) {
-            // 账本失败不阻断主分析（回退到无账本行为）
+            return null; // 提取失败不阻断（回退整体保守）
         }
-        return reads;
+    }
+
+    /** 预置切片注入（全键位视图）：键全数字 → List 位序（sequence 补位填 false 后按视图置值），
+     * 否则 Map 常量键。净键入账 = 接收跳 decideGet 的判净证据（与污键强更新同语义参与线序）。 */
+    private static void applyKeyPresets(State state, Map<String, Map<String, Boolean>> containerKeyPresets) {
+        if (containerKeyPresets == null || containerKeyPresets.isEmpty()) {
+            return;
+        }
+        for (Map.Entry<String, Map<String, Boolean>> entry : containerKeyPresets.entrySet()) {
+            if (entry.getValue() == null || entry.getValue().isEmpty()) {
+                continue;
+            }
+            Container c = state.containers.get(entry.getKey());
+            if (c == null) {
+                c = new Container();
+                state.containers.put(entry.getKey(), c);
+            }
+            for (Map.Entry<String, Boolean> kv : entry.getValue().entrySet()) {
+                Boolean tainted = kv.getValue() == null ? Boolean.FALSE : kv.getValue();
+                Integer idx = parseIndex(kv.getKey());
+                if (idx != null && idx.intValue() >= 0) {
+                    c.listMode = true;
+                    while (c.sequence.size() <= idx.intValue()) {
+                        c.sequence.add(Boolean.FALSE);
+                    }
+                    c.sequence.set(idx.intValue(), tainted);
+                } else {
+                    c.mapMode = true;
+                    c.keys.put(kv.getKey(), tainted);
+                }
+            }
+        }
+    }
+
+    /** 纯非负整数字符串 → 下标（预置/投影两端同口径）。 */
+    private static Integer parseIndex(String s) {
+        if (s == null || s.isEmpty()) {
+            return null;
+        }
+        for (int i = 0; i < s.length(); i++) {
+            if (!Character.isDigit(s.charAt(i))) {
+                return null;
+            }
+        }
+        try {
+            return Integer.valueOf(s);
+        } catch (NumberFormatException e) {
+            return null;
+        }
     }
 
     // ------------------------------------------------------------------
@@ -101,6 +232,12 @@ public final class ContainerTaintLedger {
         final Set<String> tainted;
         /** 容器变量 → 账本（别名共享同一引用）。 */
         final Map<String, Container> containers = new HashMap<String, Container>();
+        /** TODO-209/J1 净读调用键（cleanValues 口径：接收侧 fixpoint 用来抵消 isTainted 词边界
+         *  正则对 receiver 整体污的拉污——m.get("safe") 的 safe 不因 \bm\b 匹配而污）。 */
+        final Set<String> cleanReadKeys = new LinkedHashSet<String>();
+        /** TODO-209/J1 逃逸豁免变量名：该变量作为实参传给下游方法时不置 ⊤（投影提取场景专用；
+         *  null = 不豁免——scan 主路径行为零变化）。 */
+        String escapeExempt;
 
         State(Set<String> seeds) {
             this.seeds = new HashSet<String>(seeds);
@@ -110,6 +247,7 @@ public final class ContainerTaintLedger {
         /** 深拷贝（容器账本随拷，别名共享关系保持——同一 Container 实例拷贝后仍共享）。 */
         State copy() {
             State copied = new State(new HashSet<String>(tainted));
+            copied.cleanReadKeys.addAll(cleanReadKeys);
             Map<Container, Container> cloned = new HashMap<Container, Container>();
             for (Map.Entry<String, Container> entry : containers.entrySet()) {
                 Container source = entry.getValue();
@@ -388,7 +526,12 @@ public final class ContainerTaintLedger {
             if (reason != null) {
                 state.tainted.add(targetVar);
                 reads.put(targetVar, reason);
-            } else if (!state.seeds.contains(targetVar)) {
+            } else {
+                // TODO-209/J1 净读调用键：键位有账判净的证据——供 fixpoint cleanValues 抵消
+                // isTainted 词边界正则对 receiver 整体污的拉污（口径 = 调用文本，失配方向安全）
+                state.cleanReadKeys.add(mc.toString());
+            }
+            if (reason == null && !state.seeds.contains(targetVar)) {
                 state.tainted.remove(targetVar); // 干净读：出污点集（种子除外）
                 // 第四轮：干净读同步出 reads 输出（线序强更新）——同一变量先污点读
                 // 后干净读（bar = m.get("keyB"); bar = m.get("keyA") 形态）此前 reads
@@ -457,7 +600,7 @@ public final class ContainerTaintLedger {
                     continue; // 接收者自身的键/索引实参不是逃逸
                 }
                 Container c = state.containers.get(argName);
-                if (c != null) {
+                if (c != null && !argName.equals(state.escapeExempt)) {
                     c.top = true; // 逃逸：宁可回退 L0 行为，不产假干净
                 }
             }

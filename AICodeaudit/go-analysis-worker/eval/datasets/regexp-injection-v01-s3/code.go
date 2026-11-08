@@ -5,7 +5,6 @@ package handler
 import (
 	"net/http"
 	"regexp"
-	_ "embed"
 )
 
 var db *sql.DB
@@ -13,5 +12,6 @@ var db *sql.DB
 func Handler(w http.ResponseWriter, r *http.Request) {
 	ck, _ := r.Cookie("id")
 	userInput := ck.Value
-	re := regexp.MustCompile(userInput); _ = re.MatchString("x")
+	re := regexp.MustCompile(userInput)
+	_ = re.MatchString("x")
 }

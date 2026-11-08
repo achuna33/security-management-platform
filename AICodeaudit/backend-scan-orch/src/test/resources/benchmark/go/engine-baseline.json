@@ -1,11 +1,12 @@
 {
 	"schema":"go-engine-baseline/1",
-	"scope":"go-deep-worker/91@enumerate",
-	"sampleCount":91,
+	"scope":"go-deep-worker/112@enumerate+16@pending",
+	"sampleCount":112,
+	"pendingSampleCount":16,
 	"overall":{
 		"precision":1.0,
 		"recall":1.0,
-		"tp":80,
+		"tp":101,
 		"fp":0,
 		"fn":0,
 		"tn":11
@@ -22,7 +23,7 @@
 		"cmdi":{
 			"precision":1.0,
 			"recall":1.0,
-			"tp":12,
+			"tp":21,
 			"fp":0,
 			"fn":0,
 			"tn":2
@@ -46,7 +47,7 @@
 		"sqli":{
 			"precision":1.0,
 			"recall":1.0,
-			"tp":16,
+			"tp":28,
 			"fp":0,
 			"fn":0,
 			"tn":2
@@ -68,11 +69,58 @@
 			"tn":2
 		}
 	},
+	"pendingCategories":{
+		"ctx-transfer":{
+			"precision":0.0,
+			"recall":0.0,
+			"tp":0,
+			"fp":0,
+			"fn":2,
+			"tn":2
+		},
+		"graphql":{
+			"precision":0.0,
+			"recall":0.0,
+			"tp":0,
+			"fp":0,
+			"fn":2,
+			"tn":2
+		},
+		"grpc":{
+			"precision":0.0,
+			"recall":0.0,
+			"tp":0,
+			"fp":0,
+			"fn":2,
+			"tn":2
+		},
+		"websocket":{
+			"precision":0.0,
+			"recall":0.0,
+			"tp":0,
+			"fp":0,
+			"fn":2,
+			"tn":2
+		}
+	},
+	"pendingFnSamples":[
+		"ctx-transfer-ctx-helper-vuln",
+		"websocket-ws-readmsg-vuln",
+		"grpc-grpc-unary-vuln",
+		"graphql-gqlgen-resolver-vuln",
+		"websocket-ws-readjson-vuln",
+		"grpc-grpc-stream-vuln",
+		"ctx-transfer-ctx-mw-vuln",
+		"graphql-gql-resolve-vuln"
+	],
+	"pendingFpSamples":[
+		
+	],
 	"verdictCounts":{
-		"0P/0C/0S":10,
+		"0P/0C/0S":26,
 		"0P/0C/1S":1,
-		"0P/1C/0S":16,
-		"1P/0C/0S":56,
+		"0P/1C/0S":28,
+		"1P/0C/0S":65,
 		"2P/0C/0S":8
 	}
 }

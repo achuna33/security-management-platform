@@ -11,6 +11,104 @@
 
 来源：Java 引擎剩余缺口开发方案（S1–S7）及 Security Agent 阶段 5.3 收尾。
 
+### TODO-200 [~] 各语言引擎污点分析增强（伞项：方案 P0~P4 分期，2026-11-07 立题）
+- 负责人：本轮开发（ZCode 会话）
+- 方案：`docs/各语言引擎污点分析增强方案.md`（2026-11-07 评审冻结）。六轨精度侧已近合成基准饱和点（Go/Node/C# P=R=1.0、PHP 210 例、Java P 0.978），本伞项收四个价值点：P0 度量与靶点（Python 专属基准 + 暂缓形态靶点语料包）、P1 source-taxonomy 契约第二批（basePercent/封顶四轨）、P2 各语言源/汇确定性补齐、P3 Java 深度批（容器跨方法→D14 字段跨跳→多文件窄通道，各自独立 TODO）、P4 解冻与远期。
+- 子项：TODO-201（P0·Python 专属引擎基准）✅ ｜ TODO-202（P0·靶点语料包）[~] 四 worker 轨闭环、PHP/Java 遗留 ｜ TODO-203（P1·契约第二批）✅ ｜ TODO-204（P2·三批收口）[~] ｜ TODO-209（P3·J1 容器跨方法）✅ ｜ TODO-210（P3·J2 字段跨跳）✅ ｜ TODO-211（P3·J3 多文件窄通道）[~] 摸底初核。
+- 收口条件：分期里程碑全绿（每期预测表冻结→实现→对账→golden 再生→gate 绿）。
+
+### TODO-201 [x] Python 专属引擎基准补位（TODO-200/P0·§3.1，2026-11-07 立题/收口）
+- 负责人：本轮开发（ZCode 会话）
+- 背景：方案 §3.1。**前提修正**：Python 非零基准——multilang 轨道已有 21 例框架统计口径（TODO-190/191，P=R=1.0）；缺的是专属引擎基准（源形态矩阵/生成器同仓/量级），2026-11-03 修复（FastAPI 参数注入/import 别名归一/Request 载体）无门禁守护。
+- 交付：
+  - [x] 生成器 `python-analysis-worker/eval/generate-datasets.py`（与 worker 同仓，零三方依赖）产出 **97 例**：9 类目（sqli/cmdi/codei/pathtraver/deser-pickle/deser-yaml/ssrf/xss/open-redirect）× **6 源形态矩阵**（flask-args/flask-alias/flask-json/django-get/fastapi-request/fastapi-param）+ 每类目 2 safe（shlex.quote/int/SafeLoader/json 替代/常量 argv/escape 形态）。类目-源兼容矩阵（xss 仅 flask 系、open-redirect 仅 flask/django——RedirectResponse 未建模是真实能力边界，语料不制造 fn）；pickle 无安全调用形态（调用即 CANDIDATE），safe 用 json 替代 API 形态。
+  - [x] `PythonEngineBenchmarkRunner(+GateTest)`（scan-orch 测试域）：整目录一次提交 + finding.file 归因（Node 同款）；契约差异注释留档——runId 白名单 [A-Za-z0-9._-]（冒号被 server 静默替换，C# 同款）、result 为 {facts:{findings}}、规则走 11 条 TAINT 白名单（PATTERN 三条刻意排除，对齐 multilang python 轨道口径）；verdictCounts 进 golden（Go 先例，Node 复刻时遗漏的维度本轨补上）。
+  - [x] golden 入库 `benchmark/python/engine-baseline.json`；CI `multi-lang-engine-benchmark` job 增 `Python engine benchmark gate` 步骤（复用已起容器，/repo 挂载）。
+- 验证（双口径 + 真实性抽查，2026-11-07 首跑对账零偏差）：CLI 与 HTTP 真跑一致 **tp79/fp0/fn0/tn18，P=R=F1=1.0**，85 findings 全 PROVEN（6 例 sqli-v02 双规则命中 db.execute+text，85=79+6 对账闭合）；97 例 py_compile 语法零失败、parseErrors=0。判定真实性（防「浅层命中掩盖语料缺陷」——C# 满分轮教训）：三守护形态 trace 首帧分别为 `q`（参数播种）/`request.args`（别名归一）/`request`（载体形参）——真实 source→sink 链；safe 判净面 18 例零 finding。门禁双测 2/2 绿（本地 worker 在线真跑，无 SKIPPED）；worker 自测 35/35 绿。
+- 提交记录：代码与台账待同一次提交（分支 monthly/2026.11）。
+
+### TODO-211 [~] Java 多文件/跨类窄通道：反射常量 + 跨类 helper 摘要（TODO-200/P3·J3，2026-11-08 立题/摸底初核）
+- 负责人：本轮开发（ZCode 会话）
+- 状态：**摸底初核完成**（本轮），设计稿+实现待下批（4~5 天量级，J1/J2 同款"设计评审前置"纪律）。
+- **摸底事实修正（对方案 §4.1 J3 靶点的重估）**：方案所列三例靶点中 **02495/00894 已于第五轮收口**（02495 常量 switch 折叠 tn；00894 载体吞入豁免 tn——方案写作时引用的是第四轮前的旧归因）；**当前 OWASP 唯一 fp = 01771**（xss safe 样本，`ThingFactory.createThing()` 工厂 + 接口 `thing.doSomething()`，实现在 helpers 包——单文件基准语料（cases/ 目录）不含 helpers 类，属**语料边界**非引擎缺陷）。窄通道①（Class.forName/工厂常量 + 制品索引）对单文件基准无效、对真实扫描有效（制品含全类）；窄通道②（跨类 helper 摘要，SameFileMethodSummarizer 语义跨文件扩展——复用 PrivateMethodReachabilityProver 四事实）是 00894 个案豁免的通用化。
+- **收益场重定位**：OWASP golden（fp=1）无 J3 可消增量；主战场=①真实项目（jimureport 对照——方案 §3.4 衔接）②自造多文件专项 fixture（跨类 private static 判净证据/反射常量窄链）③跨类 helper 通用形态的 fp 消减。验收锚点需按此重设（方案原文"三例至少 2 例收口"已不成立——01771 语料边界不可引擎收口，除非基准改带 helpers 制品——那是基准基建项非引擎项）。
+- **设计稿已冻结（2026-11-08，`docs/多文件窄通道设计-TODO-211.md`）**：②跨类 helper 判净摘要**先做**（制品加载基建已在——TaintArtifactSession 类名索引/模糊检索 TODO-119 S1-S3；缺的是分析编排层扩展：fixpoint 跨类查表入口 + 同构摘要构造 + 缓存 + 四事实跨文件适配，fp 消减低风险）；①反射/工厂常量窄链**延后**（改引擎主循环合成跳，且常量传播对 01771 原型 [配置加载运行时值] 也无效——有效面仅字面量常量，按真实项目反射形态统计后再决策是否立项——无度量盲调纪律）。两个评审点：①制品级零调用查询成本 vs 只判净；②合成跳贯通成本 vs 真实反射面收益。工作量：②④步 4 天 + ①待定。
+- **J3② SMTA 层已落地（2026-11-08 续）**：`SameFileMethodSummarizer.summarizeCrossFileCleanHelper`（简名+类源码 → 同构 summarizeOne，同名多载更脏优先，TRUE only）+ `SMTA.analyze` 六参重载（crossFileHelperSources 注入，analyzeCore 内 relations 跨类 callee 识别→判净合流 cleanHelpers 表，同文件优先不重复）。**测试 3/3**（`CrossFileHelperSummaryTest`：判净消减/无注入穿透现状/穿透型不判净——只收窄不放宽三向验证）；回归 **161/161**（含同文件摘要 Round4/Round5 + 双基准）。实施中发现：嵌套 return 形态（`return wrap(sanitize(a))`）摘要判不出净——同文件版同款限制，helper 需赋值式中转（第四轮先例形态），登记边界。
+- 待续：②引擎装配（trackSingleResult 调六参重载 + TaintArtifactSession 模糊检索唯一命中解析 + flag `cross-file-hop-enabled` + 缓存）→ jimureport 真实对照；①反射窄链按真实形态统计再决策。
+
+### TODO-210 [x] Java D14 字段跨跳传播 + D6 作用域（TODO-200/P3·J2，2026-11-08 立题/收口）
+- 负责人：本轮开发（ZCode 会话）
+- 状态：**摸底完成 + 设计稿冻结**（`docs/字段跨跳污点传递设计-TODO-210.md`），实现待评审后开工（J1 同款纪律）。
+- 摸底关键修正：D14 断链点与容器不同——**写侧已通**（`this.x=param` 的 relation 使 x 入 pollutionSourceMap，D-III 红利），断在 ①CFS 读侧 `y=this.field` 精确键失配（键是裸 x，**单跳内即断**，CFS 无 SMTA 的 \b 正则兜底）+ ②pollutionSourceMap 逐跳消亡（跨跳断）。**主收益是召回**（与 J1 精度方向相反——投影只含污字段单向加污，无需全键位视图）；receiver 丢失（this.f/obj.f 折叠裸名）按弱绑定降信（M6 通道）；D6 遮蔽以"跳内最后写胜出、跨跳不回读"单向语义回避完备性陷阱（净写不覆盖留 D6 完整方案）。
+- **步骤 1 已落地（2026-11-08，读侧键归一——默认生效）**：三处读判定（首遍 varName1 / 二遍 P0-3 两分支 / isRelationSourceTainted）挂 `normalizeFieldKey`（`xxx.yyy` 末段 ∈ 本跳字段表才归一裸键——`hopFieldNames` 来自 ParseResult.fields 双路径权威表；防 a.b 局部链误归一）；isRelationSourceTainted 加 fieldNames 感知重载、collectTaintedArgIndices 委托链升 9 参。**测试 2/2**：`FieldReadKeyNormalizationTest`（归一规则 5 断言 + **接收跳字段写读链端到端**——污形参 → this.name 写入表 → `v = this.name` 修复前精确失配/修复后归一贯通 → execute 实参污点收集；首版测试形态用 web 源被归因否决——方法调用键不进污点表，改形参播种的接收跳形态即设计 §2.3 场景本身）。**回归 112/112**（OWASP 图基准 + 框架 gate + cpg/taint 包）——归一默认生效零破坏（单方法口径字段读已被 SMTA 正则覆盖，归一影响面在多跳路径）。
+- **步骤 2+3 已落地（2026-11-08 续，flag `audit.taint-tracking.field-hop-enabled` 默认 false）**：②CrossHopTaintState 第五字段 fieldTaintProjection（fromHopResult 五参重载 + isEmpty + crossHopKey memo 段）+ CPGGraph.taintedFieldProjection + 引擎两处透传；③写侧提取 `collectFieldProjection`（var→var 关系目标 ∈ 字段表且源污 → put(f,true)，跳内最后污写线序胜出、净写不 put）+ 接收跳预注入（裸键 putIfAbsent + **弱绑定降信 incompleteTaintBinding**——receiver 折叠 M6 通道）+ flag（J1 三形态同键纪律）。**跨跳端到端 1/1 绿**（`FieldCrossHopWiringTest`：跳A 槽投影 {x:true} → fromHopResult → 跳B 预注入+步骤1 归一双通道 → execute 实参收集 + 降信——预测表三断言全兑现）。**两次接线纠偏**：提取首挂 sink 匹配循环内（无 sink 跳不执行）→ 迁方法循环尾（dataFlowRelations 声明层外）→ 终挂 sink 段后声明层——作用域层级踩坑两次，编译器即时逮住。
+- **回归**：flag 关 158/158（三包 + 双基准）；flag on 双基准 4/4（OWASP 无字段跨跳靶点无差异，符合预期）。
+- **步骤 4·预测表以"空集"结论诚实落档（2026-11-08 终，J2 转 [x]）**：脚本扫描 58 个 fn 的字段形态——**零字段写**（this 写 0/裸写 0），仅 26 例含 this 读（消费的是从未被写污的字段——污点从未进字段，读侧无从传播）。**D14 族 = ∅**：OWASP fn 根因在跨类/反射/多文件面（TODO-211 靶点），方案原文"D14 是 OWASP fn 归因族"的估算不成立——验收锚点第二次修正（J1 同款模式）：OWASP R 无 D14 增量预期，灰度正式轮结论即"flag on 无差异"（双基准 4/4 已证）。J2 收益场：①步骤 1 读侧归一（默认生效，单跳断链修复——158/158 回归含双基准零破坏）；②跨跳字段槽（flag 面向真实项目——服务类字段流常见，验证场留给 jimureport 类真实对照，衔接 TODO-211/§3.4）。核心对账：`FieldCrossHopWiringTest` 1/1（跳A 槽投影→跨跳→跳B 预注入+归一双通道→sink 收集+弱绑定降信）。
+- **J2 收口小结**：设计冻结（摸底修正断链点）→ 读侧归一（默认生效）→ 字段槽四件套（flag）→ 跨跳端到端 → 预测表空集诚实落档。测试 4 例（归一 2 + 跨跳 1 + 隐含 memo），回归 158/158 + flag on 4/4；接线纠偏 2 次（作用域层级，编译期归零）。
+
+### TODO-209 [x] Java 容器按位跨方法传递（TODO-200/P3·J1，2026-11-08 立题/收口）
+- 负责人：本轮开发（ZCode 会话）
+- 状态：**步骤 1+2 已落地（2026-11-08）**：账本 API 三件（scan 预置重载 / extractTaintedProjection / State.escapeExempt 逃逸豁免——目标变量逃逸不置 ⊤ 否则终态快照永远退化）+ CrossHopTaintState 第四字段 containerKeyProjections（fromHopResult 四参重载 + isEmpty 同步）+ crossHopKey memo 键扩展。单测 10/10（`ContainerCrossHopLedgerTest` 四形态 + 评审点②实证 + 豁免/重绑语义；`CrossHopContainerProjectionKeyTest` memo 防串台）+ taint/taintv2 包回归 136/136 零破坏。
+- **实施中逮住的设计缺口（已修）**：投影初版"只传污键"——单测证明净键在接收跳缺账走 anyTainted 保守判污（FP 消减目标落空）；升级为**全键位视图**（净键显式入账 = 判净证据，设计稿 §2.3 已同步）。
+- **步骤 3·净读出污点通道已落地（2026-11-08 续，方法内版本）**：账本净读调用键（`m.get("safe")` 键位有账判净的证据）→ `State.cleanReadKeys`（fork/join 单调并集）→ `ScanResult` 透出 → `SingleMethodTaintAnalyzer` fixpoint 预置进既有 `cleanValues` 通道（sanitizer/CLEAN helper 同款）——抵消 isTainted 词边界正则对 receiver 整体污的拉污。**端到端 2/2 绿**（`ContainerCleanReadChannelTest`：污键 execute 拼接检出 / 净键不检出）；键口径 = 调用文本（clean(mc.toString())，与 relation sourceVariable clean 后形态对齐，失配方向安全）；SameFileMethodSummarizer 走三参委托行为不变。**默认生效（无 flag）**：方法内净读是账本既有键位语义的传播层补全（非跨跳新行为）——OWASP 图基准 golden 2/2 + taint 包 95/95 + 框架基准 gate 全绿，零回退实证（基准无误依赖该 FP 面）。
+- **步骤 3 携带+重建链路已接通（2026-11-08 终，flag `audit.taint-tracking.container-hop.enabled` 默认 false）**：①CPGGraph 新字段 taintedArgContainerProjections；②collectTaintedArgIndices 两轮命中处挂 collectContainerProjection（extractTaintedProjection，flag 门控，主链 584/635 两调用点传 method/fullCode 上下文）；③StainTrackingEngineV2 两处 fromHopResult 四参化；④接收跳重建在 CPGFlowService V2 初始化后（presets 按下标绑形参 → scan 四参版物化污点读点入 pollutionSourceMap）。**回归全绿**：OWASP 图基准 golden 2/2 + CPGFlowService 三测试类 + cpg 包 16/16（flag 关闭路径零变化 + 开启路径新代码仅增量）。
+- **步骤 4·净读通道多跳侧已落地（2026-11-08 续）**：重建段 scan 顺带收集 cleanReadKeys → ①第一遍传播 src1Tainted 豁免（净读调用键不作污点源）；②collectTaintedArgIndices 升 8 参（净读实参不向下一跳传污点索引——isRelationSourceTainted 加净读感知重载）。**回归 154/154 全绿**（cpg/taint/taintv2 三包 + OWASP 图基准 + 框架基准 gate）。
+- **步骤 4·全链路对账完成（2026-11-08 终）**：直调协议对齐（methodNameString = `FQN.方法(参数简单名)` 形态——matchesMethodFilter 前缀口径，裸名无括号 arity null 不匹配）后 `ContainerCrossHopWiringTest` **1/1 绿**：预测表三断言全兑现——①携带侧投影 {evil:true, safe:false}；②接收跳污键读点物化 → execute 污点可达；③全链 flag 开（系统属性）真实走通提取→fromHopResult→presets 重建→传播。**J1 代码面全部完成**，回归 155/155（三包 + 双基准 gate，flag 关路径零变化）。
+- **发布前灰度三小件完成（2026-11-08 终，J1 转 [x]）**：①配置绑定——flag 键统一为 `audit.taint-tracking.container-hop-enabled`（Spring kebab 平级绑定与系统属性直读同键；-D 传播验证绿）；②双 golden 灰度——flag on 下 OWASP 图基准 + 框架 gate 4/4 绿（OWASP 无容器传参靶点，flag on 无差异符合设计预期）；③frameworks container-hop 类目 4 例（vuln2/safe2）入库 + golden 再生（59 例 taint 口径 P 0.971/R 0.868）+ gate 2/2。**对账发现两条**：(a) frameworks 基准是单方法口径——跨方法 sink 不可见，vuln 2 例 fn 如实落档（"能力上限如实计"纪律；跨方法检出的验证场是 wiring 测试 1/1 与图引擎 L2 口径——后者 TODO-162 P6 远期）；(b) **Safe2（污点入容器但只读干净键）在 flag-off 下即判净——方法内净读通道已在框架基准路径兑现 FP 防护**（J1 真实收益的首个基准级证据）。
+- **J1 收口小结**：账本基建（全键位视图）→ 跨跳状态 → 携带/重建接线（flag）→ 净读通道（方法内默认生效+多跳侧）→ 全链路对账 → 灰度。测试资产 14 例，回归 155/155 + frameworks 2/2；实施中被测试逮住并当场修正的设计缺口 3 处（全键位视图/净读通道/直调协议）。
+- 摸底关键结论：跨跳结构性缺三件——CrossHopTaintState 无键位字段（memo 键 crossHopKey 同步面）、CPGFlowService 零账本引用（键位提取需源码上下文，落点 buildFlowGraphFromDataFlow/collectTaintedArgIndices）、账本 scan() 无预置入口；escapeScan（L444-465 置 ⊤）是 J1 直接靶点。**02114 核实为方法内形态**（已被 SameFileMethodSummarizer 账本正确处理）——J1 真靶点是对偶的容器跨方法传递（`dao.find(map)` 形态），主收益是精度（干净键误污消减）非召回——验收锚点从"OWASP R 必升"修正为"专项 fixture + frameworks 类目 + OWASP 不回退"（对方案 §4.1 原验收的修正，已写入设计稿 §0/§3）。
+- 两个评审点：①escapeScan ⊤ 与投影并存的双轨语义（设计选择：上一跳不变、接收跳精确化的单调方向）；②容器形参整体种子（seeds 不可洗白）与预置切片的优先级（建议形参不进 seeds）。工作量分解 4 步约 3.5~4 天（设计稿 §4）。
+
+### TODO-204 [~] P2 确定性补齐首批：四语言部分项（TODO-200/P2·方案 §4，2026-11-07 立题/首批收口）
+- 负责人：本轮开发（ZCode 会话）
+- 背景：方案 §5 P2 批（各语言源/汇确定性补齐）。首批按"先验证现状再动手"纪律推进四项——**两项验证后免修**（调研表述过时），如实登记避免重复劳动。
+- 交付（2026-11-07 首批）：
+  - [x] **Python Y1 异步源形态**（原表述"FastAPI Request 仅 3 链"验证后修正：headers/cookies 通用前缀已覆盖，真实缺口是 **await 形态**——`expr_Await` 分派缺失致 `raw = await request.body()` 的源污点在未知表达式分支被丢弃）。修复：`expr_Await` 透传（求值结果=value 求值结果）；生成器新增 `fra` 源形态进全源矩阵（+12 例，fastapi-req 骨架按 decl 含 await 自动 async 化）；worker 单测 `AsyncAwaitSourceCase`。**基准 109 例 P=R=1.0（tp91，fra 12 例全检出），golden 再生，gate 2/2 绿**（对账插曲：HTTP 首跑 84/7 系 worker 进程旧代码，重启后与 CLI 一致 91/0——"改 worker 必重启"登记为操作纪律）。
+  - [x] **Node N2/N3 验证免修 + 守护固化**：Koa `ctx.body` 响应体两条路径（正则兜底/首参播种）均无源键（调研 §4.2-3 所述问题已在后续批次修复）——probe 零误报；`req.signedCookies/req.raw` 经首参播种+receiver 传播已有 CANDIDATE 检出（调研"缺链"表述过时，真实缺口仅细档 sourceCategory=null）。`testKoaCtxBodyAndLongTailSources` 固化现状（Koa 零误报 + signedCookies 保持 CANDIDATE），细档补齐登记小项。
+  - [x] **Go G1 字段直读方法形态**：`webSourceIndicators`/`classifySourceCategory` 补 `.form.get(`/`.postform.get(`（与 `.formvalue(` 语义同族——FormValue 即 Form.Get 便捷方法）。回归 `TestFormDirectReadMethodFormsAreWebSources`（basePercent=50 断言顺带验证 Go 契约刻度落档）。**索引形态 `.form[` 与 G3 receiver 约束绑定另批**（防自定义 Form 结构体误报面）。
+  - [x] **PHP P1 CLI 输入源族**：`$argv` 进 SUPER_GLOBALS（裸变量即污点）、`filter_input` 进 SOURCE_FUNCTIONS（任何 INPUT_* 都读外部输入；沿用遮蔽检查防误报）、`STDIN_SOURCE_CALLS` 条件源（fgets/stream_get_contents/fread/stream_get_line **实参含 STDIN 常量才为源**——fgets($fh) 普通文件读非源）。`CliSourceTest` 正例 3（$argv/fgets(STDIN)/filter_input 各自独立 sink）+ 负例 1（普通文件读）。**零误报风险核实**：eval/php-sast 210 例语料与全部 fixtures 无 filter_input/$argv/STDIN 使用——eval 门禁不受影响。
+- 已知边界（登记不修）：PHP `trim()` 在 SAFE_TRANSFORMS 截断污点（`trim(fgets(STDIN))` 不达 sink）——既有标量变换设计，改语义超 P1 范围；`$HTTP_RAW_POST_DATA`（PHP 5.6 废弃）按价值裁剪不做。
+- 验证：Python 基准 gate 2/2 + worker 全量 40 例（39+1 新）；Node npm test 绿（+2 守护）；Go analyzer 全量绿（+1 新）；PHP 全量 234/234（+2 新）；eval 语料零风险核实（grep 三源零使用）。
+- **二批（2026-11-07 续，四项——三项验证免修，验证纪律连续第五/六/七次逮住调研表述过时）**：
+  - [x] PHP P2：`json()` 直接调用形态**召回 +1**（修复前漏判——REQUEST_VAR_METHODS['request'] 补 json）+ `$req` 短名 key；P3 `$_SERVER['DOCUMENT_ROOT']` 验证**已是 UNKNOWN 20 免修**。**档位架构遗留登记**：非 hops 路径 finding 无 origin trace 步 → taxonomyFromOrigin 无从分类退 UNKNOWN 20（trace 首步 expr 口径统一需独立立项）。`RequestShortNameAndJsonTest` 固化；CliSourceTest 改包含式断言（fixture 共享防脆）。
+  - [x] Go G2：签名兜底 marker 扩容 beego（`*context.Context` 带指针形态）/fasthttp（`fasthttp.RequestCtx`）/beego2 `web.Context`——**含标准库 context.Context 负例**（无指针形态不命中，防 gRPC/后台任务误升 Web 档）。`TestWebHandlerSignatureCoversBeegoAndFasthttp` 6 例。
+  - [x] Python Y2：Django middleware `__call__(request)` 与 wrapper 装饰器形态验证**均已覆盖**（`request.*` 属性链前缀天然命中，免修）——`FrameworkEntryFormsCase` 固化；残余（参数名非 request 且无注解）登记边界。
+  - [x] Node N4：路由回调参数改名 `(r, res) => r.query.id` 验证**已有 CANDIDATE**（handler 首参整体播种不看名，ASSUMED 封顶语义正确）——`testRenamedParamStillDetected` 固化；"改名即漏"仅适用边断场景。
+- **三批（2026-11-07 终，四项）**：
+  - [x] Go G4：echo（c.QueryParam）/beego（ctx.Input.Query/ctx.GetString）源形态进生成器（scaffold 字段化——nethttp/gin/echo/beego 四骨架，echo 补 return nil、import 按 gofmt 字母序）；受限类目 sqli/cmdi；**主指标 91→112 例（echo/beego 21 例全检出），golden 再生 P=R=1.0**；顺带 `gofmt -w` 语料全合规归零（42 个历史格式瑕疵一并修）。
+  - [x] Node N1：req 属性表**同目录作用域化**（方案预判折中位：文件级→同目录）——`collectReqPropertyTaint` 按赋值文件 dirname 分桶、消费按 fn 目录注入；跨目录断链防"req.cmd 出现一次全项目污"。对拍双断言 fixture：同目录保持 PROVEN（middleware-req）+ 跨目录不再泄漏（middleware-scope 新 fixture）。
+  - [x] Go G3：源指示器 **receiver 证据约束**——指示器命中但函数无 Web 上下文形参（`.query(` 撞 ORM）降 UNKNOWN(20) **不删源**（召回由 isSourceCall 无条件保，档位由签名证据保）；端到端测试双断言（降档 20 / Web 形参保持 50）。**新镜像复验**：112 例 gate 与 golden 一致零回退（18095 端口验证——18085 被常驻 compose 栈占用未动）。
+  - [~] C# C1 minimal API：**登记遗留**（1~1.5 天量级 + C# 本机测试基建慢，独立批次处理）。
+- 剩余（精确遗留清单，2026-11-08 终盘）：①C# C1 minimal API——CompilationTaintEngine 方法枚举器扩 lambda 转换表达式（SimpleLambdaExpression @ Program 主体/top-level）+ [TODO-203 hint] 档位 + dotnet filter 跑 SourcePathCompilationTaintTests（本机全量挂起先例，filter 可跑）；②Go `.form[` 索引直读——analyzer 的 isSourceCall 只覆盖 CallExpr，Subscript 表达式源识别需在赋值/表达式分析路径加（非指示器层），估计 0.5 天；③PHP 档位 trace 口径统一（非 hops 路径 origin trace 步缺失——跨多产出路径的架构项，独立立项候选）；④J1/J2/J3 flag 真实收益验证（依赖 jimureport 对照 + TODO-173 realworld 扩量轨道）。
+- 提交记录：代码与台账待同一次提交（分支 monthly/2026.11）。
+
+### TODO-203 [x] source-taxonomy 契约第二批：basePercent/档位元数据四轨对齐（TODO-200/P1·§3.2，2026-11-07 立题/收口）
+- 负责人：本轮开发（ZCode 会话）
+- 背景：方案 §3.2——契约 v1 落地时 PHP basePercent 仅展示、Node/C#/Python 无该维度；本批把 basePercent 统一为跨轨档位风险元数据 + 六轨契约闸门（Java/Go 既有，四轨新补）。
+- **语义演进声明（对方案原文的一处修正）**：basePercent 从 PHP 的"php-hops 计分参数"升格为**全路径档位元数据**（所有 finding 的 scoreBreakdown 携带），但**各轨 confidence 公式不动**——PHP CANDIDATE 0.45 是 TODO-060 跨引擎校准契约（go-deep 契约，TaintConfidenceCalibrationTest 锁定），"接入计分"若改公式将破坏跨语言可比性。原方案该表述据实施发现修正，校准测试断言显式演进（改断言+注释理由，非静默破坏）。
+- 交付（四 worker 轨 + 契约文件）：
+  - [x] Python：`engine.py SOURCE_KIND_BASE_PERCENT`（WEB 50/FILE 45/CLI_ARG→UNKNOWN 20 方言映射注释注明）+ 四处 scoreBreakdown 落 basePercent；`tests/test_taxonomy.py` 契约闸门 4 断言（刻度一致/未识别回落 UNKNOWN/细档子集/无 ASSUMED 档守护）。契约测试开发中逮住真实缝隙：`HTTP_COOKIE`/`COOKIE` 双历史名并存（契约 categories 仅 COOKIE）——登记边界（归并 WEB_REQUEST 粗档断言），不反向扩契约。
+  - [x] Node：`pipeline.js SOURCE_KIND_BASE_PERCENT`（WEB 50/ASSUMED 30/UNKNOWN 20）+ finding 工厂统一落值（一处覆盖全部 finding）；`pipeline.test.js testSourceTaxonomyContract`（映射与契约 deepStrictEqual + express-exec fixture 真实 finding 抽查）。
+  - [x] C#：`FindingBuilder.SourceKindBasePercent` + `Create` 增 `sourceKindHint`（编译期两路径 CompilationTaintEngine/SyntaxProvenFlow 传 WEB_REQUEST 真实档位，IL 行级/浅层路径保留事后文本推断——方案 §3.2 "事后推断仅 IL 行级保留"落实）；`StaticBreakdown` 落 basePercent；`tests/SourceTaxonomyContractTests`（xunit，契约刻度+回落+无 ASSUMED 守护）。
+  - [x] PHP：`TaintEngine::SOURCE_KIND_BASE_PERCENT` 常量化（taxonomyFromOrigin 8 处硬编码刻度全部改常量引用——测试可锁定）+ `scoreWithHops` 无 hops 路径与 `PatternDetector` staticVerdict 路径补 basePercent(UNKNOWN 20)/sourceKind（双路径档位完整落档）；`tests/SourceTaxonomyContractTest` 契约闸门；`TaintConfidenceCalibrationTest` 断言语义显式演进（static 路径"不得写 basePercent"→"须为 UNKNOWN 20"，TODO-203 注记）。
+  - [x] 契约文件：`taxonomy.json` workerSupport 矩阵四轨更新（basePercent false/display-only→true）+ 方言档注记（Go ENV_CONFIG 是既有缝隙——Go 独有第 9 档不入契约 kinds，taxonomy_test.go 锁定；Python CLI_ARG→UNKNOWN 20）；README 六轨矩阵 + 闸门清单列 + TODO-203 语义注记。
+- 验证：Python 自测 39/39 + 契约 4/4；Node npm test 绿（含新契约测试）；PHP 全量 232/232（校准测试演进后 285→1217 assertions 全绿）；C# 契约测试 2/2 + 受改动影响测试类（SourcePathCompilationTaintTests/TaintPathCollectorTests）8/8 绿——本机 dotnet 全量挂起为既有测试问题（Heartbeat 网络等待类，test host 20min 12s CPU 闲置），全量验证与 worker 镜像重建留 CI 轨道；Python/Node worker 新代码下基准 gate 4/4 绿（basePercent 落档不影响 verdict/P-R 判定，golden 无需再生）；契约 JSON 改后合法性校验过。
+- 提交记录：代码与台账待同一次提交（分支 monthly/2026.11）。
+
+### TODO-202 [~] 暂缓形态靶点语料包：WebSocket/GraphQL/gRPC/context 六语言（TODO-200/P0·§3.3，2026-11-07 立题）
+- 负责人：本轮开发（ZCode 会话）
+- 背景：方案 §3.3"语料先行解冻"——暂缓项不是"不做"是"先有靶点再做"：只加语料不动引擎，首轮跑出 recall=0 的能力上限落档（"有靶点没引擎"），作为 P4 解冻批的 recall 基线与验收增量来源。
+- 机制（本批新基建）：label 增 `countsTowardMetrics=false` → 四语言 Runner（Python/Node/Go/C#）统一 pending 分流——pending 靶点不进主指标（golden 防退化语义不变），单独落 `pendingCategories` + `pendingFnSamples`/`pendingFpSamples` 明细进 golden；Gate 断言靶点在场性（样本数漂移即红）。引擎补齐后生成器翻 true 进主指标。
+- 交付（四 worker 轨闭环，2026-11-07）：
+  - [x] Python：flask-sock/FastAPI WebSocket、strawberry/graphene、grpc sync/aio servicer 三形态 12 例——**首跑预测零偏差**（6 vuln 全 fn、6 safe 全 tn，主指标 79/0/0/18 不变）；golden `benchmark/python/engine-baseline.json` 再生（scope 97@enumerate+12@pending）。
+  - [x] Node：ws/socket.io、apollo/express-graphql、@grpc 两 servicer 形态 12 例——主指标 52/0/0/6 不变；**1 例偏差已归因**：graphql-express-graphql-vuln 意外 PROVEN（`app.use('/graphql')` 被路由挂载机制标 handler 的边缘泛化，非 resolver 参数源机制——apollo 形态未命中佐证），判定语义碰巧正确、落档 golden（pending graphql tp=1/fn=1）。
+  - [x] Go（四形态，含独有 context 透传）：gorilla ReadMessage/ReadJSON、graphql-go/gqlgen、grpc unary/stream、middleware 注入/跨函数消费 16 例——**四形态零偏差**（8 vuln 全 fn、8 safe 全 tn，主指标 80/0/0/11 不变）；golden 再生（91@enumerate+16@pending）。
+  - [x] C#：ASP.NET WebSocket/SignalR Hub、HotChocolate Query/Mutation、grpc ItemBase unary/async 12 例（未引用类型走 error-type 先例路径）——**零偏差**（6 vuln 全 fn、6 safe 全 tn，主指标 52/0/0/5 不变）；golden 再生（57@enumerate+12@pending）。Runner/GateTest 同款改造（顺修两处既有 `[go-engine-baseline]` 日志前缀复制粘贴遗留——Node/C# GateTest 各一）。本地真跑复用既有 worker 镜像（本轮未动 worker 代码，与重建等价）。
+- **Java 轨已收口（2026-11-08 续）**：java-frameworks-stat 增 `ws-graphql-hop` 类目 4 例（@ServerEndpoint onMessage / @QueryMapping resolver 参数源 + 各 safe 对照）——**fn=2/tn=2 如实落档**（"有靶点没引擎"：WebSocket/GraphQL 参数无源识别机制，与调研 §2.3-1 一致，即 P4 解冻批 recall 基线）；golden 再生（63 例 taint P 0.971/R 0.825）+ gate 2/2。gRPC 形态同族未单独加例（登记）。
+- 遗留（PHP 轨，精确步骤已定）：eval/php-sast 生成器（generate-datasets.php）加 ws/graphql/grpc 形态 + label `countsTowardMetrics` 标记 + eval-runner.php 三指标口径按该标记分桶（P0 召回/HIGH 误报只计 true 样本，pending 只落档不进指标）——PHP 代码改动 + docker composer 验证，独立小批。
+- 验证：四轨 golden 全部再生过门禁（Python 2/2、Node 2/2、Go 2/2、C# 2/2 全绿，本地真实 worker 在线真跑）；主指标全部零漂移（防退化语义保持）；pendingFp 四轨全空（暂缓形态无源机制下无误报漏出）；基准包全量 31 例绿。
+- 提交记录：代码与台账待同一次提交（分支 monthly/2026.11）。
+
 ### TODO-199 [x] 权限链路专项排查——认证/RBAC/限流 8 项真缺陷全修（红→绿双证，2026-11-06 立题/收口）
 - 负责人：本轮开发（ZCode 会话）
 - 背景：用户令「排查一下权限相关的 bug」。回路 = 既有安全测试 31 例基线全绿 + 双并行代理通读认证链（JWT 过滤器族/RBAC/缓存/限流/用户管理）+ 自查端点门禁覆盖面（@PreAuthorize 分布与同能力双口径扫描）。

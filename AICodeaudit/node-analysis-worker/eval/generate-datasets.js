@@ -78,13 +78,206 @@ for (const c of categories) {
     total++;
   });
 }
-function write(dir, id, code, c, vuln) {
+function write(dir, id, code, c, vuln, countsTowardMetrics = true) {
   const d = path.join(dir, id);
   fs.mkdirSync(d, { recursive: true });
   fs.writeFileSync(path.join(d, 'code.js'), code);
   fs.writeFileSync(path.join(d, 'label.json'), JSON.stringify({
-    sampleId: id, countsTowardMetrics: true, category: c.cat, vulnerable: vuln,
+    sampleId: id, countsTowardMetrics, category: c.cat, vulnerable: vuln,
     expectedFinding: vuln ? c.expect : '', generatedBy: 'node-generate-datasets@v1',
   }, null, 2) + '\n');
 }
-console.log(`generated ${total} samples -> ${outDir}`);
+
+// ---- 暂缓形态靶点（TODO-202，方案 §3.3：语料先行解冻——只落靶点不动引擎）----
+// 三形态（WebSocket/GraphQL/gRPC）当前引擎零覆盖：ws message/resolver args/call.request
+// 均无源机制（handler 播种与正则兜底都只认 req|ctx|request 载体）——参数刻意用真实命名
+// （data/msg/args/call）避免与文本兜底撞车，预期全 fn（"有靶点没引擎"如实落档）；
+// 引擎覆盖归 P4 解冻批，届时翻 countsTowardMetrics=true 进主指标。
+const pendingTargets = [
+  {
+    cat: 'websocket', expect: 'WebSocket 消息源 → sink（暂缓形态靶点：ws / socket.io）',
+    samples: [
+      { id: 'ws-vuln', vuln: true, code: `\
+// 生成样本 node-generate-datasets@v1|websocket/ws-vuln|vulnerable
+const WebSocket = require('ws');
+const sqlDb = require('mysql2');
+const wss = new WebSocket.Server({ port: 8081 });
+
+wss.on('connection', (ws) => {
+  ws.on('message', (data) => {
+    sqlDb.query('SELECT * FROM users WHERE name=' + data.toString());
+    ws.send('ok');
+  });
+});
+` },
+      { id: 'socketio-vuln', vuln: true, code: `\
+// 生成样本 node-generate-datasets@v1|websocket/socketio-vuln|vulnerable
+const io = require('socket.io')(3000);
+const sqlDb = require('mysql2');
+
+io.on('connection', (socket) => {
+  socket.on('chat', (msg) => {
+    sqlDb.query('SELECT * FROM messages WHERE name=' + msg);
+    socket.emit('done', 'ok');
+  });
+});
+` },
+      { id: 'ws-safe-param', vuln: false, code: `\
+// 生成样本 node-generate-datasets@v1|websocket/ws-safe-param|safe
+const WebSocket = require('ws');
+const sqlDb = require('mysql2');
+const wss = new WebSocket.Server({ port: 8081 });
+
+wss.on('connection', (ws) => {
+  ws.on('message', (data) => {
+    sqlDb.query('SELECT * FROM users WHERE name=?', [data.toString()]);
+    ws.send('ok');
+  });
+});
+` },
+      { id: 'socketio-safe-param', vuln: false, code: `\
+// 生成样本 node-generate-datasets@v1|websocket/socketio-safe-param|safe
+const io = require('socket.io')(3000);
+const sqlDb = require('mysql2');
+
+io.on('connection', (socket) => {
+  socket.on('chat', (msg) => {
+    sqlDb.query('SELECT * FROM messages WHERE name=?', [msg]);
+    socket.emit('done', 'ok');
+  });
+});
+` },
+    ],
+  },
+  {
+    cat: 'graphql', expect: 'GraphQL resolver 参数源 → sink（暂缓形态靶点：apollo / express-graphql）',
+    samples: [
+      { id: 'apollo-vuln', vuln: true, code: `\
+// 生成样本 node-generate-datasets@v1|graphql/apollo-vuln|vulnerable
+const { ApolloServer, gql } = require('apollo-server');
+const sqlDb = require('mysql2');
+
+const resolvers = {
+  Query: {
+    user: (parent, args, context) => {
+      sqlDb.query('SELECT * FROM users WHERE name=' + args.name);
+      return 'ok';
+    },
+  },
+};
+` },
+      { id: 'express-graphql-vuln', vuln: true, code: `\
+// 生成样本 node-generate-datasets@v1|graphql/express-graphql-vuln|vulnerable
+const express = require('express');
+const { graphqlHTTP } = require('express-graphql');
+const sqlDb = require('mysql2');
+
+const root = {
+  user: (args) => {
+    sqlDb.query('SELECT * FROM users WHERE name=' + args.name);
+    return 'ok';
+  },
+};
+
+const app = express();
+app.use('/graphql', graphqlHTTP({ rootValue: root }));
+` },
+      { id: 'apollo-safe-param', vuln: false, code: `\
+// 生成样本 node-generate-datasets@v1|graphql/apollo-safe-param|safe
+const { ApolloServer, gql } = require('apollo-server');
+const sqlDb = require('mysql2');
+
+const resolvers = {
+  Query: {
+    user: (parent, args, context) => {
+      sqlDb.query('SELECT * FROM users WHERE name=?', [args.name]);
+      return 'ok';
+    },
+  },
+};
+` },
+      { id: 'express-graphql-safe-param', vuln: false, code: `\
+// 生成样本 node-generate-datasets@v1|graphql/express-graphql-safe-param|safe
+const express = require('express');
+const { graphqlHTTP } = require('express-graphql');
+const sqlDb = require('mysql2');
+
+const root = {
+  user: (args) => {
+    sqlDb.query('SELECT * FROM users WHERE name=?', [args.name]);
+    return 'ok';
+  },
+};
+
+const app = express();
+app.use('/graphql', graphqlHTTP({ rootValue: root }));
+` },
+    ],
+  },
+  {
+    cat: 'grpc', expect: 'gRPC handler 请求源 → sink（暂缓形态靶点：@grpc/grpcjs）',
+    samples: [
+      { id: 'grpc-vuln', vuln: true, code: `\
+// 生成样本 node-generate-datasets@v1|grpc/grpc-vuln|vulnerable
+const grpc = require('@grpc/grpcjs');
+const sqlDb = require('mysql2');
+
+function getItem(call, callback) {
+  sqlDb.query('SELECT * FROM items WHERE id=' + call.request.itemId);
+  callback(null, { name: 'ok' });
+}
+
+const server = new grpc.Server();
+server.addService(itemProto.ItemService.service, { getItem });
+` },
+      { id: 'grpc-inline-vuln', vuln: true, code: `\
+// 生成样本 node-generate-datasets@v1|grpc/grpc-inline-vuln|vulnerable
+const grpc = require('@grpc/grpcjs');
+const sqlDb = require('mysql2');
+
+const server = new grpc.Server();
+server.addService(itemProto.ItemService.service, {
+  getItem: (call, callback) => {
+    sqlDb.query('SELECT * FROM items WHERE id=' + call.request.itemId);
+    callback(null, { name: 'ok' });
+  },
+});
+` },
+      { id: 'grpc-safe-param', vuln: false, code: `\
+// 生成样本 node-generate-datasets@v1|grpc/grpc-safe-param|safe
+const grpc = require('@grpc/grpcjs');
+const sqlDb = require('mysql2');
+
+function getItem(call, callback) {
+  sqlDb.query('SELECT * FROM items WHERE id=?', [call.request.itemId]);
+  callback(null, { name: 'ok' });
+}
+
+const server = new grpc.Server();
+server.addService(itemProto.ItemService.service, { getItem });
+` },
+      { id: 'grpc-safe-int', vuln: false, code: `\
+// 生成样本 node-generate-datasets@v1|grpc/grpc-safe-int|safe
+const grpc = require('@grpc/grpcjs');
+const sqlDb = require('mysql2');
+
+function getItem(call, callback) {
+  sqlDb.query('SELECT * FROM items WHERE id=' + parseInt(call.request.itemId, 10));
+  callback(null, { name: 'ok' });
+}
+
+const server = new grpc.Server();
+server.addService(itemProto.ItemService.service, { getItem });
+` },
+    ],
+  },
+];
+
+let pendingTotal = 0;
+for (const c of pendingTargets) {
+  for (const s of c.samples) {
+    write(outDir, `${c.cat}-${s.id}`, s.code, c, s.vuln, false);
+    pendingTotal++;
+  }
+}
+console.log(`generated ${total} samples -> ${outDir} (pending targets: ${pendingTotal})`);

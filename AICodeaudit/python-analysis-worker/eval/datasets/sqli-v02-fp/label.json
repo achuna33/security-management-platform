@@ -1,0 +1,8 @@
+{
+  "sampleId": "sqli-v02-fp",
+  "countsTowardMetrics": true,
+  "category": "sqli",
+  "vulnerable": true,
+  "expectedFinding": "SQL \u62fc\u63a5\uff08python-sql-injection-raw-execute / -sqlalchemy-text\uff09",
+  "generatedBy": "python-generate-datasets@v1"
+}

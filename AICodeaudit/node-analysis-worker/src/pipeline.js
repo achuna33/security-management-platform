@@ -14,6 +14,17 @@ const PROVEN = 1.0;
 const CANDIDATE = 0.45;
 const SANITIZED = 0.4;
 const INCONCLUSIVE = 0.3;
+// TODO-203 契约第二批：basePercent 维度（contracts/source-taxonomy-v1 唯一权威刻度，
+// pipeline.test.js 的 taxonomy 契约测试断言一致——任一漂移即测试失败）。
+const SOURCE_KIND_BASE_PERCENT = {
+  WEB_REQUEST: 50,
+  ASSUMED_ALL_PARAMS: 30,
+  UNKNOWN: 20,
+};
+
+function basePercentFor(kind) {
+  return SOURCE_KIND_BASE_PERCENT[kind] || 20;
+}
 const HTTP_SOURCE_KINDS = ['generic', 'cmd', 'path', 'ssrf', 'sql', 'nosql', 'tmpl', 'pp', 'code'];
 // cookie(s) 为 cookie-parser 原生属性；file/files 不入此表——req.file 是
 // 中间件自定义属性机制（带 sanitized 跟踪，见 collectReqPropertyTaint），
@@ -329,11 +340,13 @@ function analyzeProjectWithFiles(projectPath, root, files, options, ts, skippedS
       summaries[fn.logicalId] = analyzeFunction(fn, sanitizerFnNames, null);
     }
   }
-  const reqProps = collectReqPropertyTaint(functions, sanitizerFnNames);
-  if (Object.keys(reqProps).length) {
+  const reqPropsByDir = collectReqPropertyTaint(functions, sanitizerFnNames);
+  if (Object.keys(reqPropsByDir).length) {
     for (let i = 0; i < functions.length; i++) {
       const fn = functions[i];
-      summaries[fn.logicalId] = analyzeFunction(fn, sanitizerFnNames, reqProps);
+      // TODO-206/N1：同目录注入（跨目录 req 属性不再全项目污染）
+      summaries[fn.logicalId] = analyzeFunction(fn, sanitizerFnNames,
+        reqPropsByDir[path.posix.dirname(String(fn.file || '.'))] || {});
     }
   }
   const entries = functions.filter((fn) => fn.isHandler);
@@ -1129,6 +1142,10 @@ function reqPropertyKey(expr) {
   return 'req.' + prop;
 }
 
+// TODO-206/N1 作用域化（同目录粒度）：此前项目级全局表——req.cmd = req.query.q 出现一次，
+// 全项目所有函数的 req.cmd 都污（跨目录误报面）。按赋值所在文件目录分桶，消费函数只注入
+// 同目录属性；跨文件中间件（middleware 与路由常规同目录布局）保持覆盖，跨目录断链由
+// PARAM 链兜底。折中依据：方案 §4.4 N1 预判（文件级→若跨文件召回降则同目录折中）。
 function collectReqPropertyTaint(functions, sanitizerFnNames) {
   const base = {
     req: { kinds: HTTP_SOURCE_KINDS.slice() },
@@ -1136,10 +1153,12 @@ function collectReqPropertyTaint(functions, sanitizerFnNames) {
     'req.body': { kinds: HTTP_SOURCE_KINDS.slice() },
     'req.params': { kinds: HTTP_SOURCE_KINDS.slice() },
   };
-  const props = {};
+  const byDir = {};
   const re = /\breq(?:\.([A-Za-z_][A-Za-z0-9_]*)|\[['"]([A-Za-z_][A-Za-z0-9_]*)['"]\])\s*=\s*([^;\n]+)/g;
   for (let i = 0; i < functions.length; i++) {
-    const body = functions[i].text || '';
+    const fn = functions[i];
+    const dir = path.posix.dirname(String(fn.file || '.'));
+    const body = fn.text || '';
     re.lastIndex = 0;
     let m;
     while ((m = re.exec(body))) {
@@ -1148,10 +1167,11 @@ function collectReqPropertyTaint(functions, sanitizerFnNames) {
       const rhs = m[3].trim();
       const kinds = exprTaint(rhs, base, sanitizerFnNames);
       const sanitized = isSanitizerExpr(rhs, sanitizerFnNames);
+      const props = byDir[dir] || (byDir[dir] = {});
       props['req.' + prop] = { kinds: sanitized ? [] : kinds, sanitized: sanitized || kinds.length === 0 };
     }
   }
-  return props;
+  return byDir;
 }
 
 // M1-4：本地 sanitizer 包装函数（自身无 sink、return 即 sanitize 家族表达式）按名字参与过程间清污点。
@@ -1440,6 +1460,7 @@ function finding(ruleCode, type, severity, verdict, confidence, loc, fn, sanitiz
   const proven = verdict === 'PROVEN';
   const kind = sourceKind || 'UNKNOWN';
   const category = sourceCategory || null;
+  const basePercent = basePercentFor(kind); // TODO-203：契约刻度进 scoreBreakdown
   const chainList = chains && chains.length ? chains : [];
   // 同帧 finding 默认单节点链（handler 帧）；过程间链由 collectFindings 传入
   const effectiveChains = chainList.length ? chainList : [sameFrameChain(fn, verdict)];
@@ -1465,6 +1486,7 @@ function finding(ruleCode, type, severity, verdict, confidence, loc, fn, sanitiz
     sourceCategory: category,
     scoreBreakdown: {
       score: confidence,
+      basePercent: basePercent,
       propagationRatio: proven ? 1.0 : 0.0,
       gapCreditRatio: 0.0,
       sinkConfirmed: proven,
@@ -1607,4 +1629,5 @@ function chainPathKeyOf(chain) {
 module.exports = {
   analyzeProject,
   confinedResolve,
+  SOURCE_KIND_BASE_PERCENT,
 };

@@ -53,7 +53,7 @@ public final class AiAuditAnswerParser {
     private static final int MAX_JSON_CANDIDATES = 32;
 
     private static final Pattern TEXT_FIELD_PATTERN = Pattern.compile(
-            "(?ims)(?:^|\\n)\\s*(?:[-*]\\s*)?(is_vulnerable|isVulnerable|propagation_path|core_risk_file|call_stack_details|fix_suggestions|status|method|need_more_information|needMoreInformation|information_request_reason|more_information_reason|requested_methods)\\s*[:：]\\s*(.*?)\\s*(?=(?:\\n\\s*(?:[-*]\\s*)?(?:is_vulnerable|isVulnerable|propagation_path|core_risk_file|call_stack_details|fix_suggestions|status|method|need_more_information|needMoreInformation|information_request_reason|more_information_reason|requested_methods)\\s*[:：])|\\z)"
+            "(?ims)(?:^|\\n)\\s*(?:[-*]\\s*)?(is_vulnerable|isVulnerable|propagation_path|core_risk_file|call_stack_details|fix_suggestions|exploitation_steps|status|method|need_more_information|needMoreInformation|information_request_reason|more_information_reason|requested_methods)\\s*[:：]\\s*(.*?)\\s*(?=(?:\\n\\s*(?:[-*]\\s*)?(is_vulnerable|isVulnerable|propagation_path|core_risk_file|call_stack_details|fix_suggestions|exploitation_steps|status|method|need_more_information|needMoreInformation|information_request_reason|more_information_reason|requested_methods)\\s*[:：])|\\z)"
     );
 
     private static final List<String> POSITIVE_CONCLUSION_HINTS = Arrays.asList(
@@ -81,6 +81,7 @@ public final class AiAuditAnswerParser {
                     "core_risk_file",
                     "call_stack_details",
                     "fix_suggestions",
+                    "exploitation_steps",
                     "status",
                     "need_more_information",
                     "information_request_reason",
@@ -679,6 +680,7 @@ public final class AiAuditAnswerParser {
                 "propagation_path",
                 "core_risk_file",
                 "fix_suggestions",
+                "exploitation_steps",
                 "information_request_reason",
                 "method"
         };
@@ -753,6 +755,12 @@ public final class AiAuditAnswerParser {
                 return false;
             }
             if ("存在漏洞！".equals(conclusion) && !allTaintConditionsTrue) {
+                return false;
+            }
+            // 利用方式一致性门：确认漏洞却未给可复现利用步骤 → 不算合格严格 JSON，
+            // 触发结构化补全（STRUCTURED_REPAIR_PROMPT 会重申「利用方式输出要求」）。
+            if ("存在漏洞！".equals(conclusion)
+                    && isBlank((String) object.get("exploitation_steps"))) {
                 return false;
             }
             if ("不是漏洞！".equals(conclusion)
@@ -1005,6 +1013,7 @@ public final class AiAuditAnswerParser {
                 "core_risk_file", "核心风险文件", "关键文件", "风险文件",
                 "call_stack_details", "调用栈", "调用链详情", "证据", "依据", "分析依据", "evidence",
                 "fix_suggestions", "修复建议", "修复方案",
+                "exploitation_steps", "利用方式", "利用步骤", "PoC", "poc_steps", "复现步骤",
                 "recommendation", "建议", "处置建议",
                 "status", "状态",
                 "method", "方法", "风险方法",

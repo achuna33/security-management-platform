@@ -40,6 +40,8 @@ public final class AuditPromptDefaults {
     /** 升级探测用：类型错配禁令句（须出现在默认模板与始终追加的结论口径中）。 */
     public static final String TYPE_SEMANTIC_ALIGN_PHRASE =
             "禁止用另一类漏洞话术证明本类型成立";
+    /** 利用方式（PoC 复现）输出要求标记；已落库模板若缺少此标记，启动时升级为当前默认模板。 */
+    public static final String EXPLOITATION_GUIDE_MARKER = "### 1.5 利用方式输出要求（PoC 复现）";
 
     // ---- 语言特化块(须声明于 DEFAULT_TEMPLATE 之前:其初始化按简单名引用以下常量) ----
 
@@ -84,7 +86,8 @@ public final class AuditPromptDefaults {
                     + "FileOutputStream 等写盘，即使路径含污点，对本类型 reaches_sink_ok 必须为「否」。\n"
                     + "- 「任意文件写入 / 文件上传」：须存在写盘/transferTo 等写操作；"
                     + "仅读文件不能证明本类型。\n"
-                    + "- taint_*_evidence、issue_description、fix_suggestions 必须描述**本上报类型**的危害；"
+                    + "- taint_*_evidence、issue_description、fix_suggestions、exploitation_steps "
+                    + "必须描述**本上报类型**的危害；"
                     + TYPE_SEMANTIC_ALIGN_PHRASE
                     + "（例如用「可上传 .jsp / 任意写」证明「任意文件读取」）。"
                     + "类型错配时不得判「存在漏洞！」。\n"
@@ -186,6 +189,26 @@ public final class AuditPromptDefaults {
                     + "- 条件 B 与证据字段必须遵守：上报类型 ↔ Sink 实际操作语义一致；"
                     + TYPE_SEMANTIC_ALIGN_PHRASE + "。\n"
                     + "\n"
+                    + EXPLOITATION_GUIDE_MARKER + "\n"
+                    + "- 仅当终局 status=success 且 is_vulnerable=「存在漏洞！」时，exploitation_steps 必须非空，"
+                    + "写出可直接照做复现的利用方式，让读者能一步步验证：\n"
+                    + "  1) 前置条件：触发入口（HTTP 路由/URL、RPC/MQ 入口、CLI 参数等，须来自已见代码，禁止编造）、"
+                    + "所需认证/权限与环境假设；\n"
+                    + "  2) 可控点与 payload：污点参数的准确位置（参数名/Header/字段名），"
+                    + "并给出具体可用的 payload 值（针对本上报漏洞类型）；\n"
+                    + "  3) 操作步骤：按 1. 2. 3. 编号写明从发起请求到危害显现的完整动作；"
+                    + "HTTP 入口附可直接复制的 curl 或原始请求示例，非 HTTP 入口给最小触发调用代码；\n"
+                    + "  4) 预期判据：利用成功时的具体现象（响应特征/落盘文件/外带行为等），作为验证标准。\n"
+                    + "- exploitation_steps 的 payload 与危害描述必须针对「疑似漏洞类型」"
+                    + "（延续类型-语义对齐约束）；"
+                    + "禁止编造代码中不存在的路由、参数名或 Header；"
+                    + "入口无法从已见代码确定时，写明「入口未确定，需人工确认」"
+                    + "并给出基于已见代码的假设路径。\n"
+                    + "- 「不是漏洞！」/「需要人工复核」终局与 status=processing 中间轮："
+                    + "exploitation_steps 填空字符串。\n"
+                    + "- analysis_mode=quick 时 exploitation_steps 可精简（至少含入口、payload、验证判据），"
+                    + "但字段不得缺失。\n"
+                    + "\n"
                     + REFLECTION_AND_SUPPLEMENT_FIRST_MARKER + "\n"
                     + "- **先问是否需要更多代码，再谈人工复核**：只要还能列出 1–8 个能帮助核对条件 A/B/C 的方法签名，"
                     + "必须 need_more_information=true、status=processing、"
@@ -208,7 +231,7 @@ public final class AuditPromptDefaults {
                     + "\n"
                     + STRICT_JSON_CONTRACT_MARKER + "\n"
                     + "- 回复必须包含完整合法 JSON 对象；可包含 ```json 围栏，但不得用纯文字叙述替代 JSON。\n"
-                    + "- 顶层字段必须完整且只允许下方 16 个 snake_case 字段；禁止增加、删除、改名或使用 camelCase 字段。\n"
+                    + "- 顶层字段必须完整且只允许下方 17 个 snake_case 字段；禁止增加、删除、改名或使用 camelCase 字段。\n"
                     + "- 所有字符串字段必须使用 JSON 字符串；need_more_information 必须是布尔值；requested_methods 与 call_stack_details 必须是数组。\n"
                     + "- 固定字段文本不再允许作为正式输出；若无法判断，仍必须返回 JSON，并将未知项填「未知」或空字符串/空数组。\n"
                     + "\n"
@@ -232,6 +255,7 @@ public final class AuditPromptDefaults {
                     + "    }\n"
                     + "  ],\n"
                     + "  \"fix_suggestions\": \"\",\n"
+                    + "  \"exploitation_steps\": \"\",\n"
                     + "  \"status\": \"processing\",\n"
                     + "  \"need_more_information\": true,\n"
                     + "  \"information_request_reason\": \"缺某某方法体，用于核对条件 B\",\n"
@@ -249,6 +273,8 @@ public final class AuditPromptDefaults {
                     + "- 需要更多方法代码时：status=processing、need_more_information=true、"
                     + "is_vulnerable=「还不确定～」、requested_methods 至少含一个签名、information_request_reason 不得为空。\n"
                     + "- call_stack_details 每项只能包含 file_path、function_name、code_snippet、issue_description 四个字符串字段。\n"
+                    + "- exploitation_steps：仅 status=success 且 is_vulnerable=「存在漏洞！」时必须非空"
+                    + "（按「利用方式输出要求」给出可复现步骤）；其余结论与 processing 轮填空字符串。\n"
                     + "\n"
                     + BINARY_CONCLUSION_MARKER + "\n"
                     + "- 本模式为一次性对话。先问是否需要更多方法代码；"
@@ -337,6 +363,7 @@ public final class AuditPromptDefaults {
                     + "    {\"file_path\":\"\",\"function_name\":\"\",\"code_snippet\":\"\",\"issue_description\":\"\"}\n"
                     + "  ],\n"
                     + "  \"fix_suggestions\": \"修复建议；若不是漏洞须说明失败条件\",\n"
+                    + "  \"exploitation_steps\": \"\",\n"
                     + "  \"status\": \"processing\",\n"
                     + "  \"need_more_information\": true,\n"
                     + "  \"information_request_reason\": \"缺某某方法体，用于核对条件 A/B/C\",\n"
@@ -349,7 +376,8 @@ public final class AuditPromptDefaults {
                     + "- 不需要 → status=success、need_more_information=false、requested_methods=[]；"
                     + "is_vulnerable 只能是「存在漏洞！」、「不是漏洞！」或「需要人工复核」。\n"
                     + "仅当三个 *_ok 均为「是」才可「存在漏洞！」；有证据明确否定才可「不是漏洞！」；"
-                    + "无可请求方法且仍证不成才可「需要人工复核」。禁止用「需要人工复核」表示缺代码。\n";
+                    + "无可请求方法且仍证不成才可「需要人工复核」。禁止用「需要人工复核」表示缺代码。"
+                    + "「存在漏洞！」时 exploitation_steps 必须按「利用方式输出要求」非空填写可复现利用步骤。\n";
 
     /**
      * 语言槽位模板标记:非 Java 语言的审计使用 {@link #LANG_NEUTRAL_TEMPLATE}

@@ -1,0 +1,8 @@
+{
+  "sampleId": "deser-pickle-v01-fr",
+  "countsTowardMetrics": true,
+  "category": "deser-pickle",
+  "vulnerable": true,
+  "expectedFinding": "pickle \u53cd\u5e8f\u5217\u5316\uff08python-pickle-deserialization\uff09",
+  "generatedBy": "python-generate-datasets@v1"
+}

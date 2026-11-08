@@ -1,0 +1,8 @@
+{
+  "sampleId": "graphql-gqlgen-safe-param",
+  "countsTowardMetrics": false,
+  "category": "graphql",
+  "vulnerable": false,
+  "expectedFinding": "GraphQL resolver 参数源 → sink（暂缓形态靶点：graphql-go / gqlgen）",
+  "generatedBy": "go-generate-datasets@v1"
+}

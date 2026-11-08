@@ -245,6 +245,18 @@ public class HitDefectAuditOrchestrator {
     private boolean priorVerdictSeedEnabled;
 
     /**
+     * P3：同缺陷审计互斥 TTL（分钟）。单发重审与批量作业（含扫描后自动派发）此前可并发
+     * 打在同一缺陷上：双方 resetForReaudit 删对方会话消息、双写路径行、双聚合 last-write-wins。
+     * 锁随每次派发续期；批次中断/进程退出不再续期，TTL 后自动可再获取（无需显式释放）。
+     */
+    @Value("${ai.audit.defect-lock-ttl-minutes:30}")
+    private int defectLockTtlMinutes;
+
+    /** P3：defectId → 锁截止时刻（epoch ms）。 */
+    private final java.util.concurrent.ConcurrentHashMap<Long, Long> inFlightAuditDefects =
+            new java.util.concurrent.ConcurrentHashMap<Long, Long>();
+
+    /**
      * S2/TODO-070 链级输出契约开关（deprecated，TODO-153；String 承载——环境变量显式置空
      * {@code AI_AUDIT_CHAIN_CONTRACT_ENABLED=} 时 Spring 不走默认值而把空串塞给 boolean 会导致
      * 启动失败，故空串一律按未配置处理）。
@@ -551,8 +563,22 @@ public class HitDefectAuditOrchestrator {
                         auditPlanService, planEnabled, planMode, projectId, scene);
         planCoordinator.begin(candidates);
 
+        // P3：互斥跳过集合——同缺陷被另一活跃审计任务持有时跳过并向前端明示原因
+        final java.util.Set<Long> skippedInFlight = new java.util.HashSet<Long>();
         List<AuditTarget> auditTargets = buildAuditTargets(candidates, options.isForce(),
-                options.getPathId(), options.getPathKeyHash());
+                options.getPathId(), options.getPathKeyHash(), skippedInFlight);
+        if (!skippedInFlight.isEmpty()) {
+            log.warn("同缺陷审计互斥跳过 projectId={} skipped={}", projectId, skippedInFlight);
+            for (Long skippedId : skippedInFlight) {
+                reporter.onSkipped(HitDefectAuditIssuePayload.builder()
+                        .defectId(skippedId)
+                        .status("skipped")
+                        .code("DEFECT_AUDIT_IN_FLIGHT")
+                        .message("该漏洞正在被另一审计任务处理（单发/批量互斥），请稍后重试")
+                        .modelSnapshot(modelSnapshot)
+                        .build());
+            }
+        }
 
         Map<String, Long> byType = candidates.stream()
                 .collect(Collectors.groupingBy(
@@ -672,6 +698,9 @@ public class HitDefectAuditOrchestrator {
                         dependencyCodeExemptedCount, dispatchTargets.size());
             }
             AtomicInteger orderCounter = new AtomicInteger(0);
+            // P2：本批触碰缺陷集合——取消/异常收尾时把非终态路径行回写 failed，防聚合悬死
+            final java.util.Set<Long> batchTouchedDefects = touchedDefectIds(auditTargets);
+            try {
             // W3/TODO-168：派发分片——千级 target 不再一次性驻留千级 future/任务对象，
             // 分片构建-join-下一片；semaphore 并发语义不变，defectIndex 全批单调递增
             int dispatchChunk = Math.max(16, dispatchChunkSize);
@@ -692,6 +721,11 @@ public class HitDefectAuditOrchestrator {
             }
 
             if (reporter.isCancelled()) {
+                // P2：取消收尾回写——force 重置后未派发的 pending 行、中断路径的 running 行
+                // 回收为 failed(AUDIT_CANCELLED) 并尝试聚合，缺陷结论不再静默悬死
+                finalizeAbandonedPaths(batchTouchedDefects,
+                        VulnerabilityAuditPathService.ERR_BATCH_CANCELLED,
+                        "审计已取消，未派发/未完成路径回收为 failed", modelSnapshot, reporter);
                 aiAuditLogService.record(AiAuditLogRecord.of(
                                 AiAuditLogEventType.BATCH_COMPLETE, AiAuditLogEventType.STATUS_CANCELLED)
                         .operator(operator)
@@ -732,6 +766,34 @@ public class HitDefectAuditOrchestrator {
                     ctx.streamErrorRecovered, this::dispatchOneTarget, batchExecutor(),
                     resolveReauditCooldownMs(streamErrorReauditCooldownSeconds),
                     streamErrorReauditEnabled, streamErrorReauditMaxRounds);
+            } catch (Throwable batchFailure) {
+                // P2：派发/补审阶段异常中止兜底——此前 allOf().join() 的 CompletionException
+                // 直接炸出批次，markRunning 的行永久 running、force 重置的行永久 pending，
+                // 缺陷级聚合从此 WAITING_FOR_PATHS。回收 + 聚合 + 明示错误后收批。
+                log.error("批量审计派发阶段异常中止 projectId={}：{}", projectId, batchFailure.getMessage(),
+                        batchFailure);
+                finalizeAbandonedPaths(batchTouchedDefects,
+                        VulnerabilityAuditPathService.ERR_BATCH_ABORTED,
+                        "批次异常中止（" + batchFailure.getClass().getSimpleName() + "），未完成路径回收为 failed",
+                        modelSnapshot, reporter);
+                aiAuditLogService.record(AiAuditLogRecord.of(
+                                AiAuditLogEventType.BATCH_COMPLETE, AiAuditLogEventType.STATUS_FAILED)
+                        .operator(operator)
+                        .projectId(projectId)
+                        .systemId(batchSystemId)
+                        .sessionId(sessionId)
+                        .scene(scene)
+                        .durationMs(System.currentTimeMillis() - batchStartedAt)
+                        .llmCalls(ctx.chainNodes.get())
+                        .detail("total", ctx.total)
+                        .detail("processed", ctx.processed.get())
+                        .detail("skipped", ctx.skipped.get())
+                        .detail("failed", ctx.failed.get())
+                        .error("batch_aborted", String.valueOf(batchFailure.getMessage())));
+                reporter.onError("批量审计异常中止：" + batchFailure.getMessage()
+                        + "（未完成路径已回收为 failed，可直接重试）");
+                return;
+            }
 
             // S6/TODO-074：INV-1 批末守门——mandatory 单元缺处置则响亮暴露（不静默关批）
             java.util.List<String> planMissing = planCoordinator.gateMissing();
@@ -1110,6 +1172,8 @@ public class HitDefectAuditOrchestrator {
         if (ctx.isCancelled()) {
             return null;
         }
+        // P3：派发续期——长批次（多路径串行/补审轮）靠逐 target 刷新维持租约
+        refreshDefectLock(vuln != null ? vuln.getId() : null);
         try {
             ctx.auditSemaphore.acquire();
             try {
@@ -1143,7 +1207,7 @@ public class HitDefectAuditOrchestrator {
                 if (reauditRound == 0) {
                     ctx.planCoordinator.onDefectDispatch(vuln.getId());
                 }
-                result = auditOne(vuln, path, target.groupContextPaths(), ctx.archiveSession, ctx.projectId,
+                result = auditOne(target, ctx.archiveSession, ctx.projectId,
                         ctx.scene, ctx.llmUserId, ctx.batchSystemId, ctx.options.isForce(), ctx.modelSnapshot,
                         ctx.reporter, defectIndex, ctx.total);
                 AuditOneResult one = result;
@@ -1412,7 +1476,8 @@ public class HitDefectAuditOrchestrator {
         }
         ctx.skipped.incrementAndGet();
         ctx.completed.incrementAndGet();
-        savePathIssueAndAggregate(path, "needs_review", BatchBudgetBreaker.TRIP_CODE,
+        savePathIssueAndAggregate(path, VulnerabilityAuditPathService.STATUS_NEEDS_REVIEW,
+                BatchBudgetBreaker.TRIP_CODE,
                 BatchBudgetBreaker.TRIP_MESSAGE + "（预算 " + ctx.budget.maxTokens()
                         + "，已用 " + ctx.budget.usedTokens() + "）",
                 ctx.modelSnapshot, 0, ctx.reporter);
@@ -1493,13 +1558,15 @@ public class HitDefectAuditOrchestrator {
         }
     }
 
-    private AuditOneResult auditOne(VulnerabilityDTO vuln, VulnerabilityAuditPath path,
-                                    List<VulnerabilityAuditPath> groupContextPaths,
+    private AuditOneResult auditOne(AuditTarget target,
                                     ProjectArchiveSession archiveSession, Long projectId,
                                     String scene, String llmUserId, Long systemId, boolean forceReaudit,
                                     HitDefectAuditModelSnapshot modelSnapshot,
                                     HitDefectAuditProgressReporter reporter,
                                     int defectIndex, int defectTotal) {
+        VulnerabilityDTO vuln = target.getVulnerability();
+        VulnerabilityAuditPath path = target.getPath();
+        List<VulnerabilityAuditPath> groupContextPaths = target.groupContextPaths();
         Long defectId = vuln.getId();
         List<ResolvedSkill> skills = resolveSkills(projectId, vuln);
         if (isScaVulnerability(vuln)) {
@@ -1543,13 +1610,45 @@ public class HitDefectAuditOrchestrator {
         }
         applyRequestSkillSections(ctx, skills, projectId);
 
+        // P1：重审参考种子优先级——target 快照（force 重置前捕获）> 路径行自身旧结论 >
+        // 缺陷级聚合结论（最后兜底，SCA/无路径目标）。防错位锚定：路径级重审不再注入
+        // 其他路径（或派生回填）混合出的聚合结论。
+        String priorVerdictConclusion = resolvePriorVerdict(target, path, vuln);
+        String priorVerdictResult = resolvePriorVerdictResult(target, path, vuln);
+
         CallChainSendPlan sendPlan = callChainSendModeSelector.plan(ctx);
         if (sendPlan.getMode() == CallChainSendMode.SEGMENTED) {
             return auditOneSegmented(vuln, path, archiveSession, ctx, sendPlan, projectId, scene, llmUserId,
-                    systemId, forceReaudit, modelSnapshot, reporter, defectIndex, defectTotal, skills);
+                    systemId, forceReaudit, modelSnapshot, reporter, defectIndex, defectTotal, skills,
+                    priorVerdictConclusion, priorVerdictResult);
         }
         return auditOneFullOnce(vuln, path, archiveSession, ctx, sendPlan, projectId, scene, llmUserId,
-                systemId, forceReaudit, modelSnapshot, reporter, defectIndex, defectTotal, skills);
+                systemId, forceReaudit, modelSnapshot, reporter, defectIndex, defectTotal, skills,
+                priorVerdictConclusion, priorVerdictResult);
+    }
+
+    /** P1：上轮结论选择——target 快照（force 重置场景）优先，其次路径行自身，最后缺陷级聚合。 */
+    static String resolvePriorVerdict(AuditTarget target, VulnerabilityAuditPath path, VulnerabilityDTO vuln) {
+        if (target != null && StringUtils.hasText(target.getPriorVerdictConclusion())) {
+            return target.getPriorVerdictConclusion();
+        }
+        if (path != null && StringUtils.hasText(path.getAiAuditConclusion())) {
+            return path.getAiAuditConclusion();
+        }
+        return vuln != null ? vuln.getAiAuditConclusion() : null;
+    }
+
+    /** P1：上轮结论配套的结果原文（供摘要），与 {@link #resolvePriorVerdict} 同优先级链。 */
+    static String resolvePriorVerdictResult(AuditTarget target, VulnerabilityAuditPath path, VulnerabilityDTO vuln) {
+        if (target != null && StringUtils.hasText(target.getPriorVerdictConclusion())
+                && target.getPriorVerdictResult() != null) {
+            return target.getPriorVerdictResult();
+        }
+        if (path != null && StringUtils.hasText(path.getAiAuditConclusion())
+                && path.getAiAuditResult() != null) {
+            return path.getAiAuditResult();
+        }
+        return vuln != null ? vuln.getAiAuditResult() : null;
     }
 
     /** 方案 A：一次性发送（预算裁剪后的全量展示帧）+ 按需 method 补码。 */
@@ -1560,7 +1659,8 @@ public class HitDefectAuditOrchestrator {
                                             boolean forceReaudit, HitDefectAuditModelSnapshot modelSnapshot,
                                             HitDefectAuditProgressReporter reporter,
                                             int defectIndex, int defectTotal,
-                                            List<ResolvedSkill> skills) {
+                                            List<ResolvedSkill> skills,
+                                            String priorVerdictConclusion, String priorVerdictResult) {
         Long defectId = vuln.getId();
         AiChatSession chatSession = resolveOrCreateAuditSession(systemId, projectId, defectId, path);
         if (forceReaudit || aiChatSessionService.hasPriorAuditState(chatSession)) {
@@ -1625,7 +1725,7 @@ public class HitDefectAuditOrchestrator {
             prompt = appendKnownCallersSection(prompt, ctx);
             prompt = appendArtifactConfigSection(prompt, archiveSession);
             prompt = appendSiblingDigestSection(prompt, vuln, projectId);
-            prompt = appendPriorVerdictSection(prompt, vuln);
+            prompt = appendPriorVerdictSection(prompt, priorVerdictConclusion, priorVerdictResult);
             prompt = appendProjectGlobalContextSection(prompt, projectId);
             String persistPrefix = buildFullOncePersistPrefix(defectId, iteration);
             if (skillEngine) {
@@ -1789,12 +1889,14 @@ public class HitDefectAuditOrchestrator {
                                              boolean forceReaudit, HitDefectAuditModelSnapshot modelSnapshot,
                                              HitDefectAuditProgressReporter reporter,
                                              int defectIndex, int defectTotal,
-                                             List<ResolvedSkill> skills) {
+                                             List<ResolvedSkill> skills,
+                                             String priorVerdictConclusion, String priorVerdictResult) {
         Long defectId = vuln.getId();
         List<List<CallChainFrame>> batches = sendPlan.getBatches();
         if (batches == null || batches.isEmpty()) {
             return auditOneFullOnce(vuln, path, archiveSession, ctx, sendPlan, projectId, scene, llmUserId,
-                    systemId, forceReaudit, modelSnapshot, reporter, defectIndex, defectTotal, skills);
+                    systemId, forceReaudit, modelSnapshot, reporter, defectIndex, defectTotal, skills,
+                    priorVerdictConclusion, priorVerdictResult);
         }
 
         AiChatSession chatSession = resolveOrCreateAuditSession(systemId, projectId, defectId, path);
@@ -1860,7 +1962,7 @@ public class HitDefectAuditOrchestrator {
                 prompt = appendKnownCallersSection(prompt, ctx);
                 prompt = appendArtifactConfigSection(prompt, archiveSession);
                 prompt = appendSiblingDigestSection(prompt, vuln, projectId);
-                prompt = appendPriorVerdictSection(prompt, vuln);
+                prompt = appendPriorVerdictSection(prompt, priorVerdictConclusion, priorVerdictResult);
                 prompt = appendProjectGlobalContextSection(prompt, projectId);
                 nextBatchIndex = 1;
             } else if (nextBatchIndex < batches.size()) {
@@ -2799,16 +2901,16 @@ public class HitDefectAuditOrchestrator {
     }
 
     /** 11-跨缺陷上下文：重审时注入上轮判定参考（独立复核指令）。 */
-    private String appendPriorVerdictSection(String prompt, VulnerabilityDTO vuln) {
-        if (!priorVerdictSeedEnabled || !StringUtils.hasText(prompt) || vuln == null) {
+    private String appendPriorVerdictSection(String prompt, String priorConclusion, String priorResult) {
+        if (!priorVerdictSeedEnabled || !StringUtils.hasText(prompt)) {
             return prompt;
         }
         try {
             String section = com.codeaudit.code_audit_backend.audit.ai.crossdefect.CrossDefectContextPrompts
-                    .buildPriorVerdictSection(vuln.getAiAuditConclusion(), digestOf(vuln.getAiAuditResult()));
+                    .buildPriorVerdictSection(priorConclusion, digestOf(priorResult));
             return section.isEmpty() ? prompt : prompt + section;
         } catch (Exception e) {
-            log.warn("上轮判定参考注入失败（跳过）defectId={}：{}", vuln.getId(), e.getMessage());
+            log.warn("上轮判定参考注入失败（跳过）：{}", e.getMessage());
             return prompt;
         }
     }
@@ -3568,6 +3670,15 @@ public class HitDefectAuditOrchestrator {
             if (path != null && path.getId() != null) {
                 VulnerabilityAuditPath savedPath = vulnerabilityAuditPathService.savePathResult(
                         path.getId(), toSave, conclusion, modelSnapshot, llmCalls);
+                // P6：重审对象若为语义组代表，派生成员的旧结论零成本再对齐（先于聚合，
+                // 聚合 JSON 的 pathResults 与组内口径保持一致）；非代表/无成员时为 no-op
+                try {
+                    pathVerdictDeriver.rederiveMembersOfRepresentative(
+                            savedPath.getId(), modelSnapshot, llmCalls);
+                } catch (Exception e) {
+                    log.warn("代表重审后成员再派生异常（跳过）defectId={} pathId={}：{}",
+                            defectId, savedPath.getId(), e.getMessage());
+                }
                 reporter.onSaved(HitDefectAuditSavedPayload.builder()
                         .defectId(defectId)
                         .pathId(savedPath.getId())
@@ -4549,6 +4660,18 @@ public class HitDefectAuditOrchestrator {
     /** 包内可见：分组行为测试需直接驱动（与 selectCandidates 同口径）。 */
     List<AuditTarget> buildAuditTargets(List<VulnerabilityDTO> candidates, boolean force,
                                                 Long scopePathId, String scopePathKeyHash) {
+        return buildAuditTargets(candidates, force, scopePathId, scopePathKeyHash,
+                new java.util.HashSet<Long>());
+    }
+
+    /**
+     * P3 扩展签名：out 参数收集「因同缺陷互斥被跳过」的 defectId——auditBatch 据此对显式
+     * 点名单发给出明确报错，而不是含糊的「未找到可审计条目」。锁由 TTL 租约兜底，测试
+     * 直调旧签名无需关心释放。
+     */
+    List<AuditTarget> buildAuditTargets(List<VulnerabilityDTO> candidates, boolean force,
+                                                Long scopePathId, String scopePathKeyHash,
+                                                java.util.Set<Long> skippedInFlightOut) {
         List<AuditTarget> targets = new ArrayList<AuditTarget>();
         if (candidates == null) {
             return targets;
@@ -4557,7 +4680,19 @@ public class HitDefectAuditOrchestrator {
         // 第二阶段收集器：可组化的逐路径成员（组化开启且非路径级点名时启用）
         List<AuditTargetGrouper.GroupMember> pathMembers = isPathGroupingActive() && !pathScoped
                 ? new ArrayList<AuditTargetGrouper.GroupMember>() : null;
+        // P1：force 全缺陷重置的旧结论快照（跨缺陷合并；pathKeyHash 含漏洞 id，全局不冲突），
+        // 供 appendGroupedTargets 给组代表挂其自身路径的上轮结论
+        Map<String, VulnerabilityAuditPath> priorByHashForGroups = new java.util.HashMap<String, VulnerabilityAuditPath>();
         for (VulnerabilityDTO vuln : candidates) {
+            // P3：同缺陷互斥——另一活跃批次（SSE 单发/批量作业/补审轮）正在审该缺陷时跳过，
+            // 防止双方 resetForReaudit 删对方会话、双写路径行、双聚合 last-write-wins
+            if (vuln != null && vuln.getId() != null && !tryAcquireDefectLock(vuln.getId())) {
+                if (skippedInFlightOut != null) {
+                    skippedInFlightOut.add(vuln.getId());
+                }
+                log.warn("缺陷审计互斥跳过（另一审计任务持有租约）defectId={}", vuln.getId());
+                continue;
+            }
             if (isScaVulnerability(vuln)) {
                 if (pathScoped) {
                     log.warn("路径级审计忽略 SCA 组件漏洞 defectId={}", vuln.getId());
@@ -4567,6 +4702,14 @@ public class HitDefectAuditOrchestrator {
                 continue;
             }
             try {
+                // P1：force 全缺陷重置会清空全部路径行内结论——物化前按 pathKeyHash 快照，
+                // 供 target 携带路径自身的上轮结论（而非缺陷级聚合结论）做重审参考种子
+                boolean resetAllPaths = force && !pathScoped;
+                Map<String, VulnerabilityAuditPath> priorByHash = resetAllPaths
+                        ? snapshotPriorPaths(vuln.getId()) : Collections.emptyMap();
+                if (resetAllPaths && pathMembers != null) {
+                    priorByHashForGroups.putAll(priorByHash);
+                }
                 // 路径级审计时 force 不下发给物化：materializePaths 的 forceReset 会清空
                 // 该漏洞全部路径结果，单路径重审必须只重置目标行
                 List<VulnerabilityAuditPath> paths = vulnerabilityAuditPathService
@@ -4585,10 +4728,13 @@ public class HitDefectAuditOrchestrator {
                                 vuln.getId(), scopePathId, scopePathKeyHash);
                         continue;
                     }
+                    AuditTarget scopedTarget = new AuditTarget(vuln, matched, pathCount);
                     if (force) {
+                        // P1：重置前把该路径自身旧结论挂到 target（重置后行内已清空）
+                        scopedTarget.setPriorVerdict(matched.getAiAuditConclusion(), matched.getAiAuditResult());
                         vulnerabilityAuditPathService.resetPathForReaudit(matched.getId());
                     }
-                    targets.add(new AuditTarget(vuln, matched, pathCount));
+                    targets.add(scopedTarget);
                     continue;
                 }
                 for (VulnerabilityAuditPath path : paths) {
@@ -4596,7 +4742,9 @@ public class HitDefectAuditOrchestrator {
                         pathMembers.add(new AuditTargetGrouper.GroupMember(vuln, path, pathCount));
                     } else {
                         // 组化关闭（kill switch）：精确旧口径——每路径一 target 一会话
-                        targets.add(new AuditTarget(vuln, path, pathCount));
+                        AuditTarget solo = new AuditTarget(vuln, path, pathCount);
+                        attachPriorVerdict(solo, priorByHash.get(path.getPathKeyHash()));
+                        targets.add(solo);
                     }
                 }
             } catch (Exception e) {
@@ -4610,8 +4758,27 @@ public class HitDefectAuditOrchestrator {
                 targets.add(new AuditTarget(vuln, null, 1));
             }
         }
-        appendGroupedTargets(targets, pathMembers);
+        appendGroupedTargets(targets, pathMembers, priorByHashForGroups);
         return targets;
+    }
+
+    /** P1：物化前快照当前全部活动路径行（含结论原文），供 force 重置后按 hash 取回。 */
+    private Map<String, VulnerabilityAuditPath> snapshotPriorPaths(Long vulnerabilityId) {
+        Map<String, VulnerabilityAuditPath> snapshot = new java.util.HashMap<String, VulnerabilityAuditPath>();
+        for (VulnerabilityAuditPath path : vulnerabilityAuditPathService.listActivePaths(vulnerabilityId)) {
+            if (path != null && path.getPathKeyHash() != null) {
+                snapshot.put(path.getPathKeyHash(), path);
+            }
+        }
+        return snapshot;
+    }
+
+    /** P1：把快照行的旧结论挂到 target（无快照/无结论时不设置，auditOne 内再兜底）。 */
+    private static void attachPriorVerdict(AuditTarget target, VulnerabilityAuditPath priorRow) {
+        if (target == null || priorRow == null || !StringUtils.hasText(priorRow.getAiAuditConclusion())) {
+            return;
+        }
+        target.setPriorVerdict(priorRow.getAiAuditConclusion(), priorRow.getAiAuditResult());
     }
 
     /**
@@ -4619,7 +4786,8 @@ public class HitDefectAuditOrchestrator {
      * 单成员组退化为普通 target，保证日志/行为与非组化路径一致。
      */
     private void appendGroupedTargets(List<AuditTarget> targets,
-                                      List<AuditTargetGrouper.GroupMember> pathMembers) {
+                                      List<AuditTargetGrouper.GroupMember> pathMembers,
+                                      Map<String, VulnerabilityAuditPath> priorByHash) {
         if (pathMembers == null || pathMembers.isEmpty()) {
             return;
         }
@@ -4630,11 +4798,19 @@ public class HitDefectAuditOrchestrator {
         for (AuditTargetGrouper.PathAuditGroup group : groups) {
             AuditTargetGrouper.GroupMember rep = group.getRepresentative();
             if (group.getMembers().isEmpty()) {
-                targets.add(new AuditTarget(rep.getVulnerability(), rep.getPath(), rep.getPathCount()));
+                AuditTarget solo = new AuditTarget(rep.getVulnerability(), rep.getPath(), rep.getPathCount());
+                attachPriorVerdict(solo, priorByHash.get(
+                        rep.getPath() != null ? rep.getPath().getPathKeyHash() : null));
+                targets.add(solo);
                 soloGroups++;
             } else {
-                targets.add(new AuditTarget(rep.getVulnerability(), rep.getPath(), rep.getPathCount(),
-                        group.getGroupKey(), group.getMembers()));
+                AuditTarget groupTarget = new AuditTarget(rep.getVulnerability(), rep.getPath(), rep.getPathCount(),
+                        group.getGroupKey(), group.getMembers());
+                // P1：组会话参考种子取组代表路径自身的上轮结论（组内链已并入同一会话，
+                // 混入多路径旧结论会互相矛盾；成员旧结论在派生回填时自然对齐新结论）
+                attachPriorVerdict(groupTarget, priorByHash.get(
+                        rep.getPath() != null ? rep.getPath().getPathKeyHash() : null));
+                targets.add(groupTarget);
                 derivedCount += group.getMembers().size();
             }
         }
@@ -4658,6 +4834,91 @@ public class HitDefectAuditOrchestrator {
             return pathId.equals(path.getId());
         }
         return StringUtils.hasText(pathKeyHash) && pathKeyHash.trim().equals(path.getPathKeyHash());
+    }
+
+    // ── P3：同缺陷审计互斥（TTL 租约，免显式释放） ──────────────────────────────
+
+    private long defectLockTtlMs() {
+        return Math.max(1, defectLockTtlMinutes) * 60_000L;
+    }
+
+    /** 尝试获取缺陷审计租约；被活跃租约持有（SSE 单发/批量作业/补审轮）时返回 false。 */
+    boolean tryAcquireDefectLock(Long defectId) {
+        if (defectId == null) {
+            return true;
+        }
+        long deadline = System.currentTimeMillis() + defectLockTtlMs();
+        Long prev = inFlightAuditDefects.putIfAbsent(defectId, deadline);
+        if (prev == null) {
+            return true;
+        }
+        if (prev > System.currentTimeMillis()) {
+            return false;
+        }
+        // 租约过期（持有方批次中断/进程退出后未续期）：CAS 接管
+        return inFlightAuditDefects.replace(defectId, prev, deadline);
+    }
+
+    /** 派发时续期：长批次（多路径/补审轮）每派发一个 target 刷新一次租约。 */
+    void refreshDefectLock(Long defectId) {
+        if (defectId == null) {
+            return;
+        }
+        inFlightAuditDefects.computeIfPresent(defectId,
+                (id, prev) -> System.currentTimeMillis() + defectLockTtlMs());
+    }
+
+    // ── P2：批次取消/异常收尾回写（防 pending/running 悬死阻塞聚合） ────────────
+
+    /**
+     * 把本批触碰缺陷下的全部非终态路径行判 failed 并尝试聚合。调用点：批次取消分支与
+     * 派发/补审阶段异常兜底——此前 force 重置后的 pending 行与 markRunning 后的 running
+     * 行会永久 WAITING_FOR_PATHS，缺陷级结论静默不更新。
+     */
+    private void finalizeAbandonedPaths(java.util.Set<Long> defectIds, String code, String message,
+                                        HitDefectAuditModelSnapshot modelSnapshot,
+                                        HitDefectAuditProgressReporter reporter) {
+        if (defectIds == null || defectIds.isEmpty()) {
+            return;
+        }
+        for (Long defectId : defectIds) {
+            if (defectId == null) {
+                continue;
+            }
+            try {
+                int reclaimed = vulnerabilityAuditPathService.finalizeNonTerminalPaths(defectId, code, message);
+                if (reclaimed > 0) {
+                    log.warn("批次收尾回写非终态路径 defectId={} rows={} code={}", defectId, reclaimed, code);
+                    emitAggregateIfReady(defectId, modelSnapshot, reporter);
+                }
+            } catch (Exception e) {
+                log.warn("批次收尾回写失败 defectId={} code={}：{}", defectId, code, e.getMessage());
+            }
+        }
+    }
+
+    /** 本批触碰的缺陷集合：含组化目标的派生成员缺陷（跨缺陷分组成员）。包内可见供测试。 */
+    static java.util.Set<Long> touchedDefectIds(List<AuditTarget> targets) {
+        java.util.Set<Long> ids = new java.util.HashSet<Long>();
+        if (targets == null) {
+            return ids;
+        }
+        for (AuditTarget target : targets) {
+            if (target == null || target.getVulnerability() == null
+                    || target.getVulnerability().getId() == null) {
+                continue;
+            }
+            ids.add(target.getVulnerability().getId());
+            if (target.hasDerivedMembers() && target.getDerivedMembers() != null) {
+                for (AuditTargetGrouper.GroupMember member : target.getDerivedMembers()) {
+                    if (member != null && member.getVulnerability() != null
+                            && member.getVulnerability().getId() != null) {
+                        ids.add(member.getVulnerability().getId());
+                    }
+                }
+            }
+        }
+        return ids;
     }
 
     private static boolean isScaVulnerability(VulnerabilityDTO vuln) {
@@ -5642,7 +5903,8 @@ public class HitDefectAuditOrchestrator {
         /** 语义组成员（不含代表）；null=非组化目标。会话完成后由派生器回填结论。 */
         private final List<AuditTargetGrouper.GroupMember> derivedMembers;
 
-        private AuditTarget(VulnerabilityDTO vulnerability, VulnerabilityAuditPath path, int pathCount) {
+        /** 包内可见（P1 测试构造：resolvePriorVerdict 优先级链验证）。 */
+        AuditTarget(VulnerabilityDTO vulnerability, VulnerabilityAuditPath path, int pathCount) {
             this(vulnerability, path, pathCount, null, null);
         }
 
@@ -5653,6 +5915,28 @@ public class HitDefectAuditOrchestrator {
             this.pathCount = pathCount;
             this.groupKey = groupKey;
             this.derivedMembers = derivedMembers;
+        }
+
+        /**
+         * P1（批量→单发重审衔接）：路径级重审的上轮结论快照。force 重置（materializePaths
+         * forceReset / resetPathForReaudit）会清空行内结论，必须在重置前捕获，否则重审
+         * prompt 只能退回缺陷级聚合结论——那是全部路径（含其他路径/派生回填）的混合判定，
+         * 会错位锚定本轮路径的独立复判。
+         */
+        private String priorVerdictConclusion;
+        private String priorVerdictResult;
+
+        void setPriorVerdict(String conclusion, String result) {
+            this.priorVerdictConclusion = conclusion;
+            this.priorVerdictResult = result;
+        }
+
+        String getPriorVerdictConclusion() {
+            return priorVerdictConclusion;
+        }
+
+        String getPriorVerdictResult() {
+            return priorVerdictResult;
         }
 
         VulnerabilityDTO getVulnerability() {

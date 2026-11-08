@@ -399,6 +399,9 @@ final class PatternDetector
             ],
             'scoreBreakdown' => [
                 'score' => \AICodeaudit\PhpAnalysisWorker\Taint\ConfidenceScale::CANDIDATE,
+                // TODO-203 档位元数据：模式规则（无污点声明）固定 UNKNOWN 20（与四轨对齐）
+                'basePercent' => \AICodeaudit\PhpAnalysisWorker\Taint\TaintEngine::SOURCE_KIND_BASE_PERCENT['UNKNOWN'],
+                'sourceKind' => 'UNKNOWN',
                 'propagationRatio' => 0.0,
                 'gapCreditRatio' => 0.0,
                 'sinkConfirmed' => false,

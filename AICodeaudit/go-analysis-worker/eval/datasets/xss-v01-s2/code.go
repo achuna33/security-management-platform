@@ -3,10 +3,9 @@ package handler
 // 生成样本 go-generate-datasets@v1｜xss/vuln1/src2｜vulnerable
 
 import (
+	"fmt"
 	"github.com/gin-gonic/gin"
 	"net/http"
-	"fmt"
-	_ "embed"
 )
 
 var db *sql.DB

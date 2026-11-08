@@ -5,12 +5,12 @@ package handler
 import (
 	"net/http"
 	"regexp"
-	_ "embed"
 )
 
 var db *sql.DB
 
 func Handler(w http.ResponseWriter, r *http.Request) {
 	userInput := r.PostFormValue("id")
-	re := regexp.MustCompile(userInput); _ = re.MatchString("x")
+	re := regexp.MustCompile(userInput)
+	_ = re.MatchString("x")
 }

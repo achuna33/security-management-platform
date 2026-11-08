@@ -1,19 +1,19 @@
 {
 	"schema":"framework-stat-baseline/1",
 	"scope":"java-frameworks-stat/55@v1",
-	"manifestSha256":"14314539013df1fbf6db5bef8a644fefac61d3769b10dc3c5685e1ec7f9a791e",
-	"caseCount":55,
+	"manifestSha256":"79255af67f1f68803ff42ea5477b945f593f090ef57aaa8d9167986cc7d57441",
+	"caseCount":63,
 	"parseErrors":0,
 	"lineSkipped":12,
 	"taint":{
 		"overall":{
 			"precision":0.970588,
-			"recall":0.916667,
-			"f1":0.942857,
+			"recall":0.825,
+			"f1":0.891892,
 			"tp":33,
 			"fp":1,
-			"fn":3,
-			"tn":18
+			"fn":7,
+			"tn":22
 		},
 		"perCategory":{
 			"cmdi":{
@@ -25,6 +25,16 @@
 				"fn":1,
 				"tn":6,
 				"sinkModeled":true
+			},
+			"container-hop":{
+				"precision":0.0,
+				"recall":0.0,
+				"f1":0.0,
+				"tp":0,
+				"fp":0,
+				"fn":2,
+				"tn":2,
+				"sinkModeled":false
 			},
 			"deser":{
 				"precision":1.0,
@@ -75,6 +85,16 @@
 				"fn":0,
 				"tn":0,
 				"sinkModeled":true
+			},
+			"ws-graphql-hop":{
+				"precision":0.0,
+				"recall":0.0,
+				"f1":0.0,
+				"tp":0,
+				"fp":0,
+				"fn":2,
+				"tn":2,
+				"sinkModeled":false
 			},
 			"xpathi":{
 				"precision":1.0,
@@ -154,12 +174,12 @@
 			},
 			"servlet-webxml":{
 				"precision":1.0,
-				"recall":1.0,
-				"f1":1.0,
+				"recall":0.666667,
+				"f1":0.8,
 				"tp":6,
 				"fp":0,
-				"fn":0,
-				"tn":2
+				"fn":3,
+				"tn":5
 			},
 			"solon":{
 				"precision":1.0,
@@ -172,12 +192,12 @@
 			},
 			"spring-xml":{
 				"precision":1.0,
-				"recall":1.0,
-				"f1":1.0,
+				"recall":0.75,
+				"f1":0.857143,
 				"tp":3,
 				"fp":0,
-				"fn":0,
-				"tn":1
+				"fn":1,
+				"tn":2
 			},
 			"struts2":{
 				"precision":1.0,
@@ -201,13 +221,13 @@
 	},
 	"line":{
 		"overall":{
-			"precision":1.0,
-			"recall":0.88,
-			"f1":0.93617,
-			"tp":22,
-			"fp":0,
-			"fn":3,
-			"tn":18
+			"precision":0.923077,
+			"recall":0.827586,
+			"f1":0.872727,
+			"tp":24,
+			"fp":2,
+			"fn":5,
+			"tn":20
 		},
 		"perCategory":{
 			"cmdi":{
@@ -218,6 +238,15 @@
 				"fp":0,
 				"fn":0,
 				"tn":7
+			},
+			"container-hop":{
+				"precision":0.5,
+				"recall":1.0,
+				"f1":0.666667,
+				"tp":2,
+				"fp":2,
+				"fn":0,
+				"tn":0
 			},
 			"deser":{
 				"precision":1.0,
@@ -245,6 +274,15 @@
 				"fp":0,
 				"fn":1,
 				"tn":10
+			},
+			"ws-graphql-hop":{
+				"precision":0.0,
+				"recall":0.0,
+				"f1":0.0,
+				"tp":0,
+				"fp":0,
+				"fn":2,
+				"tn":2
 			}
 		},
 		"perFramework":{
@@ -303,13 +341,13 @@
 				"tn":2
 			},
 			"servlet-webxml":{
-				"precision":1.0,
-				"recall":1.0,
-				"f1":1.0,
-				"tp":3,
-				"fp":0,
-				"fn":0,
-				"tn":1
+				"precision":0.714286,
+				"recall":0.833333,
+				"f1":0.769231,
+				"tp":5,
+				"fp":2,
+				"fn":1,
+				"tn":2
 			},
 			"solon":{
 				"precision":1.0,
@@ -322,12 +360,12 @@
 			},
 			"spring-xml":{
 				"precision":1.0,
-				"recall":1.0,
-				"f1":1.0,
+				"recall":0.666667,
+				"f1":0.8,
 				"tp":2,
 				"fp":0,
-				"fn":0,
-				"tn":1
+				"fn":1,
+				"tn":2
 			},
 			"struts2":{
 				"precision":1.0,

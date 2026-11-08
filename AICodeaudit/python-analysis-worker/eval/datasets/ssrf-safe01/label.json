@@ -1,0 +1,8 @@
+{
+  "sampleId": "ssrf-safe01",
+  "countsTowardMetrics": true,
+  "category": "ssrf",
+  "vulnerable": false,
+  "expectedFinding": "",
+  "generatedBy": "python-generate-datasets@v1"
+}

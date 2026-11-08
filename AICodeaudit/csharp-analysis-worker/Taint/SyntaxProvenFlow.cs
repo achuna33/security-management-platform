@@ -124,7 +124,9 @@ internal static class SyntaxProvenFlow
                 new[]
                 {
                     FindingBuilder.TraceStep("sink", relative, line, text, logicalId)
-                }));
+                },
+                // TODO-203：语法级路径的源同为 Web 请求面（参数种子/Request 属性）——真实档位优先
+                "WEB_REQUEST"));
         }
     }
 

@@ -18,14 +18,18 @@
 
 ## worker 支持矩阵(对齐进度)
 
-| worker | kind 集 | basePercent | ASSUMED 封顶 |
-|---|---|---|---|
-| Java | 全 8 档(权威实现) | ✅ | ✅ |
-| Go | 全 8 档(与 Java 对齐) | ✅ | ✅ |
-| PHP | 4 档 | 仅展示(scoreBreakdown) | 无该档 |
-| Node | 3 档(WEB/ASSUMED/UNKNOWN) | ❌ | ✅ |
-| C# | 事后推断 2 值 | ❌ | 无该档 |
-| Python | 粗细双档(WEB/FILE/CLI_ARG + category) | ❌ | 无参数回退 |
+| worker | kind 集 | basePercent | ASSUMED 封顶 | 契约闸门 |
+|---|---|---|---|---|
+| Java | 全 8 档(权威实现) | ✅ | ✅ | SourceTaxonomyContractTest |
+| Go | 全 8 档 + ENV_CONFIG 方言档(20) | ✅ | ✅ | taxonomy_test.go |
+| PHP | 4 档 | ✅ 全路径落档(2026-11-07,TODO-203;confidence 公式不动——CANDIDATE 0.45 跨引擎校准契约) | 无该档 | SourceTaxonomyContractTest |
+| Node | 3 档(WEB/ASSUMED/UNKNOWN) | ✅(2026-11-07,TODO-203) | ✅ | pipeline.test.js testSourceTaxonomyContract |
+| C# | 编译期档位 hint 优先,IL 行级保留事后推断 | ✅(2026-11-07,TODO-203) | 无该档 | SourceTaxonomyContractTests |
+| Python | 粗细双档(WEB/FILE/CLI_ARG→UNKNOWN 20 + category) | ✅(2026-11-07,TODO-203) | 无参数回退 | tests/test_taxonomy.py |
+
+**TODO-203 语义注记(2026-11-07)**:basePercent 从 PHP 的"php-hops 计分参数"统一升格为
+跨轨**档位风险元数据**(所有 finding 的 scoreBreakdown 携带);各轨 confidence 公式不动
+(静态刻度/校准契约保持)——档位刻度统一用于入口风险分层展示与下游消费,不重写置信度。
 
 ## 一致性闸门
 

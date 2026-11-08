@@ -1,0 +1,8 @@
+{
+  "sampleId": "cmdi-v02-fra",
+  "countsTowardMetrics": true,
+  "category": "cmdi",
+  "vulnerable": true,
+  "expectedFinding": "\u547d\u4ee4\u62fc\u63a5\uff08python-command-injection\uff09",
+  "generatedBy": "python-generate-datasets@v1"
+}

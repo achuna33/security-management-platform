@@ -115,6 +115,48 @@ class PathVerdictDeriverTest {
         assertEquals(Long.valueOf(202L), derived.get(0).getId());
     }
 
+    // ── P6：代表路径被单发 force 重审后，旧派生成员零成本再对齐 ───────────────
+
+    @Test
+    void rederiveMembersOfRepresentativeRealignsStaleDerivedConclusions() {
+        PathVerdictDeriver deriver = new PathVerdictDeriver(pathService);
+        VulnerabilityAuditPath representative = representative("不是漏洞！", "NEW_REP_ANSWER");
+        // 成员行 derivedFrom=900（旧批量轮派生），仍持旧结论「存在漏洞！」
+        VulnerabilityAuditPath staleMember = memberPath(201L);
+        staleMember.setVulnerabilityId(100L);
+        staleMember.setDerivedFrom(900L);
+        staleMember.setGroupKey("groupkey1234567890");
+        staleMember.setAiAuditConclusion("存在漏洞！");
+        VulnerabilityAuditPath unrelated = memberPath(202L);
+        unrelated.setVulnerabilityId(100L);
+        when(pathService.findPath(900L)).thenReturn(representative);
+        when(pathService.listActivePaths(100L))
+                .thenReturn(Arrays.asList(representative, staleMember, unrelated));
+        when(pathService.saveDerivedPathResult(eq(201L), eq("groupkey1234567890"), eq(900L),
+                anyString(), eq("不是漏洞！"), any(), anyInt()))
+                .thenAnswer(invocation -> savedPath(201L));
+
+        List<VulnerabilityAuditPath> rederived = deriver.rederiveMembersOfRepresentative(
+                900L, null, 2);
+
+        assertEquals(1, rederived.size());
+        assertEquals(Long.valueOf(201L), rederived.get(0).getId());
+        // 非派生成员（无 derivedFrom 指针）不被触碰
+        verify(pathService, never()).saveDerivedPathResult(eq(202L), anyString(),
+                any(Long.class), anyString(), anyString(), any(), anyInt());
+    }
+
+    @Test
+    void rederiveSkipsWhenRepresentativeHasNoWhitelistedConclusion() {
+        PathVerdictDeriver deriver = new PathVerdictDeriver(pathService);
+        VulnerabilityAuditPath representative = representative(null, null);
+        when(pathService.findPath(900L)).thenReturn(representative);
+
+        assertTrue(deriver.rederiveMembersOfRepresentative(900L, null, 1).isEmpty());
+        verify(pathService, never()).saveDerivedPathResult(any(Long.class), anyString(),
+                any(Long.class), anyString(), anyString(), any(), anyInt());
+    }
+
     // ---- fixtures ----
 
     private static VulnerabilityAuditPath representative(String conclusion, String result) {

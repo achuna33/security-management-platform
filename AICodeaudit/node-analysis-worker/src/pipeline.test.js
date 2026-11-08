@@ -5,7 +5,7 @@
 
 const assert = require('assert');
 const path = require('path');
-const { analyzeProject } = require('./pipeline');
+const { analyzeProject, SOURCE_KIND_BASE_PERCENT } = require('./pipeline');
 
 function verdicts(projectDir) {
   const facts = analyzeProject(path.join(__dirname, '..', 'fixtures', projectDir));
@@ -15,6 +15,32 @@ function verdicts(projectDir) {
     out[f.ruleCode].push(f);
   });
   return out;
+}
+
+// TODO-203 契约第二批：source-taxonomy-v1 契约一致性闸门（Java SourceTaxonomyContractTest
+// / Go taxonomy_test.go / Python test_taxonomy.py 同款）——解析 contracts/source-taxonomy-v1/
+// taxonomy.json 断言 basePercent 映射一致，任一漂移即失败。
+function testSourceTaxonomyContract() {
+  const fs = require('fs');
+  const contractPath = path.join(__dirname, '..', '..', 'contracts',
+    'source-taxonomy-v1', 'taxonomy.json');
+  const contract = JSON.parse(fs.readFileSync(contractPath, 'utf8'));
+  const kinds = {};
+  contract.kinds.forEach((k) => { kinds[k.name] = k; });
+  const expected = { // Node 支持的 3 档（workerSupport 矩阵）
+    WEB_REQUEST: kinds.WEB_REQUEST.basePercent,
+    ASSUMED_ALL_PARAMS: kinds.ASSUMED_ALL_PARAMS.basePercent,
+    UNKNOWN: kinds.UNKNOWN.basePercent,
+  };
+  assert.deepStrictEqual(SOURCE_KIND_BASE_PERCENT, expected,
+    'basePercent 映射与契约漂移: ' + JSON.stringify(SOURCE_KIND_BASE_PERCENT)
+      + ' vs ' + JSON.stringify(expected));
+  // 真实 finding 落地抽查：express-exec fixture 的 handler finding 必须携带契约刻度
+  const facts = analyzeProject(path.join(__dirname, '..', 'fixtures', 'express-exec'));
+  const withHttp = (facts.findings || []).find((f) => f.sourceKind === 'WEB_REQUEST');
+  assert.ok(withHttp, 'fixtures 应产出 WEB_REQUEST 档 finding');
+  assert.strictEqual(withHttp.scoreBreakdown.basePercent, kinds.WEB_REQUEST.basePercent,
+    'WEB_REQUEST finding 的 scoreBreakdown.basePercent 未按契约刻度落值');
 }
 
 function run() {
@@ -33,6 +59,10 @@ function run() {
   testJsxTsxFilesAreScannedAndChained();
   testHandlerNameCollisionNeedsRouteMountEvidence();
   testDestructuredReqSourceIsProven();
+  testSourceTaxonomyContract();
+  testKoaCtxBodyAndLongTailSources();
+  testRenamedParamStillDetected();
+  testMiddlewareReqPropsAreDirScoped();
   console.log('pipeline tests ok');
 }
 
@@ -228,6 +258,88 @@ function testHeaderSourceCarriesCategory() {
   assert.ok(byCategory.HTTP_HEADER >= 1, 'req.headers 应标 HTTP_HEADER，got: ' + JSON.stringify(byCategory));
   assert.ok(byCategory.COOKIE >= 1, 'req.cookie 应标 COOKIE，got: ' + JSON.stringify(byCategory));
   assert.ok(byCategory.FILE_UPLOAD >= 1, 'req.file 应标 FILE_UPLOAD，got: ' + JSON.stringify(byCategory));
+}
+
+
+// TODO-206 P2 批现状守护（2026-11-07 验证）：Koa ctx.body 响应体不作为源键（零误报）；
+// req.signedCookies / req.raw 经首参播种 + receiver 传播已有 CANDIDATE 检出（调研"缺链"
+// 表述过时）——细档（sourceCategory）缺失登记为后续小项。
+function testKoaCtxBodyAndLongTailSources() {
+  const fs = require('fs');
+  const os = require('os');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'n2n3-'));
+  fs.writeFileSync(path.join(dir, 'app.js'), `const Koa = require('koa');
+const app = new Koa();
+const router = require('@koa/router')();
+
+router.get('/t', (ctx) => {
+  const data = ctx.query.name;
+  ctx.body = 'hello ' + data;
+});
+
+router.get('/safe', (ctx) => {
+  ctx.body = 'static response';
+});
+
+app.use(router.routes());
+`);
+  const koa = analyzeProject(dir);
+  assert.strictEqual((koa.findings || []).length, 0,
+    'Koa ctx.body 响应体不得作为源键产出 finding: ' + JSON.stringify(koa.findings));
+
+  fs.writeFileSync(path.join(dir, 'app2.js'), `const express = require('express');
+const app = express();
+
+app.get('/sc', (req, res) => {
+  const sid = req.signedCookies.sid;
+  res.redirect('/home/' + sid);
+});
+`);
+  const sc = analyzeProject(dir);
+  const hit = (sc.findings || []).find((f) => f.verdict === 'CANDIDATE');
+  assert.ok(hit, 'req.signedCookies 应经首参播种+receiver 传播保持 CANDIDATE 检出');
+  fs.rmSync(dir, { recursive: true, force: true });
+}
+
+
+// TODO-206/N4 现状守护（2026-11-07 验证）：路由回调参数改名（(r, res) => r.query.id）经
+// handler 首参整体播种已有 CANDIDATE 检出（ASSUMED 封顶语义），调研"改名即漏"表述适用于
+// 边断场景——路由形态免修固化。
+function testRenamedParamStillDetected() {
+  const fs = require('fs');
+  const os = require('os');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'n4-'));
+  fs.writeFileSync(path.join(dir, 'app.js'), `const express = require('express');
+const app = express();
+
+app.get('/t', (r, res) => {
+  const u = r.query.id;
+  res.redirect('/home/' + u);
+});
+
+app.listen(3000);
+`);
+  const facts = analyzeProject(dir);
+  const hit = (facts.findings || []).find((f) => f.verdict === 'CANDIDATE');
+  assert.ok(hit, '参数改名 (r, res) 应经 handler 播种保持 CANDIDATE 检出');
+  assert.strictEqual(hit.sourceKind, 'WEB_REQUEST');
+  fs.rmSync(dir, { recursive: true, force: true });
+}
+
+
+// TODO-206/N1 对拍守护：同目录中间件属性注入保持（middleware-req，PROVEN）；
+// 跨目录（middleware/ 与 routes/）断链——req.cmd 不再全项目污染（方案 §4.4 N1 语义）。
+function testMiddlewareReqPropsAreDirScoped() {
+  const same = analyzeProject(path.join(__dirname, '..', 'fixtures', 'middleware-req'));
+  const raw = (same.findings || []).find((f) => f.verdict === 'PROVEN'
+    && String(f.file || '').indexOf('app.js') >= 0);
+  assert.ok(raw, '同目录中间件 req.cmd=污点 → handler exec 应保持 PROVEN');
+
+  const cross = analyzeProject(path.join(__dirname, '..', 'fixtures', 'middleware-scope'));
+  const leaked = (cross.findings || []).filter((f) => f.verdict === 'PROVEN'
+    && String(f.file || '').indexOf('routes/use.js') >= 0);
+  assert.strictEqual(leaked.length, 0,
+    '跨目录 req.cmd 不得再注入（N1 同目录作用域化）: ' + JSON.stringify(leaked));
 }
 
 run();

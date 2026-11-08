@@ -1,0 +1,8 @@
+{
+  "sampleId": "graphql-strawberry-safe-param",
+  "countsTowardMetrics": false,
+  "category": "graphql",
+  "vulnerable": false,
+  "expectedFinding": "",
+  "generatedBy": "python-generate-datasets@v1"
+}

@@ -1,0 +1,8 @@
+{
+  "sampleId": "pathtraver-v02-fp",
+  "countsTowardMetrics": true,
+  "category": "pathtraver",
+  "vulnerable": true,
+  "expectedFinding": "\u8def\u5f84\u62fc\u63a5\uff08python-path-traversal\uff09",
+  "generatedBy": "python-generate-datasets@v1"
+}

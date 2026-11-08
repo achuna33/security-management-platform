@@ -99,3 +99,222 @@ for cat, (rule, vulns, safes) in CATEGORIES.items():
                   open(os.path.join(d, "label.json"), "w"), ensure_ascii=False, indent=2)
         total += 1
 print(f"generated {total} samples -> {out_dir}")
+
+# ---- 暂缓形态靶点（TODO-202，方案 §3.3：语料先行解冻——只落靶点不动引擎）----
+# 三形态（WebSocket/GraphQL/gRPC）当前引擎零覆盖：ws.ReceiveAsync 结果/Hub 方法参数/resolver
+# 参数/grpc request 字段均无种子机制（编译期种子只有 From* 特性/HttpRequest 形参/Razor 约定），
+# 预期全 fn（"有靶点没引擎"如实落档）。未引用类型（Hub/ItemBase/HotChocolate 注解）走 error-type
+# 路径（worker 有先例处理）。引擎覆盖归 P4 解冻批，届时翻 countsTowardMetrics=true。
+PENDING = [
+    ("websocket", "WebSocket 消息源 → sink（暂缓形态靶点：ASP.NET WebSocket / SignalR）", [
+        ("aspnet-ws-vuln", True, '''// 生成样本 csharp-generate-datasets@v1|websocket/aspnet-ws-vuln|vulnerable
+using System.Data.SqlClient;
+using System.Net.WebSockets;
+using Microsoft.AspNetCore.Mvc;
+
+public class WsHandlerController : Controller
+{
+    [HttpGet("/ws")]
+    public async System.Threading.Tasks.Task<IActionResult> Handler()
+    {
+        if (HttpContext.WebSockets.IsWebSocketRequest)
+        {
+            var ws = await HttpContext.WebSockets.AcceptWebSocketAsync();
+            var buffer = new byte[1024];
+            var result = await ws.ReceiveAsync(new ArraySegment<byte>(buffer), System.Threading.CancellationToken.None);
+            var userInput = System.Text.Encoding.UTF8.GetString(buffer, 0, result.Count);
+            var cmd = new SqlCommand("SELECT * FROM users WHERE name='" + userInput + "'");
+            cmd.ExecuteReader();
+        }
+        return Ok();
+    }
+}
+'''),
+        ("signalr-hub-vuln", True, '''// 生成样本 csharp-generate-datasets@v1|websocket/signalr-hub-vuln|vulnerable
+using System.Data.SqlClient;
+using Microsoft.AspNetCore.SignalR;
+
+public class ChatHub : Hub
+{
+    public async System.Threading.Tasks.Task Send(string message)
+    {
+        var cmd = new SqlCommand("SELECT * FROM messages WHERE body='" + message + "'");
+        cmd.ExecuteReader();
+        await Clients.All.SendAsync("done", "ok");
+    }
+}
+'''),
+        ("aspnet-ws-safe-param", False, '''// 生成样本 csharp-generate-datasets@v1|websocket/aspnet-ws-safe-param|safe
+using System.Data.SqlClient;
+using System.Net.WebSockets;
+using Microsoft.AspNetCore.Mvc;
+
+public class WsHandlerController : Controller
+{
+    [HttpGet("/ws")]
+    public async System.Threading.Tasks.Task<IActionResult> Handler()
+    {
+        if (HttpContext.WebSockets.IsWebSocketRequest)
+        {
+            var ws = await HttpContext.WebSockets.AcceptWebSocketAsync();
+            var buffer = new byte[1024];
+            var result = await ws.ReceiveAsync(new ArraySegment<byte>(buffer), System.Threading.CancellationToken.None);
+            var userInput = System.Text.Encoding.UTF8.GetString(buffer, 0, result.Count);
+            var cmd = new SqlCommand("SELECT * FROM users WHERE name=@name");
+            cmd.Parameters.AddWithValue("@name", userInput);
+            cmd.ExecuteReader();
+        }
+        return Ok();
+    }
+}
+'''),
+        ("signalr-hub-safe-param", False, '''// 生成样本 csharp-generate-datasets@v1|websocket/signalr-hub-safe-param|safe
+using System.Data.SqlClient;
+using Microsoft.AspNetCore.SignalR;
+
+public class ChatHub : Hub
+{
+    public async System.Threading.Tasks.Task Send(string message)
+    {
+        var cmd = new SqlCommand("SELECT * FROM messages WHERE body=@body");
+        cmd.Parameters.AddWithValue("@body", message);
+        cmd.ExecuteReader();
+        await Clients.All.SendAsync("done", "ok");
+    }
+}
+'''),
+    ]),
+    ("graphql", "GraphQL resolver 参数源 → sink（暂缓形态靶点：HotChocolate）", [
+        ("hotchocolate-query-vuln", True, '''// 生成样本 csharp-generate-datasets@v1|graphql/hotchocolate-query-vuln|vulnerable
+using System.Data.SqlClient;
+
+public class Query
+{
+    public string GetUser(string name)
+    {
+        var cmd = new SqlCommand("SELECT * FROM users WHERE name='" + name + "'");
+        cmd.ExecuteReader();
+        return "ok";
+    }
+}
+'''),
+        ("hotchocolate-mutation-vuln", True, '''// 生成样本 csharp-generate-datasets@v1|graphql/hotchocolate-mutation-vuln|vulnerable
+using System.Data.SqlClient;
+
+public class Mutation
+{
+    public string RenameUser(string name)
+    {
+        var cmd = new SqlCommand("UPDATE users SET name='" + name + "' WHERE 1=1");
+        cmd.ExecuteNonQuery();
+        return "ok";
+    }
+}
+'''),
+        ("hotchocolate-safe-param", False, '''// 生成样本 csharp-generate-datasets@v1|graphql/hotchocolate-safe-param|safe
+using System.Data.SqlClient;
+
+public class Query
+{
+    public string GetUser(string name)
+    {
+        var cmd = new SqlCommand("SELECT * FROM users WHERE name=@name");
+        cmd.Parameters.AddWithValue("@name", name);
+        cmd.ExecuteReader();
+        return "ok";
+    }
+}
+'''),
+        ("hotchocolate-mutation-safe-param", False, '''// 生成样本 csharp-generate-datasets@v1|graphql/hotchocolate-mutation-safe-param|safe
+using System.Data.SqlClient;
+
+public class Mutation
+{
+    public string RenameUser(string name)
+    {
+        var cmd = new SqlCommand("UPDATE users SET name=@name WHERE 1=1");
+        cmd.Parameters.AddWithValue("@name", name);
+        cmd.ExecuteNonQuery();
+        return "ok";
+    }
+}
+'''),
+    ]),
+    ("grpc", "gRPC servicer 请求源 → sink（暂缓形态靶点：grpc ASP.NET Core）", [
+        ("grpc-unary-vuln", True, '''// 生成样本 csharp-generate-datasets@v1|grpc/grpc-unary-vuln|vulnerable
+using System.Data.SqlClient;
+using Grpc.Core;
+using Microsoft.AspNetCore.Mvc;
+
+public class ItemService : Item.ItemBase
+{
+    public override System.Threading.Tasks.Task<ItemReply> GetItem(GetItemRequest request, ServerCallContext context)
+    {
+        var cmd = new SqlCommand("SELECT * FROM items WHERE id='" + request.ItemId + "'");
+        cmd.ExecuteReader();
+        return System.Threading.Tasks.Task.FromResult(new ItemReply());
+    }
+}
+'''),
+        ("grpc-async-vuln", True, '''// 生成样本 csharp-generate-datasets@v1|grpc/grpc-async-vuln|vulnerable
+using System.Data.SqlClient;
+using Grpc.Core;
+using Microsoft.AspNetCore.Mvc;
+
+public class ItemService : Item.ItemBase
+{
+    public override async System.Threading.Tasks.Task<ItemReply> Lookup(GetItemRequest request, ServerCallContext context)
+    {
+        var cmd = new SqlCommand("SELECT * FROM items WHERE id='" + request.ItemId + "'");
+        cmd.ExecuteReader();
+        return await System.Threading.Tasks.Task.FromResult(new ItemReply());
+    }
+}
+'''),
+        ("grpc-safe-param", False, '''// 生成样本 csharp-generate-datasets@v1|grpc/grpc-safe-param|safe
+using System.Data.SqlClient;
+using Grpc.Core;
+using Microsoft.AspNetCore.Mvc;
+
+public class ItemService : Item.ItemBase
+{
+    public override System.Threading.Tasks.Task<ItemReply> GetItem(GetItemRequest request, ServerCallContext context)
+    {
+        var cmd = new SqlCommand("SELECT * FROM items WHERE id=@id");
+        cmd.Parameters.AddWithValue("@id", request.ItemId);
+        cmd.ExecuteReader();
+        return System.Threading.Tasks.Task.FromResult(new ItemReply());
+    }
+}
+'''),
+        ("grpc-async-safe-param", False, '''// 生成样本 csharp-generate-datasets@v1|grpc/grpc-async-safe-param|safe
+using System.Data.SqlClient;
+using Grpc.Core;
+using Microsoft.AspNetCore.Mvc;
+
+public class ItemService : Item.ItemBase
+{
+    public override async System.Threading.Tasks.Task<ItemReply> Lookup(GetItemRequest request, ServerCallContext context)
+    {
+        var cmd = new SqlCommand("SELECT * FROM items WHERE id=@id");
+        cmd.Parameters.AddWithValue("@id", request.ItemId);
+        cmd.ExecuteReader();
+        return await System.Threading.Tasks.Task.FromResult(new ItemReply());
+    }
+}
+'''),
+    ]),
+]
+
+pending_total = 0
+for cat, expect, samples in PENDING:
+    for sid, vuln, code in samples:
+        sample_id = f"{cat}-{sid}"
+        d = os.path.join(out_dir, sample_id); os.makedirs(d)
+        open(os.path.join(d, "code.cs"), "w").write(code)
+        json.dump({"sampleId": sample_id, "countsTowardMetrics": False, "category": cat,
+                   "vulnerable": vuln, "expectedFinding": expect if vuln else "",
+                   "generatedBy": "csharp-generate-datasets@v1"},
+                  open(os.path.join(d, "label.json"), "w"), ensure_ascii=False, indent=2)
+        pending_total += 1
+print(f"generated {total} samples -> {out_dir} (pending targets: {pending_total})")

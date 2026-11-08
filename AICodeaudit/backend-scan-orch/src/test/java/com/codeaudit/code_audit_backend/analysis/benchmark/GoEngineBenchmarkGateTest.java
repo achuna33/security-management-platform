@@ -33,12 +33,19 @@ class GoEngineBenchmarkGateTest {
                 + "/" + report.overall.fn + "/" + report.overall.tn
                 + " verdicts=" + report.verdictCounts);
         System.out.println("[go-engine-baseline] fp=" + report.fpSamples + " fn=" + report.fnSamples);
+        System.out.println("[go-engine-baseline] pending(targets)=" + report.pendingSampleCount
+                + " fp=" + report.pendingFpSamples);
         File out = new File("target/go-engine-baseline.json");
         try (PrintWriter writer = new PrintWriter(out, StandardCharsets.UTF_8.name())) {
             writer.write(report.toBaselineJson());
         }
         // 非平凡：漏洞类目必须有检出（worker 活着且在干活）
         assertTrue(report.overall.tp > 0, "Go 引擎基准 tp=0——worker 空转或契约不匹配");
+        // TODO-202 靶点在场性：暂缓形态语料不得被误删/误入主指标（解冻批依赖其在场）
+        assertTrue(report.pendingSampleCount > 0 && !report.pendingCategories.isEmpty(),
+                "pending 靶点缺失——TODO-202 语料包被移除或 countsTowardMetrics 标记漂移");
+        assertTrue(report.sampleCount == 112,
+                "主指标样本数漂移: " + report.sampleCount + " ≠ 112（G4 echo/beego 扩容后；pending 应走 pendingSampleCount）");
     }
 
     @Test

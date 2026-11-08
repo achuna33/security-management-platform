@@ -6,12 +6,12 @@ import (
 	"github.com/gin-gonic/gin"
 	"net/http"
 	"regexp"
-	_ "embed"
 )
 
 var db *sql.DB
 
 func Handler(c *gin.Context) {
 	userInput := c.Query("id")
-	re := regexp.MustCompile(userInput); _ = re.MatchString("x")
+	re := regexp.MustCompile(userInput)
+	_ = re.MatchString("x")
 }

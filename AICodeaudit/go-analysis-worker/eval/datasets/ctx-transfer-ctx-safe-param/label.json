@@ -1,0 +1,8 @@
+{
+  "sampleId": "ctx-transfer-ctx-safe-param",
+  "countsTowardMetrics": false,
+  "category": "ctx-transfer",
+  "vulnerable": false,
+  "expectedFinding": "context 值透传源 → sink（暂缓形态靶点：middleware 注入 / 跨函数消费）",
+  "generatedBy": "go-generate-datasets@v1"
+}

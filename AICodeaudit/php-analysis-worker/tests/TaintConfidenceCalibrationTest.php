@@ -115,11 +115,18 @@ final class TaintConfidenceCalibrationTest extends TestCase
                         self::assertSame(1.0, (float) $breakdown['propagationRatio']);
                     }
                 } elseif ($formula === 'staticVerdict') {
-                    self::assertArrayNotHasKey('basePercent', $breakdown, "{$caseName}: static 不得写 basePercent");
+                    // TODO-203 语义演进：basePercent 从 php-hops 计分参数扩展为档位元数据
+                    // （全路径落档，与 Python/Node/C# 轨对齐）——static 路径固定 UNKNOWN 20；
+                    // confidence 公式不动（CANDIDATE 0.45 跨引擎校准契约保持）
+                    self::assertSame(20, (int) ($breakdown['basePercent'] ?? -1),
+                        "{$caseName}: static 路径 basePercent 须为 UNKNOWN 20");
                 } else {
                     self::assertSame('staticVerdict+binaryRatio', $formula,
                         "{$caseName}: 无 hops 用 binaryRatio");
-                    self::assertArrayNotHasKey('basePercent', $breakdown);
+                    self::assertSame(20, (int) ($breakdown['basePercent'] ?? -1),
+                        "{$caseName}: 无 hops 路径 basePercent 须为 UNKNOWN 20（TODO-203 档位元数据）");
+                    self::assertSame('UNKNOWN', (string) ($breakdown['sourceKind'] ?? ''),
+                        "{$caseName}: 无 hops 路径 sourceKind 须为 UNKNOWN");
                 }
             } elseif ($expectedVerdict === 'PROVEN') {
                 self::fail("{$caseName}: 贯通 finding 必须带 scoreBreakdown");

@@ -1,0 +1,8 @@
+{
+  "sampleId": "cmdi-safe01",
+  "countsTowardMetrics": true,
+  "category": "cmdi",
+  "vulnerable": false,
+  "expectedFinding": "",
+  "generatedBy": "python-generate-datasets@v1"
+}

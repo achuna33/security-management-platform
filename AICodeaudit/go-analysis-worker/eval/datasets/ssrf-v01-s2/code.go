@@ -5,12 +5,12 @@ package handler
 import (
 	"github.com/gin-gonic/gin"
 	"net/http"
-	_ "embed"
 )
 
 var db *sql.DB
 
 func Handler(c *gin.Context) {
 	userInput := c.Query("id")
-	resp, _ := http.Get(userInput); defer resp.Body.Close()
+	resp, _ := http.Get(userInput)
+	defer resp.Body.Close()
 }

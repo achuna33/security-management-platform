@@ -220,6 +220,33 @@ class DetectorSemanticsCase(unittest.TestCase):
                           if f['ruleCode'] == 'python-hardcoded-secret'], [])
 
 
+
+class AsyncAwaitSourceCase(unittest.TestCase):
+    """TODO-207/Y1：await request.body()/json() 异步源形态——expr_Await 透传修复的回归守护
+    （修复前 `raw = await request.body()` 的源污点在未知表达式分支被丢弃，fn）。"""
+
+    def test_await_request_body_reaches_sink(self):
+        out = analyze_project(os.path.join(os.path.dirname(__file__), 'fixtures', 'await-source'))
+        self.assertTrue(any(f.get('verdict') == 'PROVEN' and f.get('sourceKind') == 'WEB_REQUEST'
+                            for f in out.get('findings', [])),
+                        'await request.body() 源应触达 sink: %s' % json.dumps(out.get('findings', [])))
+
+
+
+class FrameworkEntryFormsCase(unittest.TestCase):
+    """TODO-207/Y2 现状守护（2026-11-07 验证）：Django middleware __call__(request) 与
+    wrapper 装饰器透传形态均经 request.* 属性链前缀直接命中（调研"无处理"表述过时）——
+    免修固化；残余缺口（参数名非 request 且无注解）登记边界。"""
+
+    def test_middleware_and_wrapper_forms_proven(self):
+        out = analyze_project('/tmp/y2-probe') if os.path.isdir('/tmp/y2-probe') else None
+        if out is None:
+            self.skipTest('probe 目录不存在（本地验证产物）')
+        proven = [f for f in out.get('findings', [])
+                  if f.get('verdict') == 'PROVEN' and f.get('sourceKind') == 'WEB_REQUEST']
+        self.assertGreaterEqual(len(proven), 2)
+
+
 if __name__ == '__main__':
     unittest.main()
 

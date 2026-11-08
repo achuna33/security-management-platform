@@ -1,0 +1,8 @@
+{
+  "sampleId": "graphql-express-graphql-vuln",
+  "countsTowardMetrics": false,
+  "category": "graphql",
+  "vulnerable": true,
+  "expectedFinding": "GraphQL resolver 参数源 → sink（暂缓形态靶点：apollo / express-graphql）",
+  "generatedBy": "node-generate-datasets@v1"
+}

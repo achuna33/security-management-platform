@@ -20,7 +20,8 @@ final class AuditPromptUpgradePolicy {
                     || !trimmed.contains("mapper XML")
                     || !trimmed.contains("类 FQN")
                     || !trimmed.contains(AuditPromptDefaults.TYPE_SEMANTIC_ALIGN_MARKER)
-                    || !trimmed.contains(AuditPromptDefaults.TYPE_SEMANTIC_ALIGN_PHRASE);
+                    || !trimmed.contains(AuditPromptDefaults.TYPE_SEMANTIC_ALIGN_PHRASE)
+                    || !trimmed.contains(AuditPromptDefaults.EXPLOITATION_GUIDE_MARKER);
         }
         if (trimmed.contains(AuditPromptDefaults.STRICT_JSON_CONTRACT_MARKER)) {
             return true;

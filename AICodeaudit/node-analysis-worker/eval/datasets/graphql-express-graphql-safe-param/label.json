@@ -1,0 +1,8 @@
+{
+  "sampleId": "graphql-express-graphql-safe-param",
+  "countsTowardMetrics": false,
+  "category": "graphql",
+  "vulnerable": false,
+  "expectedFinding": "",
+  "generatedBy": "node-generate-datasets@v1"
+}

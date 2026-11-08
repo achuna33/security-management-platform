@@ -1,0 +1,8 @@
+{
+  "sampleId": "grpc-grpc-vuln",
+  "countsTowardMetrics": false,
+  "category": "grpc",
+  "vulnerable": true,
+  "expectedFinding": "gRPC handler 请求源 → sink（暂缓形态靶点：@grpc/grpcjs）",
+  "generatedBy": "node-generate-datasets@v1"
+}

@@ -6,12 +6,12 @@ import (
 	"github.com/gin-gonic/gin"
 	"net/http"
 	"os"
-	_ "embed"
 )
 
 var db *sql.DB
 
 func Handler(c *gin.Context) {
 	userInput := c.Query("id")
-	f, _ := os.Open("/data/" + userInput); defer f.Close()
+	f, _ := os.Open("/data/" + userInput)
+	defer f.Close()
 }

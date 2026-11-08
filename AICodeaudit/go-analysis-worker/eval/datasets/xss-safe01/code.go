@@ -3,10 +3,9 @@ package handler
 // 生成样本 go-generate-datasets@v1｜xss/safe1｜safe
 
 import (
+	"fmt"
 	"html"
 	"net/http"
-	"fmt"
-	_ "embed"
 )
 
 var db *sql.DB

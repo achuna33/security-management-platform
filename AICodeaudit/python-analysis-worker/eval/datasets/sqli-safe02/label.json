@@ -1,0 +1,8 @@
+{
+  "sampleId": "sqli-safe02",
+  "countsTowardMetrics": true,
+  "category": "sqli",
+  "vulnerable": false,
+  "expectedFinding": "",
+  "generatedBy": "python-generate-datasets@v1"
+}

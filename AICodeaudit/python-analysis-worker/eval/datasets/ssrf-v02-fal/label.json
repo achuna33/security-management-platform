@@ -1,0 +1,8 @@
+{
+  "sampleId": "ssrf-v02-fal",
+  "countsTowardMetrics": true,
+  "category": "ssrf",
+  "vulnerable": true,
+  "expectedFinding": "\u7528\u6237\u63a7 URL\uff08python-ssrf\uff09",
+  "generatedBy": "python-generate-datasets@v1"
+}

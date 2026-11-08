@@ -5,7 +5,6 @@ package handler
 import (
 	"github.com/gin-gonic/gin"
 	"net/http"
-	_ "embed"
 )
 
 var db *sql.DB
