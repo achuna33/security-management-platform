@@ -29,7 +29,12 @@ public class EntryRecord {
         VERTX_HANDLER,       // Vert.x RoutingContext 处理方法
         NETTY_HANDLER,       // Netty channelRead/messageReceived
         JFINAL_ACTION,       // JFinal Controller 公开方法
-        CONFIG_DECLARED      // 配置声明式入口（FrameworkConfigEntryRegistry 并轨，PR-F 接入）
+        CONFIG_DECLARED,     // 配置声明式入口（FrameworkConfigEntryRegistry 并轨，PR-F 接入）
+        // ── TODO-212/PR-H（TODO-220）：非 HTTP 入口（无会话上下文——越权高危面）──
+        MQ_LISTENER,         // @RabbitListener/@KafkaListener/@JmsListener/@StreamListener 消费者
+        SCHEDULED_JOB,       // @Scheduled / Quartz Job 定时任务
+        RPC_SERVICE,         // Dubbo @Service / gRPC BindableService 服务端方法（import 门控）
+        GRAPHQL_RESOLVER     // GraphQLResolver / @QueryMapping/@MutationMapping/@SchemaMapping
     }
 
     private String framework;
@@ -66,6 +71,11 @@ public class EntryRecord {
          * 默认 floor=3 过滤（echo 盲区样本漏审的根因）。中间件形态 +2 兜底过 floor。
          */
         private boolean middlewareShaped;
+        /**
+         * TODO-212/PR-H（TODO-220）：非 HTTP 入口（MQ/定时/RPC/GQL）——无会话上下文，
+         * 鉴权假设与数据属主须显式论证（优先级加权 + prompt 注入）。
+         */
+        private boolean noSessionContext;
         /** Web 绑定注解注入的形参名清单（供巡检 prompt 呈现）。 */
         private List<String> injectedParams = new ArrayList<String>();
     }

@@ -61,7 +61,7 @@ class HitDefectAuditSupplementClassFallbackTest {
     }
 
     private static AiAuditAnswerParser.ParsedAiAnswer parsedRequesting(String... methods) {
-        return new AiAuditAnswerParser.ParsedAiAnswer("", null, null, null, null, null,
+        return new AiAuditAnswerParser.ParsedAiAnswer("", null, null, null, null, null, null, null,
                 "processing", null, true, null,
                 java.util.Arrays.asList(methods), false, Collections.emptyList());
     }

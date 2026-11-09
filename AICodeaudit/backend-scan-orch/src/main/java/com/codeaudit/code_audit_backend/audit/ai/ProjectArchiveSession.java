@@ -534,6 +534,87 @@ public class ProjectArchiveSession implements AutoCloseable {
     }
 
     /**
+     * TODO-212/PR-B（TODO-214）：正则模式单次遍历检索——安全配置模式库外置的正则条目
+     * （项目级自定义鉴权形态）用。口径与 {@link #grepSourceLinesMulti} 一致
+     * （源码类条目、超大条目跳过、行截断 240、zipLock 串行），返回键=pattern 原 text。
+     * <p>ReDoS 防线：调用方预编译（非法正则装载期拒绝）+ deadlineMillis 全程墙钟帽——
+     * 超时立即停止遍历，返回已命中的部分（结果由调用方标注截断）。</p>
+     *
+     * @param patterns         预编译正则清单（不得为空集合以外的 null）
+     * @param maxHitsPerToken  每模式命中上限
+     * @param deadlineMillis   墙钟截止（System.currentTimeMillis() 口径）
+     */
+    public Map<String, List<GrepHit>> grepSourceLinesRegex(List<java.util.regex.Pattern> patterns,
+                                                           int maxHitsPerToken, long deadlineMillis) {
+        if (!isZipReady() || patterns == null || patterns.isEmpty() || maxHitsPerToken <= 0) {
+            return Collections.emptyMap();
+        }
+        synchronized (zipLock) {
+            Map<String, List<GrepHit>> hitsByPattern = new java.util.LinkedHashMap<>();
+            for (java.util.regex.Pattern p : patterns) {
+                hitsByPattern.put(p.pattern(), new ArrayList<GrepHit>());
+            }
+            Enumeration<? extends ZipEntry> en = zipFile.entries();
+            boolean deadlineHit = false;
+            while (en.hasMoreElements()) {
+                if (System.currentTimeMillis() > deadlineMillis) {
+                    deadlineHit = true;
+                    break;
+                }
+                ZipEntry ze = en.nextElement();
+                String name = ze.getName();
+                if (ze.isDirectory() || !isSourceTextEntry(name)) {
+                    continue;
+                }
+                boolean allSaturated = true;
+                for (List<GrepHit> hits : hitsByPattern.values()) {
+                    if (hits.size() < maxHitsPerToken) {
+                        allSaturated = false;
+                        break;
+                    }
+                }
+                if (allSaturated) {
+                    break;
+                }
+                try {
+                    byte[] bytes;
+                    try (InputStream in = zipFile.getInputStream(ze)) {
+                        bytes = readEntryBytes(in, MAX_TEXT_RESOURCE_BYTES);
+                    }
+                    String content = new String(bytes, StandardCharsets.UTF_8);
+                    String entryPath = ArchiveEntryUtils.normalizeEntryPath(name);
+                    int lineNo = 0;
+                    int from = 0;
+                    while (from <= content.length()) {
+                        int lineEnd = content.indexOf('\n', from);
+                        String line = lineEnd >= 0 ? content.substring(from, lineEnd) : content.substring(from);
+                        lineNo++;
+                        for (java.util.regex.Pattern p : patterns) {
+                            List<GrepHit> hits = hitsByPattern.get(p.pattern());
+                            if (hits.size() < maxHitsPerToken && p.matcher(line).find()) {
+                                String trimmed = line.trim();
+                                hits.add(new GrepHit(entryPath, lineNo,
+                                        trimmed.length() > 240 ? trimmed.substring(0, 240) : trimmed));
+                            }
+                        }
+                        if (lineEnd < 0) {
+                            break;
+                        }
+                        from = lineEnd + 1;
+                    }
+                } catch (Exception e) {
+                    // 单条目读取失败跳过，不影响整体扫描
+                }
+            }
+            if (deadlineHit) {
+                log.warn("grepSourceLinesRegex 命中 deadline 截断（patterns={} 已返回部分命中）",
+                        patterns.size());
+            }
+            return hitsByPattern;
+        }
+    }
+
+    /**
      * TODO-121 S3：归档内全部类 simple name（编辑距离相近候选用；复用 basename 索引）。
      */
     public List<String> listClassSimpleNames() {

@@ -5,6 +5,7 @@ import com.codeaudit.code_audit_backend.audit.ai.AiAuditLogRecord;
 import com.codeaudit.code_audit_backend.audit.ai.DeepAuditAnswerParser;
 import com.codeaudit.code_audit_backend.audit.ai.ProjectArchiveSession;
 import com.codeaudit.code_audit_backend.audit.ai.agentloop.AgentGraphRunner;
+import com.codeaudit.code_audit_backend.audit.ai.agentloop.tools.ArchiveSearchTools;
 import com.codeaudit.code_audit_backend.audit.ai.agentloop.AgentToolbox;
 import com.codeaudit.code_audit_backend.audit.ai.agentloop.PiScenePolicy;
 import com.codeaudit.code_audit_backend.audit.ai.agentloop.SkillEngineStreamingTurnRunner;
@@ -90,6 +91,24 @@ public class EntryPatrolDeepAuditService {
 
     @Value("${ai.audit.entry-patrol.deep-audit-max-total-tokens:1000000}")
     private long deepMaxTotalTokens;
+
+    /**
+     * TODO-212/PR-B（TODO-214）：模式库项目级增量——与巡检同款绑定（技能目录 patterns/
+     * security-config.txt + 总开关），深审的 search_security_config 与一段巡检同一模式库。
+     */
+    @Value("${ai.audit.entry-patrol.skill-id:}")
+    private String skillId;
+
+    @Value("${ai.audit.security-config-patterns.project-overrides-enabled:false}")
+    private boolean patternOverridesEnabled;
+
+    /**
+     * TODO-212/PR-F（TODO-218）：深审迭代轮上限（Ralph 形态——每轮全新上下文 + 结构化
+     * handoff 续审，长链不强行单轮终局）。默认 3；设 1 即旧单轮行为。深审总开关
+     * deep-audit-enabled 默认 false——本默认值变更不影响基线行为。
+     */
+    @Value("${ai.audit.entry-patrol.deep-audit-max-rounds:3}")
+    private int deepMaxRounds;
 
     private static final int MAX_ENTRY_SOURCE_CHARS = 24 * 1024;
     private static final int MAX_CHAIN_FILE_CHARS = 8 * 1024;
@@ -241,52 +260,80 @@ public class EntryPatrolDeepAuditService {
                 return 0;
             }
             String chainText = preloadChainFiles(session, row);
+            com.codeaudit.code_audit_backend.audit.ai.agentloop.tools.SecurityConfigPatternLibrary patternLibrary =
+                    com.codeaudit.code_audit_backend.audit.ai.agentloop.tools.SecurityConfigPatternResolver
+                            .resolveForSkill(skillId, patternOverridesEnabled);
             AgentToolbox toolbox = new AgentToolbox()
-                    .register(PatrolArchiveTools.searchSecurityConfig(session))
-                    .register(PatrolArchiveTools.readSourceFile(session));
+                    .register(ArchiveSearchTools.searchSecurityConfig(session, patternLibrary))
+                    .register(ArchiveSearchTools.readSourceFile(session));
             AgentGraphRunner runner = new AgentGraphRunner(
                     new SkillEngineStreamingTurnRunner(skillEngineInvoker), toolbox);
             runner.setMaxToolOutputChars(PiScenePolicy.INSPECTION_TOOL_OUTPUT_MAX_CHARS);
+            // TODO-212/PR-F（TODO-218）：迭代深审——handoff 未 complete 且未达轮上限时续轮
+            // （每轮全新上下文，只传任务重述 + 上一轮 handoff；轮内传输失败仍按旧 3 次重试）。
+            int maxRounds = Math.max(1, deepMaxRounds);
             NativeAgentOutcome outcome = null;
             String lastError = null;
-            for (int attempt = 0; attempt < 3 && outcome == null; attempt++) {
-                try {
-                    NativeAgentOutcome candidateOutcome = runner.run(
-                            EntryPatrolDeepAuditPrompts.SYSTEM_PROMPT,
-                            EntryPatrolDeepAuditPrompts.buildDeepUserPrompt(row, entrySource, chainText),
-                            PiScenePolicy.forInspection(deepMaxTurns), null, null, null);
-                    if (candidateOutcome != null && candidateOutcome.hasAnswer()) {
-                        outcome = candidateOutcome;
-                    } else {
-                        // 传输级失败常以「有 outcome 无答案」返回（Connection refused 等）——按可重试处理
-                        lastError = candidateOutcome != null ? candidateOutcome.getError() : "无返回";
-                        log.warn("[EntryPatrolDeep] LLM 无答案（第 {} 次）entry={} reason={}",
+            String handoffJson = null;
+            DeepAuditHandoffParser.DeepAuditHandoff lastHandoff = null;
+            long tokensAcc = 0;
+            for (int round = 1; round <= maxRounds; round++) {
+                String userPrompt = round == 1
+                        ? EntryPatrolDeepAuditPrompts.buildDeepUserPrompt(row, entrySource, chainText)
+                        : EntryPatrolDeepAuditPrompts.buildDeepContinuationPrompt(row, handoffJson);
+                outcome = null;
+                for (int attempt = 0; attempt < 3 && outcome == null; attempt++) {
+                    try {
+                        NativeAgentOutcome candidateOutcome = runner.run(
+                                EntryPatrolDeepAuditPrompts.SYSTEM_PROMPT,
+                                userPrompt,
+                                PiScenePolicy.forInspection(deepMaxTurns), null, null, null);
+                        if (candidateOutcome != null && candidateOutcome.hasAnswer()) {
+                            outcome = candidateOutcome;
+                        } else {
+                            // 传输级失败常以「有 outcome 无答案」返回（Connection refused 等）——按可重试处理
+                            lastError = candidateOutcome != null ? candidateOutcome.getError() : "无返回";
+                            log.warn("[EntryPatrolDeep] LLM 无答案（第 {} 次）entry={} reason={}",
+                                    attempt + 1, row.getLogicalId(), lastError);
+                        }
+                    } catch (Exception llmEx) {
+                        lastError = llmEx.getMessage();
+                        log.warn("[EntryPatrolDeep] LLM 调用异常（第 {} 次）entry={} reason={}",
                                 attempt + 1, row.getLogicalId(), lastError);
                     }
-                } catch (Exception llmEx) {
-                    lastError = llmEx.getMessage();
-                    log.warn("[EntryPatrolDeep] LLM 调用异常（第 {} 次）entry={} reason={}",
-                            attempt + 1, row.getLogicalId(), lastError);
-                }
-                if (outcome == null && attempt < 2) {
-                    try {
-                        Thread.sleep(5000L);
-                    } catch (InterruptedException ie) {
-                        Thread.currentThread().interrupt();
-                        break;
+                    if (outcome == null && attempt < 2) {
+                        try {
+                            Thread.sleep(5000L);
+                        } catch (InterruptedException ie) {
+                            Thread.currentThread().interrupt();
+                            break;
+                        }
                     }
                 }
+                if (outcome == null) {
+                    break;
+                }
+                tokensAcc += Math.max(0, outcome.getTokensIn()) + Math.max(0, outcome.getTokensOut());
+                DeepAuditHandoffParser.DeepAuditHandoff handoff =
+                        DeepAuditHandoffParser.parse(outcome.getFullAnswer());
+                lastHandoff = handoff;
+                if (handoff == null || handoff.isComplete() || handoff.isBlocked() || handoff.hasVerdict) {
+                    break;
+                }
+                handoffJson = handoff.rawJson;
+                log.info("[EntryPatrolDeep] 续审第 {}/{} 轮 entry={} unfinished={}",
+                        round + 1, maxRounds, row.getLogicalId(), handoff.unfinishedLayers.size());
             }
-            long tokens = outcome != null
-                    ? Math.max(0, outcome.getTokensIn()) + Math.max(0, outcome.getTokensOut()) : 0;
-            conclude(projectId, row, outcome, lastError, tokens, System.currentTimeMillis() - startedAt);
-            return tokens;
+            conclude(projectId, row, outcome, lastError, tokensAcc,
+                    System.currentTimeMillis() - startedAt, lastHandoff);
+            return tokensAcc;
         }
     }
 
     /** 解析 → 守门 → 回写（对齐第一段 conclude 的形态，守门更严）。 */
     void conclude(Long projectId, EntryPatrolResult row, NativeAgentOutcome outcome,
-                  String lastError, long tokens, long durationMs) {
+                  String lastError, long tokens, long durationMs,
+                  DeepAuditHandoffParser.DeepAuditHandoff lastHandoff) {
         if (outcome == null || !outcome.hasAnswer() || outcome.getFullAnswer() == null) {
             persistDeepVerdict(row, DEEP_FAILED,
                     failJson("DEEP_NO_ANSWER: " + (lastError != null ? lastError : "无返回")), null);
@@ -302,11 +349,13 @@ public class EntryPatrolDeepAuditService {
         }
         String verdict = parsed.getVerdict();
         if (DeepAuditAnswerParser.VERDICT_NEEDS_REVIEW.equals(verdict)) {
-            persistDeepVerdict(row, verdict, resultJson(parsed, null, tokens, durationMs), null);
+            persistDeepVerdict(row, verdict,
+                    resultJson(parsed, null, tokens, durationMs, lastHandoff), null);
             return;
         }
         if (DeepAuditAnswerParser.VERDICT_NOT_BYPASSABLE.equals(verdict)) {
-            persistDeepVerdict(row, verdict, resultJson(parsed, null, tokens, durationMs), null);
+            persistDeepVerdict(row, verdict,
+                    resultJson(parsed, null, tokens, durationMs, lastHandoff), null);
             recordLog(projectId, "DEEP_NOT_BYPASSABLE", mapOf("entry", row.getLogicalId()));
             return;
         }
@@ -315,12 +364,12 @@ public class EntryPatrolDeepAuditService {
         if (guardReason != null) {
             log.info("[EntryPatrolDeep] 守门降复核 entry={} reason={}", row.getLogicalId(), guardReason);
             persistDeepVerdict(row, DeepAuditAnswerParser.VERDICT_NEEDS_REVIEW,
-                    resultJson(parsed, guardReason, tokens, durationMs), null);
+                    resultJson(parsed, guardReason, tokens, durationMs, lastHandoff), null);
             return;
         }
         Long vulnId = escalate(projectId, row, parsed);
         persistDeepVerdict(row, DeepAuditAnswerParser.VERDICT_BYPASS_CONFIRMED,
-                resultJson(parsed, null, tokens, durationMs), vulnId);
+                resultJson(parsed, null, tokens, durationMs, lastHandoff), vulnId);
         recordLog(projectId, "DEEP_BYPASS_CONFIRMED", mapOf(
                 "entry", row.getLogicalId(), "vulnerabilityId", vulnId,
                 "triggerParams", parsed.getTriggerParams().size()));
@@ -487,6 +536,13 @@ public class EntryPatrolDeepAuditService {
 
     private static String resultJson(DeepAuditAnswerParser.Parsed parsed, String guardReason,
                                      long tokens, long durationMs) {
+        return resultJson(parsed, guardReason, tokens, durationMs, null);
+    }
+
+    /** PR-F 扩展：轮耗尽仍未 complete 时，unfinished_layers 显式进结果（人工复核聚焦材料）。 */
+    private static String resultJson(DeepAuditAnswerParser.Parsed parsed, String guardReason,
+                                     long tokens, long durationMs,
+                                     DeepAuditHandoffParser.DeepAuditHandoff lastHandoff) {
         Map<String, Object> m = new LinkedHashMap<String, Object>();
         m.put("verdict", parsed.getVerdict());
         m.put("rootCause", parsed.getRootCause());
@@ -498,6 +554,11 @@ public class EntryPatrolDeepAuditService {
         m.put("fixSuggestions", parsed.getFixSuggestions());
         if (guardReason != null) {
             m.put("guardReason", guardReason);
+        }
+        if (lastHandoff != null && !lastHandoff.isComplete()
+                && !lastHandoff.unfinishedLayers.isEmpty()) {
+            m.put("unfinishedLayers", lastHandoff.unfinishedLayers);
+            m.put("handoffStatus", lastHandoff.status);
         }
         m.put("tokens", tokens);
         m.put("durationMs", durationMs);

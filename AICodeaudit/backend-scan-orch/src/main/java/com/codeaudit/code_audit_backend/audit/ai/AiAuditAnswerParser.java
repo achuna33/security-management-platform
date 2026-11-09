@@ -245,6 +245,8 @@ public final class AiAuditAnswerParser {
         String method = null;
         boolean needMoreInformation = false;
         String informationRequestReason = null;
+        String exploitationSteps = null;
+        String pocHttpRequest = null;
         List<String> requestedMethods = new ArrayList<>();
         List<String> skillsUsed = new ArrayList<>();
         try {
@@ -266,6 +268,8 @@ public final class AiAuditAnswerParser {
                 coreRiskFile = aiResult.getString("core_risk_file");
                 callStackDetails = objectToCompactText(aiResult.get("call_stack_details"));
                 fixSuggestions = objectToCompactText(aiResult.get("fix_suggestions"));
+                exploitationSteps = objectToCompactText(aiResult.get("exploitation_steps"));
+                pocHttpRequest = aiResult.getString("poc_http_request");
                 status = aiResult.getString("status");
                 method = aiResult.getString("method");
                 needMoreInformation = booleanValue(aiResult, "need_more_information", "needMoreInformation");
@@ -327,6 +331,22 @@ public final class AiAuditAnswerParser {
             fixSuggestions = firstNonBlank(
                     extractStructuredField(jsonStr, "fix_suggestions", "修复建议", "修复方案"),
                     extractStructuredField(jsonStr, "recommendation", "建议", "处置建议"));
+        }
+        if (isBlank(exploitationSteps)) {
+            // 利用方式（PoC）宽松提取：与 matchStructuredLabel 别名表同源——
+            // Markdown/纯文本终局也可能携带可复现利用步骤（一致性门按内容判空，不按载体）
+            exploitationSteps = firstNonBlank(
+                    extractTextField(jsonStr, "exploitation_steps", "exploitationSteps"),
+                    extractStructuredField(jsonStr,
+                            "exploitation_steps", "exploitationSteps", "利用方式", "利用步骤",
+                            "PoC", "poc_steps", "复现步骤"));
+        }
+        if (isBlank(pocHttpRequest)) {
+            // 可利用数据包（原始 HTTP 请求报文，{{host}} 占位）：仅 HTTP 入口确认漏洞有值
+            pocHttpRequest = firstNonBlank(
+                    extractTextField(jsonStr, "poc_http_request", "pocHttpRequest"),
+                    extractStructuredField(jsonStr,
+                            "poc_http_request", "pocHttpRequest", "HTTP请求数据包", "请求数据包", "原始请求"));
         }
         if (isBlank(status)) {
             status = extractTextField(jsonStr, "status");
@@ -407,6 +427,8 @@ public final class AiAuditAnswerParser {
                 blankToNull(coreRiskFile),
                 blankToNull(callStackDetails),
                 blankToNull(fixSuggestions),
+                blankToNull(exploitationSteps),
+                blankToNull(pocHttpRequest),
                 blankToNull(status),
                 blankToNull(method),
                 needMoreInformation,
@@ -1014,6 +1036,7 @@ public final class AiAuditAnswerParser {
                 "call_stack_details", "调用栈", "调用链详情", "证据", "依据", "分析依据", "evidence",
                 "fix_suggestions", "修复建议", "修复方案",
                 "exploitation_steps", "利用方式", "利用步骤", "PoC", "poc_steps", "复现步骤",
+                "poc_http_request", "HTTP请求数据包", "请求数据包", "原始请求",
                 "recommendation", "建议", "处置建议",
                 "status", "状态",
                 "method", "方法", "风险方法",
@@ -1229,6 +1252,10 @@ public final class AiAuditAnswerParser {
         public final String coreRiskFile;
         public final String callStackDetails;
         public final String fixSuggestions;
+        /** 利用方式（PoC 复现步骤）：仅「存在漏洞！」终局要求非空（与提示词 1.5 节契约一致） */
+        public final String exploitationSteps;
+        /** 可利用数据包：可直接重放的原始 HTTP/1.1 请求报文（{{host}} 占位）；仅 HTTP 入口确认漏洞有值 */
+        public final String pocHttpRequest;
         public final String status;
         public final String method;
         public final boolean needMoreInformation;
@@ -1239,6 +1266,7 @@ public final class AiAuditAnswerParser {
 
         ParsedAiAnswer(String cleanAnswer, String isVulnerable, String propagationPath,
                        String coreRiskFile, String callStackDetails, String fixSuggestions,
+                       String exploitationSteps, String pocHttpRequest,
                        String status, String method, boolean needMoreInformation,
                        String informationRequestReason, List<String> requestedMethods,
                        boolean strictJson, List<String> skillsUsed) {
@@ -1248,6 +1276,8 @@ public final class AiAuditAnswerParser {
             this.coreRiskFile = coreRiskFile;
             this.callStackDetails = callStackDetails;
             this.fixSuggestions = fixSuggestions;
+            this.exploitationSteps = exploitationSteps;
+            this.pocHttpRequest = pocHttpRequest;
             this.status = status;
             this.method = method;
             this.needMoreInformation = needMoreInformation;
@@ -1264,12 +1294,23 @@ public final class AiAuditAnswerParser {
         public final boolean strictJson;
 
         static ParsedAiAnswer empty() {
-            return new ParsedAiAnswer("", null, null, null, null, null, null, null,
+            return new ParsedAiAnswer("", null, null, null, null, null, null, null, null, null,
                     false, null, Collections.emptyList(), false, Collections.emptyList());
         }
 
         public boolean isStrictJson() {
             return strictJson;
+        }
+
+        /**
+         * 「存在漏洞！」终局但无可复现利用步骤（PoC 一致性门未过）：
+         * 确认结论缺利用凭据——编排层应触发结构化补全重问；补全仍缺时落库守门降级复核。
+         * 非漏洞/复核结论不受此门约束（契约只要求确认项带 PoC）。
+         */
+        public boolean isConfirmedWithoutExploitation() {
+            return !strictJson
+                    && ConclusionPolarity.POSITIVE == AiAuditAnswerParser.conclusionPolarity(isVulnerable)
+                    && (exploitationSteps == null || exploitationSteps.trim().isEmpty());
         }
 
         public boolean needsMoreCode() {

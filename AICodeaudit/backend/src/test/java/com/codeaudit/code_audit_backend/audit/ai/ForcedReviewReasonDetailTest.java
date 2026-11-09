@@ -68,6 +68,41 @@ class ForcedReviewReasonDetailTest {
                 HitDefectAuditOrchestrator.reviewReasonCode("CONCLUSION_UNPARSEABLE"));
         org.junit.jupiter.api.Assertions.assertEquals("EVIDENCE_GAP",
                 HitDefectAuditOrchestrator.reviewReasonCode("EVIDENCE_INCOMPLETE;RELATED_METHOD_UNRESOLVED"));
+        // PoC 一致性守门（批次 #156 路径 7937 整改）：分桶码 POC_MISSING
+        org.junit.jupiter.api.Assertions.assertEquals("POC_MISSING",
+                HitDefectAuditOrchestrator.reviewReasonCode("CONFIRMED_WITHOUT_POC"));
+    }
+
+    // PoC 一致性守门（2026-11 · 批次 #156 路径 7937 整改）：确认终局无可复现利用步骤 → 降级复核
+    @Test
+    void 确认终局缺PoC_守门降级CONFIRMED_WITHOUT_POC() {
+        String markdownNoPoc = "## 污点三条件裁决\n\n三条件全部成立。\n\n## 终局结论\n\n"
+                + "**is_vulnerable = 存在漏洞！**\n\n"
+                + "- 漏洞类型：HmacSHA1 弱哈希（CWE-327）。\n\n"
+                + "## 修复建议\n\n1. 升级为 HmacSHA256。";
+        AiAuditAnswerParser.ParsedAiAnswer parsed = AiAuditAnswerParser.parse(markdownNoPoc);
+        org.junit.jupiter.api.Assertions.assertTrue(parsed.hasDefinitiveConclusion());
+        org.junit.jupiter.api.Assertions.assertTrue(parsed.isConfirmedWithoutExploitation());
+        assertEquals("CONFIRMED_WITHOUT_POC",
+                HitDefectAuditOrchestrator.forcedReviewReason(
+                        null, parsed.isVulnerable, false, parsed, null));
+    }
+
+    @Test
+    void 确认终局带PoC_守门不降级() {
+        String markdownWithPoc = "## 终局结论\n\n结论：存在漏洞！\n\n"
+                + "利用方式：1) GET /files?path=../../etc/passwd 2) 响应含 root:! 即成功\n\n"
+                + "## 修复建议\n\n1. 路径白名单。";
+        AiAuditAnswerParser.ParsedAiAnswer parsed = AiAuditAnswerParser.parse(markdownWithPoc);
+        org.junit.jupiter.api.Assertions.assertFalse(parsed.isConfirmedWithoutExploitation());
+        assertNull(HitDefectAuditOrchestrator.forcedReviewReason(
+                null, parsed.isVulnerable, false, parsed, null));
+    }
+
+    @Test
+    void 旧三参签名_确认终局不带parsed_不触发PoC守门() {
+        // 三参签名无 parsed（历史调用方）：PoC 守门只在带 parsed 的口径下生效，行为不变
+        assertNull(HitDefectAuditOrchestrator.forcedReviewReason(null, "存在漏洞！", false));
     }
 
 }

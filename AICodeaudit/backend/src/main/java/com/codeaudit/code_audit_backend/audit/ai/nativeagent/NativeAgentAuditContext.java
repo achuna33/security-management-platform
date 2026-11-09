@@ -26,6 +26,13 @@ public final class NativeAgentAuditContext {
     private ChunkResolver chunkResolver;
     private boolean innerSupplementEnabled;
 
+    /**
+     * TODO-212/PR-A（TODO-213）：控制范式标记——缺陷类型属「控制缺失型」
+     * （{@link com.codeaudit.code_audit_backend.audit.ai.AuditParadigmRouting}）时，
+     * PI 路径为该次审计派生带检索工具（search_security_config/read_source_file）的工具箱视图。
+     */
+    private boolean controlParadigm;
+
     /** S9/TODO-077 Phase C：取消桥——编排器取消传导到运行时（AgentGraphRunner onTurnStarted 回查）。 */
     private volatile boolean cancelled;
 
@@ -95,6 +102,14 @@ public final class NativeAgentAuditContext {
 
     public void setInnerSupplementEnabled(boolean innerSupplementEnabled) {
         this.innerSupplementEnabled = innerSupplementEnabled;
+    }
+
+    public boolean isControlParadigm() {
+        return controlParadigm;
+    }
+
+    public void setControlParadigm(boolean controlParadigm) {
+        this.controlParadigm = controlParadigm;
     }
 
     public boolean isCancelled() {

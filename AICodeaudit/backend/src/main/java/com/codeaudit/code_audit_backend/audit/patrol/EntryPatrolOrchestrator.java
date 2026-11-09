@@ -5,6 +5,7 @@ import com.alibaba.fastjson2.JSONObject;
 import com.codeaudit.code_audit_backend.audit.ai.EntryPatrolAnswerParser;
 import com.codeaudit.code_audit_backend.audit.ai.ProjectArchiveSession;
 import com.codeaudit.code_audit_backend.audit.ai.agentloop.AgentGraphRunner;
+import com.codeaudit.code_audit_backend.audit.ai.agentloop.tools.ArchiveSearchTools;
 import com.codeaudit.code_audit_backend.audit.ai.agentloop.AgentToolbox;
 import com.codeaudit.code_audit_backend.audit.ai.agentloop.PiScenePolicy;
 import com.codeaudit.code_audit_backend.audit.ai.agentloop.SkillEngineStreamingTurnRunner;
@@ -94,6 +95,48 @@ public class EntryPatrolOrchestrator {
      *  manifest 契约（工具白名单/schema 声明）见方案 OQ-5。 */
     @Value("${ai.audit.entry-patrol.skill-id:}")
     private String skillId;
+
+    /**
+     * TODO-212/PR-B（TODO-214）：模式库项目级增量开关——开启后从技能绑定目录加载
+     * patterns/security-config.txt 并入内置层（自研鉴权形态热扩展，零 Java 改动）。
+     * 默认 false=纯内置层（行为基线）。
+     */
+    @Value("${ai.audit.security-config-patterns.project-overrides-enabled:false}")
+    private boolean patternOverridesEnabled;
+
+    /**
+     * TODO-212/PR-C（TODO-215）：鉴权控制覆盖事实注入开关——开启后批次级提取控制注册表
+     * （AuthzControlRegistry）并对每入口注入确定性覆盖判定（COVERED/EXCLUDED/UNKNOWN）。
+     * 默认 false=不注入（现行为）。
+     */
+    @Value("${ai.audit.interceptor-coverage.facts-injection-enabled:false}")
+    private boolean coverageFactsInjectionEnabled;
+
+    /** TODO-212/PR-E（TODO-217）：对抗复核——confirmed 结论的独立反驳者会话（默认关）。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private AdversarialRecheckService adversarialRecheckService;
+
+    /** TODO-212/PR-I（TODO-221）：已验证防护论证记忆（默认关——PatrolMemoryService 持开关）。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.codeaudit.code_audit_backend.audit.patrol.coverage.PatrolMemoryService patrolMemoryService;
+
+    /**
+     * TODO-212/PR-D（TODO-216）：同控制器鉴权标注对照注入开关——开启后批次级提取注解矩阵
+     * 并对「口径不一致组」成员注入对照段（contrast_ref 结构化供给）。默认 false=不注入。
+     */
+    @Value("${ai.audit.entry-patrol.contrast-injection-enabled:false}")
+    private boolean contrastInjectionEnabled;
+
+    /**
+     * TODO-212/PR-G（TODO-219）：业务流（FLOW）审计单元开关——开启后批次尾部对同资源写操作组
+     * 做流程粒度巡检（跳步/非原子/客户端信任）。默认 false=现行为。
+     */
+    @Value("${ai.audit.entry-flow-inventory.enabled:false}")
+    private boolean flowInventoryEnabled;
+
+    /** TODO-212/PR-G：单批业务流单元上限（成本闸）。 */
+    @Value("${ai.audit.entry-flow-inventory.max-flows-per-batch:10}")
+    private int maxFlowsPerBatch;
 
     private static final int MAX_ENTRY_SOURCE_CHARS = 24 * 1024;
 
@@ -200,6 +243,11 @@ public class EntryPatrolOrchestrator {
         }
 
         String systemPrompt = resolveSystemPrompt();
+        // TODO-212/PR-C/PR-D（TODO-215/216）：批次级辅助事实预计算（单次会话产出覆盖矩阵 +
+        // 注解对照两张表，全批次共享；失败=空表——不注入，走现行为）
+        BatchAuxFacts auxFacts = computeAuxFacts(projectId, config, entries);
+        java.util.Map<String, String> coverageFacts = auxFacts.coverage;
+        java.util.Map<String, String> contrastFacts = auxFacts.contrast;
         int concurrency = Math.max(1, Math.min(
                 options.getConcurrency() != null ? options.getConcurrency() : defaultConcurrency,
                 entries.size()));
@@ -239,7 +287,7 @@ public class EntryPatrolOrchestrator {
                     }
                     PatrolEntryResult result;
                     try {
-                        result = patrolOne(parser, config, projectId, entry, systemPrompt);
+                        result = patrolOne(parser, config, projectId, entry, systemPrompt, coverageFacts, contrastFacts);
                     } catch (Exception e) {
                         log.warn("[EntryPatrol] 单入口巡检异常 projectId={} entry={} reason={}",
                                 projectId, entry.getLogicalId(), e.getMessage());
@@ -248,6 +296,22 @@ public class EntryPatrolOrchestrator {
                     tokensUsed.addAndGet(result.tokens);
                     if ("failed".equals(result.verdict)) {
                         failedEntries.put(entry.getLogicalId(), entry);
+                    }
+                    // TODO-212/PR-I（TODO-221）：已验证防护论证记忆——rejected（safe）或
+                    // sustain（对抗通过）且控制存在且有效时，为覆盖该入口的控制条目记录论证
+                    if (patrolMemoryService != null && patrolMemoryService.isEnabled()
+                            && result.parsed != null && auxFacts.controlsByEntry.containsKey(entry.getLogicalId())
+                            && "是".equals(result.parsed.getAuthzPresent())
+                            && "是".equals(result.parsed.getControlEffective())
+                            && ("rejected".equals(result.verdict)
+                                    || ("confirmed".equals(result.verdict)
+                                            && result.detail != null && result.detail.contains("对抗复核通过")))) {
+                        String summary = result.parsed.getAuthzDetail() != null
+                                ? result.parsed.getAuthzDetail() : result.parsed.getRiskEvidence();
+                        for (AuxControl control : auxFacts.controlsByEntry.get(entry.getLogicalId())) {
+                            patrolMemoryService.record(projectId, control.controlKey, control.sourceRef,
+                                    control.fileHash, summary, entry.getLogicalId());
+                        }
                     }
                     // PR-H1：每入口一行结果（全 verdict，含 safe/skipped/failed）——覆盖漏斗与
                     // safe 对照组的数据源；写失败只告警不阻断批次
@@ -302,7 +366,7 @@ public class EntryPatrolOrchestrator {
                         }
                         PatrolEntryResult result;
                         try {
-                            result = patrolOne(parser, config, projectId, entry, systemPrompt);
+                            result = patrolOne(parser, config, projectId, entry, systemPrompt, coverageFacts, contrastFacts);
                         } catch (Exception e) {
                             log.warn("[EntryPatrol] 补跑仍异常 entry={} reason={}",
                                     entry.getLogicalId(), e.getMessage());
@@ -346,6 +410,43 @@ public class EntryPatrolOrchestrator {
             executor.shutdown();
         }
 
+        // TODO-212/PR-G（TODO-219）：业务流（FLOW）审计单元——批次尾部串行派发（成本闸：
+        // max-flows-per-batch + token 预算复用；结论走同一 conclude 链：证据护栏+persistFinding）
+        if (flowInventoryEnabled && !options.getCancelFlag().get()) {
+            int dispatched = 0;
+            try (ProjectArchiveSession flowSession = ProjectArchiveSession.open(
+                    uploadFilePath, config.getFileUuid(), parser)) {
+                List<com.codeaudit.code_audit_backend.audit.patrol.coverage.EntryFlowExtractor.FlowUnit> flows =
+                        com.codeaudit.code_audit_backend.audit.patrol.coverage.EntryFlowExtractor
+                                .extract(flowSession, entries);
+                for (com.codeaudit.code_audit_backend.audit.patrol.coverage.EntryFlowExtractor.FlowUnit flow : flows) {
+                    if (dispatched++ >= maxFlowsPerBatch
+                            || tokenBudgetExceeded(options.getTokenBudget(), tokensUsed.get())) {
+                        break;
+                    }
+                    PatrolEntryResult result = patrolFlow(config, projectId, flow);
+                    tokensUsed.addAndGet(result.tokens);
+                    persistResult(options.getJobId(), projectId, syntheticFlowEntry(flow), result);
+                    int done = processed.incrementAndGet();
+                    if ("confirmed".equals(result.verdict)) {
+                        confirmed.incrementAndGet();
+                    } else if ("rejected".equals(result.verdict)) {
+                        rejected.incrementAndGet();
+                    } else if ("review".equals(result.verdict)) {
+                        review.incrementAndGet();
+                    } else {
+                        skipped.incrementAndGet();
+                    }
+                    reporter.onEntryDone(flow.logicalId, result.verdict, "FLOW: " + result.detail);
+                    reporter.onProgress(done, entries.size() + dispatched);
+                }
+                log.info("[EntryPatrol] FLOW 单元派发 {} / 提取 {} jobId={}",
+                        dispatched, flows.size(), options.getJobId());
+            } catch (Exception e) {
+                log.warn("[EntryPatrol] FLOW 单元批次异常（跳过流程巡检）: {}", e.getMessage());
+            }
+        }
+
         String summary = summary(entries.size(), confirmed.get(), rejected.get(),
                 review.get(), skipped.get(), failed.get(),
                 options.getCancelFlag().get() ? "已取消"
@@ -368,6 +469,205 @@ public class EntryPatrolOrchestrator {
         int done = processed.incrementAndGet();
         reporter.onEntryDone(entry.getLogicalId(), "skipped", reason);
         reporter.onProgress(done, total);
+    }
+
+    /**
+     * TODO-212/PR-G（TODO-219）：业务流单元巡检——步骤源码预注入 + 流程粒度 prompt；
+     * 结论走同一 conclude 链（EntryPatrolAnswerParser + evidenceGuard + persistFinding）。
+     */
+    private PatrolEntryResult patrolFlow(ProjectConfigDTO config, Long projectId,
+                                         com.codeaudit.code_audit_backend.audit.patrol.coverage.EntryFlowExtractor.FlowUnit flow) {
+        long startedAt = System.currentTimeMillis();
+        try (ProjectArchiveSession session = ProjectArchiveSession.open(
+                uploadFilePath, config.getFileUuid(), new DefaultCodeParser())) {
+            StringBuilder sources = new StringBuilder();
+            for (com.codeaudit.code_audit_backend.audit.patrol.coverage.EntryFlowExtractor.FlowStep step
+                    : flow.steps) {
+                String src = session.readEntryText(step.entry.getFilePath(), MAX_SERVICE_SOURCE_CHARS);
+                if (src != null) {
+                    sources.append("// ── ").append(step.entry.getClassName()).append('#')
+                            .append(step.entry.getMethodName()).append(" ──\n").append(src).append("\n\n");
+                }
+                if (sources.length() > 16 * 1024) {
+                    sources.append("// …（步骤源码达预注入上限，其余用 read_source_file）\n");
+                    break;
+                }
+            }
+            AgentToolbox toolbox = new AgentToolbox()
+                    .register(ArchiveSearchTools.searchSecurityConfig(session))
+                    .register(ArchiveSearchTools.readSourceFile(session));
+            AgentGraphRunner runner = new AgentGraphRunner(
+                    new SkillEngineStreamingTurnRunner(skillEngineInvoker), toolbox);
+            runner.setMaxToolOutputChars(PiScenePolicy.INSPECTION_TOOL_OUTPUT_MAX_CHARS);
+            NativeAgentOutcome outcome = null;
+            for (int attempt = 0; attempt < 2 && outcome == null; attempt++) {
+                try {
+                    outcome = runner.run(EntryFlowPrompts.SYSTEM_PROMPT,
+                            EntryFlowPrompts.buildFlowUserPrompt(flow, sources.toString()),
+                            PiScenePolicy.forInspection(Math.max(maxTurns, 12)), null, null, null);
+                } catch (Exception llmEx) {
+                    log.warn("[EntryPatrol] FLOW LLM 调用失败（第 {} 次）flow={} reason={}",
+                            attempt + 1, flow.logicalId, llmEx.getMessage());
+                }
+            }
+            return conclude(projectId, syntheticFlowEntry(flow), outcome,
+                    System.currentTimeMillis() - startedAt, config,
+                    java.util.Collections.<String, String>emptyMap());
+        } catch (Exception e) {
+            return new PatrolEntryResult(flow.logicalId, "failed", e.getMessage(), 0);
+        }
+    }
+
+    /** FLOW 合成入口记录（结果落库行形态：logicalId=flow:资源，类/方法标注多步语义）。 */
+    private static EntryRecord syntheticFlowEntry(
+            com.codeaudit.code_audit_backend.audit.patrol.coverage.EntryFlowExtractor.FlowUnit flow) {
+        EntryRecord record = new EntryRecord();
+        record.setLogicalId(flow.logicalId);
+        record.setRoute("/" + flow.resource);
+        record.setClassName("(flow:" + flow.resource + ")");
+        record.setMethodName("(" + flow.steps.size() + " steps)");
+        com.codeaudit.code_audit_backend.audit.patrol.coverage.EntryFlowExtractor.FlowStep first =
+                flow.steps.isEmpty() ? null : flow.steps.get(0);
+        if (first != null) {
+            record.setFilePath(first.entry.getFilePath());
+            record.setLine(first.entry.getLine());
+        }
+        record.setFramework("flow");
+        record.setPriorityScore(9);
+        return record;
+    }
+
+    /** TODO-212/PR-C/PR-D：批次级辅助事实（覆盖矩阵 + 注解对照），两张表共享一次会话。
+     *  PR-I 扩展：controlsByEntry 供已验证防护论证记忆的记录侧消费。 */
+    static final class BatchAuxFacts {
+        final java.util.Map<String, String> coverage;
+        final java.util.Map<String, String> contrast;
+        /** logicalId → 覆盖该入口的控制条目（key/sourceRef/fileHash）——记忆记录侧。 */
+        final java.util.Map<String, java.util.List<AuxControl>> controlsByEntry;
+
+        BatchAuxFacts(java.util.Map<String, String> coverage, java.util.Map<String, String> contrast,
+                      java.util.Map<String, java.util.List<AuxControl>> controlsByEntry) {
+            this.coverage = coverage != null ? coverage : java.util.Collections.<String, String>emptyMap();
+            this.contrast = contrast != null ? contrast : java.util.Collections.<String, String>emptyMap();
+            this.controlsByEntry = controlsByEntry != null
+                    ? controlsByEntry : java.util.Collections.<String, java.util.List<AuxControl>>emptyMap();
+        }
+    }
+
+    /** 记忆记录侧的控制条目轻量载体。 */
+    static final class AuxControl {
+        final String controlKey;
+        final String sourceRef;
+        final String fileHash;
+
+        AuxControl(String controlKey, String sourceRef, String fileHash) {
+            this.controlKey = controlKey;
+            this.sourceRef = sourceRef;
+            this.fileHash = fileHash;
+        }
+    }
+
+    /**
+     * TODO-212/PR-C/PR-D（TODO-215/216）+ PR-I（TODO-221）：批次级辅助事实——单次会话产出
+     * 覆盖矩阵事实（AuthzCoverageFacts）与同控制器标注对照（AuthzAnnotationMatrix）；
+     * 记忆开启时：① 覆盖事实内折叠「已验证防护论证」提示（差量论证纪律随提示注入）；
+     * ② controlsByEntry 供记录侧消费。各开关独立门控；失败=对应空表（不注入，现行为）。
+     */
+    private BatchAuxFacts computeAuxFacts(Long projectId, ProjectConfigDTO config, List<EntryRecord> entries) {
+        if (entries == null || entries.isEmpty()) {
+            return new BatchAuxFacts(null, null, null);
+        }
+        boolean memoryEnabled = patrolMemoryService != null && patrolMemoryService.isEnabled();
+        if (!coverageFactsInjectionEnabled && !contrastInjectionEnabled && !memoryEnabled) {
+            return new BatchAuxFacts(null, null, null);
+        }
+        java.util.Map<String, String> coverage = java.util.Collections.emptyMap();
+        java.util.Map<String, String> contrast = java.util.Collections.emptyMap();
+        java.util.Map<String, java.util.List<AuxControl>> controlsByEntry =
+                new java.util.LinkedHashMap<String, java.util.List<AuxControl>>();
+        try (ProjectArchiveSession session = ProjectArchiveSession.open(
+                uploadFilePath, config.getFileUuid(), new DefaultCodeParser())) {
+            com.codeaudit.code_audit_backend.scan.inventory.AuthzControlRegistry registry =
+                    coverageFactsInjectionEnabled || memoryEnabled
+                            ? com.codeaudit.code_audit_backend.scan.inventory.AuthzControlRegistry.extract(session)
+                            : com.codeaudit.code_audit_backend.scan.inventory.AuthzControlRegistry.empty();
+            if (coverageFactsInjectionEnabled && !registry.isEmpty()) {
+                coverage = com.codeaudit.code_audit_backend.audit.patrol.coverage.AuthzCoverageFacts
+                        .batchFacts(entries, registry);
+                log.info("[EntryPatrol] 覆盖事实：注册 {} 条，可判定入口 {} / {}",
+                        registry.registrations().size(), coverage.size(), entries.size());
+            }
+            if (memoryEnabled && !registry.isEmpty()) {
+                coverage = foldMemoryHints(projectId, session, registry, entries, coverage, controlsByEntry);
+            }
+            if (contrastInjectionEnabled) {
+                contrast = com.codeaudit.code_audit_backend.audit.patrol.coverage.AuthzAnnotationMatrix
+                        .extractContrastFacts(session, entries);
+                log.info("[EntryPatrol] 标注对照：不一致组入口 {} / {}", contrast.size(), entries.size());
+            }
+        } catch (Exception e) {
+            log.warn("[EntryPatrol] 批次辅助事实计算失败（跳过注入，走现行为）: {}", e.getMessage());
+        }
+        return new BatchAuxFacts(coverage, contrast, controlsByEntry);
+    }
+
+    /** PR-I：记忆提示折叠进覆盖事实（无覆盖事实时提示独立成段），并产出记录侧控制映射。 */
+    private java.util.Map<String, String> foldMemoryHints(
+            Long projectId, ProjectArchiveSession session,
+            com.codeaudit.code_audit_backend.scan.inventory.AuthzControlRegistry registry,
+            List<EntryRecord> entries, java.util.Map<String, String> coverage,
+            java.util.Map<String, java.util.List<AuxControl>> controlsByEntry) {
+        // 注册条目源文件指纹（失效锚）：文件不可读=无指纹（记忆恒不失效也不命中——保守）
+        java.util.Map<String, String> hashByControl = new java.util.LinkedHashMap<String, String>();
+        java.util.Map<String, String> hashByFile = new java.util.LinkedHashMap<String, String>();
+        for (com.codeaudit.code_audit_backend.scan.inventory.AuthzControlRegistry.Registration reg
+                : registry.registrations()) {
+            String key = com.codeaudit.code_audit_backend.audit.patrol.coverage.PatrolMemoryService
+                    .controlKey(reg);
+            String file = reg.sourceRef() != null && reg.sourceRef().contains(":L")
+                    ? reg.sourceRef().substring(0, reg.sourceRef().lastIndexOf(":L")) : reg.sourceRef();
+            String hash = hashByFile.get(file);
+            if (hash == null && file != null) {
+                String text = session.readEntryText(file, 64 * 1024);
+                hash = text != null ? Integer.toHexString(text.hashCode()) : null;
+                hashByFile.put(file, hash);
+            }
+            hashByControl.put(key, hash);
+        }
+        java.util.Map<String, String> merged = new java.util.LinkedHashMap<String, String>(coverage);
+        for (EntryRecord entry : entries) {
+            com.codeaudit.code_audit_backend.scan.inventory.AuthzCoverageComputer.Verdict verdict =
+                    com.codeaudit.code_audit_backend.scan.inventory.AuthzCoverageComputer
+                            .coverageOf(entry.getRoute(), registry);
+            if (verdict.coverage()
+                    != com.codeaudit.code_audit_backend.scan.inventory.AuthzCoverageComputer.Coverage.COVERED) {
+                continue;
+            }
+            java.util.List<AuxControl> controls = new java.util.ArrayList<AuxControl>();
+            String hint = null;
+            for (com.codeaudit.code_audit_backend.scan.inventory.AuthzControlRegistry.Registration reg
+                    : verdict.matched()) {
+                String key = com.codeaudit.code_audit_backend.audit.patrol.coverage.PatrolMemoryService
+                        .controlKey(reg);
+                controls.add(new AuxControl(key, reg.sourceRef(), hashByControl.get(key)));
+                if (hint == null) {
+                    com.codeaudit.code_audit_backend.audit.patrol.coverage.PatrolMemoryService.MemoryEntry hit =
+                            patrolMemoryService.validHit(projectId, key, hashByControl.get(key));
+                    if (hit != null) {
+                        hint = com.codeaudit.code_audit_backend.audit.patrol.coverage.PatrolMemoryService
+                                .hintText(hit);
+                    }
+                }
+            }
+            controlsByEntry.put(entry.getLogicalId(), controls);
+            if (hint != null) {
+                String base = merged.get(entry.getLogicalId());
+                merged.put(entry.getLogicalId(), base != null ? base + "\n" + hint : hint);
+            }
+        }
+        log.info("[EntryPatrol] 防护记忆：命中提示入口 {}，可记录控制映射入口 {}",
+                merged.size() - coverage.size(), controlsByEntry.size());
+        return merged;
     }
 
     /** 方法论来源：技能绑定优先（SKILL.md 正文），回落内置 prompt。 */
@@ -413,7 +713,9 @@ public class EntryPatrolOrchestrator {
 
     /** 单入口巡检：独立归档会话（ZipFile 读取串行化）→ Agent 循环 → 守门 → 落库。 */
     private PatrolEntryResult patrolOne(CodeParser parser, ProjectConfigDTO config,
-                                        Long projectId, EntryRecord entry, String systemPrompt) {
+                                        Long projectId, EntryRecord entry, String systemPrompt,
+                                        java.util.Map<String, String> coverageFacts,
+                                        java.util.Map<String, String> contrastFacts) {
         long startedAt = System.currentTimeMillis();
         try (ProjectArchiveSession session = ProjectArchiveSession.open(
                 uploadFilePath, config.getFileUuid(), parser)) {
@@ -438,9 +740,12 @@ public class EntryPatrolOrchestrator {
             // 作用域=当前巡检单元文件域，越界 SCOPE_DENIED 留痕（UnitScopedTools 同语义）；
             // 成本闸=单元级预算（调用上限 + 同参缓存，缓存命中不计次）
             SastSensorTools.SensorBudget sensorBudget = SastSensorTools.newBudget();
+            com.codeaudit.code_audit_backend.audit.ai.agentloop.tools.SecurityConfigPatternLibrary patternLibrary =
+                    com.codeaudit.code_audit_backend.audit.ai.agentloop.tools.SecurityConfigPatternResolver
+                            .resolveForSkill(skillId, patternOverridesEnabled);
             AgentToolbox toolbox = new AgentToolbox()
-                    .register(PatrolArchiveTools.searchSecurityConfig(session))
-                    .register(PatrolArchiveTools.readSourceFile(session))
+                    .register(ArchiveSearchTools.searchSecurityConfig(session, patternLibrary))
+                    .register(ArchiveSearchTools.readSourceFile(session))
                     .register(SastSensorTools.runSastRules(vulnerabilityRepository, projectId,
                             unitScopeFiles, sensorBudget))
                     .register(SastSensorTools.getFinding(vulnerabilityRepository, projectId,
@@ -452,7 +757,9 @@ public class EntryPatrolOrchestrator {
             for (int attempt = 0; attempt < 3 && outcome == null; attempt++) {
                 try {
                     outcome = runner.run(systemPrompt,
-                            EntryPatrolPrompts.buildUserPrompt(entry, source, serviceText),
+                            EntryPatrolPrompts.buildUserPrompt(entry, source, serviceText,
+                                    coverageFacts != null ? coverageFacts.get(entry.getLogicalId()) : null,
+                                    contrastFacts != null ? contrastFacts.get(entry.getLogicalId()) : null),
                             PiScenePolicy.forInspection(effectiveMaxTurns), null, null, null);
                 } catch (Exception llmEx) {
                     if (attempt == 0) {
@@ -470,7 +777,8 @@ public class EntryPatrolOrchestrator {
                     }
                 }
             }
-            return conclude(projectId, entry, outcome, System.currentTimeMillis() - startedAt);
+            return conclude(projectId, entry, outcome, System.currentTimeMillis() - startedAt,
+                    config, coverageFacts);
         } catch (Exception e) {
             return new PatrolEntryResult(entry.getLogicalId(), "failed", e.getMessage(), 0);
         }
@@ -542,7 +850,8 @@ public class EntryPatrolOrchestrator {
     }
 
     private PatrolEntryResult conclude(Long projectId, EntryRecord entry, NativeAgentOutcome outcome,
-                                       long durationMs) {
+                                       long durationMs, ProjectConfigDTO config,
+                                       java.util.Map<String, String> coverageFacts) {
         long tokens = outcome != null ? Math.max(0, outcome.getTokensIn()) + Math.max(0, outcome.getTokensOut()) : 0;
         if (outcome == null || !outcome.hasAnswer() || outcome.getFullAnswer() == null) {
             return new PatrolEntryResult(entry.getLogicalId(), "failed",
@@ -569,10 +878,46 @@ public class EntryPatrolOrchestrator {
             return new PatrolEntryResult(entry.getLogicalId(), "review",
                     "PATROL_EVIDENCE_GAP: " + guardReason, tokens, durationMs, parsed, null);
         }
+        // TODO-212/PR-E（TODO-217）：对抗复核——独立反驳者会话核结论正确性（与 PoC 门正交）。
+        // overturn 只降级复核（ADVERSARIAL_OVERTURN，不删 finding）；sustain 打标；uncertain 不动作。
+        String adversarialNote = null;
+        if (adversarialRecheckService != null && adversarialRecheckService.isEnabled()) {
+            AdversarialRecheckService.RecheckResult recheck = adversarialRecheckService.recheck(
+                    config, entry, conclusionSummary(parsed),
+                    parsed.getEvidenceRefs().isEmpty() ? null : JSON.toJSONString(parsed.getEvidenceRefs()),
+                    coverageFacts != null ? coverageFacts.get(entry.getLogicalId()) : null);
+            tokens += recheck.tokens;
+            if (recheck.isOverturn()) {
+                log.info("[EntryPatrol] 对抗复核推翻一审（降级复核不落库）entry={} missedControl={}",
+                        entry.getLogicalId(), recheck.missedControlRef);
+                return new PatrolEntryResult(entry.getLogicalId(), "review",
+                        "ADVERSARIAL_OVERTURN: " + firstLine(recheck.refutationEvidence),
+                        tokens, durationMs, parsed, null);
+            }
+            if (recheck.isSustain()) {
+                adversarialNote = "[对抗复核通过] ";
+            }
+        }
         Long vulnerabilityId = persistFinding(projectId, entry, parsed);
         return new PatrolEntryResult(entry.getLogicalId(), "confirmed",
-                parsed.getCategory() + " " + firstLine(parsed.getRiskEvidence()),
+                adversarialNote != null ? adversarialNote + parsed.getCategory()
+                        + " " + firstLine(parsed.getRiskEvidence())
+                        : parsed.getCategory() + " " + firstLine(parsed.getRiskEvidence()),
                 tokens, durationMs, parsed, vulnerabilityId);
+    }
+
+    /** 对抗复核喂给反驳者的一审结论摘要（不含思考过程——防锚定）。 */
+    private static String conclusionSummary(EntryPatrolAnswerParser.Parsed parsed) {
+        com.alibaba.fastjson2.JSONObject obj = new com.alibaba.fastjson2.JSONObject();
+        obj.put("verdict", parsed.getVerdict());
+        obj.put("category", parsed.getCategory());
+        obj.put("authz_present", parsed.getAuthzPresent());
+        obj.put("authz_layers", parsed.getLayers());
+        obj.put("ownership_binding", parsed.getOwnershipBinding());
+        obj.put("client_trust_violation", parsed.getClientTrustViolation());
+        obj.put("control_effective", parsed.getControlEffective());
+        obj.put("risk_evidence", parsed.getRiskEvidence());
+        return obj.toJSONString();
     }
 
     /**

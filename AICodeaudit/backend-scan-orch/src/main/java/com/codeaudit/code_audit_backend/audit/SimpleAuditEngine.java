@@ -1,6 +1,7 @@
 package com.codeaudit.code_audit_backend.audit;
 
 import com.codeaudit.code_audit_backend.audit.detector.SecurityIssueDetector;
+import com.codeaudit.code_audit_backend.audit.detector.AuthzConsistencyDetector;
 import com.codeaudit.code_audit_backend.audit.detector.ConfigHardcodedCredentialDetector;
 import com.codeaudit.code_audit_backend.audit.detector.GoAuthMiddlewareBypassDetector;
 import com.codeaudit.code_audit_backend.audit.detector.GoCommandInjectionDetector;
@@ -64,6 +65,8 @@ public class SimpleAuditEngine implements AuditEngine {
                 new MyBatisPlusQueryWrapperDetector(),
                 new JavaDangerousApiDetector(),
                 new JavaWebAccessControlDetector(),
+                // TODO-212/PR-D（TODO-216）：同控制器鉴权一致性（默认关——AuthzConsistencyDetectorSwitch）
+                new AuthzConsistencyDetector(),
                 new ConfigHardcodedCredentialDetector(),
                 new GoSqlInjectionDetector(),
                 new GoCommandInjectionDetector(),

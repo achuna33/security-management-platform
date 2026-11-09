@@ -27,6 +27,11 @@ public class CallChainAuditContext {
     private AuditDialect auditDialect;
     /** 漏洞类型 + 描述 */
     private String type;
+    /**
+     * TODO-212/PR-C（TODO-215）：鉴权控制覆盖事实段（服务端确定性计算，AuthzCoverageFactsService
+     * 按缺陷文件匹配入口清单注入；null=未启用/不可判——不注入，现行为）。仅控制范式缺陷消费。
+     */
+    private String authzCoverageFacts;
     /** Sink 点：类.方法 */
     private String slink;
     /** SAST 规则 pattern（原 slink 字段） */

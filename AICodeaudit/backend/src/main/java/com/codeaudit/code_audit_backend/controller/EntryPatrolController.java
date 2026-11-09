@@ -34,6 +34,48 @@ public class EntryPatrolController {
     private final EntryPatrolDeepAuditService entryPatrolDeepAuditService;
     private final EntryPatrolSettingsService entryPatrolSettingsService;
 
+    /** TODO-212/PR-C C4（TODO-215）：覆盖矩阵供数（可选注入——scan-orch 设施缺席时端点降级空）。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.codeaudit.code_audit_backend.scan.inventory.EntryInventoryService entryInventoryService;
+
+    /**
+     * TODO-212/PR-C C4（TODO-215）：拦截器覆盖矩阵查询——调试与前端呈现两用。
+     * 返回 {rows, summary:{total,covered,excluded,unknown}}；矩阵随扫描覆盖式重建。
+     */
+    @GetMapping("/coverage")
+    @PreAuthorize("hasAnyAuthority('ROLE_SUPER_ADMIN','ROLE_ADMIN','ROLE_AUDITOR')")
+    public ResponseEntity<?> coverage(@RequestParam Long projectId) {
+        if (entryInventoryService == null) {
+            return ResponseEntity.ok(java.util.Collections.singletonMap("rows",
+                    java.util.Collections.emptyList()));
+        }
+        List<Map<String, Object>> rows = entryInventoryService.loadCoverage(projectId);
+        java.util.Map<String, Object> summary = new java.util.LinkedHashMap<String, Object>();
+        int covered = 0;
+        int excluded = 0;
+        int unknown = 0;
+        java.util.Set<String> coveredEntries = new java.util.HashSet<String>();
+        for (Map<String, Object> row : rows) {
+            String coverage = String.valueOf(row.get("coverage"));
+            if ("COVERED".equals(coverage)) {
+                covered++;
+                coveredEntries.add(String.valueOf(row.get("entry_logical_id")));
+            } else if ("EXCLUDED".equals(coverage)) {
+                excluded++;
+            } else {
+                unknown++;
+            }
+        }
+        summary.put("coveredEntries", coveredEntries.size());
+        summary.put("excludedEntries", excluded);
+        summary.put("unknownEntries", unknown);
+        summary.put("rows", rows.size());
+        java.util.Map<String, Object> body = new java.util.LinkedHashMap<String, Object>();
+        body.put("rows", rows);
+        body.put("summary", summary);
+        return ResponseEntity.ok(body);
+    }
+
     /** 巡检系统设置（2026-11-07 设计）：Token 熔断阈值，空/0 = 不限量，仅管理员可改。 */
     @GetMapping("/settings")
     @PreAuthorize("hasAnyAuthority('ROLE_SUPER_ADMIN','ROLE_ADMIN')")

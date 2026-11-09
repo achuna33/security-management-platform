@@ -71,7 +71,7 @@ final class EntryPatrolPrompts {
     /** 巡检单元的用户 prompt：入口元数据 + 参数画像 + 入口源文件 + 预加载关联文件。 */
     static String buildUserPrompt(com.codeaudit.code_audit_backend.scan.inventory.EntryRecord entry,
                                   String sourceText) {
-        return buildUserPrompt(entry, sourceText, null);
+        return buildUserPrompt(entry, sourceText, null, null);
     }
 
     /**
@@ -82,6 +82,26 @@ final class EntryPatrolPrompts {
      */
     static String buildUserPrompt(com.codeaudit.code_audit_backend.scan.inventory.EntryRecord entry,
                                   String sourceText, String suppliedServiceText) {
+        return buildUserPrompt(entry, sourceText, suppliedServiceText, null);
+    }
+
+    /**
+     * TODO-212/PR-C（TODO-215）：带鉴权控制覆盖事实的完整变体——coverageFacts 为
+     * 服务端确定性计算（AuthzCoverageFacts），非 null 时注入「事实段」，LLM 据此
+     * 只论证 control_effective（COVERED）或仍须检索自证（UNKNOWN）。
+     */
+    static String buildUserPrompt(com.codeaudit.code_audit_backend.scan.inventory.EntryRecord entry,
+                                  String sourceText, String suppliedServiceText, String coverageFacts) {
+        return buildUserPrompt(entry, sourceText, suppliedServiceText, coverageFacts, null);
+    }
+
+    /**
+     * TODO-212/PR-D（TODO-216）：再带同控制器鉴权标注对照（contrastFacts——跨入口
+     * 注解矩阵的对照段，对照即证据、不一致即候选；null=不注入）。
+     */
+    static String buildUserPrompt(com.codeaudit.code_audit_backend.scan.inventory.EntryRecord entry,
+                                  String sourceText, String suppliedServiceText, String coverageFacts,
+                                  String contrastFacts) {
         StringBuilder sb = new StringBuilder();
         sb.append("【待巡检入口】\n");
         sb.append("框架: ").append(entry.getFramework())
@@ -96,12 +116,25 @@ final class EntryPatrolPrompts {
         com.codeaudit.code_audit_backend.scan.inventory.EntryRecord.ParamProfile profile = entry.getParamProfile();
         if (profile != null && (!profile.getInjectedParams().isEmpty()
                 || profile.isAdminFlavored() || profile.isTakesExternalId()
-                || profile.isTakesRoleParam() || profile.isWriteOperation())) {
+                || profile.isTakesRoleParam() || profile.isWriteOperation()
+                || profile.isNoSessionContext())) {
             sb.append("【参数画像（排序信号，非结论）】注入参数=").append(profile.getInjectedParams())
                     .append(" | 外部ID=").append(profile.isTakesExternalId())
                     .append(" | 角色参数=").append(profile.isTakesRoleParam())
                     .append(" | 写操作=").append(profile.isWriteOperation())
-                    .append(" | 管理面=").append(profile.isAdminFlavored()).append("\n");
+                    .append(" | 管理面=").append(profile.isAdminFlavored())
+                    .append(" | 无会话上下文=").append(profile.isNoSessionContext()).append("\n");
+            if (profile.isNoSessionContext()) {
+                sb.append("【无会话上下文提示（TODO-212/PR-H）】该入口为 MQ 监听/定时任务/RPC/GQL 形态——"
+                        + "无 HTTP 会话，鉴权假设（消息发起方/触发者是否可信）与数据属主必须显式论证，"
+                        + "不得默认调用方已鉴权。\n");
+            }
+        }
+        if (coverageFacts != null && !coverageFacts.trim().isEmpty()) {
+            sb.append(coverageFacts).append("\n");
+        }
+        if (contrastFacts != null && !contrastFacts.trim().isEmpty()) {
+            sb.append(contrastFacts).append("\n");
         }
         sb.append("【入口所在文件源码】\n").append(sourceText).append("\n");
         if (suppliedServiceText != null && !suppliedServiceText.trim().isEmpty()) {

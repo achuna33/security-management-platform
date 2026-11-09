@@ -40,8 +40,10 @@ public final class AuditPromptDefaults {
     /** 升级探测用：类型错配禁令句（须出现在默认模板与始终追加的结论口径中）。 */
     public static final String TYPE_SEMANTIC_ALIGN_PHRASE =
             "禁止用另一类漏洞话术证明本类型成立";
-    /** 利用方式（PoC 复现）输出要求标记；已落库模板若缺少此标记，启动时升级为当前默认模板。 */
-    public static final String EXPLOITATION_GUIDE_MARKER = "### 1.5 利用方式输出要求（PoC 复现）";
+    /** 利用方式（PoC 复现）输出要求标记；已落库模板若缺少此标记，启动时升级为当前默认模板。
+     *  2026-11-10 v2：新增 poc_http_request（可直接重放的原始 HTTP 请求数据包）要求——
+     *  改 marker 字符串本身即可让存量模板自动升级到 v2。 */
+    public static final String EXPLOITATION_GUIDE_MARKER = "### 1.5 利用方式输出要求（PoC 复现 + HTTP 数据包）";
 
     // ---- 语言特化块(须声明于 DEFAULT_TEMPLATE 之前:其初始化按简单名引用以下常量) ----
 
@@ -206,6 +208,13 @@ public final class AuditPromptDefaults {
                     + "并给出基于已见代码的假设路径。\n"
                     + "- 「不是漏洞！」/「需要人工复核」终局与 status=processing 中间轮："
                     + "exploitation_steps 填空字符串。\n"
+                    + "- poc_http_request（可利用数据包）：仅当终局 status=success 且 is_vulnerable=「存在漏洞！」"
+                    + "且攻击面为 HTTP 入口（Servlet/Controller/REST 路由等）时必须非空——"
+                    + "给出**可直接粘贴重放的原始 HTTP/1.1 请求报文**：请求行（方法 + 完整路径，"
+                    + "payload 内联在查询串或体内）+ Host 头 + 必要请求头 + 正文体；"
+                    + "目标主机与端口统一用 {{host}} 占位，路径/参数名必须来自已见代码，"
+                    + "报文须单字段内含换行（\\n）不得用 Markdown 代码围栏。"
+                    + "非 HTTP 攻击面（本地文件/SDK 客户端/MQ/CLI 等）填空字符串。\n"
                     + "- analysis_mode=quick 时 exploitation_steps 可精简（至少含入口、payload、验证判据），"
                     + "但字段不得缺失。\n"
                     + "\n"
@@ -231,7 +240,7 @@ public final class AuditPromptDefaults {
                     + "\n"
                     + STRICT_JSON_CONTRACT_MARKER + "\n"
                     + "- 回复必须包含完整合法 JSON 对象；可包含 ```json 围栏，但不得用纯文字叙述替代 JSON。\n"
-                    + "- 顶层字段必须完整且只允许下方 17 个 snake_case 字段；禁止增加、删除、改名或使用 camelCase 字段。\n"
+                    + "- 顶层字段必须完整且只允许下方 18 个 snake_case 字段；禁止增加、删除、改名或使用 camelCase 字段。\n"
                     + "- 所有字符串字段必须使用 JSON 字符串；need_more_information 必须是布尔值；requested_methods 与 call_stack_details 必须是数组。\n"
                     + "- 固定字段文本不再允许作为正式输出；若无法判断，仍必须返回 JSON，并将未知项填「未知」或空字符串/空数组。\n"
                     + "\n"
@@ -256,6 +265,7 @@ public final class AuditPromptDefaults {
                     + "  ],\n"
                     + "  \"fix_suggestions\": \"\",\n"
                     + "  \"exploitation_steps\": \"\",\n"
+                    + "  \"poc_http_request\": \"\",\n"
                     + "  \"status\": \"processing\",\n"
                     + "  \"need_more_information\": true,\n"
                     + "  \"information_request_reason\": \"缺某某方法体，用于核对条件 B\",\n"
@@ -275,6 +285,8 @@ public final class AuditPromptDefaults {
                     + "- call_stack_details 每项只能包含 file_path、function_name、code_snippet、issue_description 四个字符串字段。\n"
                     + "- exploitation_steps：仅 status=success 且 is_vulnerable=「存在漏洞！」时必须非空"
                     + "（按「利用方式输出要求」给出可复现步骤）；其余结论与 processing 轮填空字符串。\n"
+                    + "- poc_http_request：HTTP 入口的确认漏洞必须为可直接重放的原始 HTTP/1.1 报文"
+                    + "（{{host}} 占位目标）；非 HTTP 攻击面与其余结论填空字符串。\n"
                     + "\n"
                     + BINARY_CONCLUSION_MARKER + "\n"
                     + "- 本模式为一次性对话。先问是否需要更多方法代码；"
@@ -364,6 +376,7 @@ public final class AuditPromptDefaults {
                     + "  ],\n"
                     + "  \"fix_suggestions\": \"修复建议；若不是漏洞须说明失败条件\",\n"
                     + "  \"exploitation_steps\": \"\",\n"
+                    + "  \"poc_http_request\": \"\",\n"
                     + "  \"status\": \"processing\",\n"
                     + "  \"need_more_information\": true,\n"
                     + "  \"information_request_reason\": \"缺某某方法体，用于核对条件 A/B/C\",\n"
@@ -377,7 +390,8 @@ public final class AuditPromptDefaults {
                     + "is_vulnerable 只能是「存在漏洞！」、「不是漏洞！」或「需要人工复核」。\n"
                     + "仅当三个 *_ok 均为「是」才可「存在漏洞！」；有证据明确否定才可「不是漏洞！」；"
                     + "无可请求方法且仍证不成才可「需要人工复核」。禁止用「需要人工复核」表示缺代码。"
-                    + "「存在漏洞！」时 exploitation_steps 必须按「利用方式输出要求」非空填写可复现利用步骤。\n";
+                    + "「存在漏洞！」时 exploitation_steps 必须按「利用方式输出要求」非空填写可复现利用步骤；"
+                    + "HTTP 入口的确认漏洞还必须填写 poc_http_request 原始报文。\n";
 
     /**
      * 语言槽位模板标记:非 Java 语言的审计使用 {@link #LANG_NEUTRAL_TEMPLATE}

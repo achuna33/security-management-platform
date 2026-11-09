@@ -28,6 +28,9 @@ export const REVIEW_REASON_LABELS: Record<string, string> = {
   PATH_AUDIT_FAILED: '路径审计失败（基础设施故障，重审可解）',
   PATH_AUDIT_SKIPPED: '路径审计被跳过（非豁免，重审可解）',
   EXEMPT_CODE_ZONE: '代码豁免区（第三方/依赖代码，不适用 AI 审计）',
+  // PoC 一致性守门（批次 #156 路径 7937 整改）：确认终局缺利用步骤 → 降级复核
+  CONFIRMED_WITHOUT_POC: '确认漏洞缺少可复现利用步骤（PoC），已降级复核',
+  POC_MISSING: '确认漏洞缺少可复现利用步骤（PoC），已降级复核',
 };
 
 const SUPPLEMENT_UNRESOLVED_PREFIX = 'SUPPLEMENT_UNRESOLVED[';
@@ -90,6 +93,9 @@ export function reviewBucketOf(reason?: string | null): ReviewBucket {
   }
   if (reason.includes('EXEMPT_CODE_ZONE')) {
     return 'evidence'; // 豁免态只出现在非复核行（结论已是「不适用」），此处仅为码表兜底
+  }
+  if (reason.includes('CONFIRMED_WITHOUT_POC') || reason.includes('POC_MISSING')) {
+    return 'evidence'; // 确认凭据（可复现利用步骤）缺失——静态边界，人工裁决
   }
   if (reason.includes('PATH_AUDIT_FAILED') || reason.includes('PATH_AUDIT_SKIPPED')) {
     return 'infra';

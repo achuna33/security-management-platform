@@ -18,7 +18,7 @@ class AiAuditConclusionHardeningTest {
 
     private static ParsedAiAnswer parsed(String isVulnerable) {
         return new ParsedAiAnswer("", isVulnerable, null, null, null, null,
-                null, null, false, null, Collections.<String>emptyList(), false, null);
+                null, null, null, null, false, null, Collections.<String>emptyList(), false, null);
     }
 
     @Test

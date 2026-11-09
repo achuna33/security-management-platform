@@ -1,0 +1,126 @@
+package com.codeaudit.code_audit_backend.audit.ai.nativeagent;
+
+import com.codeaudit.code_audit_backend.audit.ai.ProjectArchiveSession;
+import com.codeaudit.code_audit_backend.audit.ai.agentloop.AgentToolbox;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.nio.file.Path;
+import java.util.HashMap;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * TODO-212/PR-A（TODO-213）：控制范式工具箱派生工厂回归。
+ * 核心契约：三条件（开关/范式标记/归档会话）全满足才派生；派生视图注册不回写共享工具箱
+ * （污点类缺陷与非审计场景工具面零变化）；默认路径返回原实例（零开销零漂移）。
+ */
+class ControlParadigmToolboxFactoryTest {
+
+    @TempDir
+    Path tempDir;
+
+    private static AgentToolbox baseToolbox() {
+        return new AgentToolbox().register(new AgentToolbox.Tool() {
+            @Override
+            public String name() {
+                return "supplement_methods";
+            }
+
+            @Override
+            public String description() {
+                return "测试桩：补码工具";
+            }
+
+            @Override
+            public String execute(Map<String, Object> args) {
+                return "ok";
+            }
+        });
+    }
+
+    /** 打开一个不可用归档会话（路径不存在→非 zip 形态）——工厂只校验非空，不校验可用性。 */
+    private static NativeAgentAuditContext contextWithSession(Path dir, boolean controlParadigm) {
+        ProjectArchiveSession session = ProjectArchiveSession.open(
+                dir.resolve("missing-artifact").toString(), "artifact.zip", null);
+        assertNotNull(session, "不可用会话也应返回对象（非 zip 形态）");
+        NativeAgentAuditContext ctx = new NativeAgentAuditContext();
+        ctx.setControlParadigm(controlParadigm);
+        ctx.setArchiveSession(session);
+        return ctx;
+    }
+
+    @Test
+    void 三条件满足_派生视图挂载两个检索工具() {
+        AgentToolbox base = baseToolbox();
+        NativeAgentAuditContext ctx = contextWithSession(tempDir, true);
+
+        AgentToolbox derived = ControlParadigmToolboxFactory.derive(base, ctx, true);
+
+        assertNotNull(derived);
+        assertNotSame(base, derived, "派生必须是 scoped 视图，不得复用共享实例");
+        assertTrue(derived.has("supplement_methods"), "基础工具必须在派生视图中保留");
+        assertTrue(derived.has("search_security_config"), "控制范式缺陷须能检索安全配置");
+        assertTrue(derived.has("read_source_file"), "控制范式缺陷须能读取制品源文件");
+        assertEquals(3, derived.toolNames().size());
+    }
+
+    @Test
+    void 派生视图注册不回写共享工具箱() {
+        AgentToolbox base = baseToolbox();
+        NativeAgentAuditContext ctx = contextWithSession(tempDir, true);
+
+        ControlParadigmToolboxFactory.derive(base, ctx, true);
+
+        assertFalse(base.has("search_security_config"), "共享 Bean 工具箱不得被污染");
+        assertFalse(base.has("read_source_file"), "共享 Bean 工具箱不得被污染");
+        assertEquals(1, base.toolNames().size());
+    }
+
+    @Test
+    void 开关关闭_返回原实例_行为零漂移() {
+        AgentToolbox base = baseToolbox();
+        NativeAgentAuditContext ctx = contextWithSession(tempDir, true);
+        assertSame(base, ControlParadigmToolboxFactory.derive(base, ctx, false));
+    }
+
+    @Test
+    void 污点类缺陷_返回原实例() {
+        AgentToolbox base = baseToolbox();
+        NativeAgentAuditContext ctx = contextWithSession(tempDir, false);
+        assertSame(base, ControlParadigmToolboxFactory.derive(base, ctx, true));
+    }
+
+    @Test
+    void 归档会话缺席_返回原实例() {
+        AgentToolbox base = baseToolbox();
+        NativeAgentAuditContext ctx = new NativeAgentAuditContext();
+        ctx.setControlParadigm(true);
+        assertSame(base, ControlParadigmToolboxFactory.derive(base, ctx, true));
+    }
+
+    @Test
+    void 上下文或基础工具箱为空_原样返回() {
+        assertNull(ControlParadigmToolboxFactory.derive(null, null, true), "图设施缺席时基础工具箱可为 null");
+        AgentToolbox base = baseToolbox();
+        assertSame(base, ControlParadigmToolboxFactory.derive(base, null, true));
+    }
+
+    @Test
+    void 派生工具可执行_非zip会话返回引导语() {
+        AgentToolbox base = baseToolbox();
+        NativeAgentAuditContext ctx = contextWithSession(tempDir, true);
+        AgentToolbox derived = ControlParadigmToolboxFactory.derive(base, ctx, true);
+
+        String out = derived.dispatch("search_security_config", new HashMap<String, Object>());
+        assertNotNull(out);
+        assertTrue(out.contains("制品归档不可用"), "非 zip 会话须引导按证据不足处理，实际: " + out);
+    }
+}

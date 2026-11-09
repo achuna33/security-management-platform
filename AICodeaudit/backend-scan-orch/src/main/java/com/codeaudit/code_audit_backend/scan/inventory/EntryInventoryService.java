@@ -43,6 +43,20 @@ public class EntryInventoryService {
     @Value("${ai.audit.entry-inventory.enabled:true}")
     private boolean enabled;
 
+    /**
+     * TODO-212/PR-H（TODO-220）：非 HTTP 入口（MQ 监听器/定时任务/RPC/GQL）提取开关。
+     * 默认 false=清单仅 Web 形态（现行为）；开启后并轨 noSessionContext 入口。
+     */
+    @Value("${ai.audit.non-http-entries.enabled:false}")
+    private boolean nonHttpEntriesEnabled;
+
+    /**
+     * TODO-212/PR-C C4（TODO-215）：拦截器覆盖矩阵生产开关（纯事实产出面——entry-inventory
+     * 同族先例，默认 true；消费闸 facts-injection-enabled 独立门控注入行为）。
+     */
+    @Value("${ai.audit.interceptor-coverage.enabled:true}")
+    private boolean interceptorCoverageEnabled;
+
     private final com.codeaudit.code_audit_backend.scan.config.StrutsXmlEntryParser strutsXmlEntryParser =
             new com.codeaudit.code_audit_backend.scan.config.StrutsXmlEntryParser();
     private final com.codeaudit.code_audit_backend.scan.config.WebXmlEntryParser webXmlEntryParser =
@@ -74,6 +88,20 @@ public class EntryInventoryService {
                 + "priority_score int not null default 1, "
                 + "created_at timestamp not null default current_timestamp, "
                 + "index idx_entry_inventory_project (project_id, priority_score))");
+        // TODO-212/PR-C C4（TODO-215）：拦截器覆盖矩阵表（随扫描覆盖式重建；调试/前端/审计消费三用）
+        jdbcTemplate.execute("create table if not exists authz_control_coverage ("
+                + "id bigint auto_increment primary key, "
+                + "project_id bigint not null, "
+                + "entry_logical_id varchar(768) not null, "
+                + "route varchar(512), "
+                + "http_method varchar(16), "
+                + "coverage varchar(16) not null, "
+                + "control_kind varchar(32), "
+                + "control_pattern varchar(1024), "
+                + "origin_ref varchar(1024), "
+                + "scan_task_id bigint, "
+                + "created_at timestamp not null default current_timestamp, "
+                + "index idx_authz_coverage_project (project_id, coverage))");
     }
 
     /** 扫描后采集并持久化（每项目覆盖写）。返回入口条数（失败/关闭返回 -1）。 */
@@ -103,7 +131,80 @@ public class EntryInventoryService {
             log.warn("[EntryInventory] 清单持久化失败（不阻塞管线）projectId={} reason={}", projectId, e.getMessage());
             return -1;
         }
+        // TODO-212/PR-C C4（TODO-215）：拦截器覆盖矩阵随扫描覆盖式重建（纯事实产出面；
+        // 失败不阻塞管线、不回滚清单——审计消费侧另有会话内按需计算兜底）
+        if (interceptorCoverageEnabled) {
+            try {
+                Path normalized = artifactPath.toAbsolutePath().normalize();
+                String lower = normalized.getFileName().toString().toLowerCase(Locale.ROOT);
+                if (lower.endsWith(".zip") || lower.endsWith(".jar") || lower.endsWith(".war")) {
+                    rebuildCoverage(projectId, taskId, normalized, entries);
+                }
+            } catch (Exception e) {
+                log.warn("[EntryInventory] 覆盖矩阵重建失败（不阻塞管线）projectId={} reason={}",
+                        projectId, e.getMessage());
+            }
+        }
         return entries.size();
+    }
+
+    /**
+     * TODO-212/PR-C C4：覆盖矩阵覆盖式重建——ZipFile 直读提取控制注册表 → 对全部入口
+     * 三态判定 → 每入口一行（COVERED 时每命中注册一行，带 kind/pattern/origin 定位）。
+     */
+    private void rebuildCoverage(Long projectId, Long taskId, Path zipPath, List<EntryRecord> entries)
+            throws Exception {
+        AuthzControlRegistry registry;
+        try (ZipFile zip = new ZipFile(zipPath.toFile())) {
+            registry = AuthzControlRegistry.extractZip(zip);
+        }
+        jdbcTemplate.update("delete from authz_control_coverage where project_id = ?", projectId);
+        if (entries.isEmpty()) {
+            return;
+        }
+        List<Object[]> batch = new ArrayList<Object[]>();
+        for (EntryRecord entry : entries) {
+            AuthzCoverageComputer.Verdict verdict =
+                    AuthzCoverageComputer.coverageOf(entry.getRoute(), registry);
+            if (verdict.coverage() == AuthzCoverageComputer.Coverage.COVERED) {
+                for (AuthzControlRegistry.Registration reg : verdict.matched()) {
+                    batch.add(coverageRow(projectId, taskId, entry, verdict.coverage().name(),
+                            reg.kind().name(), String.valueOf(reg.includePatterns()), reg.sourceRef()));
+                }
+            } else {
+                batch.add(coverageRow(projectId, taskId, entry, verdict.coverage().name(), null, null, null));
+            }
+        }
+        jdbcTemplate.batchUpdate(
+                "insert into authz_control_coverage (project_id, entry_logical_id, route, http_method, "
+                        + "coverage, control_kind, control_pattern, origin_ref, scan_task_id) "
+                        + "values (?,?,?,?,?,?,?,?,?)",
+                batch);
+        log.info("[EntryInventory] 覆盖矩阵重建完成 projectId={} rows={} entries={}",
+                projectId, batch.size(), entries.size());
+    }
+
+    private static Object[] coverageRow(Long projectId, Long taskId, EntryRecord entry, String coverage,
+                                        String controlKind, String controlPattern, String originRef) {
+        return new Object[]{projectId, entry.getLogicalId(), entry.getRoute(), entry.getHttpMethod(),
+                coverage, controlKind, controlPattern, originRef, taskId};
+    }
+
+    /**
+     * TODO-212/PR-C C4：读项目当前覆盖矩阵（/api/ai-audit/entry-patrol/coverage 端点供数；
+     * 按入口聚合返回行，UNKNOWN/EXCLUDED 行 control_* 为 null）。
+     */
+    public List<Map<String, Object>> loadCoverage(Long projectId) {
+        try {
+            return jdbcTemplate.queryForList(
+                    "select entry_logical_id, route, http_method, coverage, control_kind, control_pattern, "
+                            + "origin_ref, scan_task_id, created_at from authz_control_coverage "
+                            + "where project_id = ? order by coverage, entry_logical_id, id",
+                    projectId);
+        } catch (Exception e) {
+            log.warn("[EntryInventory] 覆盖矩阵读取失败 projectId={} reason={}", projectId, e.getMessage());
+            return new ArrayList<Map<String, Object>>();
+        }
     }
 
     /** 读项目当前入口清单（巡检编排/测试消费；按优先级降序）。 */
@@ -163,7 +264,12 @@ public class EntryInventoryService {
                         log.warn("[EntryInventory] 文件数超上限截断 projectId 扫描 path={}", zipPath);
                         break;
                     }
-                    entries.addAll(AnnotationRouteEntryExtractor.extract(readText(zip, entry), name));
+                    String javaText = readText(zip, entry);
+                    entries.addAll(AnnotationRouteEntryExtractor.extract(javaText, name));
+                    // TODO-212/PR-H（TODO-220）：非 HTTP 入口并轨（开关默认关——清单形态零变化）
+                    if (nonHttpEntriesEnabled) {
+                        entries.addAll(NonHttpEntryExtractor.extract(javaText, name));
+                    }
                 } else if (name.endsWith(".go")) {
                     // TODO-191 PR-F：Go 近似入口（Handler 形参形态）
                     if (++fileCount[0] > MAX_FILES) {

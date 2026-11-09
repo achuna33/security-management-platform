@@ -56,7 +56,18 @@ final class EntryPatrolDeepAuditPrompts {
             + "\"fix_suggestions\":\"修复建议（按防线分层）\"}\n"
             + "trigger_params 纪律：只列实际进入宽松通道/构造凭证的参数，来源与构造方法必须可直接照做；"
             + "bypass_path 纪律：从入口到放行点的关键步骤逐条列出，每条带 code_ref；"
-            + "整个 JSON 总长 ≤1500 字符（引用只留关键行），确保输出完整不被截断。";
+            + "整个 JSON 总长 ≤1500 字符（引用只留关键行），确保输出完整不被截断。\n"
+            // ── TODO-212/PR-F（TODO-218）迭代协议：长链不强行终局，结构化 handoff 续审 ──
+            + "迭代协议（长链多轮）：若本轮未能把鉴权链读到叶子（仍有未读到实现的层/未核完的输入组合），"
+            + "不要强行给出终局——只输出 handoff JSON（无围栏）：\n"
+            + "{\"handoff\":{\"verified_layers\":[\"已核到叶子的层:file:line 一句话\"],"
+            + "\"unfinished_layers\":[\"未读到实现/未核完的层与原因\"],"
+            + "\"next_hops\":[\"下一轮动作：read_source_file:XxxDao.java#findById 或 search_security_config:query\"],"
+            + "\"status\":\"continue\"}}\n"
+            + "下一轮你将收到上一轮 handoff 与任务重述（全新上下文，不依赖本轮记忆），从 next_hops 继续，"
+            + "已核层不必重读。链已全部走完（每个输入组合经过的每一行都已读）才输出终局 verdict JSON；"
+            + "终局对象可同时携带 \"handoff\":{\"status\":\"complete\",...} 以便证据合并；"
+            + "无法继续（文件不可得/预算耗尽指令）时 status=blocked 并给终局 NEEDS_REVIEW。";
 
     /**
      * 深审单元的用户 prompt：上游巡检结论（组件级怀疑）+ 入口源码 + 预装配的鉴权链文件。
@@ -89,6 +100,28 @@ final class EntryPatrolDeepAuditPrompts {
         sb.append("\n任务：按系统提示核实该鉴权链是否存在未授权可触发的绕过（重点：查无记录/异常/落空分支的"
                 + "默认返回方向、参数触发的宽松通道、吞异常后的标志位），需要更多文件时调用 read_source_file，"
                 + "需要安全配置证据时调用 search_security_config，然后仅输出 JSON 结论。");
+        return sb.toString();
+    }
+
+    /**
+     * TODO-212/PR-F（TODO-218）：续轮用户 prompt——上一轮 handoff + 任务重述（全新上下文，
+     * Ralph 形态：不携带历史消息，只传 immutable 任务 + bounded 结构化 handoff）。
+     */
+    static String buildDeepContinuationPrompt(EntryPatrolResult row, String handoffJson) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("【待续审入口（同首轮任务，你从 handoff 断点继续）】\n");
+        sb.append("入口: ").append(row.getClassName() != null ? row.getClassName() : "")
+                .append("#").append(row.getMethodName() != null ? row.getMethodName() : "")
+                .append(" | 路由: ").append(row.getRoute() != null ? row.getRoute() : "（无）")
+                .append(" | 文件: ").append(row.getFilePath()).append("\n");
+        sb.append("\n【上一轮 handoff（已核层不必重读；从 next_hops 继续）】\n")
+                .append(handoffJson != null ? handoffJson : "（无）").append("\n");
+        sb.append("\n任务：按系统提示继续核实该鉴权链（重点：查无记录/异常/落空分支的默认返回方向、"
+                + "参数触发的宽松通道、吞异常后的标志位）。已核层直接采信 handoff 结论，"
+                + "对 unfinished_layers 逐层用 read_source_file 读取实现后裁决："
+                + "链全部走完输出终局 verdict JSON（可附 handoff.status=complete）；"
+                + "仍未走完且可继续则输出新的 handoff JSON；无法继续输出终局 NEEDS_REVIEW"
+                + "（handoff.status=blocked，unfinished_layers 列明断点）。");
         return sb.toString();
     }
 

@@ -740,6 +740,11 @@ public class BatchAuditReportService {
                 p.put("sanitizerEvidence", clip(inner.getString("sanitizer_evidence"), 400));
                 p.put("propagation", clip(inner.getString("propagation_path"), 400));
                 p.put("coreRiskFile", clip(inner.getString("core_risk_file"), 120));
+                // 利用方式（PoC）：仅确认路径有值（契约：存在漏洞！必带可复现步骤）；
+                // 批次报告展开行与 PocTemplateBuilder 的推断模板互补——前者是模型产出的实证步骤
+                p.put("exploitationSteps", clip(inner.getString("exploitation_steps"), 800));
+                // 可利用数据包：可直接重放的原始 HTTP/1.1 请求报文（{{host}} 占位）；仅 HTTP 入口确认漏洞有值
+                p.put("pocHttpRequest", clip(inner.getString("poc_http_request"), 900));
                 paths.add(p);
             }
             if (entryType != null) {

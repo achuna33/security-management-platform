@@ -33,6 +33,10 @@ interface PathEvidence {
   sanitizerEvidence?: string | null;
   propagation?: string | null;
   coreRiskFile?: string | null;
+  /** 利用方式（PoC 复现）：仅确认路径有值（exploitation_steps，模型产出的实证步骤） */
+  exploitationSteps?: string | null;
+  /** 可利用数据包：可直接重放的原始 HTTP/1.1 请求报文（{{host}} 占位）；仅 HTTP 入口确认漏洞有值 */
+  pocHttpRequest?: string | null;
 }
 
 /** PoC 请求模板（后端按入口路由 + 污点参数推导；仅为确认漏洞生成） */
@@ -228,6 +232,52 @@ function EvidencePanel({ record }: { record: DefectRow }) {
               </div>
             ) : null
           )}
+          {p.pocHttpRequest ? (
+            <div
+              style={{
+                fontSize: 12,
+                marginTop: 6,
+                borderRadius: 8,
+                padding: '8px 10px',
+                background: '#f6ffed',
+                border: '1px solid #b7eb8f',
+              }}
+            >
+              <Text strong style={{ display: 'block', marginBottom: 4 }}>
+                📡 可利用数据包（{'{{host}}'} 为目标占位，可直接重放）
+              </Text>
+              <pre
+                style={{
+                  margin: 0,
+                  fontSize: 12,
+                  whiteSpace: 'pre-wrap',
+                  wordBreak: 'break-word',
+                  fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+                }}
+              >
+                {p.pocHttpRequest.replace(/\\n/g, '\n')}
+              </pre>
+            </div>
+          ) : null}
+          {p.exploitationSteps ? (
+            <div
+              style={{
+                fontSize: 12,
+                marginTop: 6,
+                borderRadius: 8,
+                padding: '8px 10px',
+                background: '#fff7e6',
+                border: '1px solid #ffd591',
+                whiteSpace: 'pre-wrap',
+                wordBreak: 'break-word',
+              }}
+            >
+              <Text strong style={{ display: 'block', marginBottom: 4 }}>
+                🎯 利用方式（PoC 复现）
+              </Text>
+              <Text style={{ color: '#595959' }}>{p.exploitationSteps}</Text>
+            </div>
+          ) : null}
         </div>
       ))}
       {recommendation && (

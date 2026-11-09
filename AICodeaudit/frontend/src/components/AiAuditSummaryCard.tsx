@@ -45,6 +45,7 @@ const TEXT_FIELD_LABELS: Record<string, string> = {
   recommendation: '处置建议',
   fix_suggestions: '修复建议',
   exploitation_steps: '利用方式（PoC）',
+  poc_http_request: '可利用数据包（HTTP 请求）',
   severity: '严重程度',
   propagation_path: '传播路径',
   core_risk_file: '核心风险文件',
@@ -175,6 +176,7 @@ const AiAuditSummaryCard: React.FC<{ aiAuditResult?: string | null }> = ({ aiAud
       record.propagation_path != null ? record.propagation_path : null;
     const fixSuggestions = asString(record.fix_suggestions);
     const exploitationSteps = asString(record.exploitation_steps);
+    const pocHttpRequest = asString(record.poc_http_request);
     const needMoreInfo = record.need_more_information === true;
     const infoRequestReason = asString(record.information_request_reason);
     const callStackDetails = Array.isArray(record.call_stack_details)
@@ -279,6 +281,36 @@ const AiAuditSummaryCard: React.FC<{ aiAuditResult?: string | null }> = ({ aiAud
                   </div>
                 );
               })}
+            </div>
+          </div>
+        )}
+
+        {pocHttpRequest && (
+          <div style={sectionGap}>
+            <span style={labelStyle}>📡 可利用数据包（可直接重放，{'{{host}}'} 为目标占位）</span>
+            <div
+              style={{
+                ...boxStyle,
+                position: 'relative',
+                background: tokens.mode === 'dark' ? 'rgba(82, 196, 26, 0.10)' : '#f6ffed',
+                borderLeft: `3px solid ${tokens.color.status.success}`,
+              }}
+            >
+              <Button
+                size="small"
+                style={{ position: 'absolute', top: 6, right: 6 }}
+                onClick={() => {
+                  navigator.clipboard?.writeText(pocHttpRequest.replace(/\\n/g, '\n')).then(
+                    () => message.success('数据包已复制'),
+                    () => message.error('复制失败'),
+                  );
+                }}
+              >
+                复制报文
+              </Button>
+              <pre style={{ ...preStyle, margin: 0, whiteSpace: 'pre-wrap' }}>
+                {pocHttpRequest.replace(/\\n/g, '\n')}
+              </pre>
             </div>
           </div>
         )}

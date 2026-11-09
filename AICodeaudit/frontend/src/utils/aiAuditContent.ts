@@ -26,6 +26,7 @@ const FIELD_ALIASES: Record<string, string[]> = {
   recommendation: ['recommendation', '建议', '处置建议'],
   fix_suggestions: ['fix_suggestions', '修复建议', '修复方案'],
   exploitation_steps: ['exploitation_steps', 'exploitationSteps', '利用方式', '利用步骤', 'PoC', 'poc_steps', '复现步骤'],
+  poc_http_request: ['poc_http_request', 'pocHttpRequest', 'HTTP请求数据包', '请求数据包', '原始请求'],
   severity: ['severity', '严重程度', '风险等级'],
   propagation_path: ['propagation_path', '传播路径', '调用路径'],
   core_risk_file: ['core_risk_file', '核心风险文件', '关键文件', '风险文件'],

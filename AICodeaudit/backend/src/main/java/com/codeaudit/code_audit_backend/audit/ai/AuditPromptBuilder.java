@@ -160,14 +160,8 @@ public class AuditPromptBuilder {
         prompt.append(AuditPromptDefaults.EVIDENCE_AWARE_RULES);
         // ── 范式路由（2026-11-01）：认证/逻辑类漏洞没有 sink──
         // 污点三段论（source→sink→sanitizer）结构性不适用。改用控制存在性范式。
-        String upperType = ctx.getType() != null ? ctx.getType().toUpperCase() : "";
-        boolean isControlParadigm = upperType.contains("AUTH_BYPASS")
-                || upperType.contains("IDOR")
-                || upperType.contains("BUSINESS_LOGIC")
-                || upperType.contains("WEAK_PASSWORD")
-                || upperType.contains("SESSION_FIXATION")
-                || upperType.contains("SENSITIVE_DATA_EXPOSURE")
-                || upperType.contains("INFORMATION_LEAK");
+        // TODO-212/PR-A：判定式抽至 AuditParadigmRouting 单一事实源（与工具箱条件装配共用）。
+        boolean isControlParadigm = AuditParadigmRouting.isControlParadigm(ctx.getType());
         if (isControlParadigm) {
             prompt.append("\n## 审计范式切换：控制存在性（本类型无 sink，不用污点三段论）\n");
             prompt.append("该漏洞类型是「控制缺失型」——不存在危险函数调用（sink），污点三段论不适用。\n");
@@ -180,6 +174,11 @@ public class AuditPromptBuilder {
             prompt.append("   来自客户端 = 存在漏洞 / 来自服务端 = 不是漏洞\n");
             prompt.append("\n判定规则：能用以上三问直接判定的，给出终局结论。只有控制覆盖不明确才复核。\n");
             prompt.append("taint_source_ok / reaches_sink_ok / no_effective_sanitizer_ok 填「未知」。\n");
+            // TODO-212/PR-C（TODO-215）：确定性覆盖事实注入（COVERED=只论证 control_effective；
+            // UNKNOWN=仍须检索自证——事实不裁决）
+            if (ctx.getAuthzCoverageFacts() != null && !ctx.getAuthzCoverageFacts().trim().isEmpty()) {
+                prompt.append('\n').append(ctx.getAuthzCoverageFacts()).append('\n');
+            }
         }
         // 分类型判定决策树（2026-11-01）：每种漏洞类型的确认/否定/复核三路标准
         prompt.append(com.codeaudit.code_audit_backend.config.VulnerabilityDecisionTrees.DECISION_TREES);

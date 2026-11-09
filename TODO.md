@@ -11,6 +11,70 @@
 
 来源：Java 引擎剩余缺口开发方案（S1–S7）及 Security Agent 阶段 5.3 收尾。
 
+### TODO-212 [~] 非 SAST 漏洞（权限绕过/越权/逻辑）审计能力增强（伞项：P0 工具面接线 → P1 确定性控制矩阵与对抗 → P2 入口面与记忆，2026-11-09 立题）
+- 负责人：本轮开发（ZCode 会话）
+- 方案：`AICodeaudit/docs/非SAST漏洞审计能力增强设计方案.md`（2026-11-09 冻结，待评审）。背景：对照 deepseek-harness（通用 agent harness，非审计工具，借鉴其运行时形态：自由检索工具面/多 agent 对抗验证/Ralph 迭代 handoff/预注入——预注入已由 TODO-191 落地）确认 8 项缺口 G1~G8：主轨道决策树指令引用了工具箱中不存在的 search_security_config（G1）、安全配置检索 26 模式硬编码（G2，实测修正——早期探查误计 33）、拦截器覆盖/权限注解无确定性计算（G3/G7）、confirmed 无反驳者视角（G4）、深审单轮无迭代（G5）、BUSINESS_LOGIC 缺流程审计单元且非 HTTP 入口缺位（G6）、双轨道默认互不供电（G8）。三层增强全部挂既有双轨道，判定链「确定性候选→LLM 论证→证据护栏裁决」不变。
+- 子项：TODO-213（P0-A·主轨道控制范式工具接线）✅ ｜ TODO-214（P0-B·安全配置模式库外置热替换，收 TODO-191 PR-G 遗留）✅ ｜ TODO-215（P0-C·拦截器覆盖矩阵 + facts.routes 接线，收 TODO-191 遗留）✅ ｜ TODO-216（P1-D·权限注解矩阵与跨入口不一致检测）✅ ｜ TODO-217（P1-E·对抗复核，与 PoC 一致性门正交）✅ ｜ TODO-218（P1-F·Ralph 式迭代深审）✅ ｜ TODO-219（P1-G·业务流清单与 FLOW 审计单元）✅ ｜ TODO-220（P2-H·非 HTTP 入口提取）✅ ｜ TODO-221（P2-I·已验证防护论证记忆复用）✅。
+- 验收总闸：authz-logic-stat 33 例双轨零回退；扩样本语料 ≥40 例（拦截器通配覆盖/注解不一致/业务流跳步非原子/非 HTTP 入口各 ≥3，配 safe 对照）；每项增强开关 on/off 双跑对照落档（召回/复核率分桶/误报/token 四指标，负结果同样落档）；全部新开关默认关、关闭时双轨道行为字节级等价。
+- 收口条件：分期里程碑全绿 + 分语言误报率护栏数据落档，支撑巡检默认开与 crosscheck=HYBRID 的放量评审（独立决策，不随 PR 自动改默认）。
+
+### TODO-219 [x] 业务流清单与 FLOW 审计单元（TODO-212/P1-G，2026-11-09 立题/收口）
+- 负责人：本轮开发（ZCode 会话）
+- 交付：`EntryFlowExtractor`（patrol/coverage——写入口按资源词聚合（路由首段/类名去 Controller），方法体提取状态迁移：setStatus/setState/setStep + 前置校验探测（getStatus==/equals）+ 锁原语探测（@Version/synchronized/Lock/@Transactional/FOR UPDATE）→ 跳步信号（迁移无前置校验）与非原子信号（读-判-写且无锁原语）；无状态迁移的写面不入清单（保守）；帽 50 流/12 步）；`EntryFlowPrompts`（系统=巡检 system+流程补充段：三类缺陷（跳步/非原子/客户端信任）+ 信号非结论纪律；用户=步骤清单+确定性信号+步骤源码预注入 16KB 帽）；编排器接线（批次尾部串行派发 patrolFlow，max-flows-per-batch 默认 10 + token 预算复用；合成入口记录 flow:资源——结论走同一 conclude 链：EntryPatrolAnswerParser+evidenceGuard+persistFinding；开关 `ai.audit.entry-flow-inventory.enabled` 默认 false）。表 entry_flow_inventory 随需计算未落表（同 TODO-215 C4 模式，审计消费已闭环）。
+- 验证：EntryFlowExtractorTest 3 用例绿（真实 zip——pay 有前置校验/ship 跳步候选+非原子信号、@Transactional 在场 demote 非原子、无状态迁移不入清单）；合流 97→130 用例绿。
+- 提交记录：随 monthly/2026.11 工作区批次提交。
+
+### TODO-220 [x] 非 HTTP 入口提取（TODO-212/P2-H，2026-11-09 立题/收口）
+- 负责人：本轮开发（ZCode 会话）
+- 交付：EntryKind 扩枚举 MQ_LISTENER/SCHEDULED_JOB/RPC_SERVICE/GRAPHQL_RESOLVER；ParamProfile 增 noSessionContext；`NonHttpEntryExtractor`（AST/JavaParser 同族——@RabbitListener/@KafkaListener/@JmsListener/@StreamListener/@RabbitHandler 消费方法、@Scheduled 方法与 Quartz Job（implements Job/extends QuartzJobBean 公开方法）、Dubbo @Service（import 门控防 Spring @Service 撞名——J04-1 纪律）与 gRPC BindableService 公开方法、GraphQL（implements GraphQLResolver 系或 @QueryMapping/@MutationMapping/@SchemaMapping）；生命周期方法排除；noSessionContext=true + 写面 +2 优先级）；EntryInventoryService 并轨（开关 `ai.audit.non-http-entries.enabled` 默认 false=清单形态零变化）；巡检 prompt 画像段增无会话上下文标记 + 显式论证提示（「不得默认调用方已鉴权」）。
+- 验证：NonHttpEntryExtractorTest 3 用例绿（四类入口正确提取+标记+加权/logicalId 同形、Spring @Service import 门控不误入、私有与无形态方法不提取、null 防御）；scan-orch 清单域回归 23 用例绿。
+- 提交记录：随 monthly/2026.11 工作区批次提交。
+
+### TODO-221 [x] 已验证防护论证记忆复用（TODO-212/P2-I，2026-11-09 立题/收口）
+- 负责人：本轮开发（ZCode 会话）
+- 交付：`PatrolMemoryService`（patrol/coverage——控制注册条目（sourceRef+pattern 集）→论证摘要；文件背书 data/patrol-memory/{projectId}.json 重启不失，进程内 LRU 缓存 500/项目；失效纪律=控制源文件内容指纹（hashCode 8）变化即失效；开关 `ai.audit.patrol-memory.enabled` 默认 false）；编排器接线（computeAuxFacts 单会话内：注册源文件指纹→COVERED 入口查记忆命中→提示折叠进覆盖事实（「记忆只加速不裁决——差量论证仍须完成：路由在 pattern 内/未被 exclude/实现一致」）；controlsByEntry 记录侧——rejected（safe）或 sustain（对抗通过）且 authz_present=是+control_effective=是 时为覆盖条目记录论证摘要）。RAG 本地索引用途评估：其为源码块全文索引非结论记忆，按方案意图独立实现（落 ledger 说明）。
+- 验证：PatrolMemoryServiceTest 4 用例绿（开关关空操作/记录命中+指纹失效纪律/文件背书新实例复载/提示文案三纪律断言——只加速不裁决+差量论证+不得仅凭记忆）；合流 130 用例绿。
+- 提交记录：随 monthly/2026.11 工作区批次提交。
+
+### TODO-213 [x] 主轨道控制范式工具接线（TODO-212/P0-A，2026-11-09 立题/收口）
+- 负责人：本轮开发（ZCode 会话）
+- 交付：范式判定抽单一事实源 `AuditParadigmRouting`（prompt 侧 AuditPromptBuilder 改共用，防漂移）；检索工具双宿主迁移 `ArchiveSearchTools`（agentloop/tools，原 PatrolArchiveTools 删除，巡检两处调用点改引用）；`NativeAgentAuditContext` 增 controlParadigm 标记（编排器 runNativeAuditGraph 按缺陷类型设置）；`ControlParadigmToolboxFactory.derive` 三条件派生 scoped 工具箱（开关 `ai.audit.control-paradigm-tools.enabled` 默认 false=零漂移；scopedView 注册不回写共享 Bean——污点类工具面恒不变）；NativeAgentRuntime 两条 PI 路径（runViaAgentGraph/Quiet）接工厂。
+- 验证：新测试 16 用例全绿（AuditParadigmRoutingTest 4——七类命中/污点不命中/大小写与空值/与 prompt 内联锚同源对照；ControlParadigmToolboxFactoryTest 7——派生/隔离/三条件回退原实例/非 zip 会话引导语；ArchiveSearchToolsTest 5——真实 zip 夹具命中文件#行号/query 聚焦/NOT_FOUND 版本化/类简单名回退）；回归 83 用例全绿（EntryPatrol 全套 8 类 + HitDefectAuditOrchestrator 5 类 + AuditPromptBuilderEvidenceTest + SastSensorToolsTest + AiAuditExploitationGateTest 在途工作兼容）。
+- 提交记录：随 monthly/2026.11 工作区批次提交（与 PoC 一致性门在途改动同文件，不拆分提交）。
+
+### TODO-215 [x] 拦截器覆盖矩阵 + facts.routes 接线（TODO-212/P0-C，收 TODO-191 facts.routes 遗留，2026-11-09 立题/收口）
+- 负责人：本轮开发（ZCode 会话）
+- 交付（核心三件套 + 双轨道注入）：`AuthzControlRegistry`（patrol/coverage——制品源码确定性提取控制注册：Spring addInterceptors 链式语句含 exclude/无路径=/** 语义、@WebFilter urlPatterns/缺省 /*、@Component 通用 Filter、web.xml filter-mapping 与 security-constraint；帽 200 注册/20 每文件/512KB 每文件，失败空表兜底）；`AuthzCoverageComputer`（AntPathMatcher 三态 COVERED/EXCLUDED/UNKNOWN，{id} 路径变量按字面段匹配，路由归一容错）；`AuthzCoverageFacts`（prompt 呈现层——COVERED 附注册明细并把论证责任转向 control_effective、UNKNOWN 显式禁当「无防护」、无路由/空注册不注入）；巡检接线（patrolBatch 批次级一次 zip 遍历预计算 logicalId→事实段，开关 `ai.audit.interceptor-coverage.facts-injection-enabled` 默认 false，buildUserPrompt 四参重载）；主轨道接线（`AuthzCoverageFactsService` 按 (projectId,fileUuid) LRU 缓存供 factsForFile；CallChainAuditContext 增 authzCoverageFacts 字段；auditOne 控制范式缺陷按缺陷文件匹配注入；AuditPromptBuilder 范式段追加）。
+- 验证：AuthzCoverageMatrixTest 6 用例绿（真实 zip 夹具——五类注册提取/来源定位 L 行号/无路径注册 /** 语义/三态匹配/EXCLUDED 排除/路径变量字面段/归一容错/事实文案三纪律/批次 keying）；合流回归 93 用例绿（巡检全套 + HitDefect 编排器 5 类 + prompt builder + exploitation gate 兼容）。
+- C4 收口（2026-11-09 二轮）：① 计算类下沉 scan-orch（AuthzControlRegistry/AuthzCoverageComputer 迁 scan.inventory 同包，backend 巡检消费方改 import；注册表增 extractZip(ZipFile) 直读通道免开归档会话）；② `authz_control_coverage` 表（ensureSchema 建表，索引 project_id+coverage）；③ 随扫描覆盖式重建（EntryInventoryService.collectAndPersist 尾部并轨——delete-then-insert，COVERED 每命中注册一行带 kind/pattern/origin 定位，失败不阻塞管线；开关 `ai.audit.interceptor-coverage.enabled` 默认 true=纯事实产出面）；④ GET `/api/ai-audit/entry-patrol/coverage?projectId` 端点（EntryPatrolController——rows+summary{coveredEntries/excludedEntries/unknownEntries}，ROLE_AUDITOR 可读）。验证：AuthzControlCoverageRebuildTest 2 用例绿（H2 内存库——三态入库/COVERED 行带注册定位/覆盖式重写不叠加/项目隔离）。
+- 遗留：提取面扩展（sa-token SaRouter 路由式/自研网关 predicate——归 UNKNOWN 兜底不硬判，OQ-2 范围）。
+- 提交记录：随 monthly/2026.11 工作区批次提交。
+
+### TODO-217 [x] 对抗复核 stage（TODO-212/P1-E，与 PoC 一致性门正交，2026-11-09 立题/收口）
+- 负责人：本轮开发（ZCode 会话）
+- 交付（巡检侧全链路）：`AdversarialRecheckPrompts`（反驳者立场 system——五条反驳路径：防护遗漏检索/证据引用逐条核对/属主校验在 Service 层/对照组反例/服务端派生；「不得凭直觉翻案」纪律）；`AdversarialRecheckService`（同模型独立会话，只喂结论摘要+证据引用+覆盖事实不喂思考过程防锚定；带 search_security_config/read_source_file 工具面；任何失败=uncertain 不动作；sustain/overturn/uncertain 三值解析带围栏容错）；接线 conclude confirmed 分支（guard 通过后、persistFinding 前）：overturn→review「ADVERSARIAL_OVERTURN: 推翻论证」不落库不删行、sustain→detail 前缀「[对抗复核通过]」、uncertain 零动作零标记（防沉默假安心）；复核 token 计入结果。开关 `ai.audit.entry-patrol.adversarial-recheck-enabled` 默认 false。
+- 验证：AdversarialRecheckTest 4 用例绿（三值解析大小写归一/围栏容错/非三值拒绝/非 JSON 防御/prompt 不喂思考过程断言/系统 prompt 纪律断言）；合流回归 93 用例绿。
+- 主轨道侧收口（2026-11-09 二轮）：`AdversarialRecheckService.recheckMainTrack`（缺陷形态 prompt 变体 buildMainTrackUserPrompt——文件/方法/漏洞类型 + 结论摘要 + 证据摘要（propagation/call_stack）+ 覆盖事实，不含 cleanAnswer 全文防锚定）+ persistAuditAnswer 接线（守门护栏之后：CONCLUSION_VULNERABLE + 控制范式 + 开关 `ai.audit.hit-defect.adversarial-recheck-enabled`（默认 false）三条件 → overturn 降级 NEEDS_REVIEW 且结论文本保留反驳论证（ADVERSARIAL_OVERTURN）/ sustain 追加「对抗复核通过」注记 / uncertain 零动作；与在途 PoC 门改动同文件协调——PoC 门在前（证据完备性）、对抗在后（结论正确性），AiAuditExploitationGateTest 回归绿证不冲突）。验证：AdversarialRecheckTest 增主轨道 prompt 用例（缺陷形态/防锚定断言），套件 6 用例绿；合流 138 用例绿。
+- 提交记录：随 monthly/2026.11 工作区批次提交。
+
+### TODO-216 [x] 权限注解矩阵与跨入口鉴权不一致检测（TODO-212/P1-D，2026-11-09 立题/收口）
+- 负责人：本轮开发（ZCode 会话）
+- 交付（两层形态——按检测器基建单文件粒度适配）：① **行级检测器**（SAST 通道）`AuthzConsistencyDetector`（scan-orch audit/detector，同族注册进 SimpleAuditEngine.defaultDetectors）：同控制器三模式——写面暴露（写入口无鉴权注解而读入口有，high）、同前缀口径分裂（prefix-inconsistent，medium）、@PermitAll 与强鉴权并置（permitall-mixed，medium）；单入口至多一模式（P1>P2>P3 防重复候选）；类级注解=全类覆盖不产候选；@PermitAll 不算「无注解」（显式放行归 P3）；类级 @RequestMapping 前缀污染用 localRoute 消除；slink=java-authz-consistency 独立指纹；开关 `ai.audit.authz-consistency-detector.enabled` 默认 false 经 `AuthzConsistencyDetectorSwitch`（@PostConstruct 翻静态位——检测器列表静态注册无法直接注入）零漂移灰度；CANDIDATE 走 SAST 通道交主轨道控制范式复核（PR-A 工具面+PR-C 覆盖事实已就位）。② **跨入口注解矩阵**（巡检对照注入）`AuthzAnnotationMatrix`（backend patrol/coverage）：按入口清单+制品提取每入口标注（@PreAuthorize/@Secured/@RolesAllowed/sa-token/Shiro 注解原文、@PermitAll、类级注解、无；文件不可读记未知不入对照——保守纪律）；`contrastFacts` 仅「同控制器口径不一致组」成员产出对照段（对照即证据、不一致即候选，全类统一不产——无信号价值）；巡检批次级与覆盖事实共用单次会话（BatchAuxFacts），开关 `ai.audit.entry-patrol.contrast-injection-enabled` 默认 false；buildUserPrompt 五参重载。
+- 验证：AuthzConsistencyDetectorTest 5 用例绿（开关关恒空/混合控制器 P1+P3 各一且描述带对照注解证据/前缀分裂 P2/类级全覆盖不产候选/非控制器与单入口跳过；@AfterEach 复位静态位防泄漏）；AuthzAnnotationMatrixTest 3 用例绿（真实 zip 三形态标签提取/仅不一致组产出对照且清单含全组标注/不可读文件未知不入对照）；合流回归 54 用例绿（巡检+深审+对抗复核+覆盖矩阵）。
+- 提交记录：随 monthly/2026.11 工作区批次提交。
+
+### TODO-218 [x] Ralph 式迭代深审（TODO-212/P1-F，2026-11-09 立题/收口）
+- 负责人：本轮开发（ZCode 会话）
+- 交付：`DeepAuditHandoffParser`（两形态解析：独立 handoff 对象/终局 verdict 内嵌 handoff 键；looksLikeHandoff 裸形态识别；status 归一 complete/continue/blocked；围栏剥离；字段帽 50）；`EntryPatrolDeepAuditPrompts` 增迭代协议（长链不强行终局——未走完输出 handoff JSON，续轮全新上下文只传任务重述+handoff，已核层不重读，blocked 兜底 NEEDS_REVIEW）+ `buildDeepContinuationPrompt`；`EntryPatrolDeepAuditService.auditOne` 循环化（maxRounds=deep-audit-max-rounds 默认 3（设 1 即旧行为；深审总开关默认关故基线零影响）；handoff complete/blocked/带 verdict 即出循环；轮内保留旧 3 次传输重试；token 跨轮累计）；conclude 增 lastHandoff 参数——轮耗尽未 complete 时 unfinished_layers+handoffStatus 显式进结果 JSON（人工复核聚焦材料）。
+- 验证：DeepAuditHandoffParserTest 6 用例绿（独立 handoff/终局内嵌 complete/围栏与裸形态/blocked 终止语义/纯 verdict 返 null 防误判/续轮 prompt 含 handoff 与不重读纪律/系统 prompt 迭代协议存在）；巡检回归 41 用例绿。
+- 提交记录：随 monthly/2026.11 工作区批次提交。
+
+### TODO-214 [x] 安全配置模式库外置热替换（TODO-212/P0-B，收 TODO-191 PR-G 遗留，2026-11-09 立题/收口）
+- 负责人：本轮开发（ZCode 会话）
+- 交付：`SecurityConfigPatternLibrary`（内置 31 条 = 原 26 条语义平移 + SecurityFilterChain/authorizeHttpRequests/SaInterceptor/SaTokenConfig/ShiroFilterFactoryBean 补充；版本指纹 builtin-N+ovr-M/hash8；FNV-1a 稳定散列）；增量文件格式（每行一条/regex: 前缀/# 注释/长度帽 200/条目帽 256/非法正则装载期拒绝）；`ProjectArchiveSession.grepSourceLinesRegex`（正则单遍历通道，与 multi 同纪律：源码条目/尺寸帽/行截断 240/zipLock；墙钟 deadline 5s 防 ReDoS）；`SecurityConfigPatternResolver`（巡检=技能绑定 patterns/security-config.txt 热加载；主轨道=ai.audit.control-paradigm-tools.pattern-overrides-file；开关 ai.audit.security-config-patterns.project-overrides-enabled 默认 false）；注册类模式（addInterceptor/@WebFilter/security-constraint/SaInterceptor）豁免全局 60 截断；NOT_FOUND 证据附模式库版本。实测修正：原硬编码清单为 26 条（方案原文 33 为探查误计，方案文档已更正）。
+- 验证：新测试 18 用例全绿（Library 6——内置 31 条版本前缀/注册类四条/双层合并去重与指纹变化/增量解析注释空行长度帽/条目帽 256/缺席回落；Resolver 4——开关关纯内置/非法 id 与缺席回落/显式路径增量生效 ovr-2/不存在回落；ArchiveSearchTools 增 3——正则增量命中自研注解带（regex）块标/NOT_FOUND 版本含 ovr 计数/注册类豁免全局截断（11 模式×6=66>60 预算夹具））；PR-A+B 合跑 29/29 绿。
+- 提交记录：随 monthly/2026.11 工作区批次提交。
+
 ### TODO-200 [~] 各语言引擎污点分析增强（伞项：方案 P0~P4 分期，2026-11-07 立题）
 - 负责人：本轮开发（ZCode 会话）
 - 方案：`docs/各语言引擎污点分析增强方案.md`（2026-11-07 评审冻结）。六轨精度侧已近合成基准饱和点（Go/Node/C# P=R=1.0、PHP 210 例、Java P 0.978），本伞项收四个价值点：P0 度量与靶点（Python 专属基准 + 暂缓形态靶点语料包）、P1 source-taxonomy 契约第二批（basePercent/封顶四轨）、P2 各语言源/汇确定性补齐、P3 Java 深度批（容器跨方法→D14 字段跨跳→多文件窄通道，各自独立 TODO）、P4 解冻与远期。

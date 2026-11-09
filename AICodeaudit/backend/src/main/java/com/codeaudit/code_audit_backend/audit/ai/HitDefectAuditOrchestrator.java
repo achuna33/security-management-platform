@@ -97,6 +97,13 @@ public class HitDefectAuditOrchestrator {
     private com.codeaudit.code_audit_backend.repository.AlertRecordRepository alertRecordRepository;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.codeaudit.code_audit_backend.alert.AlertWebhookNotifier alertWebhookNotifier;
+    /** TODO-212/PR-C（TODO-215）：鉴权控制覆盖事实供给（可选注入——缺席/开关关=恒 null，现行为）。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.codeaudit.code_audit_backend.audit.patrol.coverage.AuthzCoverageFactsService authzCoverageFactsService;
+
+    /** TODO-217 主轨道侧（TODO-212/PR-E）：对抗复核——控制范式 confirmed 的反驳者会话（默认关）。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.codeaudit.code_audit_backend.audit.patrol.AdversarialRecheckService adversarialRecheckService;
 
     private final AuditEvidenceContextService auditEvidenceContextService;
     private final CallChainSendModeSelector callChainSendModeSelector;
@@ -1609,6 +1616,12 @@ public class HitDefectAuditOrchestrator {
                     "未能解析到代码帧或规范证据，已跳过 AI 审计");
         }
         applyRequestSkillSections(ctx, skills, projectId);
+        // TODO-212/PR-C（TODO-215）：控制范式缺陷注入确定性覆盖事实（按缺陷文件匹配入口清单；
+        // 服务缺席/开关关/无匹配=不注入，回落 LLM 检索自证——事实不裁决）
+        if (AuditParadigmRouting.isControlParadigm(ctx.getType()) && authzCoverageFactsService != null) {
+            ctx.setAuthzCoverageFacts(
+                    authzCoverageFactsService.factsForFile(projectId, auditVuln.getFile()));
+        }
 
         // P1：重审参考种子优先级——target 快照（force 重置前捕获）> 路径行自身旧结论 >
         // 缺陷级聚合结论（最后兜底，SCA/无路径目标）。防错位锚定：路径级重审不再注入
@@ -1809,9 +1822,12 @@ public class HitDefectAuditOrchestrator {
                     ? lastParsed : AiAuditAnswerParser.parse(outcome.fullAnswer);
             lastParsed = parsed;
 
-            // 无结构化 JSON 且尚无是/否终局 → 同一会话强制补全一轮；已有「存在漏洞/不是漏洞」则不再续聊
+            // 无结构化 JSON 且尚无是/否终局 → 同一会话强制补全一轮；「不是漏洞」终局则不再续聊。
+            // 「存在漏洞！」终局但无 PoC（isConfirmedWithoutExploitation）同样必须补全——
+            // 一致性门承诺「确认必带可复现利用步骤」，宽松载体（Markdown/缺字段 JSON）不能豁免。
             // （先于补码判定：内层图常以纯文本收束，其 requested_methods 要先经结构化补全显形）
-            if (!parsed.hasStructuredConclusion() && !parsed.hasDefinitiveConclusion()) {
+            if ((!parsed.hasStructuredConclusion() && !parsed.hasDefinitiveConclusion())
+                    || parsed.isConfirmedWithoutExploitation()) {
                 StructuredRepairResult repaired = tryStructuredRepair(
                         inputs, llmUserId, conversationId, chatSession,
                         defectId, modelSnapshot, reporter, defectIndex, defectTotal, llmCalls);
@@ -2062,7 +2078,9 @@ public class HitDefectAuditOrchestrator {
                     ? lastParsed : AiAuditAnswerParser.parse(outcome.fullAnswer);
             lastParsed = parsed;
             // 超时截断且无结构化结论、亦无是/否终局：直接补全，不再推进下一批
-            if (timedOut && !parsed.hasStructuredConclusion() && !parsed.hasDefinitiveConclusion()) {
+            // （确认终局缺 PoC 同理——一致性门不因超时豁免）
+            if (timedOut && ((!parsed.hasStructuredConclusion() && !parsed.hasDefinitiveConclusion())
+                    || parsed.isConfirmedWithoutExploitation())) {
                 StructuredRepairResult repaired = tryStructuredRepair(
                         inputs, llmUserId, conversationId, chatSession,
                         defectId, modelSnapshot, reporter, defectIndex, defectTotal, llmCalls);
@@ -2126,8 +2144,9 @@ public class HitDefectAuditOrchestrator {
                                     suppOutcome.fullThinking, modelSnapshot);
                             // 补码后：仅在已有明确二选一结论时落库；「还不确定」则继续分段
                             if (lastParsed.hasFinalConclusion() && !lastParsed.shouldContinueSegmented()) {
-                                if (!lastParsed.hasStructuredConclusion()
-                                        && !lastParsed.hasDefinitiveConclusion()) {
+                                if ((!lastParsed.hasStructuredConclusion()
+                                        && !lastParsed.hasDefinitiveConclusion())
+                                        || lastParsed.isConfirmedWithoutExploitation()) {
                                     StructuredRepairResult repaired = tryStructuredRepair(
                                             inputs, llmUserId, conversationId, chatSession,
                                             defectId, modelSnapshot, reporter, defectIndex, defectTotal, llmCalls);
@@ -2151,7 +2170,8 @@ public class HitDefectAuditOrchestrator {
             // 已有明确结论（是/否漏洞）→ 落库结束；「还不确定」或 processing → 继续下一批
             if (parsed.hasFinalConclusion() && !parsed.shouldContinueSegmented()) {
                 String answerToSave = outcome.fullAnswer;
-                if (!parsed.hasStructuredConclusion() && !parsed.hasDefinitiveConclusion()) {
+                if ((!parsed.hasStructuredConclusion() && !parsed.hasDefinitiveConclusion())
+                        || parsed.isConfirmedWithoutExploitation()) {
                     StructuredRepairResult repaired = tryStructuredRepair(
                             inputs, llmUserId, conversationId, chatSession,
                             defectId, modelSnapshot, reporter, defectIndex, defectTotal, llmCalls);
@@ -2185,7 +2205,8 @@ public class HitDefectAuditOrchestrator {
             log.warn("漏洞 AI 分段审计达到最大轮次，回退保存最后一次有效回复 defectId={} llmCalls={} batches={}",
                     defectId, llmCalls, batches.size());
             if (lastParsed == null
-                    || (!lastParsed.hasStructuredConclusion() && !lastParsed.hasDefinitiveConclusion())) {
+                    || (!lastParsed.hasStructuredConclusion() && !lastParsed.hasDefinitiveConclusion())
+                    || lastParsed.isConfirmedWithoutExploitation()) {
                 StructuredRepairResult repaired = tryStructuredRepair(
                         inputs, llmUserId, conversationId, chatSession,
                         defectId, modelSnapshot, reporter, defectIndex, defectTotal, llmCalls);
@@ -3594,6 +3615,38 @@ public class HitDefectAuditOrchestrator {
         }
     }
 
+    /** TODO-217 主轨道侧：反驳者喂的一审结论摘要（不含 cleanAnswer 全文——防锚定，只给结构化字段）。 */
+    private static String mainTrackConclusionJson(AiAuditAnswerParser.ParsedAiAnswer parsed) {
+        if (parsed == null) {
+            return "{}";
+        }
+        com.alibaba.fastjson2.JSONObject obj = new com.alibaba.fastjson2.JSONObject();
+        obj.put("verdict", parsed.isVulnerable);
+        obj.put("core_risk_file", parsed.coreRiskFile);
+        obj.put("method", parsed.method);
+        obj.put("exploitation_steps", briefOf(parsed.exploitationSteps, 400));
+        obj.put("fix_suggestions", briefOf(parsed.fixSuggestions, 300));
+        return obj.toJSONString();
+    }
+
+    /** TODO-217 主轨道侧：一审证据摘要（传播路径 + 调用栈要点——反驳者逐条核对用）。 */
+    private static String mainTrackEvidenceJson(AiAuditAnswerParser.ParsedAiAnswer parsed) {
+        if (parsed == null) {
+            return null;
+        }
+        com.alibaba.fastjson2.JSONObject obj = new com.alibaba.fastjson2.JSONObject();
+        obj.put("propagation_path", briefOf(parsed.propagationPath, 600));
+        obj.put("call_stack_details", briefOf(parsed.callStackDetails, 600));
+        return obj.toJSONString();
+    }
+
+    private static String briefOf(String text, int max) {
+        if (text == null) {
+            return null;
+        }
+        return text.length() <= max ? text : text.substring(0, max) + "…";
+    }
+
     private AuditOneResult persistAuditAnswer(Long defectId,
                                               VulnerabilityAuditPath path,
                                               String fullAnswer,
@@ -3663,6 +3716,34 @@ public class HitDefectAuditOrchestrator {
             }
             log.info("漏洞 AI 审计结论已解析 defectId={} conclusion={} llmCalls={}",
                     defectId, conclusion, llmCalls);
+        }
+        // ── TODO-217 主轨道侧（TODO-212/PR-E）：控制范式 confirmed 的对抗复核 ──
+        // 与 PoC 一致性门（证据完备性）正交：反驳者核「结论正确性」。overturn 只降级复核
+        // （ADVERSARIAL_OVERTURN，结论文本保留推翻论证供人工裁决），不删结论；uncertain 不动作。
+        if (AiAuditAnswerParser.CONCLUSION_VULNERABLE.equals(conclusion)
+                && auditContext != null
+                && AuditParadigmRouting.isControlParadigm(auditContext.getType())
+                && adversarialRecheckService != null
+                && adversarialRecheckService.isMainTrackEnabled()) {
+            com.codeaudit.code_audit_backend.audit.patrol.AdversarialRecheckService.RecheckResult recheck =
+                    adversarialRecheckService.recheckMainTrack(
+                            path != null ? path.getProjectId() : null,
+                            parsed != null ? parsed.coreRiskFile : null,
+                            parsed != null ? parsed.method : null,
+                            auditContext.getType(),
+                            mainTrackConclusionJson(parsed),
+                            mainTrackEvidenceJson(parsed),
+                            auditContext.getAuthzCoverageFacts());
+            if (recheck.isOverturn()) {
+                log.info("主轨道对抗复核推翻一审（降级复核）defectId={} missedControl={}",
+                        defectId, recheck.missedControlRef);
+                toSave = toSave + "\n\n【对抗复核推翻（ADVERSARIAL_OVERTURN）——反驳者论证：】"
+                        + (recheck.refutationEvidence != null ? recheck.refutationEvidence : "（未提供）");
+                conclusion = AiAuditAnswerParser.CONCLUSION_NEEDS_REVIEW;
+            } else if (recheck.isSustain()) {
+                toSave = toSave + "\n\n【对抗复核通过：独立反驳者未找到推翻证据（"
+                        + (recheck.refutationEvidence != null ? recheck.refutationEvidence : "") + "）】";
+            }
         }
         try {
             reporter.onPathProcessing(defectIndex, defectTotal, defectId, "saving",
@@ -3951,6 +4032,14 @@ public class HitDefectAuditOrchestrator {
             }
             return "CONCLUSION_UNPARSEABLE";
         }
+        // PoC 一致性守门（批次 #156 路径 7937 整改）：终局判「存在漏洞！」但无可复现利用
+        // 步骤（结构化补全后仍缺）——降级人工复核，宁可复核不产无凭据确认。
+        if (parsed != null
+                && parsed.isConfirmedWithoutExploitation()
+                && AiAuditAnswerParser.ConclusionPolarity.POSITIVE
+                        == AiAuditAnswerParser.conclusionPolarity(modelConclusion)) {
+            return "CONFIRMED_WITHOUT_POC";
+        }
         return null;
     }
 
@@ -3998,6 +4087,9 @@ public class HitDefectAuditOrchestrator {
         }
         if (reason.contains("CONCLUSION_UNPARSEABLE")) {
             return "CONCLUSION_UNPARSEABLE";
+        }
+        if (reason.contains("CONFIRMED_WITHOUT_POC")) {
+            return "POC_MISSING";
         }
         if (reason.contains("MODEL_UNCERTAIN_NOT_TERMINAL")) {
             return "MODEL_UNCERTAIN";
@@ -5003,6 +5095,10 @@ public class HitDefectAuditOrchestrator {
         agentCtx.setDefectId(defectId);
         agentCtx.setCallChain(ctx);
         agentCtx.setArchiveSession(archiveSession);
+        // TODO-212/PR-A（TODO-213）：控制范式标记——范式路由缺陷在开关开启时由运行时
+        // 派生带检索工具（search_security_config/read_source_file）的工具箱视图，
+        // 决策树「跨文件上下文用 search_security_config 获取」的指令由此获得工具面。
+        agentCtx.setControlParadigm(AuditParadigmRouting.isControlParadigm(ctx != null ? ctx.getType() : null));
         if (supplementedSignatures != null) {
             agentCtx.getSupplementedSignatures().addAll(supplementedSignatures);
         }
@@ -5319,7 +5415,8 @@ public class HitDefectAuditOrchestrator {
                 : null;
         aiChatSessionService.persistMessage(chatSession, "assistant", "response",
                 "[漏洞#" + defectId + "] " + outcome.fullAnswer, thinkingToSave, modelSnapshot);
-        if (parsed.hasStructuredConclusion() || parsed.hasFinalConclusion()) {
+        if (parsed.hasStructuredConclusion()
+                || (parsed.hasFinalConclusion() && !parsed.isConfirmedWithoutExploitation())) {
             result.fullAnswer = outcome.fullAnswer;
             result.parsed = parsed;
         } else {

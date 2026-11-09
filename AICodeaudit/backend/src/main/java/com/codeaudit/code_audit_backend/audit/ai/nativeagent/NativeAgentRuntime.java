@@ -163,6 +163,50 @@ public class NativeAgentRuntime {
     @Value("${ai.audit.agent-shadow-max-tokens-per-window:200000}")
     private long agentShadowMaxTokensPerWindow;
 
+    /**
+     * TODO-212/PR-A（TODO-213）：主轨道控制范式缺陷检索工具接线开关——
+     * 开启后控制缺失型（AUTH_BYPASS/IDOR/逻辑类）审计的 PI 路径派生
+     * scoped 工具箱视图挂载 search_security_config/read_source_file（决策树
+     * 「跨文件上下文用 search_security_config 获取」指令的工具面闭合）。
+     * 默认 false=行为零漂移（污点类缺陷与非审计场景工具面恒不变）。
+     */
+    @Value("${ai.audit.control-paradigm-tools.enabled:false}")
+    private boolean controlParadigmToolsEnabled;
+
+    /**
+     * TODO-212/PR-B（TODO-214）：主轨道模式库项目级增量文件（可选路径；空=纯内置层）。
+     * 开关 ai.audit.security-config-patterns.project-overrides-enabled 同管巡检侧。
+     */
+    @Value("${ai.audit.control-paradigm-tools.pattern-overrides-file:}")
+    private String controlParadigmPatternOverridesFile;
+
+    /** 模式库懒解析缓存（配置运行期不变——解析一次；失败已回落内置层）。 */
+    private volatile com.codeaudit.code_audit_backend.audit.ai.agentloop.tools.SecurityConfigPatternLibrary
+            controlParadigmPatternLibrary;
+
+    /** 模式库项目级增量总开关（与巡检侧同键同默认）。 */
+    @Value("${ai.audit.security-config-patterns.project-overrides-enabled:false}")
+    private boolean securityConfigPatternOverridesEnabled;
+
+    /** 模式库懒解析（双检锁；resolveForFile 失败一律回落内置层，不炸审计）。 */
+    private com.codeaudit.code_audit_backend.audit.ai.agentloop.tools.SecurityConfigPatternLibrary
+            controlParadigmPatternLibrary() {
+        com.codeaudit.code_audit_backend.audit.ai.agentloop.tools.SecurityConfigPatternLibrary lib =
+                controlParadigmPatternLibrary;
+        if (lib == null) {
+            synchronized (this) {
+                lib = controlParadigmPatternLibrary;
+                if (lib == null) {
+                    lib = com.codeaudit.code_audit_backend.audit.ai.agentloop.tools.SecurityConfigPatternResolver
+                            .resolveForFile(controlParadigmPatternOverridesFile,
+                                    securityConfigPatternOverridesEnabled);
+                    controlParadigmPatternLibrary = lib;
+                }
+            }
+        }
+        return lib;
+    }
+
     /** chat Agent 工具箱（Bean 名匹配 chatAgentToolbox；与审计工具箱互不复用）。 */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private AgentToolbox chatAgentToolbox;
@@ -398,7 +442,9 @@ public class NativeAgentRuntime {
         AgentGraphRunner runner = new AgentGraphRunner(
                 new SkillEngineStreamingTurnRunner(skillEngineInvoker, false,
                         request.getSnapshotModel(), request.getSnapshotProvider(),
-                        request.getSnapshotBinding()), auditAgentToolbox);
+                        request.getSnapshotBinding()),
+                ControlParadigmToolboxFactory.derive(auditAgentToolbox, ctx, controlParadigmToolsEnabled,
+                            controlParadigmPatternLibrary()));
         runner.setMaxToolOutputChars(policy.effectiveToolOutputChars(AgentGraphRunner.DEFAULT_MAX_TOOL_OUTPUT_CHARS));
         runner.setContextGovernor(newContextGovernorOrNull(false, request.getSnapshotModel())); // W2/TODO-167
         wireToolContext(runner, ctx);
@@ -439,7 +485,9 @@ public class NativeAgentRuntime {
             AgentGraphRunner runner = new AgentGraphRunner(
                     new SkillEngineStreamingTurnRunner(skillEngineInvoker, false,
                             request.getSnapshotModel(), request.getSnapshotProvider(),
-                            request.getSnapshotBinding()), auditAgentToolbox);
+                            request.getSnapshotBinding()),
+                    ControlParadigmToolboxFactory.derive(auditAgentToolbox, ctx, controlParadigmToolsEnabled,
+                            controlParadigmPatternLibrary()));
             // W1/TODO-166：单工具输出上限收进场景策略单源
             runner.setMaxToolOutputChars(policy.effectiveToolOutputChars(AgentGraphRunner.DEFAULT_MAX_TOOL_OUTPUT_CHARS));
             // W2/TODO-167：上下文治理（默认关闭）
