@@ -134,7 +134,7 @@ chmod +x install.sh start.sh stop.sh status.sh
 |------|------|
 | AICodeaudit | http://localhost:8081 |
 
-Docker 管理员：`admin`（密码见 `.env` 的 `ADMIN_INITIAL_PASSWORD` 或首次启动日志）。本地开发：`admin` / `123456`。
+管理员账号：`admin` / `123456`（2026-11-10 起生效，已写入数据库，请勿擅自更改）。Docker 首次部署未设 `ADMIN_INITIAL_PASSWORD` 时，初始密码见启动日志。
 
 AI 审计不依赖独立服务：在后台 **设置 → 模型与密钥** 填写 Endpoint 与 API Key，由 backend 内置的自建 Agent 直连模型供应商。
 

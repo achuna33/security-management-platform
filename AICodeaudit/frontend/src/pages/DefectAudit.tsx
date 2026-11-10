@@ -60,6 +60,7 @@ import {
   type DefectFilterState,
 } from '../utils/defectFilters';
 import { get } from '../utils/api';
+import { fetchAuditDetail, clearAuditDetailCache } from '../utils/auditDetailCache';
 import BatchReportModal from '../components/BatchReportModal';
 import BlackboardSummaryBadge from '../components/BlackboardSummaryBadge';
 import {
@@ -184,6 +185,8 @@ const DefectAudit: React.FC = () => {
   const [codeCollapseKeys, setCodeCollapseKeys] = useState<string[]>(['code-content']);
   const [rightTabKey, setRightTabKey] = useState<string>('summary');
   const [sourceCode, setSourceCode] = useState<string>('');
+  /** 源码加载失败原因（null=正常）；非空时代码面板渲染错误态而非把报错文案当源码展示 */
+  const [sourceLoadError, setSourceLoadError] = useState<string | null>(null);
   /** 当前代码面板对应的类名/Go 文件路径（供「跳转到定义」等按当前文件解析） */
   const [currentSourceClass, setCurrentSourceClass] = useState<string | null>(null);
   const [projectConfig, setProjectConfig] = useState<ProjectConfigLite | null>(null);
@@ -211,6 +214,30 @@ const DefectAudit: React.FC = () => {
   /** callGraph 按需加载：in-flight 去重与失败缓存。 */
   const callGraphInFlightRef = useRef(new Map<number, Promise<string>>());
   const callGraphFailedIdsRef = useRef(new Set<number>());
+  /**
+   * AI 审计详情按需加载（内存整改 P2-D1）：分页列表行后端剥离了 aiAuditResult/httpRequests，
+   * 选中漏洞时经 /audit-detail 补齐（LRU 16 条，缓存命中零请求）。
+   * 已带全文的记录（页内审计回写/单条刷新/全量模式）跳过；仅当确有缺失才拉。
+   */
+  const auditDetailInFlightRef = useRef(new Set<number>());
+  useEffect(() => {
+    const defectId = selectedVulnerability?.id;
+    if (defectId == null || !Number.isFinite(defectId)) return;
+    const rec = selectedVulnerability as DefectAuditRecord;
+    // 已带全文（页内审计回写/单条刷新/全量模式）跳过；无审计痕迹的行仍拉一次（可能有 httpRequests 请求包）
+    const hasFull = rec.aiAuditResult != null || (rec.httpRequests != null && rec.httpRequests.length > 0);
+    if (hasFull) return;
+    if (auditDetailInFlightRef.current.has(defectId)) return;
+    auditDetailInFlightRef.current.add(defectId);
+    void fetchAuditDetail(defectId, get)
+      .then((detail) => {
+        if (detail == null) return;
+        setSelectedVulnerability((prev) => (prev?.id === defectId ? { ...prev, ...detail } : prev));
+        setDefects((prev) => prev.map((d) => (d.id === defectId ? { ...d, ...detail } : d)));
+      })
+      .catch(() => { /* 详情拉取失败不阻断选中展示 */ })
+      .finally(() => { auditDetailInFlightRef.current.delete(defectId); });
+  }, [selectedVulnerability]);
   /** 当前展示源码元信息；decompiled=true 表示内容来自 .class 反编译——图行号是字节码行号，与展示文本错位 */
   const loadedSourceRef = useRef<
     { projectId: string; className: string; content: string; decompiled: boolean } | null
@@ -287,6 +314,7 @@ const DefectAudit: React.FC = () => {
       loadedSourceRef.current = { projectId, className, content: next, decompiled };
       setSourceCode(next);
       setCurrentSourceClass(className);
+      setSourceLoadError(null);
       return true;
     },
     []
@@ -373,12 +401,14 @@ const DefectAudit: React.FC = () => {
         token ? { headers: { Authorization: `Bearer ${token}` } } : undefined
       );
       if (!response.ok) {
+        // 先按文本读再尝试 JSON：直接 json() 时纯文本 body 解析失败后流已被消费，错误详情会丢
+        const raw = await response.text().catch(() => '');
         let detail = '';
         try {
-          const errorData = await response.json();
+          const errorData = raw ? JSON.parse(raw) : null;
           detail = errorData?.message || errorData?.error || '';
         } catch {
-          detail = await response.text().catch(() => '');
+          detail = raw;
         }
         throw new Error(detail || `获取源代码失败，状态码: ${response.status}`);
       }
@@ -403,7 +433,9 @@ const DefectAudit: React.FC = () => {
     } catch (error) {
       console.error('获取源代码失败:', error);
       const messageText = error instanceof Error ? error.message : '获取源代码失败';
-      applySourceContent(projectId, className, messageText);
+      // 报错文案不进代码面板正文：置空内容 + 记录错误态，由 DefectAuditContent 渲染错误提示
+      applySourceContent(projectId, className, '');
+      setSourceLoadError(`${messageText}（${className}）`);
       return 0;
     }
   };
@@ -498,7 +530,10 @@ const DefectAudit: React.FC = () => {
         chainCount: item.chainCount,
         findingFingerprint: item.findingFingerprint,
         aiAuditConclusion: item.aiAuditConclusion,
+        // 内存整改 P2-D1：分页行后端已剥离 aiAuditResult（选中时按需拉取），
+        // 此处保留字段透传是为了兼容全量/单条刷新等仍带全文的来源
         aiAuditResult: item.aiAuditResult,
+        reviewReasonCode: item.reviewReasonCode,
         aiAuditModelAudit: item.aiAuditModelAudit,
         aiAuditModelAuditProvider: item.aiAuditModelAuditProvider,
         aiAuditModelRag: item.aiAuditModelRag,
@@ -526,6 +561,9 @@ const DefectAudit: React.FC = () => {
     const isFirstLoadForQuery = loadedDefectQueryKeyRef.current !== defectQueryKey;
     if (isFirstLoadForQuery) {
       setHasLoadedDefects(false);
+      // 新查询 = 新数据集：按需详情缓存与 callGraph 失败缓存一并作废
+      clearAuditDetailCache();
+      callGraphFailedIdsRef.current.clear();
     }
     setLoading(true);
     // 渐进加载代际号：查询条件变化或重新拉取时，旧的后台补页循环立即作废
@@ -567,18 +605,41 @@ const DefectAudit: React.FC = () => {
         void (async () => {
           let loaded = formattedDefects.length;
           const totalPages = Math.ceil(total / DEFECTS_PAGE_SIZE);
-          for (let page = 1; page < totalPages; page++) {
-            if (defectsFetchGenerationRef.current !== generation) return;
-            const next = await fetchDefectsPage(projectId, searchParams, page, DEFECTS_PAGE_SIZE);
-            if (defectsFetchGenerationRef.current !== generation) return;
-            const more = formatDefectRows(next.defects ?? []);
-            if (!more.length) break;
-            setDefects((prev) => prev.concat(more));
-            loaded += more.length;
-            setDefectsLoadProgress({ loaded, total });
-          }
-          if (defectsFetchGenerationRef.current === generation) {
-            setDefectsLoadProgress(null);
+          // 内存整改 P2-D2：补页攒批提交——每 2 页（或 500ms）合并一次 setDefects，
+          // 每页到达触发的 O(n) 派生级联（filterDefects×7/parse/Map 重建）次数 ÷N
+          let batchBuffer: DefectAuditRecord[] = [];
+          let batchTimer: number | null = null;
+          const flushBatch = () => {
+            if (batchTimer != null) {
+              window.clearTimeout(batchTimer);
+              batchTimer = null;
+            }
+            if (batchBuffer.length === 0) return;
+            const pending = batchBuffer;
+            batchBuffer = [];
+            setDefects((prev) => prev.concat(pending));
+          };
+          try {
+            for (let page = 1; page < totalPages; page++) {
+              if (defectsFetchGenerationRef.current !== generation) return;
+              const next = await fetchDefectsPage(projectId, searchParams, page, DEFECTS_PAGE_SIZE);
+              if (defectsFetchGenerationRef.current !== generation) return;
+              const more = formatDefectRows(next.defects ?? []);
+              if (!more.length) break;
+              batchBuffer.push(...more);
+              loaded += more.length;
+              setDefectsLoadProgress({ loaded, total });
+              if (batchBuffer.length >= DEFECTS_PAGE_SIZE * 2) {
+                flushBatch();
+              } else if (batchTimer == null) {
+                batchTimer = window.setTimeout(flushBatch, 500);
+              }
+            }
+          } finally {
+            if (defectsFetchGenerationRef.current === generation) {
+              flushBatch();
+              setDefectsLoadProgress(null);
+            }
           }
         })();
       } else {
@@ -622,6 +683,8 @@ const DefectAudit: React.FC = () => {
             ...savedDefect,
             aiAuditResult: payload.aiAuditResult ?? savedDefect?.aiAuditResult ?? d.aiAuditResult,
             aiAuditConclusion: conclusion ?? d.aiAuditConclusion,
+            // 轻字段同步（P2-D1）：回写后列表行复核标签不依赖拉取全文
+            reviewReasonCode: extractReviewReasonCode(payload.aiAuditResult, conclusion) ?? d.reviewReasonCode,
             type: savedDefect?.type || savedDefect?.ruleType || d.type,
             ruleType: savedDefect?.ruleType || savedDefect?.type || d.ruleType,
           }
@@ -1168,8 +1231,11 @@ const DefectAudit: React.FC = () => {
           );
         }
         const resolved = getAiConclusionTagPropsFromRecord(record.aiAuditResult, record.aiAuditConclusion);
-        // 复核分桶（TODO-121 S5c 透出）：复核 Tag 下追加分桶原因，四类可分流处理
-        const reasonCode = extractReviewReasonCode(record.aiAuditResult, record.aiAuditConclusion);
+        // 复核分桶（TODO-121 S5c 透出）：复核 Tag 下追加分桶原因，四类可分流处理；
+        // P2 后分页行无 aiAuditResult，优先行上轻量 reviewReasonCode（后端提取，同契约）
+        const reasonCode = record.aiAuditResult
+          ? extractReviewReasonCode(record.aiAuditResult, record.aiAuditConclusion)
+          : record.reviewReasonCode;
         const reasonLabel = reasonCode ? REVIEW_REASON_LABELS[reasonCode] || reasonCode : null;
         return (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 2, alignItems: 'flex-start' }}>
@@ -1441,6 +1507,7 @@ const DefectAudit: React.FC = () => {
                 totalDefects={totalDefects}
                 setDefects={setDefects}
                 sourceCode={sourceCode}
+                sourceLoadError={sourceLoadError}
                 componentSummary={componentSummary}
                 taskId={scanScope.taskId}
                 engine={scanScope.engine}

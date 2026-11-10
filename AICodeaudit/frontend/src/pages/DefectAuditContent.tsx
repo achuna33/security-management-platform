@@ -76,6 +76,8 @@ import {
   EMPTY_DEFECT_FILTERS,
   HIT_FILTER_OPTIONS,
   SEVERITY_FILTER_OPTIONS,
+  classifyAiConclusion,
+  classifyHit,
   filterDefects,
   type DefectFilterState,
 } from '../utils/defectFilters';
@@ -228,6 +230,8 @@ type DefectAuditContentProps = {
 
   setDefects: React.Dispatch<React.SetStateAction<DefectAuditRecord[]>>;
   sourceCode: string;
+  /** 源码加载失败原因（null=正常）；非空时代码面板渲染错误态，报错文案不混入代码正文 */
+  sourceLoadError: string | null;
   componentSummary?: { totalComponents?: number; totalComponentVulns?: number };
   taskId?: number;
   engine?: string;
@@ -1507,17 +1511,39 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
     }));
   }, [allDefects]);
 
-  // 快捷芯片的实时命中数：点按前先看到每个范围还剩多少待处理
+  // 快捷芯片的实时命中数：点按前先看到每个范围还剩多少待处理。
+  // 内存整改 P2-D3：单遍累计——原实现每个预设各跑一次全量 filterDefects（O(7n)），
+  // 万级数据下每次 defects 数组身份变化（补页/回写）都重算 7 遍；改为每条记录
+  // 一次性评估全部预设维度（判定逻辑与 filterDefects/classifyAiConclusion 同源）
   const scopeCounts = useMemo(() => {
     const counts = {} as Record<DefectQuickFilterKey, number>;
-    QUICK_FILTER_PRESETS
-      .filter((preset) => visibleQuickFilterKeys.includes(preset.key))
-      .forEach((preset) => {
-        counts[preset.key] = filterDefects(
-          allDefects,
-          { ...EMPTY_DEFECT_FILTERS, ...preset.filters }
-        ).length;
-      });
+    const enabled = QUICK_FILTER_PRESETS.filter((preset) => visibleQuickFilterKeys.includes(preset.key));
+    if (enabled.length === 0) return counts;
+    for (const preset of enabled) counts[preset.key] = 0;
+    for (const item of allDefects) {
+      const severity = (item.severity || '').toUpperCase();
+      const status = item.status || 'open';
+      const conclusion = classifyAiConclusion(item);
+      const hitClass = classifyHit(item.hit, item.proofStatus);
+      const pathTotal = item.pathTotal ?? null;
+      const pathCompleted = item.pathCompleted ?? null;
+      for (const preset of enabled) {
+        let match = true;
+        if (preset.filters.severities?.length) match = match && preset.filters.severities.includes(severity);
+        if (match && preset.filters.statuses?.length) match = match && preset.filters.statuses.includes(status);
+        if (match && preset.filters.aiConclusions?.length) match = match && preset.filters.aiConclusions.includes(conclusion);
+        if (match && preset.filters.hits?.length) match = match && preset.filters.hits.includes(hitClass);
+        if (match && preset.filters.suggestionMismatch) {
+          match = match && Boolean(item.aiSuggestedStatus && item.aiSuggestedStatus !== status);
+        }
+        // 与 filterDefects 同口径：无路径统计（存量/无证据）不匹配多路径/部分路径
+        if (match && preset.filters.pathMulti) match = match && (pathTotal ?? 0) > 1;
+        if (match && preset.filters.pathPartial) {
+          match = match && (pathCompleted ?? 0) > 0 && (pathCompleted ?? 0) < (pathTotal ?? 0);
+        }
+        if (match) counts[preset.key] += 1;
+      }
+    }
     return counts;
   }, [allDefects, visibleQuickFilterKeys]);
 
@@ -1640,13 +1666,26 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
     return map;
   }, [defects]);
 
+  /** callGraph 侧栏解析缓存（P2-D3）：defectId → { 原始字符串引用, 解析产物 }，引用不变复用 */
+  const callGraphParseCacheRef = useRef(new Map<number, { source: string; paths: DefectSidebarPath[] | null }>());
+
   const sidebarPathsByDefectId = useMemo(() => {
     const result = new Map<number, DefectSidebarPath[]>();
     defects.forEach((defect) => {
       if (!defect.callGraph) return;
+      // 内存整改 P2-D3：按 defectId 缓存解析结果（callGraph 字符串引用未变即复用）——
+      // defects 数组身份每次补页/回写都会变化，逐条 30KB+ JSON.parse 是 O(n) 重算热点
+      const cached = callGraphParseCacheRef.current.get(defect.id);
+      if (cached && cached.source === defect.callGraph) {
+        if (cached.paths) result.set(defect.id, cached.paths);
+        return;
+      }
       try {
         const rawCallGraph = JSON.parse(defect.callGraph) as CallGraphRecord;
-        if (!rawCallGraph.mapperCallerGraph?.chains?.length) return;
+        if (!rawCallGraph.mapperCallerGraph?.chains?.length) {
+          callGraphParseCacheRef.current.set(defect.id, { source: defect.callGraph, paths: null });
+          return;
+        }
         const candidates = [
           rawCallGraph,
           ...rawCallGraph.mapperCallerGraph.chains,
@@ -1659,23 +1698,22 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
         const paths = Array.from(unique.values());
         const longest = selectLongestCallGraph(rawCallGraph);
         const longestKey = callGraphPathKey(longest);
-        result.set(
-          defect.id,
-          paths.map((path) => {
-            const nodes = callGraphPathNodes(path);
-            const firstNode = nodes[0] || '';
-            const lastNode = nodes[nodes.length - 1] || '';
-            return {
-              key: callGraphPathKey(path),
-              label: `${callGraphNodeCompactDisplayName(path, firstNode)} -> ${callGraphNodeCompactDisplayName(path, lastNode)}`,
-              subtitle: `${nodes.length} 个节点${callGraphPathKey(path) === longestKey ? ' · 最长调用链' : ''}`,
-            };
-          }).sort((left, right) => {
-            if (left.key === longestKey) return -1;
-            if (right.key === longestKey) return 1;
-            return left.key.localeCompare(right.key);
-          })
-        );
+        const sidebarPaths = paths.map((path) => {
+          const nodes = callGraphPathNodes(path);
+          const firstNode = nodes[0] || '';
+          const lastNode = nodes[nodes.length - 1] || '';
+          return {
+            key: callGraphPathKey(path),
+            label: `${callGraphNodeCompactDisplayName(path, firstNode)} -> ${callGraphNodeCompactDisplayName(path, lastNode)}`,
+            subtitle: `${nodes.length} 个节点${callGraphPathKey(path) === longestKey ? ' · 最长调用链' : ''}`,
+          };
+        }).sort((left, right) => {
+          if (left.key === longestKey) return -1;
+          if (right.key === longestKey) return 1;
+          return left.key.localeCompare(right.key);
+        });
+        callGraphParseCacheRef.current.set(defect.id, { source: defect.callGraph, paths: sidebarPaths });
+        result.set(defect.id, sidebarPaths);
       } catch {
         // 单条漏洞的调用图异常不影响侧栏其它内容。
       }
@@ -2767,6 +2805,29 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
                                   </CodeBlock>
                                 )}
                               </>
+                            ) : props.sourceLoadError ? (
+                              <div
+                                style={{
+                                  padding: '14px 16px',
+                                  background: tokens.color.risk.high.bg,
+                                  borderRadius: 6,
+                                  border: `1px solid ${tokens.color.border.default}`,
+                                }}
+                              >
+                                <Text strong style={{ fontSize: 12, color: tokens.color.text.primary }}>
+                                  源码加载失败
+                                </Text>
+                                <div style={{ marginTop: 6 }}>
+                                  <Text type="secondary" style={{ fontSize: 12, overflowWrap: 'anywhere' }}>
+                                    {props.sourceLoadError}
+                                  </Text>
+                                </div>
+                                <div style={{ marginTop: 6 }}>
+                                  <Text type="secondary" style={{ fontSize: 12 }}>
+                                    可尝试切换其它漏洞/调用点重新加载；若持续失败，请检查项目归档是否包含该文件。
+                                  </Text>
+                                </div>
+                              </div>
                             ) : (
                               <div
                                 style={{

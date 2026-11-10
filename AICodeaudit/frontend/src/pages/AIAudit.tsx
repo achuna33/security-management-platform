@@ -32,6 +32,8 @@ import VulnFindingsTable, { type VulnScriptResult } from '../components/VulnFind
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { useThemeTokens } from '../hooks/useThemeTokens';
+import { createStreamBuffer } from '../hooks/useStreamFlush';
+import LazyDetails from '../components/LazyDetails';
 import { buildAiAuditGlobalCss, buildAiAuditTokens, type AiAuditTokens } from '../themes/aiAuditStyles';
 
 /** 过滤上游流式控制事件名（历史遗留 Dify 命名，兼容旧记录） */
@@ -62,6 +64,40 @@ function isModelFailureText(text: string | null | undefined): boolean {
 
 /** 模型类错误对最终用户的指引（配置入口在项目配置页，本页无配置能力） */
 const MODEL_FAILURE_GUIDE = '请到「应用列表 → 目标系统 → 项目配置 → 扫描策略」检查审计/RAG 模型绑定后，在下方输入框重试。';
+
+// ── 长内容惰性渲染（内存整改 C1，见《开发设计方案-前端大内容内存崩溃整改.md》§3.3）────
+// 内嵌缺陷审计会把完整 prompt/answer 写进消息（数据不截断），但 DOM 若随之线性膨胀
+// 即崩溃主因——超阈值消息默认只挂载预览，首次展开才全文渲染，收起即释放 DOM。
+const LAZY_CONTENT_THRESHOLD = 6 * 1024;
+const LAZY_PREVIEW_CHARS = 2048;
+/** 历史分页页大小（P1）：首屏只拉最近一页，更早的按需 prepend */
+const CHAT_HISTORY_PAGE_SIZE = 50;
+
+const LazyContent: React.FC<{ text: string; theme: AiAuditTokens; isStreaming?: boolean }> = ({ text, theme, isStreaming }) => {
+  const [expanded, setExpanded] = useState(false);
+  // 流式气泡始终直出（正在打字的内容不宜折叠；写放大已由 SSE 合帧节流控制）
+  if (isStreaming || text.length <= LAZY_CONTENT_THRESHOLD) {
+    return (
+      <div className="audit-markdown">
+        <ReactMarkdown remarkPlugins={[remarkGfm]}>{text}</ReactMarkdown>
+      </div>
+    );
+  }
+  return (
+    <>
+      <div className="audit-markdown">
+        <ReactMarkdown remarkPlugins={[remarkGfm]}>{expanded ? text : `${text.slice(0, LAZY_PREVIEW_CHARS)}\n\n…（预览截断）`}</ReactMarkdown>
+      </div>
+      <Button
+        size="small"
+        style={{ height: 24, fontSize: 11, marginTop: 6, color: theme.accent, borderColor: theme.borderSub }}
+        onClick={() => setExpanded((v) => !v)}
+      >
+        {expanded ? '收起完整内容' : `展开完整内容（共 ${text.length.toLocaleString()} 字符）`}
+      </Button>
+    </>
+  );
+};
 
 // ── 类型 ─────────────────────────────────────────────────────────────────────
 type SystemOption = { id: number; systemName: string };
@@ -435,6 +471,10 @@ const AIAudit: React.FC = () => {
 
   const chatEsRef = useRef<EventSource | null>(null);
   const sendingRef = useRef(false);
+  /** 历史分页游标（P1）：最近已加载页号；「加载更早消息」在此基础上 +1 */
+  const historyPageRef = useRef(0);
+  const [historyHasMore, setHistoryHasMore] = useState(false);
+  const [loadingEarlier, setLoadingEarlier] = useState(false);
   /** 在跑对话请求的 requestId（「停止」按钮 → POST /chat/cancel 精确中断当前轮） */
   const activeChatRequestIdRef = useRef<string | null>(null);
   /** 在跑请求的本地收口函数（「停止」即恢复 UI：立即 finalize，保留已流出的部分内容） */
@@ -565,11 +605,17 @@ const AIAudit: React.FC = () => {
     } else if (scene === 'audit_chat' && activeSessionIdRef.current != null) {
       params.append('sessionId', String(activeSessionIdRef.current));
     }
+    // 内存整改 P1：只拉最近一页（更早的经「加载更早消息」按需 prepend），
+    // 长会话（含内嵌缺陷审计的全量 prompt）不再整体进 state
+    params.append('page', '0');
+    params.append('size', String(CHAT_HISTORY_PAGE_SIZE));
     try {
       const data = await get<{ conversationId?: string | null; sessionId?: number | null; messages?: Array<Record<string, unknown>> }>(
         `/api/ai-audit/chat/history?${params.toString()}`
       );
       if (chatHistoryReqSeqRef.current !== reqSeq) return;
+      historyPageRef.current = 0;
+      setHistoryHasMore(Boolean(data?.hasMore));
       const history = Array.isArray(data?.messages) ? data.messages : [];
       const mapped = history.length > 0 ? mapHistoryToMessages(history) : [];
       const localActive = lastLocalMessageAtRef.current > requestStartedAt;
@@ -645,6 +691,52 @@ const AIAudit: React.FC = () => {
     fetchChatHistory();
   }, [fetchChatHistory]);
 
+  /**
+   * 加载更早消息（P1 分页 prepend）：按 backendId 去重后前插；
+   * 保持滚动锚点（prepend 会把内容向下推，记录前后 scrollHeight 差值补偿）。
+   */
+  const loadEarlierMessages = useCallback(async () => {
+    if (loadingEarlier) return;
+    const scene = chatSceneView;
+    const nextPage = historyPageRef.current + 1;
+    setLoadingEarlier(true);
+    try {
+      const params = new URLSearchParams({ userId });
+      if (resolvedSystemId) params.append('systemId', String(resolvedSystemId));
+      if (resolvedProjectId) params.append('projectId', String(resolvedProjectId));
+      params.append('scene', scene);
+      if (scene === 'audit_chat' && activeSessionIdRef.current != null) {
+        params.append('sessionId', String(activeSessionIdRef.current));
+      }
+      params.append('page', String(nextPage));
+      params.append('size', String(CHAT_HISTORY_PAGE_SIZE));
+      const data = await get<{ messages?: Array<Record<string, unknown>>; hasMore?: boolean }>(
+        `/api/ai-audit/chat/history?${params.toString()}`
+      );
+      const mapped = mapHistoryToMessages(Array.isArray(data?.messages) ? data.messages : []);
+      if (mapped.length === 0) {
+        setHistoryHasMore(false);
+        return;
+      }
+      historyPageRef.current = nextPage;
+      setHistoryHasMore(Boolean(data?.hasMore));
+      const el = chatScrollRef.current;
+      const prevHeight = el?.scrollHeight ?? 0;
+      setMessages((prev) => {
+        const existKeys = new Set(prev.map((m) => (m.backendId != null ? `b:${m.backendId}` : m.id)));
+        const fresh = mapped.filter((m) => !existKeys.has(m.backendId != null ? `b:${m.backendId}` : m.id));
+        return fresh.length > 0 ? [...fresh, ...prev] : prev;
+      });
+      window.requestAnimationFrame(() => {
+        if (el) el.scrollTop += el.scrollHeight - prevHeight;
+      });
+    } catch {
+      antdMessage.error('加载更早消息失败');
+    } finally {
+      setLoadingEarlier(false);
+    }
+  }, [loadingEarlier, chatSceneView, userId, resolvedSystemId, resolvedProjectId, mapHistoryToMessages]);
+
   const handleSend = useCallback(() => {
     if (chatSceneView !== 'audit_chat') {
       antdMessage.info('当前为历史回看模式，请切换到“主聊天”后发送');
@@ -687,9 +779,32 @@ const AIAudit: React.FC = () => {
     let currentToolTrace: ToolTraceEntry[] = [];
     // complete 事件回传的落库消息 id（消息级产物下载立即可用，不必等历史刷新）
     let backendMessageId: number | undefined;
+    // 流式合帧缓冲（内存整改 C2）：thinking/answer chunk 批量应用，避免每 chunk 触发
+    // setState → ReactMarkdown 整段重解析的写放大；finalize 前强制 flush 保证零丢帧
+    type StreamOp = { kind: 'thinking' | 'answer' | 'full'; text: string };
+    const streamBuf = createStreamBuffer<StreamOp>((ops) => {
+      if (ops.length === 0) return;
+      let thinkingDelta = '';
+      let answerDelta = '';
+      let fullText: string | null = null;
+      for (const op of ops) {
+        if (op.kind === 'thinking') thinkingDelta += op.text;
+        else if (op.kind === 'full') fullText = op.text;
+        else answerDelta += op.text;
+      }
+      if (thinkingDelta) setStreamingThinking((prev) => (prev ?? '') + thinkingDelta);
+      if (fullText != null) {
+        setStreamingContent(stripWorkflowNoise(fullText));
+      } else if (answerDelta) {
+        setStreamingContent((prev) => stripWorkflowNoise((prev ?? '') + answerDelta));
+      }
+    });
     const finalizeOnce = (opts?: { errorText?: string }) => {
       if (finalized) return;
       finalized = true;
+      // 收口前冲刷合帧缓冲：残余 chunk 先落 streaming state，再由下方嵌套读取捕获
+      streamBuf.flush();
+      streamBuf.dispose();
       sendingRef.current = false;
       setStreamingContent((finalContent) => {
         setStreamingThinking((finalThinking) => {
@@ -782,13 +897,14 @@ const AIAudit: React.FC = () => {
           setStreamingSkillHit(currentSkillHit);
           return;
         }
-        if (d.thinking) setStreamingThinking((prev) => (prev ?? '') + d.thinking);
-        const full = d.fullAnswer !== undefined && d.fullAnswer !== null ? stripWorkflowNoise(String(d.fullAnswer)) : '';
-        if (full.length > 0) { setStreamingContent(full); }
-        else {
+        if (d.thinking) streamBuf.push({ kind: 'thinking', text: d.thinking });
+        if (d.fullAnswer !== undefined && d.fullAnswer !== null) {
+          const full = String(d.fullAnswer);
+          if (full.length > 0) streamBuf.push({ kind: 'full', text: full });
+        } else {
           const chunk = typeof d.answer === 'string' ? d.answer : (typeof d.message === 'string' ? d.message : '');
           const cleaned = stripWorkflowNoise(chunk);
-          if (cleaned.length > 0) setStreamingContent((prev) => stripWorkflowNoise((prev ?? '') + cleaned));
+          if (cleaned.length > 0) streamBuf.push({ kind: 'answer', text: cleaned });
         }
         if (d.conversation_id) setConversationId(d.conversation_id);
         // 新建会话在服务端落库后经 SSE 回传真实会话 id，草稿态立即转为已选会话
@@ -855,7 +971,7 @@ const AIAudit: React.FC = () => {
         const isDone = entry.status === 'done';
         const tone = isRunning ? '#1677ff' : isDone ? '#52c41a' : '#ff4d4f';
         return (
-          <details
+          <LazyDetails
             key={entry.seq}
             style={{
               border: `1px solid ${isRunning ? 'rgba(22,119,255,0.45)' : T.borderSub}`,
@@ -866,28 +982,31 @@ const AIAudit: React.FC = () => {
               fontSize: 11,
               fontFamily: T.fontMono,
             }}
-          >
-            <summary style={{ cursor: 'pointer', listStyle: 'none', userSelect: 'none', display: 'flex', alignItems: 'center', gap: 8 }}>
-              <span style={{ fontSize: 12 }}>{meta.icon}</span>
-              <span style={{ color: T.text, fontWeight: 600 }}>{meta.label}</span>
-              {entry.args && entry.args !== '{}' && (
-                <span style={{ color: T.textMuted, opacity: 0.75, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 320 }}>
-                  {entry.args}
+            summary={(
+              <>
+                <span style={{ fontSize: 12 }}>{meta.icon}</span>
+                <span style={{ color: T.text, fontWeight: 600 }}>{meta.label}</span>
+                {entry.args && entry.args !== '{}' && (
+                  <span style={{ color: T.textMuted, opacity: 0.75, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 320 }}>
+                    {entry.args}
+                  </span>
+                )}
+                <span style={{ marginLeft: 'auto', display: 'inline-flex', alignItems: 'center', gap: 6, color: tone }}>
+                  {isRunning && <Spin size="small" />}
+                  {isDone && <span>✓ {formatStepMs(entry.durationMs)}</span>}
+                  {entry.status === 'error' && <span title={entry.error}>✗ 失败</span>}
                 </span>
-              )}
-              <span style={{ marginLeft: 'auto', display: 'inline-flex', alignItems: 'center', gap: 6, color: tone }}>
-                {isRunning && <Spin size="small" />}
-                {isDone && <span>✓ {formatStepMs(entry.durationMs)}</span>}
-                {entry.status === 'error' && <span title={entry.error}>✗ 失败</span>}
-              </span>
-            </summary>
+              </>
+            )}
+            summaryStyle={{ display: 'flex', alignItems: 'center', gap: 8 }}
+          >
             {(entry.args || entry.error) && (
               <div style={{ marginTop: 6, whiteSpace: 'pre-wrap', wordBreak: 'break-all', color: T.textSub, lineHeight: 1.6 }}>
                 {entry.args && <div>参数：{entry.args}</div>}
                 {entry.error && <div style={{ color: '#ff4d4f' }}>错误：{entry.error}</div>}
               </div>
             )}
-          </details>
+          </LazyDetails>
         );
       })}
     </div>
@@ -1411,24 +1530,21 @@ const AIAudit: React.FC = () => {
           {showCard && (
           <div className={`audit-message-card ${isUser ? 'is-user' : ''} ${msg.category ? `is-${msg.category}` : ''}`}>
             {showThinking && (
-              <details open={thinkingOpen} style={{ marginBottom: 10 }}>
-                <summary
-                  style={{
-                    fontSize: 10,
-                    color: T.textMuted,
-                    cursor: 'pointer',
-                    userSelect: 'none',
-                    listStyle: 'none',
-                    fontFamily: T.fontMono,
-                    letterSpacing: '0.05em',
-                  }}
-                >
-                  {thinkingOpen ? '▾ thinking...' : '▸ show thinking'}
-                </summary>
+              <LazyDetails
+                open={thinkingOpen}
+                style={{ marginBottom: 10 }}
+                summary={thinkingOpen ? '▾ thinking...' : '▸ show thinking'}
+                summaryStyle={{
+                  fontSize: 10,
+                  color: T.textMuted,
+                  fontFamily: T.fontMono,
+                  letterSpacing: '0.05em',
+                }}
+              >
                 <pre className="audit-message-thinking">
                   {parsed.thinking}
                 </pre>
-              </details>
+              </LazyDetails>
             )}
             <div
               style={{
@@ -1468,22 +1584,18 @@ const AIAudit: React.FC = () => {
                       {MODEL_FAILURE_GUIDE}
                     </div>
                   )}
-                  <details style={{ marginBottom: 8 }}>
-                    <summary
-                      style={{
-                        fontSize: 10,
-                        color: T.textMuted,
-                        cursor: 'pointer',
-                        userSelect: 'none',
-                        listStyle: 'none',
-                        fontFamily: T.fontMono,
-                        letterSpacing: '0.05em',
-                      }}
-                    >
-                      ▸ 技术详情
-                    </summary>
+                  <LazyDetails
+                    style={{ marginBottom: 8 }}
+                    summary="▸ 技术详情"
+                    summaryStyle={{
+                      fontSize: 10,
+                      color: T.textMuted,
+                      fontFamily: T.fontMono,
+                      letterSpacing: '0.05em',
+                    }}
+                  >
                     <pre className="audit-message-thinking">{parsed.content}</pre>
-                  </details>
+                  </LazyDetails>
                   {!isStreaming && (() => {
                     // 本轮失败记住的原文优先；历史错误兜底取会话里最后一条用户提问
                     const retryText = lastFailedPrompt
@@ -1505,9 +1617,7 @@ const AIAudit: React.FC = () => {
                 </>
               ) : (
                 <>
-                  <div className="audit-markdown">
-                    <ReactMarkdown remarkPlugins={[remarkGfm]}>{parsed.content}</ReactMarkdown>
-                  </div>
+                  <LazyContent text={parsed.content} theme={T} isStreaming={isStreaming} />
                   {isStreaming && <span className="cursor-blink" />}
                 </>
               )}
@@ -1800,6 +1910,18 @@ const AIAudit: React.FC = () => {
               )}
 
               <div ref={chatScrollRef} className="audit-message-list audit-scroll">
+                {historyHasMore && (
+                  <div style={{ display: 'flex', justifyContent: 'center', padding: '6px 0 10px' }}>
+                    <Button
+                      size="small"
+                      loading={loadingEarlier}
+                      style={{ height: 26, fontSize: 12, color: T.textSub, borderColor: T.borderSub }}
+                      onClick={() => { void loadEarlierMessages(); }}
+                    >
+                      加载更早消息
+                    </Button>
+                  </div>
+                )}
                 {visibleMessages.map((m) => renderBubble(m))}
 
                 {(streamingContent !== null || streamingThinking !== null || streamingToolTrace.length > 0) && renderBubble(

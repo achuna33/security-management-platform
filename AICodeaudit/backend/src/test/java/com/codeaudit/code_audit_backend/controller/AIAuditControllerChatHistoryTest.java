@@ -143,7 +143,7 @@ class AIAuditControllerChatHistoryTest {
                         message(2L, 11L, "assistant", "response", "存在漏洞！", 1500L))));
 
         ResponseEntity<Map<String, Object>> resp =
-                controller.getChatHistory(null, null, 7L, "defect_audit:123", null, null, null);
+                controller.getChatHistory(null, null, 7L, "defect_audit:123", null, null, null, null, null, null, null);
 
         Map<String, Object> body = resp.getBody();
         assertEquals("conv-path", body.get("conversationId"));
@@ -172,7 +172,7 @@ class AIAuditControllerChatHistoryTest {
                         message(2L, 11L, "assistant", "response", "链路级回答", 2000L))));
 
         ResponseEntity<Map<String, Object>> resp =
-                controller.getChatHistory(null, null, 7L, "defect_audit:123", null, null, null);
+                controller.getChatHistory(null, null, 7L, "defect_audit:123", null, null, null, null, null, null, null);
 
         List<?> messages = (List<?>) resp.getBody().get("messages");
         assertEquals(3, messages.size());
@@ -192,7 +192,7 @@ class AIAuditControllerChatHistoryTest {
                         message(1L, 11L, "user", "prompt", "链路级 prompt", 1000L))));
 
         ResponseEntity<Map<String, Object>> resp =
-                controller.getChatHistory(null, null, 7L, "defect_audit:123:p:abcd", null, null, null);
+                controller.getChatHistory(null, null, 7L, "defect_audit:123:p:abcd", null, null, null, null, null, null, null);
 
         assertEquals(1, ((List<?>) resp.getBody().get("messages")).size());
         verify(sessionRepository, never())
@@ -243,7 +243,7 @@ class AIAuditControllerChatHistoryTest {
                         message(1L, 21L, "user", "prompt", "旧会话首条提问", 900L))));
 
         ResponseEntity<Map<String, Object>> resp =
-                controller.getChatHistory(null, null, 7L, "audit_chat", null, null, 21L);
+                controller.getChatHistory(null, null, 7L, "audit_chat", null, null, 21L, null, null, null, null);
 
         Map<String, Object> body = resp.getBody();
         assertEquals("conv-older", body.get("conversationId"));
@@ -269,7 +269,7 @@ class AIAuditControllerChatHistoryTest {
                         message(2L, 30L, "user", "prompt", "本项目的提问", 400L))));
 
         ResponseEntity<Map<String, Object>> resp =
-                controller.getChatHistory(null, null, 7L, "audit_chat", null, null, 99L);
+                controller.getChatHistory(null, null, 7L, "audit_chat", null, null, 99L, null, null, null, null);
 
         assertEquals(30L, resp.getBody().get("sessionId"));
         assertEquals("本项目的提问",
@@ -307,7 +307,7 @@ class AIAuditControllerChatHistoryTest {
 
         // 客户端伪造他人 userId——必须被忽略
         ResponseEntity<Map<String, Object>> resp =
-                controller.getChatHistory("victim-user", null, null, "audit_chat", null, null, null);
+                controller.getChatHistory("victim-user", null, null, "audit_chat", null, null, null, null, null, null, null);
 
         assertEquals(1, ((List<?>) resp.getBody().get("messages")).size());
         verify(sessionRepository).findActiveByScope(
@@ -388,7 +388,7 @@ class AIAuditControllerChatHistoryTest {
                 .thenReturn(new ArrayList<>(Collections.singletonList(withExport)));
 
         ResponseEntity<Map<String, Object>> resp =
-                controller.getChatHistory(null, null, 7L, "audit_chat", null, null, null);
+                controller.getChatHistory(null, null, 7L, "audit_chat", null, null, null, null, null, null, null);
 
         Map<?, ?> skillHit = (Map<?, ?>) ((Map<?, ?>) ((List<?>) resp.getBody().get("messages")).get(0)).get("skillHit");
         assertTrue(skillHit != null, "skillHit 摘要应保留");
@@ -396,6 +396,105 @@ class AIAuditControllerChatHistoryTest {
         Map<?, ?> export = (Map<?, ?>) skillHit.get("export");
         assertTrue(export != null && "dep.csv".equals(export.get("filename")), "export 摘要应保留");
         assertEquals(3, ((Number) export.get("rows")).intValue());
+    }
+
+    // ── 前端内存整改 P1：分页 / view=summary / defectId 过滤（§4.1）──────────────
+
+    private static AiChatMessage messageWithThinking(long id, long sessionId, String content,
+                                                     String thinking, String metadataJson, long time) {
+        AiChatMessage m = message(id, sessionId, "assistant", "batch_defect", content, time);
+        m.setThinking(thinking);
+        m.setContextMetadataJson(metadataJson);
+        return m;
+    }
+
+    @Test
+    void paginationReturnsLatestPageInChronologicalOrder() {
+        AiChatSession mine = session(40L, "batch_audit:159", "conv", 5000L);
+        when(sessionRepository.findById(40L)).thenReturn(java.util.Optional.of(mine));
+        when(messageRepository.findBySessionIdOrderByMessageTimeAscIdAsc(40L))
+                .thenReturn(new ArrayList<>(Arrays.asList(
+                        message(1L, 40L, "assistant", "batch_event", "m1", 1000L),
+                        message(2L, 40L, "assistant", "batch_event", "m2", 2000L),
+                        message(3L, 40L, "assistant", "batch_event", "m3", 3000L),
+                        message(4L, 40L, "assistant", "batch_event", "m4", 4000L),
+                        message(5L, 40L, "assistant", "batch_event", "m5", 5000L))));
+
+        ResponseEntity<Map<String, Object>> resp =
+                controller.getChatHistory(null, null, 7L, null, null, null, 40L, 0, 2, null, null);
+
+        Map<String, Object> body = resp.getBody();
+        assertEquals(5L, ((Number) body.get("total")).longValue());
+        assertEquals(Boolean.TRUE, body.get("hasMore"), "还有更早消息");
+        List<?> messages = (List<?>) body.get("messages");
+        assertEquals(2, messages.size(), "page=0 只取最近一页");
+        assertEquals("m4", ((Map<?, ?>) messages.get(0)).get("content"), "页内保持时间正序");
+        assertEquals("m5", ((Map<?, ?>) messages.get(1)).get("content"));
+    }
+
+    @Test
+    void paginationSecondPageAndExhaustion() {
+        AiChatSession mine = session(40L, "batch_audit:159", "conv", 5000L);
+        when(sessionRepository.findById(40L)).thenReturn(java.util.Optional.of(mine));
+        when(messageRepository.findBySessionIdOrderByMessageTimeAscIdAsc(40L))
+                .thenReturn(new ArrayList<>(Arrays.asList(
+                        message(1L, 40L, "assistant", "batch_event", "m1", 1000L),
+                        message(2L, 40L, "assistant", "batch_event", "m2", 2000L),
+                        message(3L, 40L, "assistant", "batch_event", "m3", 3000L))));
+
+        ResponseEntity<Map<String, Object>> page1 =
+                controller.getChatHistory(null, null, 7L, null, null, null, 40L, 1, 2, null, null);
+        assertEquals("m1", ((Map<?, ?>) ((List<?>) page1.getBody().get("messages")).get(0)).get("content"));
+        assertEquals(Boolean.FALSE, page1.getBody().get("hasMore"), "翻完最后一页");
+
+        ResponseEntity<Map<String, Object>> page2 =
+                controller.getChatHistory(null, null, 7L, null, null, null, 40L, 2, 2, null, null);
+        assertTrue(((List<?>) page2.getBody().get("messages")).isEmpty(), "越界页返回空");
+        assertEquals(Boolean.FALSE, page2.getBody().get("hasMore"));
+    }
+
+    @Test
+    void summaryViewStripsThinkingAndToolTrace() {
+        AiChatSession mine = session(40L, "batch_audit:159", "conv", 5000L);
+        when(sessionRepository.findById(40L)).thenReturn(java.util.Optional.of(mine));
+        String metadata = "{\"defectId\":123,\"toolTrace\":[{\"seq\":1,\"tool\":\"read_file\",\"status\":\"done\"}]}";
+        when(messageRepository.findBySessionIdOrderByMessageTimeAscIdAsc(40L))
+                .thenReturn(new ArrayList<>(Collections.singletonList(
+                        messageWithThinking(1L, 40L, "✅ 缺陷 #123 审计完成", "思考过程…", metadata, 1000L))));
+
+        ResponseEntity<Map<String, Object>> summary =
+                controller.getChatHistory(null, null, 7L, null, null, null, 40L, null, null, "summary", null);
+        Map<?, ?> summaryRow = (Map<?, ?>) ((List<?>) summary.getBody().get("messages")).get(0);
+        assertFalse(summaryRow.containsKey("thinking"), "summary 视图不下发 thinking");
+        assertFalse(summaryRow.containsKey("toolTrace"), "summary 视图不下发 toolTrace");
+        assertEquals("✅ 缺陷 #123 审计完成", summaryRow.get("content"), "正文保留");
+        assertEquals(123L, ((Number) summaryRow.get("defectId")).longValue(), "summary 视图回带轻量 defectId 供按需拉取");
+
+        ResponseEntity<Map<String, Object>> full =
+                controller.getChatHistory(null, null, 7L, null, null, null, 40L, null, null, "full", null);
+        Map<?, ?> fullRow = (Map<?, ?>) ((List<?>) full.getBody().get("messages")).get(0);
+        assertEquals("思考过程…", fullRow.get("thinking"), "full 视图行为不变");
+        assertTrue(fullRow.containsKey("toolTrace"));
+    }
+
+    @Test
+    void defectIdFilterReturnsOnlyMatchingMessages() {
+        AiChatSession mine = session(40L, "batch_audit:159", "conv", 5000L);
+        when(sessionRepository.findById(40L)).thenReturn(java.util.Optional.of(mine));
+        when(messageRepository.findBySessionIdOrderByMessageTimeAscIdAsc(40L))
+                .thenReturn(new ArrayList<>(Arrays.asList(
+                        message(1L, 40L, "assistant", "batch_event", "🚀 批量审计已开始", 1000L),
+                        messageWithThinking(2L, 40L, "✅ 缺陷 #123 审计完成", "思考A",
+                                "{\"defectId\":123,\"conclusion\":\"存在漏洞\"}", 2000L),
+                        messageWithThinking(3L, 40L, "✅ 缺陷 #456 审计完成", "思考B",
+                                "{\"defectId\":456,\"conclusion\":\"误报\"}", 3000L))));
+
+        ResponseEntity<Map<String, Object>> resp =
+                controller.getChatHistory(null, null, 7L, null, null, null, 40L, null, null, "full", 123L);
+
+        List<?> messages = (List<?>) resp.getBody().get("messages");
+        assertEquals(1, messages.size(), "只返回 defectId=123 的消息");
+        assertEquals("思考A", ((Map<?, ?>) messages.get(0)).get("thinking"));
     }
 
     @Test

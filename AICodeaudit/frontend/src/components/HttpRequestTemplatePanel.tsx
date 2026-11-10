@@ -52,6 +52,27 @@ const HttpRequestTemplatePanel: React.FC<Props> = ({ record }) => {
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
+  /** 把 {{占位符}} 渲染为醒目的待填标记，避免被误读为请求原文/乱码；纯文本部分原样输出。 */
+  const renderTemplateText = (text: string): React.ReactNode[] =>
+    text.split(/(\{\{[^}]+\}\})/g).map((part, index) => {
+      if (!part.startsWith('{{') || !part.endsWith('}}')) return part;
+      return (
+        <span
+          key={index}
+          title={`待补充字段：${part.slice(2, -2)}`}
+          style={{
+            padding: '0 4px',
+            borderRadius: 4,
+            border: `1px dashed ${tokens.color.status.warning}`,
+            color: tokens.color.status.warning,
+            background: tokens.color.bg.muted,
+          }}
+        >
+          {part}
+        </span>
+      );
+    });
+
   return (
     <section
       aria-label="漏洞 HTTP 请求"
@@ -118,7 +139,7 @@ const HttpRequestTemplatePanel: React.FC<Props> = ({ record }) => {
           fontSize: 12,
           lineHeight: 1.7,
         }}
-      ><code>{selected.requestText}</code></pre>
+      ><code>{renderTemplateText(selected.requestText)}</code></pre>
 
       <Text type="secondary" style={{ display: 'block', fontSize: 12, overflowWrap: 'anywhere' }}>
         {missingLabels.length

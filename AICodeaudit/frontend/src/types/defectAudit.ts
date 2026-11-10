@@ -41,7 +41,14 @@ export type DefectAuditRecord = {
   chainCount?: number | null;
   findingFingerprint?: string | null;
   aiAuditConclusion?: string | null;
+  /**
+   * 完整 AI 审计报告（长 markdown）。内存整改 P2 后分页列表行不再下发该字段（后端剥离），
+   * 仅三种途径持有：① 选中漏洞经 GET /api/defects/{id}/audit-detail 按需拉取后回填；
+   * ② 页内单条审计完成回写（SSE payload 携带）；③ 单条刷新接口回填。
+   */
   aiAuditResult?: string | null;
+  /** 轻量复核分桶码（后端从 aiAuditResult 提取；列表行替代 aiAuditResult 支撑复核标签） */
+  reviewReasonCode?: string | null;
   aiAuditModelAudit?: string | null;
   aiAuditModelAuditProvider?: string | null;
   aiAuditModelRag?: string | null;

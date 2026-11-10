@@ -80,4 +80,101 @@ class DefectControllerTest {
                 .andExpect(jsonPath("$.defects[0].entryReach[0].entryType").value("http"))
                 .andExpect(jsonPath("$.defects[0].entryReach[0].nodes[1]").value("sink-method"));
     }
+
+    // ── 前端内存整改 P2：分页行剥离 aiAuditResult / audit-detail 按需端点（§5.1）──────
+
+    @Test
+    void pagedRowsStripAiAuditResultButKeepLightConclusionFields() throws Exception {
+        VulnerabilityDTO defect = new VulnerabilityDTO();
+        defect.setId(102L);
+        defect.setProjectId(PROJECT_ID);
+        defect.setType("injection");
+        defect.setSeverity("high");
+        defect.setAiAuditResult("{\"is_vulnerable\":\"true\",\"review_reason_code\":\"GUARD_LOW_CONFIDENCE\"}");
+        defect.setAiAuditConclusion("存在漏洞");
+
+        when(componentScanQueryService.getComponentSummary(PROJECT_ID, null, AnalysisEngineCodes.INTERNAL))
+                .thenReturn(Collections.emptyMap());
+        when(vulnerabilityService.getVulnerabilityPage(
+                PROJECT_ID, null, AnalysisEngineCodes.INTERNAL, 0, 500))
+                .thenReturn(pagedResult(defect));
+
+        mockMvc.perform(get("/api/defects")
+                        .param("projectId", "7")
+                        .param("page", "0")
+                        .param("size", "500"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.defects[0].aiAuditConclusion").value("存在漏洞"))
+                .andExpect(jsonPath("$.defects[0].reviewReasonCode").value("GUARD_LOW_CONFIDENCE"))
+                .andExpect(jsonPath("$.defects[0].aiAuditResult").doesNotExist())
+                .andExpect(jsonPath("$.defects[0].callGraph").doesNotExist());
+    }
+
+    @Test
+    void fullModeStillCarriesAiAuditResult() throws Exception {
+        VulnerabilityDTO defect = new VulnerabilityDTO();
+        defect.setId(103L);
+        defect.setProjectId(PROJECT_ID);
+        defect.setType("injection");
+        defect.setSeverity("high");
+        defect.setAiAuditResult("{\"is_vulnerable\":\"true\"}");
+
+        when(componentScanQueryService.getComponentSummary(PROJECT_ID, null, AnalysisEngineCodes.INTERNAL))
+                .thenReturn(Collections.emptyMap());
+        when(vulnerabilityService.getVulnerabilitiesByFilter(
+                PROJECT_ID, null, AnalysisEngineCodes.INTERNAL, null, null))
+                .thenReturn(Collections.singletonList(defect));
+
+        mockMvc.perform(get("/api/defects").param("projectId", "7"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.defects[0].aiAuditResult").exists())
+                .andExpect(jsonPath("$.defects[0].reviewReasonCode").doesNotExist());
+    }
+
+    @Test
+    void auditDetailEndpointReturnsBigFieldsOnDemand() throws Exception {
+        VulnerabilityDTO detail = new VulnerabilityDTO();
+        detail.setId(102L);
+        detail.setAiAuditResult("```json\n{\"is_vulnerable\":\"true\"}\n```");
+        detail.setAiAuditConclusion("存在漏洞");
+        Map<String, Object> packet = new LinkedHashMap<>();
+        packet.put("method", "POST");
+        detail.setHttpRequests(Collections.singletonList(packet));
+
+        when(vulnerabilityService.getVulnerabilityDetail(102L)).thenReturn(detail);
+
+        mockMvc.perform(get("/api/defects/102/audit-detail"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.id").value(102))
+                .andExpect(jsonPath("$.aiAuditResult").isNotEmpty())
+                .andExpect(jsonPath("$.aiAuditConclusion").value("存在漏洞"))
+                .andExpect(jsonPath("$.httpRequests[0].method").value("POST"));
+    }
+
+    @Test
+    void auditDetailEndpoint404OnMissingDefect() throws Exception {
+        when(vulnerabilityService.getVulnerabilityDetail(999L))
+                .thenThrow(new RuntimeException("not found"));
+        mockMvc.perform(get("/api/defects/999/audit-detail"))
+                .andExpect(status().isNotFound());
+    }
+
+    private com.codeaudit.code_audit_backend.dto.VulnerabilityPageDTO pagedResult(VulnerabilityDTO... items) {
+        // VulnerabilityPageDTO 为简单聚合体，反射构造避免测试对 orch 模块内部构造器的硬依赖
+        try {
+            com.codeaudit.code_audit_backend.dto.VulnerabilityPageDTO dto =
+                    com.codeaudit.code_audit_backend.dto.VulnerabilityPageDTO.class.getDeclaredConstructor().newInstance();
+            java.lang.reflect.Field itemsField = com.codeaudit.code_audit_backend.dto.VulnerabilityPageDTO.class
+                    .getDeclaredField("items");
+            itemsField.setAccessible(true);
+            itemsField.set(dto, new java.util.ArrayList<>(Arrays.asList(items)));
+            java.lang.reflect.Field totalField = com.codeaudit.code_audit_backend.dto.VulnerabilityPageDTO.class
+                    .getDeclaredField("total");
+            totalField.setAccessible(true);
+            totalField.setLong(dto, items.length);
+            return dto;
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
 }

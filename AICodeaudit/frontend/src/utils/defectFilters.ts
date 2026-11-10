@@ -42,7 +42,10 @@ export type DefectFilterable = {
   hit?: boolean | number | string | null;
   proofStatus?: string | null;
   aiAuditConclusion?: string;
+  /** 分页列表行剥离 aiAuditResult 后（P2），结论分类依赖该短字段；aiAuditResult 仅在带全文时存在 */
   aiAuditResult?: string;
+  /** 后端提取的轻量复核分桶码（分页行替代 aiAuditResult 支撑复核标签） */
+  reviewReasonCode?: string | null;
   aiSuggestedStatus?: string;
   /** 污点路径统计（无证据时为 null/缺省，视为单路径） */
   pathTotal?: number | null;

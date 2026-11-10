@@ -1520,6 +1520,17 @@ public class AIAuditController {
         }
     }
 
+    /**
+     * 会话历史。前端内存整改 P1（《开发设计方案-前端大内容内存崩溃整改.md》§4.1）新增可选参数，
+     * 不带任何新参数 = 原全量行为逐字节不变（defectPanelHistory 等旧消费方零影响）：
+     * <ul>
+     *   <li>{@code page}：从最近一页往前翻（page=0 = 最近 size 条，返回仍按时间正序）</li>
+     *   <li>{@code size}：页大小，默认 50，上限 200</li>
+     *   <li>{@code view=summary}：不下发 thinking / toolTrace（回放冷进入轻量化）</li>
+     *   <li>{@code defectId}：按消息 contextMetadataJson.defectId 过滤（批量缺陷块按需拉思考过程）</li>
+     * </ul>
+     * 响应附带 {@code total}（过滤后总数）与 {@code hasMore}（是否还有更早消息）。
+     */
     @GetMapping("/chat/history")
     public ResponseEntity<Map<String, Object>> getChatHistory(@RequestParam(required = false) String userId,
                                                               @RequestParam(required = false) Long systemId,
@@ -1527,10 +1538,16 @@ public class AIAuditController {
                                                               @RequestParam(required = false) String scene,
                                                               @RequestParam(required = false) Long pathId,
                                                               @RequestParam(required = false) String pathKeyHash,
-                                                              @RequestParam(required = false) Long sessionId) {
+                                                              @RequestParam(required = false) Long sessionId,
+                                                              @RequestParam(required = false) Integer page,
+                                                              @RequestParam(required = false) Integer size,
+                                                              @RequestParam(required = false, defaultValue = "full") String view,
+                                                              @RequestParam(required = false) Long defectId) {
         String chatUserId = resolveChatUserId(projectId);
         Map<String, Object> result = new HashMap<>();
         String resolvedScene = resolvePathHistoryScene(normalizeScene(scene), pathId, pathKeyHash);
+        boolean summaryView = "summary".equalsIgnoreCase(view);
+        int pageSize = size == null ? 50 : Math.max(1, Math.min(size, 200));
         // 单会话场景支持 sessionId 精确路由（多会话）；聚合场景（all/缺陷级）仍按 scene 展开
         AiChatSession routed = routeSessionById(sessionId, projectId, resolvedScene);
         List<AiChatSession> sessions = routed != null
@@ -1541,6 +1558,8 @@ public class AIAuditController {
             result.put("sessionId", sessionId);
             result.put("messages", Collections.emptyList());
             result.put("scene", resolvedScene);
+            result.put("total", 0);
+            result.put("hasMore", false);
             return ResponseEntity.ok(result);
         }
 
@@ -1566,10 +1585,32 @@ public class AIAuditController {
             }
         } else {
             AiChatSession session = sessions.get(0);
-            records = aiChatMessageRepository.findBySessionIdOrderByMessageTimeAscIdAsc(session.getId());
+            records = new ArrayList<>(aiChatMessageRepository.findBySessionIdOrderByMessageTimeAscIdAsc(session.getId()));
             conversationId = session.getConversationId();
             sessionIdValue = session.getId();
             sceneValue = session.getScene();
+        }
+
+        // defectId 过滤（batch_defect 消息 contextMetadataJson.defectId）
+        if (defectId != null) {
+            List<AiChatMessage> filtered = new ArrayList<>();
+            for (AiChatMessage record : records) {
+                if (messageMetadataDefectIdEquals(record.getContextMetadataJson(), defectId)) {
+                    filtered.add(record);
+                }
+            }
+            records = filtered;
+        }
+
+        // 分页：page=0 取最近一页；返回保持时间正序。hasMore = 还有更早消息
+        long total = records.size();
+        boolean hasMore = false;
+        if (page != null) {
+            int p = Math.max(0, page);
+            int to = (int) Math.max(0L, total - (long) p * pageSize);
+            int from = (int) Math.max(0L, total - (long) (p + 1) * pageSize);
+            hasMore = from > 0;
+            records = new ArrayList<>(records.subList(from, to));
         }
 
         List<Map<String, Object>> messages = new ArrayList<>();
@@ -1579,7 +1620,16 @@ public class AIAuditController {
             row.put("role", record.getRole());
             row.put("category", record.getCategory());
             row.put("content", record.getContent());
-            row.put("thinking", record.getThinking());
+            // summary 视图不下发 thinking（批量回放冷进入轻量化；按需经 defectId&view=full 再取），
+            // 但回带轻量 defectId 标量，供前端回放行渲染「查看思考过程」按需入口
+            if (summaryView) {
+                Long metaDefectId = extractMetadataDefectId(record.getContextMetadataJson());
+                if (metaDefectId != null) {
+                    row.put("defectId", metaDefectId);
+                }
+            } else {
+                row.put("thinking", record.getThinking());
+            }
             row.put("timestamp", record.getMessageTime());
             HitDefectAuditModelSnapshot modelSnapshot = readModelSnapshot(record.getModelSnapshotJson());
             if (modelSnapshot != null) {
@@ -1592,10 +1642,12 @@ public class AIAuditController {
                 skillHit.remove("toolTrace");
                 row.put("skillHit", skillHit);
             }
-            // chat Agent 循环工具轨迹（无循环/旧消息为 null，前端按无轨迹渲染）
-            List<Map<String, Object>> toolTrace = readToolTraceMetadata(record.getContextMetadataJson());
-            if (toolTrace != null) {
-                row.put("toolTrace", toolTrace);
+            // chat Agent 循环工具轨迹（无循环/旧消息为 null，前端按无轨迹渲染）；summary 视图不下发
+            if (!summaryView) {
+                List<Map<String, Object>> toolTrace = readToolTraceMetadata(record.getContextMetadataJson());
+                if (toolTrace != null) {
+                    row.put("toolTrace", toolTrace);
+                }
             }
             messages.add(row);
         }
@@ -1603,6 +1655,8 @@ public class AIAuditController {
         result.put("sessionId", sessionIdValue);
         result.put("scene", sceneValue);
         result.put("messages", messages);
+        result.put("total", total);
+        result.put("hasMore", hasMore);
         return ResponseEntity.ok(result);
     }
 
@@ -2348,9 +2402,39 @@ public class AIAuditController {
         }
     }
 
-    /** chat 消息的技能命中元数据（contextMetadataJson）→ Map；非法/缺失返回 null。 */
-    private Map<String, Object> readSkillHitMetadata(String raw) {
+    /** 批量缺陷消息（batch_defect）的 contextMetadataJson.defectId 匹配；非法/缺失返回 false。 */
+    private boolean messageMetadataDefectIdEquals(String raw, Long defectId) {
+        Long parsed = extractMetadataDefectId(raw);
+        return parsed != null && parsed.equals(defectId);
+    }
+
+    /** 提取 contextMetadataJson.defectId（Long）；非法/缺失返回 null。 */
+    private Long extractMetadataDefectId(String raw) {
         if (raw == null || raw.trim().isEmpty()) {
+            return null;
+        }
+        try {
+            Map<String, Object> parsed = objectMapper.readValue(raw,
+                    new com.fasterxml.jackson.core.type.TypeReference<Map<String, Object>>() {});
+            Object value = parsed.get("defectId");
+            if (value instanceof Number) {
+                return ((Number) value).longValue();
+            }
+            if (value instanceof String) {
+                try {
+                    return Long.parseLong((String) value);
+                } catch (NumberFormatException e) {
+                    return null;
+                }
+            }
+            return null;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** chat 消息的技能命中元数据（contextMetadataJson）→ Map；非法/缺失返回 null。 */
+    private Map<String, Object> readSkillHitMetadata(String raw) {        if (raw == null || raw.trim().isEmpty()) {
             return null;
         }
         try {

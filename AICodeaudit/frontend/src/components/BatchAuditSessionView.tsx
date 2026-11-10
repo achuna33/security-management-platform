@@ -5,6 +5,12 @@
  * 回放链：终态冷进入（刷新/切回历史会话）经 /chat/history?sessionId= 读取
  *        BatchAuditSessionRecorder 落库的消息（batch_event / batch_defect + thinking + toolTrace）。
  * 视觉语言沿用工作台：thinking 折叠 + 打字光标语义、工具卡片（running→done/error）、antd Progress。
+ *
+ * 内存护栏（P0，见《开发设计方案-前端大内容内存崩溃整改.md》§3.2）：
+ * - SSE 思考流 chunk 经 keyed stream buffer 合帧（~120ms 批量应用），不再每帧整数组拷贝；
+ * - 缺陷终态即弃 thinking/answer 全文（完整结论在块上、完整审计结果在漏洞台账），思考过程按需拉取；
+ * - 活跃块实时视图 128KB 尾部护栏（服务端落库本身 20KB 上限，此护栏仅防单条病态长流）；
+ * - 事件行超上限折叠最旧为计数行。
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -14,8 +20,10 @@ import { StopOutlined, ThunderboltOutlined } from '@ant-design/icons';
 import { createAuthEventSource, get, post } from '../utils/api';
 import { buildAiAuditTokens } from '../themes/aiAuditStyles';
 import { useThemeTokens } from '../hooks/useThemeTokens';
+import { createKeyedStreamBuffer } from '../hooks/useStreamFlush';
 import { formatMs, toolIcon, toolLabel } from '../utils/toolTimeline';
 import BatchReportModal from './BatchReportModal';
+import LazyDetails from './LazyDetails';
 
 const { Text } = Typography;
 
@@ -51,9 +59,14 @@ interface DefectBlock {
   meta?: string;
   status: DefectStatus;
   conclusion?: string | null;
+  /** 仅 auditing 期间驻留；终态即弃（完整过程服务端留痕，按需拉取） */
   thinking: string;
   thinkingLive: boolean;
   answer: string;
+  /** 实时护栏触发过折叠（128KB 尾部保留） */
+  thinkingTruncated?: boolean;
+  /** 本缺陷出现过流式过程（终态后展示「查看思考过程」入口的条件） */
+  streamed?: boolean;
   toolTrace: ToolTraceEntry[];
   seqBase: number;
 }
@@ -66,16 +79,25 @@ interface EventRow {
   ts: string;
 }
 
-/** 回放消息行（终态冷进入，来自 ai_chat_messages） */
+/** 事件护栏计数行：超 MAX_EVENT_ROWS 后最旧 event 行折叠进此行（纯 state，无副作用） */
+interface CollapsedRow {
+  kind: 'collapsed';
+  key: string;
+  count: number;
+}
+
+/** 回放消息行（终态冷进入，来自 ai_chat_messages；summary 视图 thinking 为空、带 defectId 供按需拉取） */
 interface ReplayRow {
   kind: 'replay';
   key: string;
   text: string;
   thinking?: string;
   toolTrace: ToolTraceEntry[];
+  /** summary 回放行携带（后端 contextMetadataJson.defectId）：按需拉思考过程的定位键 */
+  defectId?: number;
 }
 
-type FeedItem = DefectBlock | EventRow | ReplayRow;
+type FeedItem = DefectBlock | EventRow | ReplayRow | CollapsedRow;
 
 const JOB_STATUS_META: Record<string, { color: string; label: string }> = {
   pending: { color: 'default', label: '排队中' },
@@ -93,6 +115,23 @@ const DEFECT_STATUS_META: Record<DefectStatus, { icon: string; label: string; to
 };
 
 const isTerminal = (s?: string | null) => s === 'success' || s === 'failed' || s === 'cancelled';
+
+/** 事件行上限：超出折叠最旧为计数行（event 行小，纯极端护栏） */
+const MAX_EVENT_ROWS = 2000;
+/** 活跃块实时视图护栏：thinking/answer 各自保留尾部上限（服务端落库 20KB/条，此值已超回放保真度） */
+const LIVE_GUARD_CHARS = 128 * 1024;
+const LIVE_GUARD_MARKER = '…（实时视图超长已折叠，完整过程以服务端留痕为准）\n';
+
+/** 追加并施加实时护栏：超限保留尾部 + 截断标记 */
+const appendGuarded = (current: string, delta: string): { text: string; truncated: boolean } => {
+  let text = current + delta;
+  let truncated = false;
+  if (text.length > LIVE_GUARD_CHARS) {
+    text = LIVE_GUARD_MARKER + text.slice(-LIVE_GUARD_CHARS);
+    truncated = true;
+  }
+  return { text, truncated };
+};
 
 const conclusionText = (raw?: string | null): string | null => {
   if (raw == null) return null;
@@ -131,6 +170,8 @@ const BatchAuditSessionView: React.FC<BatchAuditSessionViewProps> = ({
   const esRef = useRef<EventSource | null>(null);
   const feedRef = useRef<HTMLDivElement | null>(null);
   const nearBottomRef = useRef(true);
+  /** SSE 思考流合帧缓冲（惰性初始化：flush 回调引用 upsertDefect，定义见下） */
+  const streamBufRef = useRef<ReturnType<typeof createKeyedStreamBuffer<number, { thinking: string; answer: string }>> | null>(null);
 
   const running = jobStatus == null || !isTerminal(jobStatus.status);
 
@@ -144,7 +185,11 @@ const BatchAuditSessionView: React.FC<BatchAuditSessionViewProps> = ({
     esRef.current?.close();
     esRef.current = null;
   }, []);
-  useEffect(() => () => { stopPolling(); closeSse(); }, [stopPolling, closeSse]);
+  useEffect(() => () => {
+    stopPolling();
+    closeSse();
+    streamBufRef.current?.dispose();
+  }, [stopPolling, closeSse]);
 
   // 自动跟随：仅当用户本来就在底部附近才滚动（思考流高频更新不打断上翻回看）
   useEffect(() => {
@@ -155,11 +200,40 @@ const BatchAuditSessionView: React.FC<BatchAuditSessionViewProps> = ({
   }, [items]);
 
   const pushEvent = useCallback((text: string, tone: EventRow['tone']) => {
-    setItems((prev) => [...prev, {
-      kind: 'event',
-      key: `ev-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      text, tone, ts: nowHHMMSS(),
-    }]);
+    setItems((prev) => {
+      const next = [...prev, {
+        kind: 'event' as const,
+        key: `ev-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        text, tone, ts: nowHHMMSS(),
+      }];
+      // 护栏（纯函数）：event 行超上限时丢弃最旧一行，计数落到置顶 collapsed 行
+      let events = 0;
+      let collapsedIdx = -1;
+      let collapsedCount = 0;
+      for (let i = 0; i < next.length; i += 1) {
+        const it = next[i];
+        if (it.kind === 'event') events += 1;
+        else if (it.kind === 'collapsed') {
+          collapsedIdx = i;
+          collapsedCount = it.count;
+        }
+      }
+      if (events <= MAX_EVENT_ROWS) return next;
+      let droppedOldest = false;
+      const capped = next.filter((it) => {
+        if (!droppedOldest && it.kind === 'event') {
+          droppedOldest = true;
+          return false;
+        }
+        return true;
+      });
+      if (collapsedIdx >= 0) {
+        capped[collapsedIdx] = { kind: 'collapsed', key: 'collapsed-events', count: collapsedCount + 1 };
+      } else {
+        capped.unshift({ kind: 'collapsed', key: 'collapsed-events', count: 1 });
+      }
+      return capped;
+    });
   }, []);
 
   const upsertDefect = useCallback((defectId: number | null, patch: (b: DefectBlock) => DefectBlock, seedTitle?: string) => {
@@ -196,12 +270,37 @@ const BatchAuditSessionView: React.FC<BatchAuditSessionViewProps> = ({
     }));
   }, [upsertDefect]);
 
-  // 终态冷进入：拉会话历史回放（BatchAuditSessionRecorder 落库的 batch_event / batch_defect 消息）
+  // SSE 思考流合帧缓冲：thinking/answer chunk 按 defectId 聚合批量应用（upsertDefect 引用稳定，惰性建一次）
+  if (streamBufRef.current == null) {
+    streamBufRef.current = createKeyedStreamBuffer<number, { thinking: string; answer: string }>((grouped) => {
+      grouped.forEach((chunks, defectId) => {
+        const thinking = chunks.map((c) => c.thinking).join('');
+        const answer = chunks.map((c) => c.answer).join('');
+        upsertDefect(defectId, (b) => {
+          const t = thinking ? appendGuarded(b.thinking, thinking) : null;
+          const a = answer ? appendGuarded(b.answer, answer) : null;
+          return {
+            ...b,
+            streamed: true,
+            thinking: t ? t.text : b.thinking,
+            thinkingTruncated: t?.truncated || b.thinkingTruncated,
+            answer: a ? a.text : b.answer,
+          };
+        });
+      });
+    });
+  }
+  const streamBuf = streamBufRef.current;
+
+  // 终态冷进入：拉会话历史回放（BatchAuditSessionRecorder 落库的 batch_event / batch_defect 消息）。
+  // P1：view=summary 只取最近 100 条轻量摘要（thinking/toolTrace 不进 state），
+  // 单缺陷思考过程由「查看思考过程」按 defectId&view=full 按需拉取
   const loadHistory = useCallback(async () => {
     setLoadingHistory(true);
+    streamBufRef.current?.reset();
     try {
       const data = await get<{ messages?: Array<Record<string, unknown>> }>(
-        `/api/ai-audit/chat/history?projectId=${projectId}&sessionId=${sessionId}`
+        `/api/ai-audit/chat/history?projectId=${projectId}&sessionId=${sessionId}&page=0&size=100&view=summary`
       );
       const rows: FeedItem[] = (data?.messages ?? [])
         .filter((m) => typeof m.content === 'string' && String(m.content).trim().length > 0)
@@ -213,6 +312,7 @@ const BatchAuditSessionView: React.FC<BatchAuditSessionViewProps> = ({
           toolTrace: Array.isArray(m.toolTrace)
             ? (m.toolTrace as ToolTraceEntry[]).map((t, j) => ({ ...t, seq: t.seq ?? j + 1 }))
             : [],
+          defectId: typeof m.defectId === 'number' ? m.defectId : undefined,
         }));
       setItems(rows);
     } catch {
@@ -275,11 +375,10 @@ const BatchAuditSessionView: React.FC<BatchAuditSessionViewProps> = ({
         upsertDefect(defectId, (b) => ({ ...b, thinkingLive: false }));
         return;
       }
-      upsertDefect(defectId, (b) => ({
-        ...b,
-        thinking: thinking ? b.thinking + thinking : b.thinking,
-        answer: answer ? b.answer + answer : b.answer,
-      }));
+      // 流式增量走合帧缓冲：~120ms 按 defectId 聚合批量应用，不再每帧整数组拷贝
+      if (thinking || answer) {
+        streamBuf.push(defectId, { thinking, answer });
+      }
     });
     es.addEventListener('tool', (e) => {
       const d = parse(e);
@@ -304,12 +403,18 @@ const BatchAuditSessionView: React.FC<BatchAuditSessionViewProps> = ({
         : d.isVulnerable != null ? conclusionText(String(d.isVulnerable))
         : d.reason != null ? conclusionText(String(d.reason))
         : d.error != null ? conclusionText(String(d.error)) : null;
+      // 终态即弃全文：thinking/answer 清空（缓冲中的残帧一并丢弃），完整过程服务端留痕；
+      // streamed 标记保留，供「查看思考过程」入口（按需拉取）
+      streamBuf.drop(defectId);
       upsertDefect(defectId, (b) => ({
         ...b,
         title: b.title.startsWith('缺陷 #') ? defectTitle(d, defectId) : b.title,
         status,
         conclusion: conclusion ?? b.conclusion,
         thinkingLive: false,
+        thinking: '',
+        thinkingTruncated: false,
+        answer: '',
       }), defectTitle(d, defectId));
     };
     es.addEventListener('ai_audit_saved', onSettled('saved'));
@@ -322,6 +427,7 @@ const BatchAuditSessionView: React.FC<BatchAuditSessionViewProps> = ({
         ? [`完成 ${num(d.processed) ?? 0}`, `跳过 ${num(d.skippedCount) ?? 0}`, `失败 ${num(d.failedCount) ?? 0}`, `总数 ${num(d.total) ?? 0}`]
         : [];
       pushEvent(`批次结束：${parts.join(' / ')}`, String(d?.status) === 'cancelled' ? 'muted' : 'success');
+      streamBuf.flush();
       closeSse();
     });
     es.addEventListener('job_snapshot', (e) => {
@@ -329,7 +435,7 @@ const BatchAuditSessionView: React.FC<BatchAuditSessionViewProps> = ({
       if (d?.status != null) setJobStatus({ ...(d as unknown as JobStatusInfo), jobId });
     });
     es.addEventListener('error', () => { /* SSE 断开：轮询兜底 */ });
-  }, [appendToolTrace, closeSse, jobId, projectId, pushEvent, upsertDefect]);
+  }, [appendToolTrace, closeSse, jobId, projectId, pushEvent, streamBuf, upsertDefect]);
 
   // 轮询兜底：进度百分比 + 终态收口
   const pollJob = useCallback(() => {
@@ -378,6 +484,31 @@ const BatchAuditSessionView: React.FC<BatchAuditSessionViewProps> = ({
       antdMessage.error('取消请求失败');
     }
   };
+
+  /** 终态缺陷块「查看思考过程」：按需从会话留痕拉取（服务端 thinking ≤20KB/条，view=full 只回该缺陷） */
+  const [thinkingDetail, setThinkingDetail] = useState<Record<number, { loading: boolean; thinking?: string; toolTrace?: ToolTraceEntry[]; error?: boolean }>>({});
+  const handleLoadThinking = useCallback(async (defectId: number) => {
+    if (thinkingDetail[defectId]?.loading) return;
+    setThinkingDetail((prev) => ({ ...prev, [defectId]: { loading: true } }));
+    try {
+      const data = await get<{ messages?: Array<Record<string, unknown>> }>(
+        `/api/ai-audit/chat/history?projectId=${projectId}&sessionId=${sessionId}&defectId=${defectId}&view=full`,
+      );
+      const rows = data?.messages ?? [];
+      const target = rows.find((m) => typeof m.thinking === 'string' && String(m.thinking).trim().length > 0)
+        ?? rows.find((m) => Array.isArray(m.toolTrace) && (m.toolTrace as unknown[]).length > 0);
+      setThinkingDetail((prev) => ({
+        ...prev,
+        [defectId]: {
+          loading: false,
+          thinking: typeof target?.thinking === 'string' ? target.thinking : undefined,
+          toolTrace: Array.isArray(target?.toolTrace) ? target.toolTrace as ToolTraceEntry[] : undefined,
+        },
+      }));
+    } catch {
+      setThinkingDetail((prev) => ({ ...prev, [defectId]: { loading: false, error: true } }));
+    }
+  }, [projectId, sessionId, thinkingDetail]);
 
   // ── 渲染 ─────────────────────────────────────────────────────────────────
   const renderToolTrace = (entries: ToolTraceEntry[]) => (
@@ -450,11 +581,18 @@ const BatchAuditSessionView: React.FC<BatchAuditSessionViewProps> = ({
           </Tag>
         </div>
         {b.toolTrace.length > 0 && renderToolTrace(b.toolTrace)}
+        {b.thinkingTruncated && b.thinking && (
+          <Text type="secondary" style={{ fontSize: 10, display: 'block', marginBottom: 2 }}>
+            实时视图超长已折叠（保留尾部），完整过程以服务端留痕为准
+          </Text>
+        )}
         {b.thinking && (
-          <details open={b.thinkingLive} style={{ marginBottom: b.answer ? 6 : 0 }}>
-            <summary style={{ fontSize: 10, color: T.textMuted, cursor: 'pointer', userSelect: 'none', listStyle: 'none', fontFamily: T.fontMono, letterSpacing: '0.05em' }}>
-              {b.thinkingLive ? '▾ thinking…' : '▸ show thinking'}
-            </summary>
+          <LazyDetails
+            open={b.thinkingLive}
+            style={{ marginBottom: b.answer ? 6 : 0 }}
+            summary={b.thinkingLive ? '▾ thinking…' : '▸ show thinking'}
+            summaryStyle={{ fontSize: 10, color: T.textMuted, fontFamily: T.fontMono, letterSpacing: '0.05em' }}
+          >
             <div
               style={{
                 marginTop: 6, maxHeight: 220, overflowY: 'auto',
@@ -466,8 +604,44 @@ const BatchAuditSessionView: React.FC<BatchAuditSessionViewProps> = ({
               {b.thinking}
               {b.thinkingLive && <span style={{ display: 'inline-block', width: 6, height: 12, background: T.accent, marginLeft: 2, animation: 'audit-cursor-blink 1s steps(1) infinite', verticalAlign: 'middle' }} />}
             </div>
-          </details>
+          </LazyDetails>
         )}
+        {/* 终态块：思考过程不驻留，按需拉取（服务端留痕 ≤20KB/条） */}
+        {b.status !== 'auditing' && b.streamed && b.defectId != null && (() => {
+          const detail = thinkingDetail[b.defectId];
+          if (detail?.thinking || detail?.toolTrace?.length) {
+            return (
+              <LazyDetails
+                style={{ marginBottom: 6 }}
+                summary="▸ show thinking（已加载）"
+                summaryStyle={{ fontSize: 10, color: T.textMuted, fontFamily: T.fontMono }}
+              >
+                {detail.toolTrace && detail.toolTrace.length > 0 && renderToolTrace(detail.toolTrace)}
+                {detail.thinking && (
+                  <div style={{ marginTop: 6, maxHeight: 220, overflowY: 'auto', whiteSpace: 'pre-wrap', wordBreak: 'break-word', fontSize: 11, lineHeight: 1.7, color: T.textSub, fontFamily: T.fontMono, background: T.bgPanel, borderRadius: T.radius, padding: '8px 10px' }}>
+                    {detail.thinking}
+                  </div>
+                )}
+              </LazyDetails>
+            );
+          }
+          if (detail?.loading) {
+            return <Text type="secondary" style={{ fontSize: 10, display: 'block', padding: '2px 0' }}>正在加载思考过程…</Text>;
+          }
+          if (detail?.error) {
+            return <Text type="secondary" style={{ fontSize: 10, display: 'block', padding: '2px 0' }}>思考过程加载失败</Text>;
+          }
+          return (
+            <Button
+              type="link"
+              size="small"
+              style={{ fontSize: 10, height: 'auto', padding: 0 }}
+              onClick={() => { void handleLoadThinking(b.defectId as number); }}
+            >
+              查看思考过程
+            </Button>
+          );
+        })()}
         {b.answer && !b.thinking && (
           <Text type="secondary" style={{ fontSize: 11, whiteSpace: 'pre-wrap', display: 'block' }}>
             {b.answer.slice(-600)}
@@ -505,15 +679,52 @@ const BatchAuditSessionView: React.FC<BatchAuditSessionViewProps> = ({
     >
       {r.toolTrace.length > 0 && renderToolTrace(r.toolTrace)}
       {r.thinking && (
-        <details style={{ marginBottom: 6 }}>
-          <summary style={{ fontSize: 10, color: T.textMuted, cursor: 'pointer', userSelect: 'none', listStyle: 'none', fontFamily: T.fontMono }}>
-            ▸ show thinking
-          </summary>
+        <LazyDetails
+          style={{ marginBottom: 6 }}
+          summary="▸ show thinking"
+          summaryStyle={{ fontSize: 10, color: T.textMuted, fontFamily: T.fontMono }}
+        >
           <div style={{ marginTop: 6, maxHeight: 220, overflowY: 'auto', whiteSpace: 'pre-wrap', fontSize: 11, lineHeight: 1.7, color: T.textSub, fontFamily: T.fontMono, background: T.bgPanel, borderRadius: T.radius, padding: '8px 10px' }}>
             {r.thinking}
           </div>
-        </details>
+        </LazyDetails>
       )}
+      {/* summary 回放行：无 thinking 数据但有 defectId → 按需拉取入口（同终态缺陷块） */}
+      {!r.thinking && r.toolTrace.length === 0 && r.defectId != null && (() => {
+        const detail = thinkingDetail[r.defectId];
+        if (detail?.thinking || detail?.toolTrace?.length) {
+          return (
+            <LazyDetails
+              style={{ marginBottom: 6 }}
+              summary="▸ show thinking（已加载）"
+              summaryStyle={{ fontSize: 10, color: T.textMuted, fontFamily: T.fontMono }}
+            >
+              {detail.toolTrace && detail.toolTrace.length > 0 && renderToolTrace(detail.toolTrace)}
+              {detail.thinking && (
+                <div style={{ marginTop: 6, maxHeight: 220, overflowY: 'auto', whiteSpace: 'pre-wrap', wordBreak: 'break-word', fontSize: 11, lineHeight: 1.7, color: T.textSub, fontFamily: T.fontMono, background: T.bgPanel, borderRadius: T.radius, padding: '8px 10px' }}>
+                  {detail.thinking}
+                </div>
+              )}
+            </LazyDetails>
+          );
+        }
+        if (detail?.loading) {
+          return <Text type="secondary" style={{ fontSize: 10, display: 'block', marginBottom: 4 }}>正在加载思考过程…</Text>;
+        }
+        if (detail?.error) {
+          return <Text type="secondary" style={{ fontSize: 10, display: 'block', marginBottom: 4 }}>思考过程加载失败</Text>;
+        }
+        return (
+          <Button
+            type="link"
+            size="small"
+            style={{ fontSize: 10, height: 'auto', padding: 0, marginBottom: 4 }}
+            onClick={() => { void handleLoadThinking(r.defectId as number); }}
+          >
+            查看思考过程
+          </Button>
+        );
+      })()}
       {r.text}
     </div>
   );
@@ -601,6 +812,13 @@ const BatchAuditSessionView: React.FC<BatchAuditSessionViewProps> = ({
         {items.map((item) => {
           if (item.kind === 'defect') return renderDefectBlock(item);
           if (item.kind === 'event') return renderEventRow(item);
+          if (item.kind === 'collapsed') {
+            return (
+              <Text key={item.key} type="secondary" style={{ fontSize: 11, padding: '2px 4px', fontFamily: T.fontMono }}>
+                …前 {item.count} 条事件已折叠（护栏上限 {MAX_EVENT_ROWS}）
+              </Text>
+            );
+          }
           return renderReplayRow(item);
         })}
       </div>

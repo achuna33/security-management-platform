@@ -7,6 +7,7 @@ import com.codeaudit.code_audit_backend.component.ComponentScanQueryService;
 import com.codeaudit.code_audit_backend.dto.VulnerabilityDTO;
 import com.codeaudit.code_audit_backend.service.ProjectConfigService;
 import com.codeaudit.code_audit_backend.repository.AuditTaskRepository;
+import com.fasterxml.jackson.databind.JsonNode;
 import lombok.RequiredArgsConstructor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -156,7 +157,13 @@ public class DefectController {
         defect.put("proofStatus", vulnerability.getProofStatus());
         defect.put("confidenceScore", vulnerability.getConfidenceScore());
         defect.put("findingFingerprint", vulnerability.getFindingFingerprint());
-        defect.put("aiAuditResult", vulnerability.getAiAuditResult());
+        // 前端内存整改 P2（§5.1）：分页模式剥离 aiAuditResult 长字段（与 callGraph 同构，
+        // 完整报告选中时经 GET /{id}/audit-detail 按需拉取）；结论标签/复核码用轻量字段支撑
+        if (omitCallGraph) {
+            defect.put("reviewReasonCode", extractReviewReasonCode(vulnerability.getAiAuditResult()));
+        } else {
+            defect.put("aiAuditResult", vulnerability.getAiAuditResult());
+        }
         defect.put("aiAuditConclusion", vulnerability.getAiAuditConclusion());
         defect.put("findingId", vulnerability.getFindingId());
         defect.put("vulnNo", vulnerability.getVulnNo());
@@ -233,6 +240,58 @@ public class DefectController {
 
     /** 兄弟链路聚合上限：多路径子行展示上限（与 per-sink-path-cap 同量级）。 */
     private static final int SIBLING_CHAIN_LIMIT = 20;
+
+    /**
+     * 单条漏洞 AI 审计详情按需拉取（前端内存整改 P2，§5.1）：列表分页行剥离
+     * aiAuditResult/httpRequests 大字段后，选中漏洞时经此端点补齐。
+     */
+    @GetMapping("/{id:[0-9]+}/audit-detail")
+    public ResponseEntity<Map<String, Object>> getDefectAuditDetail(@PathVariable Long id) {
+        try {
+            VulnerabilityDTO vulnerability = vulnerabilityService.getVulnerabilityDetail(id);
+            Map<String, Object> body = new java.util.HashMap<>();
+            body.put("id", vulnerability.getId());
+            body.put("aiAuditResult", vulnerability.getAiAuditResult());
+            body.put("aiAuditConclusion", vulnerability.getAiAuditConclusion());
+            body.put("reviewReasonCode", extractReviewReasonCode(vulnerability.getAiAuditResult()));
+            body.put("httpRequests", vulnerability.getHttpRequests());
+            return ResponseEntity.ok(body);
+        } catch (Exception e) {
+            logger.warn("Fetch audit detail failed for defect {}: {}", id, e.getMessage());
+            return ResponseEntity.notFound().build();
+        }
+    }
+
+    /**
+     * 轻量复核分桶码：从 aiAuditResult 守门 JSON 提取 review_reason_code；
+     * 无码但结论为「需要人工复核」= 模型自请复核 → MODEL_UNCERTAIN（与前端
+     * extractReviewReasonCode 同一契约，见 frontend/src/utils/aiAuditContent.ts）。
+     */
+    private static String extractReviewReasonCode(String aiAuditResult) {
+        if (aiAuditResult == null || aiAuditResult.trim().isEmpty()) {
+            return null;
+        }
+        // 与前端 parseAiAuditResult 一致：剥 <think> 段与 Markdown 代码围栏后按 JSON 解析
+        String body = aiAuditResult.replaceAll("(?is)<think(?:ing)?\\b[^>]*>.*?</think(?:ing)?>", "")
+                .replaceAll("(?is)^```[a-zA-Z]*\\s*", "")
+                .replaceAll("(?is)```$", "")
+                .trim();
+        if (body.startsWith("{")) {
+            try {
+                JsonNode root = new com.fasterxml.jackson.databind.ObjectMapper().readTree(body);
+                JsonNode code = root.get("review_reason_code");
+                if (code != null && !code.isNull() && !code.asText().trim().isEmpty()) {
+                    return code.asText().trim();
+                }
+            } catch (Exception ignore) {
+                // 非 JSON 落入文本回退
+            }
+        }
+        if (body.contains("人工复核")) {
+            return "MODEL_UNCERTAIN";
+        }
+        return null;
+    }
 
     private String resolveEngine(Long projectId, String engine) {
         if (engine != null && !engine.trim().isEmpty()) {
