@@ -27,7 +27,9 @@
     },
     "language": {
       "type": "string",
-      "enum": ["java"],
+      "enum": [
+        "java"
+      ],
       "description": "首期 Java（jimureport/lilishop）；后续语言扩展走 schema v2"
     },
     "countsTowardMetrics": {
@@ -36,7 +38,9 @@
     },
     "source": {
       "type": "string",
-      "enum": ["realworld"],
+      "enum": [
+        "realworld"
+      ],
       "description": "真实项目（反编译原文件或报告内嵌代码的真实项目裁剪），区别于 synthetic/rule-aligned"
     },
     "category": {
@@ -63,7 +67,12 @@
     },
     "harnessCategory": {
       "type": "string",
-      "enum": ["taint", "business-logic", "semantic-crypto", "config-combo"],
+      "enum": [
+        "taint",
+        "business-logic",
+        "semantic-crypto",
+        "config-combo"
+      ],
       "description": "对齐 benchmark-seeds labels.schema.json 四类（BenchmarkMetrics.SeedResult.category），供 LLM harness 接线时直接消费"
     },
     "vulnerable": {
@@ -80,7 +89,12 @@
     },
     "severity": {
       "type": "string",
-      "enum": ["critical", "high", "medium", "low"],
+      "enum": [
+        "critical",
+        "high",
+        "medium",
+        "low"
+      ],
       "description": "取自审计报告定级"
     },
     "cve": {
@@ -101,8 +115,12 @@
     },
     "project": {
       "type": "string",
-      "enum": ["jimureport", "lilishop"],
-      "description": "来源项目（首期两项目；扩展走 schema v2）"
+      "enum": [
+        "jimureport",
+        "lilishop",
+        "jsherp"
+      ],
+      "description": "来源项目（首期两项目 + 2026-11 jshERP 扩展；后续扩展走 schema v2）"
     },
     "originalPath": {
       "type": "string",
@@ -118,12 +136,20 @@
     },
     "verification": {
       "type": "string",
-      "enum": ["confirmed", "locally-verified", "suspected"],
+      "enum": [
+        "confirmed",
+        "locally-verified",
+        "suspected"
+      ],
       "description": "confirmed=报告 CONFIRMED（含非问题清单确认不可利用的 safe 样本）；locally-verified=报告含本地复现（如 F1 H2 RUNSCRIPT touch 验证）；suspected=报告 SUSPECTED（代码缺陷确认存在，利用前置条件依赖环境——标注口径见 notes）"
     },
     "reviewStatus": {
       "type": "string",
-      "enum": ["single-annotated", "pending-second-review", "dual-reviewed"],
+      "enum": [
+        "single-annotated",
+        "pending-second-review",
+        "dual-reviewed"
+      ],
       "description": "双人复核 SOP 状态：首期单人标注（原报告审计者即第一标注人）；计入正式基线前须抽检双复核（≥20%，一致性 ≥95%）"
     },
     "notes": {
