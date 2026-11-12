@@ -31,10 +31,12 @@ public final class EntryPatrolAnswerParser {
 
     private static final Set<String> TRI_VALUES = new HashSet<String>(Arrays.asList("是", "否", "未知"));
 
-    /** 巡检类目白名单（与行级检测器/台账类型同词表，保证跨流合并同词面）。 */
+    /** 巡检类目白名单（与行级检测器/台账类型同词表，保证跨流合并同词面）。
+     *  KNOWN_CVE：项目级「已知漏洞指纹定位」pass 的兜底类目（情报命中但无细分类型时）。 */
     public static final Set<String> CATEGORY_WHITELIST = Collections.unmodifiableSet(new HashSet<String>(
             Arrays.asList("AUTH_BYPASS", "JWT_AUTH_BYPASS", "IDOR", "SENSITIVE_DATA_EXPOSURE",
-                    "SESSION_FIXATION", "WEAK_PASSWORD", "BUSINESS_LOGIC", "INFORMATION_LEAK")));
+                    "SESSION_FIXATION", "WEAK_PASSWORD", "BUSINESS_LOGIC", "INFORMATION_LEAK",
+                    "KNOWN_CVE")));
 
     /** 鉴权证据层级枚举（schema 声明面；解析侧宽容收录并按白名单归一）。 */
     public static final List<String> AUTHZ_LAYERS = Collections.unmodifiableList(Arrays.asList(
@@ -97,7 +99,8 @@ public final class EntryPatrolAnswerParser {
     /** 类型化证据项（呈现设计 §9.2 evidenceItems 模型的巡检来源）。 */
     public static final class EvidenceRef {
         public static final Set<String> KINDS = Collections.unmodifiableSet(new HashSet<String>(
-                Arrays.asList("code_ref", "config_ref", "contrast_ref", "call_chain", "http_packet", "tool_trace")));
+                Arrays.asList("code_ref", "config_ref", "contrast_ref", "call_chain", "http_packet",
+                        "tool_trace", "intel_ref")));
 
         private final String kind;
         private final String ref;

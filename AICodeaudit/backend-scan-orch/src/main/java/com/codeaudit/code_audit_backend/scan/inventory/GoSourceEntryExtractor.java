@@ -31,6 +31,12 @@ public final class GoSourceEntryExtractor {
             "\\becho\\.Context\\b");
     private static final Pattern NETHTTP_PARAMS = Pattern.compile(
             "http\\.ResponseWriter\\b.*\\*?http\\.Request\\b");
+    /** droplet 框架中间件形态（apisix-dashboard 系）：`(mw *Xxx) Handle(ctx droplet.Context) error`，
+     * 结构体内嵌 middleware.BaseMiddleware——非 gin/echo/nethttp 三形态，此前完全不提取
+     * （gold-diff dev1 实测：authentication.go 漏洞本体文件零入口）。droplet Handle 方法
+     * 即鉴权控制面构造，直接给 middlewareShaped。 */
+    private static final Pattern DROPLET_CONTEXT_PARAM = Pattern.compile(
+            "\\bdroplet\\.Context\\b");
 
     /** 中间件形态：参数为 next HandlerFunc/Handler/MiddlewareFunc（鉴权控制面信号，基准评测补）。 */
     private static final Pattern MIDDLEWARE_PARAM = Pattern.compile(
@@ -42,6 +48,11 @@ public final class GoSourceEntryExtractor {
     public static List<EntryRecord> extract(String source, String filePath) {
         List<EntryRecord> records = new ArrayList<EntryRecord>();
         if (source == null || source.trim().isEmpty()) {
+            return records;
+        }
+        // Go 测试文件不是对外入口（gold-diff dev1 实测：ip_filter_test.go 6 个 Test* 闭包
+        // 污染入口清单，挤占巡检预算且拉低信噪比）——直接不提取
+        if (filePath != null && filePath.toLowerCase(Locale.ROOT).endsWith("_test.go")) {
             return records;
         }
         String[] lines = source.split("\\r?\\n", -1);
@@ -65,14 +76,17 @@ public final class GoSourceEntryExtractor {
             for (int j = i + 1; params.indexOf(")") < 0 && j <= Math.min(i + 3, lines.length - 1); j++) {
                 params.append(' ').append(lines[j]);
             }
-            String paramText = params.toString();
-            // 签名收口后再判（截到首个顶层右括号前的参数区）
-            int close = findSignatureClose(paramText);
-            if (close >= 0) {
-                paramText = paramText.substring(0, close);
-            }
+            String fullSig = params.toString();
+            // 签名收口后再判（截到首个顶层右括号前的参数区）；收口后是返回类型段
+            int close = findSignatureClose(fullSig);
+            String paramText = close >= 0 ? fullSig.substring(0, close) : fullSig;
+            String returnType = close >= 0 ? fullSig.substring(close + 1) : "";
 
-            boolean paramMiddleware = MIDDLEWARE_PARAM.matcher(paramText).find();
+            // 中间件两种形态：参数 next 形态（next HandlerFunc）+「返回 HandlerFunc 工厂」形态
+            // （func CORS() gin.HandlerFunc —— gold-diff dev1 实测 APISIX 系列 middleware 因只有
+            // 返回形态被漏判，priorityScore=1 进不了默认 floor=3，整类鉴权控制面巡检不到）
+            boolean paramMiddleware = MIDDLEWARE_PARAM.matcher(paramText).find()
+                    || MIDDLEWARE_PARAM.matcher(returnType).find();
             if (named && receiver == null) {
                 enclosingMiddleware = paramMiddleware;
             }
@@ -83,11 +97,14 @@ public final class GoSourceEntryExtractor {
                 framework = "echo";
             } else if (NETHTTP_PARAMS.matcher(paramText).find()) {
                 framework = "nethttp";
+            } else if (DROPLET_CONTEXT_PARAM.matcher(paramText).find()) {
+                framework = "droplet";
             }
             if (framework == null) {
                 continue;
             }
-            boolean middlewareShaped = named ? paramMiddleware : enclosingMiddleware;
+            boolean middlewareShaped = named ? (paramMiddleware || "droplet".equals(framework))
+                    : enclosingMiddleware;
             String methodName = named ? name : (enclosingFunc + "$closure");
             EntryRecord record = new EntryRecord();
             record.getParamProfile().setMiddlewareShaped(middlewareShaped);

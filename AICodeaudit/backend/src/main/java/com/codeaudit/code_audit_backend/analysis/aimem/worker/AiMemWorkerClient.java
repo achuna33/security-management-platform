@@ -61,6 +61,10 @@ public class AiMemWorkerClient {
     @Value("${analysis.ai-mem.worker.fallback-to-injvm:true}")
     private boolean fallbackToInjvm;
 
+    /** 派发 endpoint 解析出口（引擎注册表动态路由，@Primary 注册表实现生效）。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.codeaudit.code_audit_backend.analysis.worker.WorkerEndpointResolver endpointResolver;
+
     private volatile RestTemplate restTemplate;
 
     private final com.codeaudit.code_audit_backend.analysis.worker.WorkerLogStore workerLogStore;
@@ -266,7 +270,9 @@ public class AiMemWorkerClient {
     }
 
     private String endpointUrl() {
-        return endpoint.trim().replaceAll("/+$", "");
+        String base = endpoint.trim().replaceAll("/+$", "");
+        com.codeaudit.code_audit_backend.analysis.worker.WorkerEndpointResolver resolver = endpointResolver;
+        return resolver == null ? base : resolver.resolve("AI_MEM", base);
     }
 
     RestTemplate restTemplate() {

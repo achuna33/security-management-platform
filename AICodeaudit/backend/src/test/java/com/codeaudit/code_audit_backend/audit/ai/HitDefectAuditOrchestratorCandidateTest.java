@@ -96,6 +96,65 @@ class HitDefectAuditOrchestratorCandidateTest {
         assertEquals(Collections.singletonList(3L), ids(selected));
     }
 
+    // ── TODO-222：秘密范式（硬编码凭证族）批量准入旁路 ──
+
+    @Test
+    void 秘密范式显式CANDIDATE_低于阈值仍进批量() {
+        // 制品检测器硬编码告警形态：单节点链、无 confidenceScore、verdict=CANDIDATE（静态刻度 0.45）
+        VulnerabilityDTO hardcoded = vulnerability(31L, Boolean.TRUE, "HARDCODED_CREDENTIALS");
+        hardcoded.setProofStatus("CANDIDATE");
+
+        List<VulnerabilityDTO> selected = HitDefectAuditOrchestrator.selectCandidates(
+                Collections.singletonList(hardcoded), Collections.emptySet(), 0.5D,
+                AiAuditScopeFilter.inactive(), false, false);
+
+        assertEquals(Collections.singletonList(31L), ids(selected), "秘密范式 CANDIDATE 告警应放行进入批量");
+    }
+
+    @Test
+    void 非秘密范式CANDIDATE_仍被默认阈值拦截_回归() {
+        VulnerabilityDTO weakPassword = vulnerability(32L, Boolean.TRUE, "WEAK_PASSWORD");
+        weakPassword.setProofStatus("CANDIDATE");
+        VulnerabilityDTO sqli = vulnerability(33L, Boolean.TRUE, "SQL_INJECTION");
+        sqli.setProofStatus("CANDIDATE");
+
+        List<VulnerabilityDTO> selected = HitDefectAuditOrchestrator.selectCandidates(
+                Arrays.asList(weakPassword, sqli), Collections.emptySet(), 0.5D,
+                AiAuditScopeFilter.inactive(), false, false);
+
+        assertTrue(selected.isEmpty(), "控制范式/污点型的 CANDIDATE(0.45) 仍应被默认阈值 0.5 拦截");
+    }
+
+    @Test
+    void 秘密范式否定与存疑verdict_不放行() {
+        VulnerabilityDTO sanitized = vulnerability(34L, Boolean.FALSE, "HARDCODED_CREDENTIALS");
+        sanitized.setProofStatus("SANITIZED");
+        VulnerabilityDTO inconclusive = vulnerability(35L, null, "HARDCODED_SECRET");
+        inconclusive.setProofStatus("INCONCLUSIVE");
+        // 无显式 verdict（null→按 0.5 兜底走原逻辑，非旁路）：阈值 0.8 下应被拦
+        VulnerabilityDTO noVerdict = vulnerability(36L, null, "HARDCODED_CREDENTIALS");
+
+        List<VulnerabilityDTO> selected = HitDefectAuditOrchestrator.selectCandidates(
+                Arrays.asList(sanitized, inconclusive, noVerdict), Collections.emptySet(), 0.8D,
+                AiAuditScopeFilter.inactive(), false, false);
+
+        assertTrue(selected.isEmpty(), "SANITIZED/INCONCLUSIVE/无 verdict 的秘密范式告警不享受旁路");
+    }
+
+    @Test
+    void 秘密范式有置信度分数_走原逻辑不受旁路影响() {
+        // 有 confidenceScore（如 Java 深引擎多跳链产出）时旁路不介入：0.3 < 0.5 被拦
+        VulnerabilityDTO scored = vulnerability(37L, Boolean.TRUE, "HARDCODED_CREDENTIALS");
+        scored.setProofStatus("CANDIDATE");
+        scored.setConfidenceScore(0.3D);
+
+        List<VulnerabilityDTO> selected = HitDefectAuditOrchestrator.selectCandidates(
+                Collections.singletonList(scored), Collections.emptySet(), 0.5D,
+                AiAuditScopeFilter.inactive(), false, false);
+
+        assertTrue(selected.isEmpty(), "有 confidenceScore 的走原置信度逻辑");
+    }
+
     @Test
     void scopeFilterNarrowsBatchAdmissionOnly() {
         // 高级范围过滤（类型/等级并集 + Web 输入源）：未配置全放行；仅约束批量范围，显式点名旁路

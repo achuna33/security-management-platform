@@ -1523,11 +1523,9 @@ public class CallChainCodeExtractor {
         }
         // ── 控制面文件预加载（2026-11-01）：认证类发现需要看到 SecurityConfig/Filter/Interceptor
         // 才能回答「鉴权存在于哪一层」——与轨道②的控制面提取同思路
-        String vulnType = vulnerability.getType() != null ? vulnerability.getType().toUpperCase() : "";
-        boolean isControlParadigmType = vulnType.contains("AUTH_BYPASS") || vulnType.contains("IDOR")
-                || vulnType.contains("BUSINESS_LOGIC") || vulnType.contains("WEAK_PASSWORD")
-                || vulnType.contains("SESSION_FIXATION") || vulnType.contains("SENSITIVE_DATA");
-        if (isControlParadigmType) {
+        // TODO-222：改走 AuditParadigmRouting 单一事实源（原内联副本漏 INFORMATION_LEAK、
+        // 且用更宽的 SENSITIVE_DATA 子串——清单漂移即此消）
+        if (AuditParadigmRouting.isControlParadigm(vulnerability.getType())) {
             discoverControlPlaneFrames(controlFrames, session);
         }
         // ── 调用方文件发现（原有逻辑）──

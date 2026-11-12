@@ -36,6 +36,13 @@ public class CsharpWorkerProperties {
 
     private String httpAuthHeaderName = "X-Worker-Token";
 
+    /**
+     * 派发 endpoint 解析出口（引擎注册表动态路由）：Spring 注入；直接 new（测试）
+     * 时为 null，回落静态行为。
+     */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private WorkerEndpointResolver endpointResolver;
+
     private int httpConnectTimeoutMillis = 2000;
 
     private int httpReadTimeoutMillis = 600000;
@@ -63,6 +70,7 @@ public class CsharpWorkerProperties {
         while (base.endsWith("/")) {
             base = base.substring(0, base.length() - 1);
         }
-        return base;
+        WorkerEndpointResolver resolver = endpointResolver;
+        return resolver == null ? base : resolver.resolve("CSHARP_SAST", base);
     }
 }

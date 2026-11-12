@@ -1,9 +1,17 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Alert, Badge, Button, Empty, Spin, Table, Typography } from 'antd';
-import { ReloadOutlined } from '@ant-design/icons';
+import { Alert, Badge, Button, Checkbox, Empty, InputNumber, Modal, Select, Space, Spin, Table, Typography, message } from 'antd';
+import { ClearOutlined, PlusCircleOutlined, ReloadOutlined } from '@ant-design/icons';
 import { get } from '../utils/api';
 import { useThemeTokens } from '../hooks/useThemeTokens';
 import HoverExpandAlert from '../components/HoverExpandAlert';
+import EngineInstallCommandModal from '../components/EngineInstallCommandModal';
+import EngineInstallRecordsTable from '../components/EngineInstallRecordsTable';
+import {
+  cleanupInstances,
+  fetchInstallCommands,
+  previewInstanceCleanup,
+} from '../services/engineMonitor';
+import type { InstanceCleanupResult, InstallCommandView } from '../services/engineMonitor';
 
 type EngineStatus = 'ONLINE' | 'OFFLINE';
 type OfflineReason = 'HEARTBEAT_TIMEOUT' | 'GRACEFUL_SHUTDOWN' | string | null;
@@ -23,6 +31,8 @@ interface EngineInstanceView {
   queueDepth?: number;
   lastHeartbeatAt?: string;
   heartbeatAgeSeconds?: number;
+  provenance?: string;
+  artifactAccessible?: boolean | null;
   startedAt?: string;
   firstSeenAt?: string;
 }
@@ -65,6 +75,16 @@ const EngineStatusMonitor: React.FC<Props> = ({ embedded = false }) => {
   const [refreshing, setRefreshing] = useState(false);
   const [errorText, setErrorText] = useState('');
 
+  const [installRecords, setInstallRecords] = useState<InstallCommandView[]>([]);
+  const [installModalOpen, setInstallModalOpen] = useState(false);
+
+  const [cleanupOpen, setCleanupOpen] = useState(false);
+  const [cleanupEngine, setCleanupEngine] = useState<string | undefined>(undefined);
+  const [cleanupDays, setCleanupDays] = useState<number>(7);
+  const [cleanupKeepGraceful, setCleanupKeepGraceful] = useState(true);
+  const [cleanupPreview, setCleanupPreview] = useState<InstanceCleanupResult | null>(null);
+  const [cleanupRunning, setCleanupRunning] = useState(false);
+
   const loadData = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
     else setRefreshing(true);
@@ -80,11 +100,57 @@ const EngineStatusMonitor: React.FC<Props> = ({ embedded = false }) => {
     }
   }, []);
 
+  const loadInstallRecords = useCallback(async () => {
+    try {
+      setInstallRecords(await fetchInstallCommands());
+    } catch {
+      // 安装记录加载失败不打断主表格；下一轮询再试
+    }
+  }, []);
+
   useEffect(() => {
     loadData(false);
-    const timer = window.setInterval(() => loadData(true), 10000);
+    loadInstallRecords();
+    const timer = window.setInterval(() => {
+      loadData(true);
+      loadInstallRecords();
+    }, 10000);
     return () => window.clearInterval(timer);
-  }, [loadData]);
+  }, [loadData, loadInstallRecords]);
+
+  const refreshCleanupPreview = useCallback(async () => {
+    try {
+      setCleanupPreview(await previewInstanceCleanup({
+        engineCode: cleanupEngine,
+        offlineBeforeDays: cleanupDays,
+        keepGraceful: cleanupKeepGraceful,
+      }));
+    } catch {
+      setCleanupPreview(null);
+    }
+  }, [cleanupEngine, cleanupDays, cleanupKeepGraceful]);
+
+  useEffect(() => {
+    if (cleanupOpen) refreshCleanupPreview();
+  }, [cleanupOpen, refreshCleanupPreview]);
+
+  const handleCleanup = async () => {
+    setCleanupRunning(true);
+    try {
+      const result = await cleanupInstances({
+        engineCode: cleanupEngine,
+        offlineBeforeDays: cleanupDays,
+        keepGraceful: cleanupKeepGraceful,
+      });
+      message.success(`已清理 ${result.deleted} 条离线实例记录${result.deleted > 0 ? '（连同其事件）' : ''}`);
+      setCleanupOpen(false);
+      loadData(true);
+    } catch (error) {
+      message.error(error instanceof Error ? error.message : '清理失败');
+    } finally {
+      setCleanupRunning(false);
+    }
+  };
 
   const { Title, Text } = Typography;
   const summary = data?.summary || { total: 0, online: 0, offline: 0 };
@@ -123,9 +189,17 @@ const EngineStatusMonitor: React.FC<Props> = ({ embedded = false }) => {
             </div>
           )}
         </div>
-        <Button icon={<ReloadOutlined />} loading={refreshing} onClick={() => loadData(true)}>
-          立即刷新
-        </Button>
+        <Space>
+          <Button icon={<PlusCircleOutlined />} onClick={() => setInstallModalOpen(true)}>
+            生成安装命令
+          </Button>
+          <Button icon={<ClearOutlined />} disabled={offline === 0} onClick={() => setCleanupOpen(true)}>
+            清理离线记录
+          </Button>
+          <Button icon={<ReloadOutlined />} loading={refreshing} onClick={() => { loadData(true); loadInstallRecords(); }}>
+            立即刷新
+          </Button>
+        </Space>
       </div>
 
       {errorText && (
@@ -138,7 +212,7 @@ const EngineStatusMonitor: React.FC<Props> = ({ embedded = false }) => {
           showIcon
           style={{ marginBottom: 14 }}
           message="全部引擎离线"
-          description="检查 worker 进程与 ENGINE_HEARTBEAT_SERVER_URL / ENGINE_HEARTBEAT_TOKEN。"
+          description="检查 worker 进程与 ENGINE_HEARTBEAT_SERVER_URL / ENGINE_HEARTBEAT_TOKEN，或使用「生成安装命令」接入新节点。"
         />
       )}
 
@@ -147,7 +221,7 @@ const EngineStatusMonitor: React.FC<Props> = ({ embedded = false }) => {
           <Spin size="large" />
         </div>
       ) : groups.length === 0 ? (
-        <Empty description="暂无扫描引擎实例。启动 worker 并配置心跳后将出现在此。" />
+        <Empty description="暂无扫描引擎实例。可点击「生成安装命令」在容器内一键接入，或手动配置 worker 心跳。" />
       ) : (
         groups.map((group) => (
           <div key={group.engineCode} style={{ marginBottom: 20 }}>
@@ -169,22 +243,32 @@ const EngineStatusMonitor: React.FC<Props> = ({ embedded = false }) => {
                   width: 180,
                   render: (_: unknown, row: EngineInstanceView) => statusBadge(row),
                 },
+                {
+                  title: '注册来源',
+                  width: 120,
+                  render: (_: unknown, row: EngineInstanceView) =>
+                    row.provenance === 'INSTALL_COMMAND' ? (
+                      <Badge status="processing" text="安装命令" />
+                    ) : (
+                      <Text type="secondary">静态注册</Text>
+                    ),
+                },
                 { title: '版本', dataIndex: 'engineVersion', width: 140, ellipsis: true },
                 {
                   title: '负载',
-                  width: 120,
+                  width: 110,
                   render: (_: unknown, row: EngineInstanceView) =>
                     `${row.activeRuns ?? 0}/${row.maxConcurrency ?? 0} q${row.queueDepth ?? 0}`,
                 },
                 {
                   title: '最近心跳',
-                  width: 120,
+                  width: 110,
                   render: (_: unknown, row: EngineInstanceView) => relativeAge(row.heartbeatAgeSeconds),
                 },
                 {
                   title: '启动时间',
                   dataIndex: 'startedAt',
-                  width: 180,
+                  width: 170,
                   render: (value: string) => (value ? new Date(value).toLocaleString() : '—'),
                 },
                 {
@@ -198,6 +282,82 @@ const EngineStatusMonitor: React.FC<Props> = ({ embedded = false }) => {
           </div>
         ))
       )}
+
+      <div style={{ marginTop: 26 }}>
+        <div style={{ marginBottom: 8, display: 'flex', alignItems: 'center', gap: 8 }}>
+          <Text strong>安装记录</Text>
+          <Text type="secondary" style={{ fontSize: 12 }}>
+            每条安装命令一条记录：命令 ID、执行节点、安装结果自动回传在案
+          </Text>
+        </div>
+        <EngineInstallRecordsTable
+          records={installRecords}
+          loading={loading}
+          onChanged={loadInstallRecords}
+        />
+      </div>
+
+      <EngineInstallCommandModal
+        open={installModalOpen}
+        onClose={() => setInstallModalOpen(false)}
+        onCreated={loadInstallRecords}
+      />
+
+      <Modal
+        title="清理离线实例记录"
+        open={cleanupOpen}
+        onCancel={() => setCleanupOpen(false)}
+        onOk={handleCleanup}
+        okButtonProps={{ danger: true, loading: cleanupRunning, disabled: !cleanupPreview || cleanupPreview.matched === 0 }}
+        okText={`删除 ${cleanupPreview?.matched ?? 0} 条`}
+        cancelText="取消"
+      >
+        <Space direction="vertical" style={{ width: '100%' }} size={12}>
+          <Alert
+            type="warning"
+            showIcon
+            message="仅删除 OFFLINE 实例记录（连同其事件）；ONLINE 实例不受影响。容器重建导致的堆积记录可通过本操作或配置 ENGINE_REGISTRY_INSTANCE_RETENTION_DAYS 自动清理。"
+          />
+          <Space size={16} wrap>
+            <div>
+              <Text strong>引擎范围</Text>
+              <div style={{ marginTop: 4 }}>
+                <Select
+                  style={{ width: 220 }}
+                  allowClear
+                  placeholder="全部引擎"
+                  value={cleanupEngine}
+                  onChange={setCleanupEngine}
+                  options={groups.map((group) => ({
+                    value: group.engineCode || '',
+                    label: `${group.engineName} (${group.engineCode})`,
+                  }))}
+                />
+              </div>
+            </div>
+            <div>
+              <Text strong>离线超过（天）</Text>
+              <div style={{ marginTop: 4 }}>
+                <InputNumber min={0} value={cleanupDays} onChange={(value) => setCleanupDays(Number(value ?? 0))} />
+              </div>
+            </div>
+          </Space>
+          <Checkbox
+            checked={cleanupKeepGraceful}
+            onChange={(event) => setCleanupKeepGraceful(event.target.checked)}
+          >
+            保留 GRACEFUL_SHUTDOWN 记录（正常停机的实例）
+          </Checkbox>
+          {cleanupPreview && cleanupPreview.matched > 0 && (
+            <Text type="secondary">
+              预览：将匹配 {cleanupPreview.matched} 条
+              {Object.keys(cleanupPreview.byEngine || {}).length > 0 &&
+                `（${Object.entries(cleanupPreview.byEngine).map(([code, count]) => `${code}×${count}`).join('、')}）`}
+            </Text>
+          )}
+          {cleanupPreview && cleanupPreview.matched === 0 && <Text type="secondary">当前条件无匹配记录。</Text>}
+        </Space>
+      </Modal>
     </div>
   );
 };

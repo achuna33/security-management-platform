@@ -155,6 +155,61 @@ public class AuditPlanService {
         });
     }
 
+    /**
+     * 待派发的非 SAST 计划单元（scope 通道：ENTRYPOINT 优先，其次 HIGH_RISK，
+     * 再 INCREMENTAL_DIFF/LLM_FINDING）——PENDING 且非 mandatory，按来源偏好与
+     * ID 序截取 limit 个。LLM_FINDING 单元（巡检发现）仍交由主轨互证复核，
+     * 此处不重复派发。
+     */
+    public List<AuditPlanUnitEntity> pendingScopeUnits(Long planId, int limit) {
+        List<AuditPlanUnitEntity> pending = new ArrayList<AuditPlanUnitEntity>();
+        if (planId == null || limit <= 0) {
+            return pending;
+        }
+        for (AuditPlanUnitEntity unit : unitRepository.findByPlanIdOrderByIdAsc(planId)) {
+            if (unit.isMandatory()) {
+                continue;
+            }
+            if (unit.getStatus() != null
+                    && !AuditPlanUnit.UnitStatus.PENDING.name().equals(unit.getStatus())) {
+                continue;
+            }
+            if (containsOrigin(unit.getOrigins(), AuditPlanOrigin.LLM_FINDING)
+                    && !containsOrigin(unit.getOrigins(), AuditPlanOrigin.ENTRYPOINT)
+                    && !containsOrigin(unit.getOrigins(), AuditPlanOrigin.HIGH_RISK_HEURISTIC)) {
+                continue;
+            }
+            pending.add(unit);
+        }
+        pending.sort((a, b) -> Integer.compare(scopeOriginRank(b.getOrigins()), scopeOriginRank(a.getOrigins())));
+        return pending.size() > limit ? new ArrayList<AuditPlanUnitEntity>(pending.subList(0, limit)) : pending;
+    }
+
+    private static boolean containsOrigin(String origins, AuditPlanOrigin origin) {
+        if (origins == null || origins.isEmpty()) {
+            return false;
+        }
+        for (String part : origins.split(",")) {
+            if (origin.name().equals(part.trim())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static int scopeOriginRank(String origins) {
+        if (containsOrigin(origins, AuditPlanOrigin.ENTRYPOINT)) {
+            return 3;
+        }
+        if (containsOrigin(origins, AuditPlanOrigin.HIGH_RISK_HEURISTIC)) {
+            return 2;
+        }
+        if (containsOrigin(origins, AuditPlanOrigin.INCREMENTAL_DIFF)) {
+            return 1;
+        }
+        return 0;
+    }
+
     /** 计划完结。 */
     @Transactional
     public void complete(Long planId) {

@@ -314,6 +314,8 @@ class ProjectConfigServiceImplTest {
         when(projectConfigRepository.save(existing)).thenReturn(existing);
         when(projectRepository.findById(projectId)).thenReturn(Optional.of(project));
         when(projectRepository.save(any(Project.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        when(gitSourceService.repackageFromLocalCache(any(), any(), any(), org.mockito.ArgumentMatchers.anyBoolean()))
+                .thenThrow(new GitSourceService.LocalCacheUnavailableException("本地源码缓存元数据缺失"));
         when(gitSourceService.fetchAndPackage(any(), any(), any(), any(), org.mockito.ArgumentMatchers.anyBoolean(), org.mockito.ArgumentMatchers.anyBoolean()))
                 .thenThrow(new IllegalStateException("无法执行命令（mvn）：请确认运行环境已安装对应工具链"));
 
@@ -326,6 +328,57 @@ class ProjectConfigServiceImplTest {
         org.junit.jupiter.api.Assertions.assertEquals("old-package.zip", existing.getFileUuid());
         org.junit.jupiter.api.Assertions.assertEquals("old-package.zip", result.getFileUuid());
         assertTrue(result.getSourceSyncWarning() != null && result.getSourceSyncWarning().contains("mvn"));
+    }
+
+    @Test
+    void dependencyToggleFlipRepackagesFromLocalCacheWithoutRemoteFetch() {
+        // 仅依赖开关翻转（Git 指针未变）：优先本地缓存重打包，不得触发远程 git fetch
+        Long projectId = 50L;
+        Project project = new Project();
+        project.setId(projectId);
+        ProjectConfig existing = gitPullConfig(projectId);
+        when(projectConfigRepository.findByProjectId(projectId)).thenReturn(existing);
+        when(projectConfigRepository.save(existing)).thenReturn(existing);
+        when(projectRepository.findById(projectId)).thenReturn(Optional.of(project));
+        when(projectRepository.save(any(Project.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        when(gitSourceService.repackageFromLocalCache(projectId, "https://example.com/repo.git", "master", true))
+                .thenReturn(new GitSourceService.GitFetchOutcome("local-cache-package.zip", null));
+
+        ProjectConfigDTO request = gitPullRequest(projectId);
+        request.setFetchDependencies(true);
+        ProjectConfigDTO result = service.createOrUpdateProjectConfig(request);
+
+        org.junit.jupiter.api.Assertions.assertEquals("local-cache-package.zip", existing.getFileUuid());
+        org.junit.jupiter.api.Assertions.assertEquals("local-cache-package.zip", result.getFileUuid());
+        org.junit.jupiter.api.Assertions.assertNull(result.getSourceSyncWarning());
+        verify(gitSourceService).repackageFromLocalCache(projectId, "https://example.com/repo.git", "master", true);
+        verify(gitSourceService, org.mockito.Mockito.never()).fetchAndPackage(any(), any(), any(), any(),
+                org.mockito.ArgumentMatchers.anyBoolean(), org.mockito.ArgumentMatchers.anyBoolean());
+    }
+
+    @Test
+    void dependencyToggleFlipFallsBackToRemoteWhenLocalCacheUnavailable() {
+        // 本地缓存缺失（换机器/缓存被清理）：回退远程拉取，换源语义不变
+        Long projectId = 51L;
+        Project project = new Project();
+        project.setId(projectId);
+        ProjectConfig existing = gitPullConfig(projectId);
+        when(projectConfigRepository.findByProjectId(projectId)).thenReturn(existing);
+        when(projectConfigRepository.save(existing)).thenReturn(existing);
+        when(projectRepository.findById(projectId)).thenReturn(Optional.of(project));
+        when(projectRepository.save(any(Project.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        when(gitSourceService.repackageFromLocalCache(projectId, "https://example.com/repo.git", "master", true))
+                .thenThrow(new GitSourceService.LocalCacheUnavailableException("本地源码缓存元数据缺失"));
+        when(gitSourceService.fetchAndPackage(projectId, "https://example.com/repo.git", "master", null, true, false))
+                .thenReturn(new GitSourceService.GitFetchOutcome("remote-package.zip", null));
+
+        ProjectConfigDTO request = gitPullRequest(projectId);
+        request.setFetchDependencies(true);
+        ProjectConfigDTO result = service.createOrUpdateProjectConfig(request);
+
+        org.junit.jupiter.api.Assertions.assertEquals("remote-package.zip", existing.getFileUuid());
+        org.junit.jupiter.api.Assertions.assertEquals("remote-package.zip", result.getFileUuid());
+        verify(gitSourceService).fetchAndPackage(projectId, "https://example.com/repo.git", "master", null, true, false);
     }
 
     @Test

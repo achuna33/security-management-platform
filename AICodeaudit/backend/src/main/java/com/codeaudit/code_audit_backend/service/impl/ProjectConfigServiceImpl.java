@@ -219,17 +219,29 @@ public class ProjectConfigServiceImpl implements ProjectConfigService {
                 projectConfig.setFileUuid(outcome.getPackageFilename());
                 projectConfig.setDepFetchFailures(serializeFailures(outcome.getDependencyFetchFailures()));
             } else if (dependenciesScopeFlipped) {
-                // 仅依赖口径翻转（地址/分支/凭证未变）：尽力重打包；失败保留旧源码包并回传告警，
-                // 不阻断保存——否则开关永远落不了库，每次保存都会重试拉取
+                // 仅依赖口径翻转（地址/分支/凭证未变）：源码树没变，优先用本地缓存重打包——
+                // 不做多余的远程 git fetch，离线也能生效；本地缓存不可用再回退远程拉取。
+                // 重打包失败保留旧源码包并回传告警，不阻断保存——否则开关永远落不了库，每次保存都会重试拉取
                 try {
-                    GitSourceService.GitFetchOutcome outcome = gitSourceService.fetchAndPackage(
-                            projectConfigDTO.getProjectId(),
-                            projectConfigDTO.getGitUrl(),
-                            projectConfigDTO.getGitBranch(),
-                            projectConfigDTO.getCredentialId(),
-                            fetchDependencies,
-                            Boolean.TRUE.equals(projectConfigDTO.getForceGitRefresh())
-                    );
+                    GitSourceService.GitFetchOutcome outcome;
+                    try {
+                        outcome = gitSourceService.repackageFromLocalCache(
+                                projectConfigDTO.getProjectId(),
+                                projectConfigDTO.getGitUrl(),
+                                projectConfigDTO.getGitBranch(),
+                                fetchDependencies);
+                    } catch (GitSourceService.LocalCacheUnavailableException cacheEx) {
+                        log.info("Git local source cache unavailable, fallback to remote fetch projectId={}: {}",
+                                projectConfigDTO.getProjectId(), cacheEx.getMessage());
+                        outcome = gitSourceService.fetchAndPackage(
+                                projectConfigDTO.getProjectId(),
+                                projectConfigDTO.getGitUrl(),
+                                projectConfigDTO.getGitBranch(),
+                                projectConfigDTO.getCredentialId(),
+                                fetchDependencies,
+                                Boolean.TRUE.equals(projectConfigDTO.getForceGitRefresh())
+                        );
+                    }
                     projectConfig.setFileUuid(outcome.getPackageFilename());
                     projectConfig.setDepFetchFailures(serializeFailures(outcome.getDependencyFetchFailures()));
                 } catch (RuntimeException ex) {

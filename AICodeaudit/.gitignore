@@ -191,3 +191,7 @@ task_plan.md
 # Go worker 本地构建产物
 go-analysis-worker/bin/
 config/llm-benchmark.key
+
+# eval 语料运行时缓存——gold-diff 下载解压的真实仓库副本（ofbiz/linkis/fineract 等，
+# 26 万+文件 3.1G），按 README 指引可重建；语料标注(labels/cases)与种子正常入库
+eval/realworld-corpus/gold-diff/.cache/

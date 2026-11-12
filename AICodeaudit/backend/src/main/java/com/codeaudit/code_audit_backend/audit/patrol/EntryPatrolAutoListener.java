@@ -19,8 +19,8 @@ import org.springframework.stereotype.Component;
  * <p>独立于 {@code PostScanAutoAiAuditListener}（缺陷审计轨）而非其内嵌：M2 架构边界
  * 纪律——AI 审计域（audit.ai）不得直接依赖扫描编排域（scan），巡检域（audit.patrol）
  * 作为轨道自治域承载自身依赖与生命周期。行为契约与缺陷轨同款：全局旁路开关关闭时
- * 零查询；项目配置显式 TRUE 才派发（显式开启纪律）；批次日志/入口清单空静默跳过；
- * 整体 try/catch 不外抛。</p>
+ * 零查询；项目闸门继承式判定（显式 TRUE/FALSE 尊重，NULL 继承 aiAuditEnabled——
+ * 无提示独立发现成为默认流）；批次日志/入口清单空静默跳过；整体 try/catch 不外抛。</p>
  */
 @Component
 @RequiredArgsConstructor
@@ -33,8 +33,11 @@ public class EntryPatrolAutoListener {
     private final ProjectConfigService projectConfigService;
     private final EntryInventoryService entryInventoryService;
 
-    /** 扫描后自动巡检旁路（默认关——巡检烧 LLM，须显式打开；产品语义全默认关）。 */
-    @Value("${ai.audit.entry-patrol.auto-start-after-scan:false}")
+    /**
+     * 扫描后自动巡检旁路（默认开——与缺陷轨 PostScanAutoAiAuditListener 对齐；
+     * 成本护栏在批次内：token 预算/入口上限/优先级 floor 三重熔断）。
+     */
+    @Value("${ai.audit.entry-patrol.auto-start-after-scan:true}")
     private boolean autoStartPatrolAfterScan;
 
     @EventListener
@@ -45,8 +48,8 @@ public class EntryPatrolAutoListener {
             }
             Long projectId = event.getProjectId();
             ProjectConfigDTO config = projectConfigService.getProjectConfigByProjectId(projectId);
-            if (config == null || !Boolean.TRUE.equals(config.getAiAuditEntryPatrolEnabled())) {
-                return; // 项目未显式开启巡检（静默——未开启是常态）
+            if (config == null || !patrolEnabledFor(config)) {
+                return; // 项目闸门未开（静默——继承式：NULL 时随 aiAuditEnabled）
             }
             if (hasActivePatrolJob(projectId)) {
                 log.info("项目已有进行中的入口巡检批次，跳过自动派发 projectId={} taskId={}",
@@ -66,6 +69,19 @@ public class EntryPatrolAutoListener {
             log.warn("扫描后自动入口巡检失败（不外抛）taskId={} projectId={}: {}",
                     event.getTaskId(), event.getProjectId(), ex.getMessage());
         }
+    }
+
+    /**
+     * 项目闸门继承式判定：显式 TRUE/FALSE 尊重；NULL（存量项目/未配置）继承
+     * aiAuditEnabled——「开了 AI 审计的项目默认获得无提示自主巡检」，关闭方式
+     * 为显式置 FALSE（产品决策：默认自动开）。
+     */
+    static boolean patrolEnabledFor(ProjectConfigDTO config) {
+        Boolean flag = config.getAiAuditEntryPatrolEnabled();
+        if (flag != null) {
+            return flag.booleanValue();
+        }
+        return Boolean.TRUE.equals(config.getAiAuditEnabled());
     }
 
     private boolean hasActivePatrolJob(Long projectId) {

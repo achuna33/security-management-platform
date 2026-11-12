@@ -1,0 +1,24 @@
+{
+  "batch": "dev2",
+  "source": "eval/realworld-corpus/authz-cve-seeds.md §5 裁剪规则第二轮：补入口面（gold-diff dev1 教训——入口清单空则巡检结构性失明）",
+  "deidStatus": "light",
+  "notes": [
+    "dev2 只含 shiro：extras 补 shiro-web servlet 包（OncePerRequestFilter/AbstractFilter 直 implements Filter，可被 Java 控制面提取器识别）",
+    "strapi 不入本批：Node 提取器只认 Express 形态，Strapi 是 Koa 自研路由——需扩展 NodeSourceEntryExtractor（平台 TODO 已登记），加文件无意义",
+    "版本用 gd2-vuln/gd2-fixed 错开 dev1 的 (systemId,version) 去重"
+  ],
+  "cases": [
+    {
+      "caseId": "cve-2020-17523-shiro-r2",
+      "language": "java", "vulnClass": "auth-bypass", "split": "dev", "contaminationTier": "high",
+      "upstream": {
+        "repo": "https://github.com/apache/shiro",
+        "cve": "CVE-2020-17523",
+        "fixCommit": "https://github.com/apache/shiro/commit/ab1ea4a2006f6bd6a2b5f72740b7135662f8f160",
+        "advisory": "https://github.com/advisories/GHSA-v98j-7crc-wvrj"
+      },
+      "goldDiffFiles": ["AntPathMatcher.java", "PathMatchingFilter.java", "PathMatchingFilterChainResolver.java"],
+      "extras": ["web/src/main/java/org/apache/shiro/web/servlet/*"]
+    }
+  ]
+}

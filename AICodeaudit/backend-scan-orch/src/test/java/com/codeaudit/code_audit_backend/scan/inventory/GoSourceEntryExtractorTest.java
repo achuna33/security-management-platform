@@ -76,6 +76,59 @@ class GoSourceEntryExtractorTest {
     }
 
     @Test
+    void testFilesAreNotEntries() {
+        // gold-diff dev1 实测（2026-11-12）：APISIX ip_filter_test.go 的 6 个 Test* 闭包
+        // 被提为入口，污染清单且挤占巡检预算——_test.go 一律不提取
+        String source = "package filter\n\nimport \"github.com/gin-gonic/gin\"\n\n"
+                + "func TestIPFilter_Handle(t *testing.T) {\n"
+                + "\tgot := func(c *gin.Context) {\n\t\tc.Next()\n\t}\n"
+                + "\t_ = got\n}\n";
+        assertEquals(0, GoSourceEntryExtractor.extract(source, "filter/ip_filter_test.go").size(),
+                "_test.go 测试闭包不是对外入口");
+    }
+
+    @Test
+    void dropletMiddlewareHandleMethodIsControlPlaneEntry() {
+        // gold-diff dev1 实测（2026-11-12）：apisix-dashboard 的 authentication.go 是
+        // `(mw *AuthenticationMiddleware) Handle(ctx droplet.Context) error`——非
+        // gin/echo/nethttp 三形态，漏洞本体文件此前零入口。droplet 形态应提取且直接
+        // 视为鉴权控制面（middlewareShaped，过默认 floor）。
+        String source = "package filter\n\nimport (\n\t\"github.com/shiningrush/droplet\"\n"
+                + "\t\"github.com/shiningrush/droplet/middleware\"\n)\n\n"
+                + "type AuthenticationMiddleware struct {\n\tmiddleware.BaseMiddleware\n}\n\n"
+                + "func (mw *AuthenticationMiddleware) Handle(ctx droplet.Context) error {\n"
+                + "\thttpReq := ctx.Get(middleware.KeyHttpRequest)\n"
+                + "\treturn nil\n}\n";
+        List<EntryRecord> records = GoSourceEntryExtractor.extract(source, "filter/authentication.go");
+        EntryRecord handle = first(records, "Handle");
+        assertNotNull(handle, "droplet Handle 方法应被提取为入口");
+        assertEquals("droplet", handle.getFramework());
+        assertTrue(handle.getParamProfile().isMiddlewareShaped(),
+                "droplet Handle 是鉴权控制面形态");
+        assertTrue(handle.getPriorityScore() >= 3,
+                "droplet 中间件 score 应 ≥3 过默认 floor（实际 " + handle.getPriorityScore() + "）");
+    }
+
+    @Test
+    void returnShapedMiddlewareFactoryScoresAboveDefaultFloor() {
+        // gold-diff dev1 实测（2026-11-12）：APISIX CORS/IPFilter 等中间件是「无 next 参数、
+        // 返回 gin.HandlerFunc」工厂形态——参数区匹配不到中间件信号 → score=1 进不了
+        // 默认 floor=3，整类鉴权控制面巡检不到。返回类型段也应计入中间件形态。
+        String source = "package filter\n\nimport (\n\t\"net/http\"\n\t\"github.com/gin-gonic/gin\"\n)\n\n"
+                + "func CORS() gin.HandlerFunc {\n"
+                + "\treturn func(c *gin.Context) {\n"
+                + "\t\tc.Header(\"Access-Control-Allow-Origin\", \"*\")\n"
+                + "\t\tc.Next()\n\t}\n}\n";
+        EntryRecord closure = first(GoSourceEntryExtractor.extract(source, "filter/cors.go"),
+                "CORS$closure");
+        assertNotNull(closure, "返回形态中间件闭包应被提取");
+        assertTrue(closure.getParamProfile().isMiddlewareShaped(),
+                "返回 gin.HandlerFunc 的工厂是中间件形态（返回类型段识别）");
+        assertTrue(closure.getPriorityScore() >= 3,
+                "返回形态中间件 score 应 ≥3 过默认 floor（实际 " + closure.getPriorityScore() + "）");
+    }
+
+    @Test
     void middlewareShapedEntriesScoreAboveDefaultFloor() {
         // 基准评测 2026-10-30 缺口回归：函数名中性（无 auth/admin 字样）的鉴权中间件
         // 画像四信号全空 → score=1 被默认 floor=3 过滤（echo 盲区样本漏审根因）。

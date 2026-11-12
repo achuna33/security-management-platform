@@ -174,6 +174,16 @@ public class NativeAgentRuntime {
     private boolean controlParadigmToolsEnabled;
 
     /**
+     * TODO-222：主轨道秘密范式（硬编码凭证族）缺陷检索工具接线开关——
+     * 开启后秘密存在性审计的 PI 路径派生 scoped 工具箱视图挂载
+     * read_source_file/grep_source（三问中 credential_usage 常量用途追踪与
+     * exposure_context 配置覆盖核查的跨文件自证工具面）。
+     * 默认 false=行为零漂移（application.properties 显式 true 启用）。
+     */
+    @Value("${ai.audit.secret-paradigm-tools.enabled:false}")
+    private boolean secretParadigmToolsEnabled;
+
+    /**
      * TODO-212/PR-B（TODO-214）：主轨道模式库项目级增量文件（可选路径；空=纯内置层）。
      * 开关 ai.audit.security-config-patterns.project-overrides-enabled 同管巡检侧。
      */
@@ -444,7 +454,7 @@ public class NativeAgentRuntime {
                         request.getSnapshotModel(), request.getSnapshotProvider(),
                         request.getSnapshotBinding()),
                 ControlParadigmToolboxFactory.derive(auditAgentToolbox, ctx, controlParadigmToolsEnabled,
-                            controlParadigmPatternLibrary()));
+                            controlParadigmPatternLibrary(), secretParadigmToolsEnabled));
         runner.setMaxToolOutputChars(policy.effectiveToolOutputChars(AgentGraphRunner.DEFAULT_MAX_TOOL_OUTPUT_CHARS));
         runner.setContextGovernor(newContextGovernorOrNull(false, request.getSnapshotModel())); // W2/TODO-167
         wireToolContext(runner, ctx);
@@ -487,7 +497,7 @@ public class NativeAgentRuntime {
                             request.getSnapshotModel(), request.getSnapshotProvider(),
                             request.getSnapshotBinding()),
                     ControlParadigmToolboxFactory.derive(auditAgentToolbox, ctx, controlParadigmToolsEnabled,
-                            controlParadigmPatternLibrary()));
+                            controlParadigmPatternLibrary(), secretParadigmToolsEnabled));
             // W1/TODO-166：单工具输出上限收进场景策略单源
             runner.setMaxToolOutputChars(policy.effectiveToolOutputChars(AgentGraphRunner.DEFAULT_MAX_TOOL_OUTPUT_CHARS));
             // W2/TODO-167：上下文治理（默认关闭）

@@ -1279,6 +1279,13 @@ public class ScanPipelineWorker {
                 runId, finding,
                 boundedCallGraphJson != null ? boundedCallGraphJson : dto.getCallGraph(),
                 false);
+        // 断链整改A：证据层判定回写漏洞行——工件通道落行时只有 legacy hit（默认 PROVEN），
+        // 跨方法污点的精细判定（CANDIDATE/INCONCLUSIVE/NOT_REACHABLE 终局）必须同步回
+        // 台账口径，否则出现"漏洞行 PROVEN 而证据行 INCONCLUSIVE+降级原因"的分叉
+        vulnerabilityService.syncProofStatusFromEvidence(vulnerabilityId,
+                finding.getProofStatus() != null ? finding.getProofStatus().name() : null,
+                finding.getProofStatus() != null ? finding.getProofStatus().toLegacyHit() : null,
+                finding.getConfidenceScore());
     }
 
     /** 证据 envelope 内 callGraph 的备选链数上限：主链必须完整（finding.evidence 已承载），

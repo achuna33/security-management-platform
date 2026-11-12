@@ -204,3 +204,97 @@ Go 深链巡检发现信任违规型鉴权绕过被守门拦截（与第6轮 IDO
 
 **修复路径**：决策树（判定框架）→ JWT Guard 旁路（否定结论不被覆盖）→ 双轨结论传播（巡检确认 → SAST 行升级）。
 **剩余 22 条复核根因**：sinkKey 未匹配巡检行（合流只作用于同 file#method 的双轨组）+ 函数自身逻辑不足以判定。
+
+
+## gold-diff 真实 CVE 差分评分模式（2026-11-11）
+
+配套 `realworld-corpus/authz-cve-seeds.md`（32 条真实 CVE 种子集：四类越权/逻辑 × 5 语言，dev 10 / eval 冻结 22）：
+
+```bash
+python3 eval/score-benchmark-project.py --gold-diff <batch>.gold-diff.labels.json [--discovery LLM]
+python3 eval/score-benchmark-project.py --selftest          # 离线自测
+```
+
+- **差分双跑**：漏洞版（fix^）与修复版（fix）各对应一个平台项目（case 内 `vulnProjectId`/`fixedProjectId`），一次对账；
+- **金标收窄命中**：finding 落在 `goldDiffFiles`（修复 diff 中与成因直接相关的文件，噪声 diff 已收窄）才算检出——真实仓库按全库文件命中会虚高 recall；
+- **修复版 FP 对拍**：修复版在金标文件上仍有 finding = fp——防"见接口就报缺鉴权"刷分；tp/fn 取自漏洞版，fp 独立计，无 tn；
+- **污染探针**：finding 记录全文出现 CVE/GHSA 编号或项目别名（词边界正则、大小写不敏感；词表自动派生自 `upstream.cve/advisory/repo` + 显式 `contaminationTerms`）→ 该 case 记**无效**不计对错（防 LLM"背答案"）；
+- **分层**：per-split（dev 分数不对外 / eval 冻结集禁入 RAG 与 prompt）/ per-vulnClass / per-language；`--discovery` 分轨沿用；
+- 模板：`realworld-corpus/authz-cve-gold-diff.template.json`（示例取 dev 集，projectId 为占位符）；单项目模式行为不变。
+
+
+## gold-diff dev1 首轮基线（2026-11-12，进行中→阶段收档）
+
+**流水线全链路打通**：`build-gold-diff-corpus.py`（dev1 10 例 × 双版本 zip + labels）→ 平台 20 制品上传建项扫描（项目 #120-#139）→ `upload-gold-diff-batch.py --patrol` LLM 巡检 → `score-benchmark-project.py --gold-diff` 差分评分。工具与批次文件：`eval/realworld-corpus/gold-diff/dev1.{cases,gold-diff.labels}.json`、`eval/artifacts/gold-diff/dev1/*.zip`。
+
+**阶段评分（巡检队列部分完成时点，9 例有效）**：
+
+| 轨道 | P | R | F1 | 备注 |
+|---|---|---|---|---|
+| SAST | 0.50 | 0.22 | 0.31 | tp=linkis（硬编码 token）+ dataease（无鉴权入口）|
+| 全量（SAST+LLM+HYBRID） | 0.50 | 0.57 | 0.53 | glpi×2 经巡检确认后 crossStreamMerge 升级 HYBRID 命中 |
+
+**终版评分（巡检 14 job 全部 success 后 + 探针分层修正，2026-11-12）**：
+
+| 轨道 | P | R | F1 | 说明 |
+|---|---|---|---|---|
+| **全量终版** | **0.55** | **0.67** | **0.60** | tp=6（springsec/nacos/linkis/dataease=LLM 轨 + glpi×2=HYBRID）、fp=5、fn=3 |
+| 漏检 3 例 | — | — | — | shiro/strapi（入口清单空）+ **apisix（12 入口但巡检全 reject——下轮归因靶点）** |
+| 修复版残留 5 例 | — | — | — | nacos/linkis/dataease/glpi×2：LLM 在修复版仍报（nacos-fixed conf=1、dataease-fixed conf=2）——差分 FP 口径开始产生信号 |
+
+**方法论验证（比分数更重要）**：
+1. **污染探针两次校准（重要教训）**：初版"finding 出现 CVE 编号即判无效"在 4 例上开火，深查后证伪——平台**情报富化**会向 description 注入「[CVE-xxx] [maven坐标] 情报定级…」前缀块，agent 的**漏洞情报工具**也会合法返回组件↔CVE 映射后引用（代码推理仍是 agent 自产，如 nacos fail-open/UA 信任链分析）。终版设计：CVE/GHSA 自动词降级 **warning**（照常计分+人工复核），仅显式 contaminationTerms（及 full 去标识化后的 repo 名）判无效。eval 集防背答案主力仍是**去标识化**而非编号探针。
+2. **入口面决定巡检生死**：外科式裁剪导致 6/9 例 `entry_inventory` 为空 → 巡检结构性失明（dataease=19、apisix=12、nacos=1 有产出）。**第二轮语料必须把入口/路由注册文件纳入 extras**。
+3. **acceptTypes 防类型串水**：GLPI User.php 上 19 条 XSS 正则降级噪声曾被计入 tp/fp——金标文件命中还须 finding 类型属该 case 漏洞类（labels 逐例标注）。
+
+**平台缺陷登记与修复状态（gold-diff 首轮踩坑）**：
+1. **巡检 job 无持久化调度**（重启死信）：✅ **已修**（2026-11-12 部署 a6-verify）——`EntryPatrolRestartRecoveryListener` 启动恢复器（pending 未取消→按 optionsJson 快照重入队 / running→failed 标记 / 已取消→cancelled 落定），执行队列扩容 16→64；测试 `EntryPatrolJobRecoveryTest` 4/4 + 巡检包全绿。本次重启时队列恰好自然清空（14/14 success），恢复器未触发实战（无死信可恢复），保险留待下次。
+2. **巡检进度溢出 200%**：✅ 已修（JobEntryPatrolProgressReporter 夹取 0..100，深审二阶段以原 total 上报所致）。
+3. 平台解包剥 zip 顶层目录：评分器已做双向目录后缀对齐兜底。
+4. Go 建项引擎必须 `GO_DEEP`；Python worker 未启用（wagtail 2 例 deferred）。
+5. 单条巡检最慢 30min+（LLM 串行），14 job 消化以小时计——批量评测需考虑巡检并发或预算。
+
+**复评方式**（巡检队列自然清空后）：`python3 eval/score-benchmark-project.py --gold-diff eval/realworld-corpus/gold-diff/dev1.gold-diff.labels.json`（labels 已回填全部 projectId/patrolJobId）。
+
+
+## gold-diff dev1 第二轮：基准驱动平台修复四连（2026-11-12）
+
+APISIX「12 入口全 reject」归因牵出**四个平台缺陷**，全部修复并部署（镜像 a6-verify 第二版）：
+
+| # | 缺陷（生产实证） | 修复 | 验证 |
+|---|---|---|---|
+| 1 | **Go 提取器无差别收 _test.go**：12 入口 6 个是测试闭包，挤占巡检预算 | `_test.go` 一律不提取 | 单测 + 重扫后清单 12→8 |
+| 2 | **中间件识别只认参数 next 形态**：`func CORS() gin.HandlerFunc` 返回形态漏判 → score=1 进不了默认 floor=3，整类鉴权控制面审不到 | 返回类型段计入中间件形态（+2 过 floor） | 6 个中间件闭包全部 p3 |
+| 3 | **droplet 框架形态零提取**：apisix `authentication.go` 的 `Handle(ctx droplet.Context)` 非三形态——漏洞本体文件根本不进清单 | 新增 droplet.Context 形态，直接视为控制面 | `authentication.go#Handle` p3 入清单 |
+| 4 | **深审 `FutureTask.get()` 无超时**（线程转储定位）：LLM 挂起把巡检执行器唯一线程**永久焊死**——此前所有"消化几个 job 就停摆"的真凶不是重启而是它 | `deep-audit-row-timeout-seconds:900` 有界等待+超时取消 | 部署后未再复现 |
+
+附带修复：**恢复器年龄阈值**（首轮恢复器曾无差别复活 10-30 的 legacy pending 死信重跑烧 token——生产实战教训；现 pending 超 24h 标 failed 不自动重入队）。恢复器两轮生产验证：job13 复活跑完 5 入口 success；第二次重启 15/55 落定 cancelled、running 的 88 按规标记 failed。
+
+**APISIX r2 重扫（新提取器）巡检战果**（job89，8 入口→7 审计，默认 floor）：
+- **IPFilter 闭包 confirmed AUTH_BYPASS**——「deny 分支写 403 未 return，请求穿透到后续 handler」，deny-without-return 真实缺陷，中间件形态推理能力实证；
+- **新靶点：4 入口 CONCLUSION_UNPARSEABLE（含 authentication.go#Handle 漏洞本体）**——agent 结论输出未被解析器消化（非推理失败），下轮查会话原文修解析器/提示词；
+- 剩余：SetUpRouter 闭包 p1 在默认 floor 外（路由注册函数打分低，评估是否提权）。
+
+**下轮队列**：① CONCLUSION_UNPARSEABLE 解析器归因（拉 job89 会话原文）；② shiro/strapi 语料补入口面（第二轮 dev2 批次）；③ eval 集 22 例入库（满级去标识化）。
+
+
+## 第三轮：UNPARSEABLE 修复 + dev2/eval1 入库（2026-11-12 晚）
+
+**① CONCLUSION_UNPARSEABLE 归因与修复**：后端日志实锤根因——`Agent 单轮墙钟超时（300s）` 中断深查中间态，fullAnswer 是调查叙述（"正在读取配置确认 Secret 默认值…"）而非结论 schema，解析器按「不猜测」纪律拒绝。修复：`EntryPatrolOrchestrator.unparseableToReview()`——解析失败映射 **review**（转人工复核）而非 failed，answerHead（≤120 字）随行供诊断；入口/情报两处接线，测试 2 例新增（IntelPassTest 6/6）。已部署。
+
+**② dev2 批次（shiro 补入口面）**：`dev2.cases.json` + extras 补 shiro-web servlet 包 → **控制面入口出现**（`AbstractFilter` implements Filter，p9）；strapi 不入批（Node 提取器只认 Express，Strapi 是 Koa 自研路由——**平台 TODO：NodeSourceEntryExtractor 支持 Koa/Strapi 控制器形态**）。差分信号：fixed 侧 AbstractFilter 巡检正确 rejected（基类无洞 ✓）。
+
+**③ eval1 批次（eval 集 22 例入库，冻结批）**：构建 44 制品全成功（含 WP 插件 zip 源、短 SHA gh 展开），上传 #142-185 零失败。**Saleor ×2 deferred**（PYTHON Worker 未启用，同 wagtail；中途重启接线会杀在跑巡检队列，环境任务另安排）。deidStatus=full（repo 名探针词激活）。**评分纪律：eval 冻结批，数字只在大节点引用，禁迭代调参。**
+
+复评：`python3 eval/score-benchmark-project.py --gold-diff eval/realworld-corpus/gold-diff/{dev2,eval1}.gold-diff.labels.json`（巡检队列消化完后）。
+
+
+## 第三轮实测结果（2026-11-12 深夜）
+
+**eval1 冻结批 SAST 轨基线（20 例有效）**：**P=0.50 R=0.10 F1=0.17**——tp=2（the-post-grid、suitecrm，均 PHP 配置/能力检查类）+ 同源修复版残留 fp=2。与 dev1（SAST R=0.22）互相印证：**纯 SAST 在越权/逻辑类是结构性失明**（无 taint sink 可言），该批更冷门形态更难（OFBiz 自研 MVC/Fineract 自研 REST/Saleor GraphQL 等零命中）。
+
+**eval1 入口覆盖真相（LLM 轨先决条件）**：**14/20 漏洞版入口清单为空**（外科裁剪只留金标文件→无路由/控制面形态），仅 6 例有入口：prestashop-mgcf 59、jeecgboot 22、post-grid 7、ruoyi-vue-pro 4、kanboard-29056 4、casdoor 2。**基准核心结论：入口面是能力评估的先决条件**——提取器形态覆盖（自研 MVC/Groovy/Koa/GraphQL 控制器）决定巡检上限，语料侧的「全仓库旗舰层」（§5 两层结构的第二层）是必要的下一步。
+
+**平台缺陷 #8（已修复部署）**：初判"流式闩锁停滞"，深挖后修正定性——**turn 帽（300s）× maxTurns × 补跑轮在合法路径叠加**，job92 单批次数小时；两处 join 点（主轮/补跑轮）`future.get()` **无界**，慢入口合法堵死唯一执行器线程（线程转储中 agent-turn-guard 的长 elapsed 是线程池复用年龄，非单次等待）。修复：**批次级墙钟**——`entry-timeout-seconds`（默认 1800s/入口）× ceil(入口数/并发) 为批 deadline，`joinWithDeadline` 有界 join + 超时 `cancel(true)` 中断（入口任务经既有异常通道落 failed/review 行后自然收尾，数据不丢）。测试 `EntryPatrolBatchDeadlineTest` 4/4 + 巡检包全绿；部署后恢复器实战：重启时 running→failed、11 pending 自动重入队，dev2 shiro-r2 巡检重发（job105）。
+
+**队列状态**：eval1 12 侧巡检消化中（**已有批次墙钟保护**）；跑完后全量轨终评一条命令（上文）。

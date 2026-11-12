@@ -180,6 +180,35 @@ public class AuditPromptBuilder {
                 prompt.append('\n').append(ctx.getAuthzCoverageFacts()).append('\n');
             }
         }
+        // ── 范式路由（TODO-222）：硬编码凭证族没有外部可控污点源──
+        // 判定对象是代码/配置中的常量值本身，污点三段论结构性不适用。
+        // 改用秘密存在性三问（与控制存在性范式同构）。
+        if (AuditParadigmRouting.isSecretParadigm(ctx.getType())) {
+            prompt.append("\n## 审计范式切换：秘密存在性与用途（本类型不用污点三段论）\n");
+            prompt.append("该漏洞类型是「敏感值存在型」——判定对象是代码/配置中的常量值本身，"
+                    + "不存在攻击者可控的污点源，污点三段论不适用。\n");
+            prompt.append("改用以下三个问题判定（CWE-798 口径：值真实 ∧ 用作凭证 ∧ 生产暴露）：\n");
+            prompt.append("1. secret_realness：该值是真实凭据/密钥，还是占位、演示、测试或公开标识值？\n");
+            prompt.append("   占位/演示值（example/changeme/dummy/${...}）、测试夹具、公开标识（client_id/公钥）"
+                    + "= 不是漏洞（第 1 问否定即终局）/ 真实凭据形态（高熵、已知密钥形态）= 继续第 2 问\n");
+            prompt.append("2. credential_usage：该值是否被用作凭证（入站认证/出站服务认证/加密内部数据）？\n");
+            prompt.append("   未被用作凭证的普通常量/文案/资源名 = 不是漏洞 / 用作凭证 = 继续第 3 问\n");
+            prompt.append("3. exposure_context：使用路径是否生产可达、且部署时未被外部配置覆盖？\n");
+            prompt.append("   测试/死代码路径 = 不是漏洞 / 生产可达且无覆盖 = 存在漏洞 / 是否被覆盖不明 = 需要人工复核\n");
+            prompt.append("\n判定规则：三问全过才「存在漏洞！」；任一问有代码证据否定即「不是漏洞！」；"
+                    + "用途或覆盖不明才「需要人工复核」。\n");
+            prompt.append("开源项目注意：发布默认口令（CWE-259，如出厂 admin 密码）仍是漏洞；"
+                    + "开发便利值/测试值不是。需要跨文件确认用途或配置覆盖时用 grep_source / read_source_file "
+                    + "或 requested_methods 补码。\n");
+            prompt.append("taint_source_ok / reaches_sink_ok / no_effective_sanitizer_ok 填「未知」。\n");
+            prompt.append("确认时 exploitation_steps 描述凭证暴露的验证方式（用该凭证登录/解密等）；"
+                    + "非 HTTP 攻击面 poc_http_request 填空字符串。\n");
+            // TODO-222：确定性事实注入（占位词表/熵/测试路径/公开标识——事实不裁决，
+            // REAL_LOOKING 仍须完成第 2/3 问，PLACEHOLDER_OR_TEST 也须与代码核对键名与用途）
+            if (ctx.getSecretRealnessFacts() != null && !ctx.getSecretRealnessFacts().trim().isEmpty()) {
+                prompt.append('\n').append(ctx.getSecretRealnessFacts()).append('\n');
+            }
+        }
         // 分类型判定决策树（2026-11-01）：每种漏洞类型的确认/否定/复核三路标准
         prompt.append(com.codeaudit.code_audit_backend.config.VulnerabilityDecisionTrees.DECISION_TREES);
         return prompt.toString();

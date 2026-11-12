@@ -64,4 +64,42 @@ class AuditParadigmRoutingTest {
                 || upperType.contains("SENSITIVE_DATA_EXPOSURE")
                 || upperType.contains("INFORMATION_LEAK");
     }
+
+    // ── TODO-222：秘密存在性范式（硬编码凭证族）──
+
+    @Test
+    void 硬编码凭证族_全部命中秘密范式() {
+        assertTrue(AuditParadigmRouting.isSecretParadigm("HARDCODED_CREDENTIALS"));
+        assertTrue(AuditParadigmRouting.isSecretParadigm("HARDCODED_SECRET"), "worker 侧别名（归一前形态）应命中");
+        assertTrue(AuditParadigmRouting.isSecretParadigm("HARDCODED_PASSWORD"));
+        assertTrue(AuditParadigmRouting.isSecretParadigm("hardcoded_credentials"), "大小写不敏感");
+        // type 字段实际形态是「类型码 — 描述」（CallChainCodeExtractor#buildTypeLabel）
+        assertTrue(AuditParadigmRouting.isSecretParadigm(
+                "HARDCODED_CREDENTIALS — 检测密码、密钥、Token 等凭据以字符串字面量直接赋值的硬编码风险"));
+    }
+
+    @Test
+    void 非硬编码类型_不命中秘密范式() {
+        assertFalse(AuditParadigmRouting.isSecretParadigm("SQL_INJECTION"));
+        assertFalse(AuditParadigmRouting.isSecretParadigm("XSS"));
+        assertFalse(AuditParadigmRouting.isSecretParadigm("WEAK_CRYPTOGRAPHIC_HASH"));
+        assertFalse(AuditParadigmRouting.isSecretParadigm(null));
+        assertFalse(AuditParadigmRouting.isSecretParadigm(""));
+        assertFalse(AuditParadigmRouting.isSecretParadigm("   "));
+    }
+
+    @Test
+    void 控制范式与秘密范式互斥() {
+        // WEAK_PASSWORD（弱比较/弱哈希/弱随机）归控制范式，不进秘密范式——
+        // 两范式清单不重叠，prompt 切换段与工具面装配才不会双命中。
+        String[] types = {"AUTH_BYPASS", "IDOR", "BUSINESS_LOGIC", "WEAK_PASSWORD",
+                "SESSION_FIXATION", "SENSITIVE_DATA_EXPOSURE", "INFORMATION_LEAK"};
+        for (String type : types) {
+            assertFalse(AuditParadigmRouting.isSecretParadigm(type), "控制范式类型不应命中秘密范式: " + type);
+        }
+        String[] secretTypes = {"HARDCODED_CREDENTIALS", "HARDCODED_SECRET", "HARDCODED_PASSWORD"};
+        for (String type : secretTypes) {
+            assertFalse(AuditParadigmRouting.isControlParadigm(type), "秘密范式类型不应命中控制范式: " + type);
+        }
+    }
 }

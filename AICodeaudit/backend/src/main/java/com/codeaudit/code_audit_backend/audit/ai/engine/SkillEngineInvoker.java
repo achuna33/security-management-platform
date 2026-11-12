@@ -40,6 +40,14 @@ public class SkillEngineInvoker {
     @Value("${ai.audit.llm-timeout-seconds:${ai.audit.dify-timeout-seconds:180}}")
     private int timeoutSeconds;
 
+    /**
+     * Agent 单轮墙钟帽（轮次级护栏）：turnRunner 侧对单次 completeTurn 施加的整轮
+     * 墙钟上限——客户端自身的 timeoutSeconds 是「流收尾闩锁」，Provider 心跳保活
+     * 挤流时可无限拖延单轮；本帽在轮运行器层强制截断。≤0=禁用（直通调用零开销）。
+     */
+    @Value("${ai.audit.agent-turn-timeout-seconds:300}")
+    private int agentTurnTimeoutSeconds;
+
     @Value("${ai.audit.rate-limit-max-retries:3}")
     private int rateLimitMaxRetries;
 
@@ -455,6 +463,11 @@ public class SkillEngineInvoker {
         EngineStreamOutcome outcome = toOutcome(result);
         outcome.setModelSource(resolved.getSource());
         return outcome;
+    }
+
+    /** Agent 单轮墙钟帽秒数（≤0=禁用）——SkillEngineStreamingTurnRunner 消费。 */
+    public int getAgentTurnTimeoutSeconds() {
+        return agentTurnTimeoutSeconds;
     }
 
     /** 当前共享 Provider 绑定指纹（供 snapshot 一次性写入；解析器未装配或共享未就绪返回 null）。 */

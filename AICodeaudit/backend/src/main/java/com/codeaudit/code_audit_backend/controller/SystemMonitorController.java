@@ -6,6 +6,8 @@ import com.codeaudit.code_audit_backend.service.ConnectionStatusService;
 import com.sun.management.OperatingSystemMXBean;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -51,6 +53,54 @@ public class SystemMonitorController {
             @RequestParam(value = "engineCode", required = false) String engineCode,
             @RequestParam(value = "limit", required = false, defaultValue = "50") int limit) {
         return ResponseEntity.ok(engineRegistryService.queryEvents(engineCode, limit));
+    }
+
+    /** 离线实例记录清理预览（dry-run 计数；只删 OFFLINE，ONLINE 永不删）。 */
+    @GetMapping("/engines/instances/cleanup/preview")
+    public ResponseEntity<Map<String, Object>> previewEngineInstanceCleanup(
+            @RequestParam(value = "engineCode", required = false) String engineCode,
+            @RequestParam(value = "offlineBeforeDays", required = false, defaultValue = "7") Integer offlineBeforeDays,
+            @RequestParam(value = "keepGraceful", required = false, defaultValue = "true") Boolean keepGraceful) {
+        return ResponseEntity.ok(engineRegistryService.cleanupOfflineInstances(
+                engineCode, offlineBeforeDays, keepGraceful, true));
+    }
+
+    /** 离线实例记录清理执行（ADMIN+，见 SecurityConfig；连同事件一并删除）。 */
+    @PostMapping("/engines/instances/cleanup")
+    public ResponseEntity<Map<String, Object>> cleanupEngineInstances(
+            @RequestBody CleanupRequest body) {
+        return ResponseEntity.ok(engineRegistryService.cleanupOfflineInstances(
+                body.getEngineCode(), body.getOfflineBeforeDays(), body.getKeepGraceful(), false));
+    }
+
+    public static class CleanupRequest {
+        private String engineCode;
+        private Integer offlineBeforeDays;
+        private Boolean keepGraceful;
+
+        public String getEngineCode() {
+            return engineCode;
+        }
+
+        public void setEngineCode(String engineCode) {
+            this.engineCode = engineCode;
+        }
+
+        public Integer getOfflineBeforeDays() {
+            return offlineBeforeDays;
+        }
+
+        public void setOfflineBeforeDays(Integer offlineBeforeDays) {
+            this.offlineBeforeDays = offlineBeforeDays;
+        }
+
+        public Boolean getKeepGraceful() {
+            return keepGraceful;
+        }
+
+        public void setKeepGraceful(Boolean keepGraceful) {
+            this.keepGraceful = keepGraceful;
+        }
     }
 
     @GetMapping("/connection-status")

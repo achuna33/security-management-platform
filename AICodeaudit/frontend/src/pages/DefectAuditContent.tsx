@@ -1979,27 +1979,54 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
   const primaryHighlightLine =
     highlightTargets.find((target) => target.role === 'primary')?.line ?? 0;
 
+  // 跳转定位（普通渲染模式）：等待高亮行渲染出来后把容器滚动到居中。
+  // 旧实现只在依赖变化时试一次（固定 150ms），多类场景下永久错过：
+  // 1) 源码异步拉取 / react-syntax-highlighter 大文件高亮渲染超过该窗口，目标行尚不存在；
+  // 2) 同文件同行跳转（帧跳→sink 跳）行号不变，且 fetchSourceCode 缓存短路不更新
+  //    sourceCode，effect 依赖完全不变、不再重跑；
+  // 3) 非 sink 跳节点自身无行号时主高亮走 pending（方法名文本定位），可见高亮
+  //    是 secondary（调用点行）——只认 primary 会永不定位。
+  // 整改：以「跳转意图」（activeCallChainHop / highlightTargets 引用）为触发信号，
+  // 有界重试直至目标行出现再定位（primary 优先、secondary 兜底）；文件切换先复位
+  // scrollTop，杜绝上一文件的滚动残留。
   useEffect(() => {
     if (shouldUseVirtualizedCodeViewer) return;
-    if (primaryHighlightLine <= 0) return;
-    const timer = setTimeout(() => {
-      const container = codeContainerRef.current;
-      const el = container?.querySelector(
-        '[data-line-highlight="primary"]'
-      ) as HTMLElement | null;
-      if (container && el) {
-        const containerRect = container.getBoundingClientRect();
+    const container = codeContainerRef.current;
+    if (container) {
+      container.scrollTop = 0;
+    }
+    if (!highlightTargets.some((target) => target.line > 0)) return;
+    let attempts = 0;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const locate = () => {
+      if (cancelled) return;
+      const c = codeContainerRef.current;
+      const el = (c?.querySelector('[data-line-highlight="primary"]')
+        ?? c?.querySelector('[data-line-highlight="secondary"]')) as HTMLElement | null;
+      if (c && el) {
+        const containerRect = c.getBoundingClientRect();
         const lineRect = el.getBoundingClientRect();
         const centeredTop =
-          container.scrollTop
+          c.scrollTop
           + lineRect.top
           - containerRect.top
-          - (container.clientHeight - lineRect.height) / 2;
-        container.scrollTo({ top: Math.max(0, centeredTop), behavior: 'smooth' });
+          - (c.clientHeight - lineRect.height) / 2;
+        // auto：确定性瞬时定位（与虚拟渲染模式一致），避免 smooth 长距离滚动时长不可控
+        c.scrollTo({ top: Math.max(0, centeredTop), behavior: 'auto' });
+        return;
       }
-    }, 150);
-    return () => clearTimeout(timer);
-  }, [primaryHighlightLine, shouldUseVirtualizedCodeViewer, currentSourceCode]);
+      attempts += 1;
+      if (attempts < 30) {
+        timer = setTimeout(locate, 100);
+      }
+    };
+    timer = setTimeout(locate, 150);
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+    };
+  }, [shouldUseVirtualizedCodeViewer, currentSourceCode, activeCallChainHop, highlightTargets]);
 
   const highCount = severityCounts.high;
   const mediumCount = severityCounts.medium;
@@ -2663,8 +2690,19 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
               label: '漏洞详情',
               children: (
             <Card
-              style={cardStyle}
-              styles={{ header: s.cardHeader, body: { padding: 20 } }}
+              style={{ ...cardStyle, scrollMarginTop: 80 }}
+              styles={{
+                header: {
+                  ...s.cardHeader,
+                  // 卡片头吸附在固定页头（.audit-header，68px）下方：页面滚动浏览
+                  // 代码时「上一跳/下一跳」随卡片头保持可见可点，不再被页头遮挡
+                  position: 'sticky',
+                  top: 68,
+                  zIndex: 20,
+                  background: tokens.color.bg.surface,
+                },
+                body: { padding: 20 },
+              }}
               title={<SectionTitle tokens={tokens} accentColor={tokens.color.accent.warning}>漏洞详情</SectionTitle>}
               extra={
                 selectedVulnerability ? (

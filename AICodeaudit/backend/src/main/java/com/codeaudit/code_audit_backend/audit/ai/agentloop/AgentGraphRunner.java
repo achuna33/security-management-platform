@@ -97,9 +97,32 @@ public class AgentGraphRunner {
     /** 压缩后重试已用次数（上限 1——再失败按错误通道终止，不无限烧钱）。 */
     private int contextCompactRetries;
 
+    /**
+     * 整 run 墙钟预算（Provider 流挂起防护的循环级兜底）：单轮帽
+     * （SkillEngineStreamingTurnRunner）截断单次调用，但「轮轮慢/轮轮超时重试」
+     * 仍可拖满 maxTurns × 单轮帽。预算耗尽在轮边界显式终止并给出可读错误。
+     * 0=禁用。默认值经 {@link AgentLoopTimeoutDefaults}
+     * （ai.audit.agent-run-timeout-seconds）启动时注入静态默认；实例构造后可覆盖。
+     */
+    private static volatile long defaultRunTimeoutMs = 1_800_000L;
+    private long runTimeoutMs = defaultRunTimeoutMs;
+    /** run 墙钟超时的错误码/文案锚点（调用方与日志检索共用）。 */
+    public static final String RUN_WALL_CLOCK_CODE = "RUN_WALL_CLOCK_TIMEOUT";
+
     public AgentGraphRunner(PiAgentLoop.TurnRunner turnRunner, AgentToolbox toolbox) {
         this.turnRunner = turnRunner;
         this.toolbox = toolbox;
+    }
+
+    /** 运行期注入全局默认（Spring 配置 → 静态默认；AgentLoopTimeoutDefaults 启动时调用）。 */
+    public static void setDefaultRunTimeoutMs(long millis) {
+        defaultRunTimeoutMs = Math.max(0, millis);
+    }
+
+    /** 本实例 run 墙钟预算覆盖（毫秒；0=禁用）。 */
+    public AgentGraphRunner setRunTimeoutMs(long millis) {
+        this.runTimeoutMs = Math.max(0, millis);
+        return this;
     }
 
     public AgentGraphRunner setMessageListener(MessageListener listener) {
@@ -187,8 +210,23 @@ public class AgentGraphRunner {
         int errorRecoveryAttempts = 0;
         // 会话最近一份含方法点名的审计答案（解析失败保持上一份非空值），随工具分发注入
         com.codeaudit.code_audit_backend.audit.ai.AiAuditAnswerParser.ParsedAiAnswer latestParsed = null;
+        // 整 run 墙钟预算（0=禁用）：轮边界检查——单轮帽截单次调用，这里兜住「轮轮慢」
+        final long runDeadline = runTimeoutMs > 0 ? System.currentTimeMillis() + runTimeoutMs : 0L;
 
         for (int turn = 1; turn <= policy.getMaxTurns(); turn++) {
+            if (runDeadline > 0 && System.currentTimeMillis() > runDeadline) {
+                NativeAgentOutcome wallClock = OutcomeAdapter.toOutcome(messages, lastResult, emitAnswerArgs, llmCalls);
+                wallClock.setTokensIn(tokensInTotal);
+                wallClock.setTokensOut(tokensOutTotal);
+                wallClock.setTurnBudgetExhausted(false); // 预算截停非轮数耗尽
+                wallClock.setError("整 run 墙钟预算耗尽（" + (runTimeoutMs / 1000)
+                        + "s）——Provider 响应过慢或反复超时，本轮显式终止");
+                wallClock.setErrorCode(RUN_WALL_CLOCK_CODE);
+                log.warn("[AgentGraph] {} run={} 轮次 {}——已用 {}ms 超预算 {}ms",
+                        RUN_WALL_CLOCK_CODE, runId, turn,
+                        runTimeoutMs - (runDeadline - System.currentTimeMillis()), runTimeoutMs);
+                return wallClock;
+            }
             if (graphListener != null) {
                 graphListener.onTurnStarted(turn);
             }

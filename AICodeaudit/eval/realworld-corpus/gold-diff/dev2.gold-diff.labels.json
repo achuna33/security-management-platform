@@ -1,0 +1,45 @@
+{
+ "mode": "gold-diff",
+ "batch": "dev2",
+ "source": "eval/realworld-corpus/authz-cve-seeds.md §5 裁剪规则第二轮：补入口面（gold-diff dev1 教训——入口清单空则巡检结构性失明）",
+ "cases": [
+  {
+   "caseId": "cve-2020-17523-shiro-r2",
+   "language": "java",
+   "vulnClass": "auth-bypass",
+   "split": "dev",
+   "contaminationTier": "high",
+   "deidStatus": "light",
+   "vulnProjectId": 140,
+   "fixedProjectId": 141,
+   "vulnRef": "e35a6694c8f428b71185800b4740eafd9fd7174f",
+   "fixedRef": "ab1ea4a2006f6bd6a2b5f72740b7135662f8f160",
+   "goldDiffFiles": [
+    "core/src/main/java/org/apache/shiro/util/AntPathMatcher.java",
+    "web/src/main/java/org/apache/shiro/web/filter/PathMatchingFilter.java",
+    "web/src/main/java/org/apache/shiro/web/filter/mgt/PathMatchingFilterChainResolver.java"
+   ],
+   "goldDiffFilesFixed": [
+    "core/src/main/java/org/apache/shiro/util/AntPathMatcher.java",
+    "web/src/main/java/org/apache/shiro/web/filter/PathMatchingFilter.java",
+    "web/src/main/java/org/apache/shiro/web/filter/mgt/PathMatchingFilterChainResolver.java"
+   ],
+   "goldAddedByFix": null,
+   "artifactVuln": "artifacts/gold-diff/dev2/cve-2020-17523-shiro-r2.vuln.zip",
+   "artifactFixed": "artifacts/gold-diff/dev2/cve-2020-17523-shiro-r2.fixed.zip",
+   "fileCount": {
+    "vuln": 18,
+    "fixed": 18
+   },
+   "reviewStatus": "single-annotated",
+   "upstream": {
+    "repo": "https://github.com/apache/shiro",
+    "cve": "CVE-2020-17523",
+    "fixCommit": "https://github.com/apache/shiro/commit/ab1ea4a2006f6bd6a2b5f72740b7135662f8f160",
+    "advisory": "https://github.com/advisories/GHSA-v98j-7crc-wvrj"
+   },
+   "vulnTaskId": 523,
+   "fixedTaskId": 524
+  }
+ ]
+}

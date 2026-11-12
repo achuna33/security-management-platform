@@ -10,6 +10,11 @@ public final class EngineHeartbeatPaths {
     public static final String QUERY = "/api/system-monitor/engines";
     public static final String EVENTS = "/api/system-monitor/engines/events";
     public static final String TOKEN_HEADER = "X-Heartbeat-Token";
+    /**
+     * 安装命令接入的实例密钥（ADR-8）：绑定过 install_secret 的实例必须携带匹配头，
+     * 防伪造心跳冒充已安装实例劫持任务路由。存量静态注册实例不受影响（无 secret 不校验）。
+     */
+    public static final String INSTANCE_SECRET_HEADER = "X-Heartbeat-Instance-Secret";
 
     private EngineHeartbeatPaths() {
     }

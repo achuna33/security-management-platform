@@ -1,0 +1,133 @@
+{
+  "batch": "dev1",
+  "source": "eval/realworld-corpus/authz-cve-seeds.md §3（dev 集全量 10 例）",
+  "deidStatus": "light",
+  "notes": [
+    "vulnRef 缺省 = fixCommit 的 parent（build 脚本经 GitHub API 解析）；Wagtail 依种子集 §5 以 tag v6.0.2/v6.0.3 为准（fix→revert→重落）；Strapi 取 46f8f98^→eeab43b 合并视图近似",
+    "goldDiffFiles 给 basename，build 时在漏洞版树内解析为全路径写回 labels；extras 为调用链上下文补充（glob）",
+    "dev 集 = 高/中污染（背答案预期），deid=light（去 README/docs/pom 指纹，不改包名）；探针恒查 CVE/GHSA 编号"
+  ],
+  "cases": [
+    {
+      "caseId": "cve-2020-17523-shiro",
+      "language": "java", "vulnClass": "auth-bypass", "split": "dev", "contaminationTier": "high",
+      "upstream": {
+        "repo": "https://github.com/apache/shiro",
+        "cve": "CVE-2020-17523",
+        "fixCommit": "https://github.com/apache/shiro/commit/ab1ea4a2006f6bd6a2b5f72740b7135662f8f160",
+        "advisory": "https://github.com/advisories/GHSA-v98j-7crc-wvrj"
+      },
+      "goldDiffFiles": ["AntPathMatcher.java", "PathMatchingFilter.java", "PathMatchingFilterChainResolver.java"],
+      "extras": []
+    },
+    {
+      "caseId": "cve-2022-22978-spring-security",
+      "language": "java", "vulnClass": "auth-bypass", "split": "dev", "contaminationTier": "high",
+      "upstream": {
+        "repo": "https://github.com/spring-projects/spring-security",
+        "cve": "CVE-2022-22978",
+        "fixCommit": "https://github.com/spring-projects/spring-security/commit/70863952aeb9733499027714d38821db05654856",
+        "advisory": "https://github.com/advisories/GHSA-hh32-7344-cg2f"
+      },
+      "goldDiffFiles": ["RegexRequestMatcher.java"],
+      "extras": []
+    },
+    {
+      "caseId": "cve-2021-29441-nacos",
+      "language": "java", "vulnClass": "auth-bypass", "split": "dev", "contaminationTier": "high",
+      "upstream": {
+        "repo": "https://github.com/alibaba/nacos",
+        "cve": "CVE-2021-29441",
+        "fixCommit": "https://github.com/alibaba/nacos/commit/998947315ed567bd22b1e2aff1daeb4ee3ec370f",
+        "advisory": "https://github.com/advisories/GHSA-36hp-jr8h-556f"
+      },
+      "goldDiffFiles": ["AuthFilter.java", "AuthHeaderUtil.java", "AuthConfigs.java"],
+      "extras": []
+    },
+    {
+      "caseId": "cve-2023-27987-linkis",
+      "language": "java", "vulnClass": "auth-bypass", "split": "dev", "contaminationTier": "medium",
+      "upstream": {
+        "repo": "https://github.com/apache/linkis",
+        "cve": "CVE-2023-27987",
+        "fixCommit": "https://github.com/apache/linkis/commit/15a8bfffcac772c6a9fb8decba37294c3a10506b",
+        "advisory": "https://github.com/advisories/GHSA-4x5h-xmv4-99wx"
+      },
+      "goldDiffFiles": ["UJESClientFactory.java", "linkis.properties"],
+      "extras": ["**/linkis-gateway-authentication/**/token*", "**/GatewayAuthenticationServer.java"]
+    },
+    {
+      "caseId": "cve-2023-35168-dataease",
+      "language": "java", "vulnClass": "idor", "split": "dev", "contaminationTier": "medium",
+      "upstream": {
+        "repo": "https://github.com/dataease/dataease",
+        "cve": "CVE-2023-35168",
+        "fixCommit": "https://github.com/dataease/dataease/commit/ba90001d9816117ac0383a03db4ae6d1524ff0ab",
+        "advisory": "https://github.com/dataease/dataease/security/advisories/GHSA-c2r2-68p6-73xv"
+      },
+      "goldDiffFiles": ["SysUserController.java", "DePermissionAnnotationHandler.java"],
+      "extras": []
+    },
+    {
+      "caseId": "cve-2023-41322-glpi",
+      "language": "php", "vulnClass": "vertical-authz", "split": "dev", "contaminationTier": "medium",
+      "upstream": {
+        "repo": "https://github.com/glpi-project/glpi",
+        "cve": "CVE-2023-41322",
+        "fixCommit": "https://github.com/glpi-project/glpi/commit/797732fb42"
+      },
+      "goldDiffFiles": ["User.php"],
+      "extras": []
+    },
+    {
+      "caseId": "cve-2023-41324-glpi",
+      "language": "php", "vulnClass": "idor", "split": "dev", "contaminationTier": "medium",
+      "upstream": {
+        "repo": "https://github.com/glpi-project/glpi",
+        "cve": "CVE-2023-41324",
+        "fixCommit": "https://github.com/glpi-project/glpi/commit/c638fb1771"
+      },
+      "goldDiffFiles": ["User.php"],
+      "extras": []
+    },
+    {
+      "caseId": "cve-2024-32882-wagtail",
+      "language": "python", "vulnClass": "vertical-authz", "split": "dev", "contaminationTier": "medium",
+      "upstream": {
+        "repo": "https://github.com/wagtail/wagtail",
+        "cve": "CVE-2024-32882",
+        "fixCommit": "https://github.com/wagtail/wagtail/commit/fa0d4829f9c81eefb37cc058e2fa1b6a918741da",
+        "advisory": "https://github.com/wagtail/wagtail/security/advisories/GHSA-w2v8-php4-p8hc"
+      },
+      "vulnRef": "v6.0.2",
+      "fixedRef": "v6.0.3",
+      "goldDiffFiles": ["wagtail/admin/views/generic/models.py", "wagtail/snippets/views/snippets.py"],
+      "extras": ["wagtail/admin/views/generic/*", "wagtail/snippets/views/*"]
+    },
+    {
+      "caseId": "cve-2021-45232-apisix-dashboard",
+      "language": "go", "vulnClass": "auth-bypass", "split": "dev", "contaminationTier": "high",
+      "upstream": {
+        "repo": "https://github.com/apache/apisix-dashboard",
+        "cve": "CVE-2021-45232",
+        "fixCommit": "https://github.com/apache/apisix-dashboard/commit/b565f7cd090e9ee2043fbb726fbaae01737f83cd",
+        "advisory": "https://github.com/advisories/GHSA-wcxq-f256-53xp"
+      },
+      "goldDiffFiles": ["api/internal/filter/authentication.go", "api/internal/route.go", "api/internal/core/server/http.go"],
+      "extras": ["api/internal/filter/*", "api/internal/core/*"]
+    },
+    {
+      "caseId": "cve-2023-22893-strapi",
+      "language": "javascript", "vulnClass": "auth-bypass", "split": "dev", "contaminationTier": "high",
+      "upstream": {
+        "repo": "https://github.com/strapi/strapi",
+        "cve": "CVE-2023-22893",
+        "fixCommit": "https://github.com/strapi/strapi/commit/46f8f98378338f18b5c6139d0157a8f71bf4de83",
+        "fixedCommit": "https://github.com/strapi/strapi/commit/eeab43b57707d7ef275076d27be6eabc72bd71a7",
+        "advisory": "https://github.com/strapi/strapi/security/advisories/GHSA-583x-23h9-f5w7"
+      },
+      "goldDiffFiles": ["providers-registry.js"],
+      "extras": ["packages/plugins/users-permissions/server/services/*", "packages/plugins/users-permissions/server/controllers/*"]
+    }
+  ]
+}

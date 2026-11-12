@@ -1,11 +1,13 @@
 package com.codeaudit.code_audit_backend.audit.patrol;
 
 import com.alibaba.fastjson2.JSON;
+import com.alibaba.fastjson2.JSONArray;
 import com.alibaba.fastjson2.JSONObject;
 import com.codeaudit.code_audit_backend.audit.ai.EntryPatrolAnswerParser;
 import com.codeaudit.code_audit_backend.audit.ai.ProjectArchiveSession;
 import com.codeaudit.code_audit_backend.audit.ai.agentloop.AgentGraphRunner;
 import com.codeaudit.code_audit_backend.audit.ai.agentloop.tools.ArchiveSearchTools;
+import com.codeaudit.code_audit_backend.audit.ai.agentloop.tools.VulnIntelSearchTools;
 import com.codeaudit.code_audit_backend.audit.ai.agentloop.AgentToolbox;
 import com.codeaudit.code_audit_backend.audit.ai.agentloop.PiScenePolicy;
 import com.codeaudit.code_audit_backend.audit.ai.agentloop.SkillEngineStreamingTurnRunner;
@@ -25,6 +27,7 @@ import com.codeaudit.code_audit_backend.repository.VulnerabilityRepository;
 import com.codeaudit.code_audit_backend.scan.inventory.EntryInventoryService;
 import com.codeaudit.code_audit_backend.scan.inventory.EntryRecord;
 import com.codeaudit.code_audit_backend.service.ProjectConfigService;
+import com.codeaudit.code_audit_backend.vulnintel.VulnIntelQueryService;
 import lombok.Builder;
 import lombok.Getter;
 import lombok.RequiredArgsConstructor;
@@ -67,12 +70,30 @@ public class EntryPatrolOrchestrator {
     private final SkillEngineInvoker skillEngineInvoker;
     private final EntryPatrolResultRepository patrolResultRepository;
     private final VulnerabilityRepository vulnerabilityRepository;
+    private final VulnIntelQueryService vulnIntelQueryService;
 
     @Value("${uploadFilePath}")
     private String uploadFilePath;
 
-    @Value("${ai.audit.entry-patrol.enabled:false}")
+    /**
+     * 全局旁路默认 true（无提示独立发现的产品语义：巡检是轨道②自主选题的载体，
+     * 与轨道①命中复核平行）。项目级闸门（aiAuditEntryPatrolEnabled，NULL 时继承
+     * aiAuditEnabled）由 {@link EntryPatrolAutoListener} 判定——手动触发不受限。
+     */
+    @Value("${ai.audit.entry-patrol.enabled:true}")
     private boolean enabled;
+
+    /**
+     * 项目级「已知漏洞指纹定位」pass（无提示独立发现）：批次头部单 Agent 单次执行——
+     * 项目名+版本 → search_vuln_intel 情报指纹 → grep_source/read_source_file 源码定位
+     * → 直接新建漏洞（engine=AI_PATROL，findingKey 含 CVE 号）。默认开；失败不阻断批次。
+     */
+    @Value("${ai.audit.entry-patrol.intel-pass-enabled:true}")
+    private boolean intelPassEnabled;
+
+    /** 情报 pass 的单 Agent 轮次帽（指纹定位需多轮检索，高于逐入口默认）。 */
+    @Value("${ai.audit.entry-patrol.intel-pass-max-turns:14}")
+    private int intelPassMaxTurns;
 
     @Value("${ai.audit.entry-patrol.max-turns:8}")
     private int maxTurns;
@@ -89,6 +110,16 @@ public class EntryPatrolOrchestrator {
     /** 失败入口批次级补跑轮数（LLM 级 3 次尝试只覆盖抛异常，不覆盖无答案/解析失败——2026-11 深审基准补齐）。 */
     @Value("${ai.audit.entry-patrol.failed-entry-retry:1}")
     private int failedEntryRetry;
+
+    /**
+     * 单入口墙钟帽（平台缺陷 #8 修复，gold-diff 实测 2026-11-12）：turn 帽（300s）× maxTurns
+     * × 补跑轮在合法路径上叠加，job92 曾跑数小时堵死唯一执行器线程。批次 deadline =
+     * 本帽 × ceil(入口数/并发)，join 点有界等待、超时 cancel(true) 中断入口任务
+     * （巡检线程在 turn 帽/future.get 处响应中断自然收尾落 failed/review 行）。
+     * ≤0 = 禁用（无界 join 旧行为）。
+     */
+    @Value("${ai.audit.entry-patrol.entry-timeout-seconds:1800}")
+    private int entryWallClockSeconds;
 
     /** TODO-191 PR-G：方法论技能热绑定（P1 消费点）——config/skills/{id}/SKILL.md 正文
      *  覆盖内置 system prompt；为空回落内置（不依赖技能可运行）。完整 audit-skill
@@ -146,6 +177,9 @@ public class EntryPatrolOrchestrator {
      */
     static final String TOKEN_BUDGET_CIRCUIT_BREAK = "TOKEN_BUDGET_CIRCUIT_BREAK";
 
+    /** 项目级情报 pass 的合成条目 logicalId（entry_patrol_results 行锚点）。 */
+    static final String INTEL_LOGICAL_ID = "project-intel";
+
     @Getter
     @Builder
     public static class EntryPatrolOptions {
@@ -169,6 +203,57 @@ public class EntryPatrolOrchestrator {
      */
     static boolean tokenBudgetExceeded(Long tokenBudget, long tokensUsed) {
         return tokenBudget != null && tokenBudget > 0 && tokensUsed >= tokenBudget;
+    }
+
+    /**
+     * 批次 deadline（#8）：单入口帽 × 并发扇出轮数（ceil(入口数/并发)）——所有轮
+     * （主轮+补跑轮）共享同一 deadline。entryWallClockSeconds ≤0 返回 0（禁用=无界）。
+     */
+    static long batchDeadlineMs(int entryCount, int concurrency, int entryWallClockSeconds) {
+        if (entryWallClockSeconds <= 0 || entryCount <= 0) {
+            return 0L;
+        }
+        int waves = (int) Math.ceil(entryCount / (double) Math.max(1, concurrency));
+        return System.currentTimeMillis() + entryWallClockSeconds * 1000L * waves;
+    }
+
+    /**
+     * 有界 join（#8）：逐 future 以「剩余 deadline」等待，超时/过期即 cancel(true) 中断
+     * ——入口任务在 turn 帽/future.get/latch 等待处响应中断，经既有异常通道落 failed 行后
+     * 线程自然收尾（计数可能在批次 summary 之后异步落账，数据不丢）。deadlineMs ≤0 = 无界
+     * 直通（旧行为）。返回被超时取消的任务数。
+     */
+    static int joinWithDeadline(java.util.List<Future<?>> futures, long deadlineMs, Long jobId) {
+        int cancelled = 0;
+        for (Future<?> f : futures) {
+            if (deadlineMs <= 0) {
+                try {
+                    f.get();
+                } catch (Exception ignored) {
+                    // 单任务异常已在任务内计数
+                }
+                continue;
+            }
+            long remaining = deadlineMs - System.currentTimeMillis();
+            if (remaining <= 0) {
+                if (f.cancel(true)) {
+                    cancelled++;
+                }
+                continue;
+            }
+            try {
+                f.get(remaining, java.util.concurrent.TimeUnit.MILLISECONDS);
+            } catch (java.util.concurrent.TimeoutException te) {
+                if (f.cancel(true)) {
+                    cancelled++;
+                }
+                log.warn("[EntryPatrol] 批次墙钟超时：cancel 入口任务 jobId={}（剩余 {}ms 耗尽）",
+                        jobId, remaining);
+            } catch (Exception ignored) {
+                // 单任务异常已在任务内计数
+            }
+        }
+        return cancelled;
     }
 
     /** 批次进度回调（jobService 的落库实现 + 会话记录桥消费）。 */
@@ -236,11 +321,6 @@ public class EntryPatrolOrchestrator {
             entries.add(record);
         }
         reporter.onStart(entries.size());
-        if (entries.isEmpty()) {
-            reporter.onComplete(summary(0, 0, 0, 0, 0, 0, "无满足优先级的入口（floor=" + floor + "）",
-                    0, options.getTokenBudget()));
-            return;
-        }
 
         String systemPrompt = resolveSystemPrompt();
         // TODO-212/PR-C/PR-D（TODO-215/216）：批次级辅助事实预计算（单次会话产出覆盖矩阵 +
@@ -251,6 +331,8 @@ public class EntryPatrolOrchestrator {
         int concurrency = Math.max(1, Math.min(
                 options.getConcurrency() != null ? options.getConcurrency() : defaultConcurrency,
                 entries.size()));
+        // #8 批次级墙钟：deadline 按 并发扇出 放大单入口帽（≤0 禁用=0 传 joinWithDeadline 走无界旧路径）
+        final long batchDeadlineMs = batchDeadlineMs(entries.size(), concurrency, entryWallClockSeconds);
         AtomicLong tokensUsed = new AtomicLong(0);
         AtomicInteger processed = new AtomicInteger(0);
         AtomicInteger confirmed = new AtomicInteger(0);
@@ -261,6 +343,41 @@ public class EntryPatrolOrchestrator {
         java.util.concurrent.ConcurrentHashMap<String, EntryRecord> failedEntries =
                 new java.util.concurrent.ConcurrentHashMap<String, EntryRecord>();
         CodeParser parser = new DefaultCodeParser();
+
+        // 项目级「已知漏洞指纹定位」先行单元——不依赖入口清单（入口为空也可执行）：
+        // 失败/关闭只计数不阻断逐入口巡检；结论走 intelGuard（复用 evidenceGuard +
+        // code_ref 硬要求）+ persistIntelFinding（直接新建漏洞行）。
+        if (intelPassEnabled && !options.getCancelFlag().get()) {
+            PatrolEntryResult intelResult;
+            try {
+                intelResult = patrolProjectIntel(config, projectId, entries);
+            } catch (Exception e) {
+                log.warn("[EntryPatrol] INTEL 单元异常（不阻断批次）projectId={}: {}", projectId, e.getMessage());
+                intelResult = new PatrolEntryResult(INTEL_LOGICAL_ID, "failed", e.getMessage(), 0);
+            }
+            tokensUsed.addAndGet(intelResult.tokens);
+            persistResult(options.getJobId(), projectId, syntheticIntelEntry(), intelResult);
+            if ("confirmed".equals(intelResult.verdict)) {
+                confirmed.incrementAndGet();
+            } else if ("rejected".equals(intelResult.verdict)) {
+                rejected.incrementAndGet();
+            } else if ("review".equals(intelResult.verdict)) {
+                review.incrementAndGet();
+            } else if ("skipped".equals(intelResult.verdict)) {
+                skipped.incrementAndGet();
+            } else {
+                failed.incrementAndGet();
+            }
+            reporter.onEntryDone(INTEL_LOGICAL_ID, intelResult.verdict, "INTEL: " + intelResult.detail);
+            reporter.onProgress(processed.incrementAndGet(), entries.size() + 1);
+        }
+
+        if (entries.isEmpty()) {
+            reporter.onComplete(summary(0, confirmed.get(), rejected.get(), review.get(),
+                    skipped.get(), failed.get(), "无满足优先级的入口（floor=" + floor + "）",
+                    tokensUsed.get(), options.getTokenBudget()));
+            return;
+        }
 
         List<Future<?>> futures = new ArrayList<Future<?>>();
         ExecutorService executor = Executors.newFixedThreadPool(concurrency);
@@ -340,12 +457,10 @@ public class EntryPatrolOrchestrator {
                         ? "已取消" : TOKEN_BUDGET_CIRCUIT_BREAK + ": 累计 token 达预算上限";
                 markSkipped(options, entry, reason, skipped, processed, reporter, entries.size());
             }
-            for (Future<?> future : futures) {
-                try {
-                    future.get();
-                } catch (Exception ignored) {
-                    // 单任务异常已在任务内计数
-                }
+            int mainTimedOut = joinWithDeadline(futures, batchDeadlineMs, options.getJobId());
+            if (mainTimedOut > 0) {
+                log.warn("[EntryPatrol] 批次墙钟超时：主轮 {} 个入口任务被 cancel（各自中断收尾落行）jobId={}",
+                        mainTimedOut, options.getJobId());
             }
             // 批次级失败补跑：LLM 级 3 次尝试只覆盖抛异常；「无答案/解析失败」类 failed
             // （瞬时网络/答案形态问题）在此整入口重派——补跑成功才落新行并回调计数
@@ -394,12 +509,10 @@ public class EntryPatrolOrchestrator {
                         reporter.onEntryDone(result.logicalId, result.verdict, "补跑: " + result.detail);
                     }));
                 }
-                for (Future<?> f : retryFutures) {
-                    try {
-                        f.get();
-                    } catch (Exception ignored) {
-                        // 补跑异常已在任务内处理
-                    }
+                int retryTimedOut = joinWithDeadline(retryFutures, batchDeadlineMs, options.getJobId());
+                if (retryTimedOut > 0) {
+                    log.warn("[EntryPatrol] 批次墙钟超时：补跑轮 {} 个任务被 cancel jobId={}",
+                            retryTimedOut, options.getJobId());
                 }
                 if (!failedEntries.isEmpty()) {
                     log.info("[EntryPatrol] 第 {} 轮补跑后仍失败 {} 个入口 jobId={}",
@@ -757,7 +870,8 @@ public class EntryPatrolOrchestrator {
             for (int attempt = 0; attempt < 3 && outcome == null; attempt++) {
                 try {
                     outcome = runner.run(systemPrompt,
-                            EntryPatrolPrompts.buildUserPrompt(entry, source, serviceText,
+                            EntryPatrolPrompts.projectMetaLine(config)
+                                    + EntryPatrolPrompts.buildUserPrompt(entry, source, serviceText,
                                     coverageFacts != null ? coverageFacts.get(entry.getLogicalId()) : null,
                                     contrastFacts != null ? contrastFacts.get(entry.getLogicalId()) : null),
                             PiScenePolicy.forInspection(effectiveMaxTurns), null, null, null);
@@ -849,6 +963,23 @@ public class EntryPatrolOrchestrator {
         return null;
     }
 
+    /**
+     * 解析失败的语义映射（gold-diff dev1 r2 生产实测 2026-11-12：单轮墙钟超时 300s 后
+     * fullAnswer 是调查叙述（"正在读取配置确认 Secret 默认值…"）而非结论 schema——4 入口
+     * 全落 CONCLUSION_UNPARSEABLE/failed。按「不猜测」纪律转 review 而非 failed：调查
+     * 部分完成、证据有价值，应转人工复核；answerHead 随行（镜像深审 answerHead 观测）供诊断。
+     */
+    static PatrolEntryResult unparseableToReview(String logicalId, String marker,
+                                                 String fullAnswer, long tokens, long durationMs) {
+        String head = fullAnswer == null ? "" : fullAnswer.replace('\n', ' ').trim();
+        if (head.length() > 120) {
+            head = head.substring(0, 120);
+        }
+        return new PatrolEntryResult(logicalId, "review",
+                marker + "（智能体未收束出结论 schema——常见于单轮墙钟超时/轮预算耗尽，需人工复核）answerHead=" + head,
+                tokens, durationMs, null, null);
+    }
+
     private PatrolEntryResult conclude(Long projectId, EntryRecord entry, NativeAgentOutcome outcome,
                                        long durationMs, ProjectConfigDTO config,
                                        java.util.Map<String, String> coverageFacts) {
@@ -859,8 +990,8 @@ public class EntryPatrolOrchestrator {
         }
         EntryPatrolAnswerParser.Parsed parsed = EntryPatrolAnswerParser.parse(outcome.getFullAnswer());
         if (parsed.isParseFailed()) {
-            return new PatrolEntryResult(entry.getLogicalId(), "failed", "CONCLUSION_UNPARSEABLE",
-                    tokens, durationMs, null, null);
+            return unparseableToReview(entry.getLogicalId(), "CONCLUSION_UNPARSEABLE",
+                    outcome.getFullAnswer(), tokens, durationMs);
         }
         String verdict = parsed.getVerdict();
         if (EntryPatrolAnswerParser.VERDICT_NOT_VULNERABLE.equals(verdict)) {
@@ -1127,6 +1258,296 @@ public class EntryPatrolOrchestrator {
         } catch (Exception e) {
             log.warn("[EntryPatrol] 结论回写失败 vulnerabilityId={} reason={}", vulnerabilityId, e.getMessage());
         }
+    }
+
+    // ───────────────────────── 项目级「已知漏洞指纹定位」pass（intel） ─────────────────────────
+
+    /** 情报 pass 合成条目（结果行锚点，复用 persistResult 全 verdict 落库链）。 */
+    private static EntryRecord syntheticIntelEntry() {
+        EntryRecord record = new EntryRecord();
+        record.setLogicalId(INTEL_LOGICAL_ID);
+        record.setClassName("(project)");
+        record.setMethodName("known-cve-fingerprint");
+        record.setFilePath("(project)");
+        record.setLine(0);
+        record.setFramework("intel");
+        record.setPriorityScore(10);
+        return record;
+    }
+
+    /**
+     * 情报 pass 主体：独立归档会话 → 情报/源码检索工具循环 → 逐条结论守门落库。
+     * 与 patrolOne 同款三尝试重试；单 Agent 单次执行（成本可控）。
+     */
+    private PatrolEntryResult patrolProjectIntel(ProjectConfigDTO config, Long projectId,
+                                                 List<EntryRecord> entries) {
+        long startedAt = System.currentTimeMillis();
+        try (ProjectArchiveSession session = ProjectArchiveSession.open(
+                uploadFilePath, config.getFileUuid(), new DefaultCodeParser())) {
+            com.codeaudit.code_audit_backend.audit.ai.agentloop.tools.SecurityConfigPatternLibrary patternLibrary =
+                    com.codeaudit.code_audit_backend.audit.ai.agentloop.tools.SecurityConfigPatternResolver
+                            .resolveForSkill(skillId, patternOverridesEnabled);
+            AgentToolbox toolbox = new AgentToolbox()
+                    .register(VulnIntelSearchTools.searchVulnIntel(vulnIntelQueryService))
+                    .register(ArchiveSearchTools.grepSource(session))
+                    .register(ArchiveSearchTools.searchSecurityConfig(session, patternLibrary))
+                    .register(ArchiveSearchTools.readSourceFile(session));
+            AgentGraphRunner runner = new AgentGraphRunner(
+                    new SkillEngineStreamingTurnRunner(skillEngineInvoker), toolbox);
+            runner.setMaxToolOutputChars(PiScenePolicy.INSPECTION_TOOL_OUTPUT_MAX_CHARS);
+            NativeAgentOutcome outcome = null;
+            for (int attempt = 0; attempt < 3 && outcome == null; attempt++) {
+                try {
+                    outcome = runner.run(EntryPatrolPrompts.INTEL_SYSTEM_PROMPT,
+                            EntryPatrolPrompts.buildIntelUserPrompt(config, entries),
+                            PiScenePolicy.forInspection(intelPassMaxTurns), null, null, null);
+                } catch (Exception llmEx) {
+                    if (attempt == 0) {
+                        log.warn("[EntryPatrol] INTEL LLM 调用失败将重试一次 reason={}", llmEx.getMessage());
+                        try {
+                            Thread.sleep(5000L);
+                        } catch (InterruptedException ie) {
+                            Thread.currentThread().interrupt();
+                            break;
+                        }
+                    } else {
+                        log.warn("[EntryPatrol] INTEL LLM 调用重试仍失败 reason={}", llmEx.getMessage());
+                    }
+                }
+            }
+            return concludeIntel(projectId, outcome, System.currentTimeMillis() - startedAt);
+        }
+    }
+
+    /**
+     * 情报 pass 结论：解析 findings 数组，逐条映射回巡检 JSON 契约（复用
+     * EntryPatrolAnswerParser + evidenceGuard），守门通过的直接落库。
+     * verdict 聚合规则：任一 confirmed → confirmed；否则任一 review → review；
+     * 否则 rejected（含「情报无适配条目」）。
+     */
+    private PatrolEntryResult concludeIntel(Long projectId, NativeAgentOutcome outcome, long durationMs) {
+        long tokens = outcome != null ? Math.max(0, outcome.getTokensIn()) + Math.max(0, outcome.getTokensOut()) : 0;
+        if (outcome == null || !outcome.hasAnswer() || outcome.getFullAnswer() == null) {
+            return new PatrolEntryResult(INTEL_LOGICAL_ID, "failed",
+                    outcome != null ? outcome.getError() : "无返回", tokens, durationMs, null, null);
+        }
+        JSONArray findings = extractIntelFindings(outcome.getFullAnswer());
+        if (findings == null || findings.isEmpty()) {
+            return unparseableToReview(INTEL_LOGICAL_ID, "INTEL_CONCLUSION_UNPARSEABLE",
+                    outcome.getFullAnswer(), tokens, durationMs);
+        }
+        int confirmedCnt = 0;
+        int reviewCnt = 0;
+        StringBuilder cveList = new StringBuilder();
+        EntryPatrolAnswerParser.Parsed representative = null;
+        Long lastVulnerabilityId = null;
+        for (int i = 0; i < findings.size(); i++) {
+            JSONObject item = findings.getJSONObject(i);
+            if (item == null) {
+                continue;
+            }
+            String cveId = item.getString("cve_id");
+            String pkg = item.getString("package");
+            String applicable = item.getString("applicable");
+            JSONObject patrolShaped = intelItemToPatrolJson(item, applicable);
+            EntryPatrolAnswerParser.Parsed parsed =
+                    EntryPatrolAnswerParser.parse(patrolShaped.toJSONString());
+            if (parsed.isParseFailed()) {
+                reviewCnt++;
+                continue;
+            }
+            if (!EntryPatrolAnswerParser.VERDICT_VULNERABLE.equals(parsed.getVerdict())) {
+                continue; // 不是漏洞/需复核的条目不进 confirmed 聚合（需复核计入 review）
+            }
+            String guardReason = intelGuard(parsed);
+            if (guardReason != null) {
+                reviewCnt++;
+                if (cveId != null) {
+                    cveList.append(cveId).append("(review:").append(guardReason).append(") ");
+                }
+                if (representative == null) {
+                    representative = parsed;
+                }
+                continue;
+            }
+            Long vulnerabilityId = persistIntelFinding(projectId, cveId, pkg, parsed);
+            if (vulnerabilityId != null) {
+                confirmedCnt++;
+                lastVulnerabilityId = vulnerabilityId;
+                representative = parsed;
+                if (cveId != null) {
+                    cveList.append(cveId).append(" ");
+                }
+            } else {
+                reviewCnt++;
+            }
+        }
+        String detail = "CVE 定位: confirmed=" + confirmedCnt + " review=" + reviewCnt
+                + (cveList.length() > 0 ? " [" + cveList.toString().trim() + "]" : "");
+        String verdict = confirmedCnt > 0 ? "confirmed" : (reviewCnt > 0 ? "review" : "rejected");
+        return new PatrolEntryResult(INTEL_LOGICAL_ID, verdict, detail, tokens, durationMs,
+                representative, lastVulnerabilityId);
+    }
+
+    /** 从 Agent 全文提取 findings 数组（容忍围栏/前后噪声；条目为空时返回 null）。 */
+    static JSONArray extractIntelFindings(String fullAnswer) {
+        if (fullAnswer == null) {
+            return null;
+        }
+        String text = fullAnswer.trim();
+        int braceStart = text.indexOf('{');
+        int braceEnd = text.lastIndexOf('}');
+        if (braceStart >= 0 && braceEnd > braceStart) {
+            try {
+                JSONObject root = JSON.parseObject(text.substring(braceStart, braceEnd + 1));
+                JSONArray findings = root.getJSONArray("findings");
+                if (findings != null) {
+                    return findings;
+                }
+            } catch (Exception ignored) {
+                // 整体对象解析失败 → 尝试顶层数组形态
+            }
+        }
+        int bracketStart = text.indexOf('[');
+        int bracketEnd = text.lastIndexOf(']');
+        if (bracketStart >= 0 && bracketEnd > bracketStart) {
+            try {
+                return JSON.parseArray(text.substring(bracketStart, bracketEnd + 1));
+            } catch (Exception ignored) {
+                return null;
+            }
+        }
+        return null;
+    }
+
+    /** 情报条目 → 巡检 JSON 契约（applicable→verdict，其余字段同名透传）。 */
+    private static JSONObject intelItemToPatrolJson(JSONObject item, String applicable) {
+        JSONObject shaped = new JSONObject();
+        String verdict = applicable != null && applicable.contains("存在漏洞") ? "存在漏洞"
+                : (applicable != null && applicable.contains("不是漏洞") ? "不是漏洞" : "需要人工复核");
+        shaped.put("verdict", verdict);
+        for (String key : new String[]{"vuln_category", "authz_present", "authz_evidence",
+                "ownership_binding", "client_trust_violation", "control_effective",
+                "risk_evidence", "defect_components", "evidence_refs", "fix_suggestions"}) {
+            if (item.get(key) != null) {
+                shaped.put(key, item.get(key));
+            }
+        }
+        return shaped;
+    }
+
+    /**
+     * 情报 pass 守门：复用 {@link #evidenceGuard}（三元组/论证充分性语义）+
+     * code_ref 硬要求——纯情报引用无源码定位的结论一律 review，防「只抄 CVE 编号」
+     * 的无证据断言进台账。
+     */
+    static String intelGuard(EntryPatrolAnswerParser.Parsed parsed) {
+        String guard = evidenceGuard(parsed);
+        if (guard != null) {
+            return guard;
+        }
+        for (EntryPatrolAnswerParser.EvidenceRef ref : parsed.getEvidenceRefs()) {
+            if ("code_ref".equals(ref.getKind())) {
+                return null;
+            }
+        }
+        return "INTEL_REQUIRES_CODE_REF: 已知漏洞指纹定位需至少一处制品源码定位证据";
+    }
+
+    /** 情报 pass 发现落库（engine=AI_PATROL，findingKey 以 CVE 号去重；file/line 取首个 code_ref）。 */
+    private Long persistIntelFinding(Long projectId, String cveId, String pkg,
+                                     EntryPatrolAnswerParser.Parsed parsed) {
+        UnifiedFinding finding = new UnifiedFinding();
+        finding.setFindingKey("ai-patrol|" + INTEL_LOGICAL_ID + "|" + (cveId != null ? cveId : "unknown-cve"));
+        finding.setProjectId(projectId);
+        finding.setEngine(AnalysisEngineCodes.AI_PATROL);
+        finding.setAlgorithmVersion("entry-patrol-intel/1");
+        finding.setRuleCode("entry-patrol-known-cve");
+        finding.setType(parsed.getCategory());
+        finding.setSeverity(severityOf(parsed.getCategory()));
+        finding.setTitle("已知漏洞指纹: " + (cveId != null ? cveId : "未知编号") + " " + parsed.getCategory());
+        finding.setDescription((cveId != null ? "[" + cveId + "] " : "")
+                + (pkg != null && !pkg.trim().isEmpty() ? "[" + pkg + "] " : "")
+                + parsed.getRiskEvidence());
+        finding.setRecommendation(parsed.getFixSuggestions());
+        locateByFirstCodeRef(parsed, finding);
+        finding.setProofStatus(FindingVerdict.CANDIDATE);
+        finding.setConfidenceScore(0.6d);
+        finding.setPatrolEvidence(intelEvidenceOf(cveId, pkg, parsed));
+        try {
+            Long vulnerabilityId = findingPersistenceService.persist("entry-patrol-intel", finding, null, true);
+            writeBackConclusion(vulnerabilityId);
+            return vulnerabilityId;
+        } catch (Exception e) {
+            log.warn("[EntryPatrol] INTEL 发现落库失败 cve={} reason={}", cveId, e.getMessage());
+            return null;
+        }
+    }
+
+    /** 从首个 code_ref 证据（"path#L123"/"path:L123"/"path:123"）提取漏洞行定位。 */
+    private static void locateByFirstCodeRef(EntryPatrolAnswerParser.Parsed parsed, UnifiedFinding finding) {
+        for (EntryPatrolAnswerParser.EvidenceRef ref : parsed.getEvidenceRefs()) {
+            if (!"code_ref".equals(ref.getKind()) || ref.getRef() == null) {
+                continue;
+            }
+            String raw = ref.getRef().trim();
+            java.util.regex.Matcher m = CODE_REF_PATTERN.matcher(raw);
+            if (m.find()) {
+                finding.setFile(m.group(1));
+                try {
+                    finding.setLine(Integer.parseInt(m.group(2)));
+                } catch (NumberFormatException ignored) {
+                    // 行号不合法时保留默认值
+                }
+                finding.setMethodName(raw);
+                return;
+            }
+        }
+    }
+
+    private static final java.util.regex.Pattern CODE_REF_PATTERN =
+            java.util.regex.Pattern.compile("^(.*?)(?:#L|:L|:)(\\d+)$");
+
+    /** 情报 pass 的结构化论证（intelRef 溯源 + 复用巡检三元组结构）。 */
+    private static java.util.Map<String, Object> intelEvidenceOf(String cveId, String pkg,
+                                                                 EntryPatrolAnswerParser.Parsed parsed) {
+        java.util.Map<String, Object> ev = new java.util.LinkedHashMap<String, Object>();
+        ev.put("logicalId", INTEL_LOGICAL_ID);
+        java.util.Map<String, String> intelRef = new java.util.LinkedHashMap<String, String>();
+        intelRef.put("cveId", cveId);
+        intelRef.put("package", pkg);
+        ev.put("intelRef", intelRef);
+        ev.put("authzPresent", parsed.getAuthzPresent());
+        ev.put("layers", parsed.getLayers());
+        ev.put("authzDetail", parsed.getAuthzDetail());
+        ev.put("ownershipBinding", parsed.getOwnershipBinding());
+        ev.put("clientTrustViolation", parsed.getClientTrustViolation());
+        if (!parsed.getComponents().isEmpty()) {
+            java.util.List<java.util.Map<String, String>> comps =
+                    new ArrayList<java.util.Map<String, String>>();
+            for (EntryPatrolAnswerParser.DefectComponent c : parsed.getComponents()) {
+                java.util.Map<String, String> m = new java.util.LinkedHashMap<String, String>();
+                m.put("title", c.getTitle());
+                m.put("codeRef", c.getCodeRef());
+                m.put("why", c.getWhy());
+                comps.add(m);
+            }
+            ev.put("defectComponents", comps);
+        }
+        if (!parsed.getEvidenceRefs().isEmpty()) {
+            java.util.List<java.util.Map<String, String>> refs =
+                    new ArrayList<java.util.Map<String, String>>();
+            for (EntryPatrolAnswerParser.EvidenceRef r : parsed.getEvidenceRefs()) {
+                java.util.Map<String, String> m = new java.util.LinkedHashMap<String, String>();
+                m.put("kind", r.getKind());
+                m.put("ref", r.getRef());
+                m.put("quote", r.getQuote());
+                m.put("note", r.getNote());
+                refs.add(m);
+            }
+            ev.put("evidenceRefs", refs);
+        }
+        return ev;
     }
 
     /** §三/§9.2：结构化论证（三元组+层级+缺陷构成+证据引用）——不再折叠进 description。 */

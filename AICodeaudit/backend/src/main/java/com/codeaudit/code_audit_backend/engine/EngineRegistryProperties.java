@@ -31,6 +31,11 @@ public class EngineRegistryProperties {
     private boolean healthProbeEnabled = true;
     private int healthProbeTimeoutMillis = 2000;
     /**
+     * 离线实例记录自动清理保留天数（0=永久保留；>0 时 sweeper 删除
+     * lastHeartbeatAt 早于阈值的 OFFLINE 实例及其事件，治理容器 IP 变化导致的堆积）。
+     */
+    private int instanceRetentionDays = 0;
+    /**
      * When true, enabled=true with an empty token fails startup. Local default is
      * false so an unconfigured backend still boots (WARN + 401). Docker sets true.
      */
@@ -122,6 +127,14 @@ public class EngineRegistryProperties {
 
     public void setHealthProbeTimeoutMillis(int healthProbeTimeoutMillis) {
         this.healthProbeTimeoutMillis = healthProbeTimeoutMillis;
+    }
+
+    public int getInstanceRetentionDays() {
+        return instanceRetentionDays;
+    }
+
+    public void setInstanceRetentionDays(int instanceRetentionDays) {
+        this.instanceRetentionDays = instanceRetentionDays;
     }
 
     public boolean isFailFastOnEmptyToken() {

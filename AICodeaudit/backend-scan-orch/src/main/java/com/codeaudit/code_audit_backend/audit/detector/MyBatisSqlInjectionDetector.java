@@ -572,6 +572,9 @@ public class MyBatisSqlInjectionDetector implements SecurityIssueDetector {
         vulnerability.setMethodName(method);
         // 检测器已完成 Provider/XML 侧污点确认；跨方法结果由流水线覆盖
         vulnerability.setHit(Boolean.TRUE);
+        // 与 ConfigHardcodedCredentialDetector 同口径：slink 是台账规则锚并参与指纹 v3，
+        // 缺失会导致同检测器漏洞无法按规则分组（任务500实测 63 行 slink 为空）
+        vulnerability.setSlink("mybatis-sql-injection");
         vulnerability.setDescription(DESCRIPTION + "（" + reason + "）");
         vulnerability.setRecommendation(RECOMMENDATION);
         vulnerability.setStatus("open");

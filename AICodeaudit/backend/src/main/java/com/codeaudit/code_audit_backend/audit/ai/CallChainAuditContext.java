@@ -32,6 +32,13 @@ public class CallChainAuditContext {
      * 按缺陷文件匹配入口清单注入；null=未启用/不可判——不注入，现行为）。仅控制范式缺陷消费。
      */
     private String authzCoverageFacts;
+    /**
+     * TODO-222：秘密真实度事实段（服务端确定性计算，SecretRealnessFactsService 按缺陷
+     * 文件/行读取制品源码后注入：占位词表/熵/测试路径/公开标识/覆盖形态；
+     * null=未启用/不可判——不注入，回落 LLM 自证）。仅秘密范式（硬编码凭证族）缺陷消费，
+     * 事实不裁决：REAL_LOOKING 仍须完成用途与暴露两问，PLACEHOLDER_OR_TEST 仍须与代码核对。
+     */
+    private String secretRealnessFacts;
     /** Sink 点：类.方法 */
     private String slink;
     /** SAST 规则 pattern（原 slink 字段） */

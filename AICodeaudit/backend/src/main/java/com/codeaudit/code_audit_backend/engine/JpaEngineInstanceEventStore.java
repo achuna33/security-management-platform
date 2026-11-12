@@ -44,4 +44,10 @@ public class JpaEngineInstanceEventStore implements EngineInstanceEventStore {
     public int deleteOlderThan(Instant cutoff) {
         return repository.deleteByOccurredAtBefore(cutoff);
     }
+
+    @Override
+    @Transactional
+    public int deleteForInstance(String engineCode, String instanceKey) {
+        return repository.deleteByEngineCodeAndInstanceKey(engineCode, instanceKey);
+    }
 }

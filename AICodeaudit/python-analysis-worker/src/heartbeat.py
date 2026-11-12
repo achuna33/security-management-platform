@@ -18,9 +18,11 @@ DEFAULT_PORT = 18090
 
 
 class HeartbeatClient(object):
-    def __init__(self, server_url, token, interval_seconds, port, load):
+    def __init__(self, server_url, token, interval_seconds, port, load, instance_secret=None):
         self.server_url = (server_url or '').strip()
         self.token = token or ''
+        # 安装命令接入的实例密钥（ADR-8）：服务端绑定后必须随心跳携带
+        self.instance_secret = (instance_secret or '').strip()
         try:
             self.interval = max(5, int(interval_seconds or 15))
         except (TypeError, ValueError):
@@ -62,11 +64,14 @@ class HeartbeatClient(object):
         if not self.server_url:
             return False
         body = json.dumps(self.build_payload(shutting_down)).encode('utf-8')
+        headers = {'Content-Type': 'application/json',
+                   'X-Heartbeat-Token': self.token}
+        if self.instance_secret:
+            headers['X-Heartbeat-Instance-Secret'] = self.instance_secret
         req = urllib.request.Request(
             self.server_url.rstrip('/') + '/internal/engine-heartbeat',
             data=body,
-            headers={'Content-Type': 'application/json',
-                     'X-Heartbeat-Token': self.token},
+            headers=headers,
             method='POST')
         try:
             with urllib.request.urlopen(req, timeout=5) as resp:
@@ -120,7 +125,8 @@ class HeartbeatClient(object):
         return self.send_once(True)
 
 
-def create_heartbeat(server_url=None, token=None, interval_seconds=None, port=None, load=None):
+def create_heartbeat(server_url=None, token=None, interval_seconds=None, port=None, load=None,
+                     instance_secret=None):
     return HeartbeatClient(
         server_url if server_url is not None else os.environ.get('ENGINE_HEARTBEAT_SERVER_URL', ''),
         token if token is not None else os.environ.get('ENGINE_HEARTBEAT_TOKEN', ''),
@@ -128,4 +134,6 @@ def create_heartbeat(server_url=None, token=None, interval_seconds=None, port=No
         else os.environ.get('ENGINE_HEARTBEAT_INTERVAL_SECONDS'),
         port if port is not None else DEFAULT_PORT,
         load,
+        instance_secret if instance_secret is not None
+        else os.environ.get('ENGINE_HEARTBEAT_INSTANCE_SECRET', ''),
     )

@@ -51,7 +51,8 @@ class DataInitializerAuditPromptUpgradeTest {
         String template = AuditPromptDefaults.DEFAULT_TEMPLATE;
         assertTrue(template.contains(AuditPromptDefaults.EXPLOITATION_GUIDE_MARKER));
         assertTrue(template.contains("exploitation_steps"));
-        assertTrue(template.contains("只允许下方 17 个 snake_case 字段"));
+        // 2026-11-10 v2 新增 poc_http_request 后严格 JSON 顶层字段为 18 个（存量断言 17 已过期）
+        assertTrue(template.contains("只允许下方 18 个 snake_case 字段"));
     }
 
     @Test

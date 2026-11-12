@@ -216,6 +216,103 @@ public final class ArchiveSearchTools {
         };
     }
 
+    /** 通用 grep 单次命中上限与扫描墙钟（大制品防久占 zip 锁）。 */
+    private static final int MAX_GREP_SOURCE_HITS = 50;
+    private static final long GREP_SOURCE_DEADLINE_MILLIS = 15000L;
+
+    /**
+     * 制品源码通用正则检索（已知漏洞指纹定位用）——与 {@code search_security_config}
+     * 的模式库检索互补：模式库面向鉴权形态，本工具面向任意漏洞指纹（如 XPath 求值/
+     * jxpath/PropertyName/eval 调用链）。per-run 闭包构造（捕获归档会话），同
+     * {@link #searchSecurityConfig} 的挂载纪律。
+     */
+    public static AgentToolbox.Tool grepSource(ProjectArchiveSession session) {
+        return new AgentToolbox.Tool() {
+            @Override
+            public String name() {
+                return "grep_source";
+            }
+
+            @Override
+            public String description() {
+                return "在项目制品源码内做通用正则检索（区分大小写）。参数 pattern 必填"
+                        + "（Java 正则，如 jxpath|XPath\\.|compile\\(.*X?Path）；可选"
+                        + " path_contains：文件路径子串过滤（如 src/main/java/org/geoserver）。"
+                        + "返回 file#L行号: 代码行——用于已知漏洞指纹/危险 API 调用的源码定位。";
+            }
+
+            @Override
+            public JSONObject parametersSchema() {
+                JSONObject schema = new JSONObject();
+                schema.put("type", "object");
+                JSONObject properties = new JSONObject();
+                JSONObject pattern = new JSONObject();
+                pattern.put("type", "string");
+                pattern.put("description", "Java 正则表达式");
+                properties.put("pattern", pattern);
+                JSONObject pathContains = new JSONObject();
+                pathContains.put("type", "string");
+                pathContains.put("description", "文件路径子串过滤（可选）");
+                properties.put("path_contains", pathContains);
+                schema.put("properties", properties);
+                schema.put("required", new JSONArray(Arrays.asList("pattern")));
+                return schema;
+            }
+
+            @Override
+            public String execute(Map<String, Object> args) {
+                if (!session.isZipReady()) {
+                    return "制品归档不可用（非 zip 形态），无法检索——请按「证据不足」处理。";
+                }
+                Object patternArg = args != null ? args.get("pattern") : null;
+                if (patternArg == null || String.valueOf(patternArg).trim().isEmpty()) {
+                    return "参数 pattern 必填";
+                }
+                java.util.regex.Pattern pattern;
+                try {
+                    pattern = java.util.regex.Pattern.compile(String.valueOf(patternArg).trim());
+                } catch (Exception e) {
+                    return "正则无效: " + e.getMessage();
+                }
+                String pathContains = args.get("path_contains") != null
+                        ? String.valueOf(args.get("path_contains")).trim() : null;
+                Map<String, List<ProjectArchiveSession.GrepHit>> hits;
+                try {
+                    hits = session.grepSourceLinesRegex(
+                            java.util.Collections.singletonList(pattern),
+                            MAX_GREP_SOURCE_HITS,
+                            System.currentTimeMillis() + GREP_SOURCE_DEADLINE_MILLIS);
+                } catch (Exception e) {
+                    return "检索失败: " + e.getMessage();
+                }
+                List<ProjectArchiveSession.GrepHit> list = hits.get(pattern.pattern());
+                if (list == null) {
+                    list = java.util.Collections.emptyList();
+                }
+                int rendered = 0;
+                StringBuilder sb = new StringBuilder();
+                for (ProjectArchiveSession.GrepHit hit : list) {
+                    if (pathContains != null && !pathContains.isEmpty()
+                            && (hit.getEntryPath() == null || !hit.getEntryPath().contains(pathContains))) {
+                        continue;
+                    }
+                    if (rendered++ >= MAX_GREP_SOURCE_HITS) {
+                        sb.append("…（命中已达 ").append(MAX_GREP_SOURCE_HITS).append(" 条上限截断——"
+                                + "可加 path_contains 收窄）\n");
+                        break;
+                    }
+                    sb.append(hit.getEntryPath()).append("#L").append(hit.getLineNo())
+                            .append(": ").append(trimLine(hit.getLine())).append('\n');
+                }
+                if (rendered == 0) {
+                    return "无命中（pattern=" + pattern.pattern()
+                            + (pathContains != null ? ", path_contains=" + pathContains : "") + "）";
+                }
+                return sb.toString();
+            }
+        };
+    }
+
     /** NOT_FOUND 证据统一形态：附模式库版本，可追溯「查无记录」是哪个版本的库没命中。 */
     private static String notFoundEvidence(SecurityConfigPatternLibrary library) {
         return "未命中任何安全配置模式（NOT_FOUND 证据：全库无内置模式命中；模式库版本 "

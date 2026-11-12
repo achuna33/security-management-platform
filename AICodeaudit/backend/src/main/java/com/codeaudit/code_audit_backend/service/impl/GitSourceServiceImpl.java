@@ -104,7 +104,6 @@ public class GitSourceServiceImpl implements GitSourceService {
 
                     String sourceKey = buildSourceKey(rawUrl, branch, fetchDependencies);
                     CacheMetadata previousMetadata = readCacheMetadata(metadataPath);
-                    List<com.codeaudit.code_audit_backend.dto.DependencyFetchFailureDTO> depFetchFailures = new ArrayList<com.codeaudit.code_audit_backend.dto.DependencyFetchFailureDTO>();
                     String fetchedCommit = fetchBranchIncrementally(projectCacheDir, sourceDir, auth, branch);
                     Optional<FileInfo> existingFileInfo = fileInfoService.getFileInfoByProjectId(projectId);
 
@@ -114,30 +113,15 @@ public class GitSourceServiceImpl implements GitSourceService {
                             log.info("Git source unchanged, reusing package projectId={} branch={} commit={}",
                                     projectId, branch, shortCommit(fetchedCommit));
                             clearCachedWorkTree(sourceDir);
-                            return new GitSourceService.GitFetchOutcome(reusablePackage.get(), depFetchFailures);
+                            return new GitSourceService.GitFetchOutcome(reusablePackage.get(), null);
                         }
                     }
 
-                    checkoutFetchedCommit(sourceDir);
-                    if (fetchDependencies) {
-                        // 尽力拉取：失败转明细（不阻断打包与保存），进入项目时气泡提示
-                        depFetchFailures = dependencyFetcher.fetchDependencies(sourceDir, dependencyCacheRoot(uploadDir));
-                    }
-                    String uuid = UUID.randomUUID().toString();
-                    String packageFilename = uuid + ".zip";
-                    Path zipPath = uploadDir.resolve(packageFilename);
-                    validateSourceSize(sourceDir);
-                    zipDirectory(sourceDir, zipPath, packageFilename);
-                    validateZipSize(zipPath, packageFilename);
-
-                    upsertFileInfo(projectId, uuid, packageFilename, zipPath, rawUrl, branch, existingFileInfo);
-                    // 元数据仅是缓存复用键；此处失败若上抛，FileInfo 已换新而调用方可能保留旧 uuid（保存软路径），
-                    // 二者将指向不一致——降级为告警，代价只是下次拉取无法复用、重新打包
-                    writeCacheMetadataQuietly(metadataPath, sourceKey, fetchedCommit);
-                    clearCachedWorkTree(sourceDir);
+                    GitSourceService.GitFetchOutcome outcome = packageSourceTree(projectId, uploadDir, sourceDir,
+                            rawUrl, branch, fetchDependencies, fetchedCommit, existingFileInfo);
                     log.info("Git source cache updated projectId={} branch={} commit={} depFailures={}",
-                            projectId, branch, shortCommit(fetchedCommit), depFetchFailures.size());
-                    return new GitSourceService.GitFetchOutcome(packageFilename, depFetchFailures);
+                            projectId, branch, shortCommit(fetchedCommit), outcome.getDependencyFetchFailures().size());
+                    return outcome;
                 }
             } catch (IllegalStateException e) {
                 throw new IllegalStateException(buildGitFetchFailureMessage(e.getMessage()), e);
@@ -149,6 +133,88 @@ public class GitSourceServiceImpl implements GitSourceService {
                 }
             }
         }
+    }
+
+    @Override
+    public GitSourceService.GitFetchOutcome repackageFromLocalCache(Long projectId, String gitUrl,
+            String gitBranch, boolean fetchDependencies) {
+        if (projectId == null) {
+            throw new IllegalArgumentException("项目ID不能为空");
+        }
+        if (!StringUtils.hasText(gitUrl)) {
+            throw new IllegalArgumentException("Git仓库地址不能为空");
+        }
+        String branch = StringUtils.hasText(gitBranch) ? gitBranch.trim() : "main";
+        String rawUrl = gitUrl.trim();
+
+        Object projectLock = projectLocks.computeIfAbsent(projectId, ignored -> new Object());
+        synchronized (projectLock) {
+            Path uploadDir = Paths.get(uploadFilePath);
+            Path projectCacheDir = uploadDir.resolve(CACHE_DIRECTORY_NAME).resolve(String.valueOf(projectId));
+            Path sourceDir = projectCacheDir.resolve(CACHE_REPOSITORY_NAME);
+            Path metadataPath = projectCacheDir.resolve(CACHE_METADATA_NAME);
+            // 缓存定位失败在 IO 包装之外抛出，保证调用方拿到 LocalCacheUnavailableException 而非重打包失败
+            String commit = resolveCachedCommit(sourceDir, metadataPath);
+            try {
+                Files.createDirectories(uploadDir);
+                Optional<FileInfo> existingFileInfo = fileInfoService.getFileInfoByProjectId(projectId);
+                GitSourceService.GitFetchOutcome outcome = packageSourceTree(projectId, uploadDir, sourceDir,
+                        rawUrl, branch, fetchDependencies, commit, existingFileInfo);
+                log.info("Git source repackaged from local cache projectId={} branch={} commit={} depFailures={}",
+                        projectId, branch, shortCommit(commit), outcome.getDependencyFetchFailures().size());
+                return outcome;
+            } catch (IOException e) {
+                throw new IllegalStateException("Git本地缓存重打包失败: " + e.getMessage(), e);
+            }
+        }
+    }
+
+    /** 本地缓存已拉取的 commit：元数据缺失、仓库缺失或不含该 commit 均视为缓存不可用（调用方回退远程）。 */
+    private String resolveCachedCommit(Path sourceDir, Path metadataPath) {
+        CacheMetadata metadata = readCacheMetadata(metadataPath);
+        if (!StringUtils.hasText(metadata.commit) || !Files.isDirectory(sourceDir.resolve(".git"))) {
+            throw new GitSourceService.LocalCacheUnavailableException("本地源码缓存元数据缺失");
+        }
+        try {
+            runGit(sourceDir, Collections.<String, String>emptyMap(), false,
+                    "cat-file", "-e", metadata.commit + "^{commit}");
+            return metadata.commit;
+        } catch (IOException ex) {
+            throw new GitSourceService.LocalCacheUnavailableException("本地源码缓存不可读: " + ex.getMessage());
+        } catch (IllegalStateException ex) {
+            throw new GitSourceService.LocalCacheUnavailableException("本地源码缓存缺少已拉取的 commit");
+        }
+    }
+
+    /**
+     * 已定位 commit 的源码树打包：checkout →（可选）拉依赖 → zip → 同步 FileInfo → 写缓存元数据。
+     * fetchAndPackage（远程路径）与 repackageFromLocalCache（本地缓存路径）共用。
+     */
+    private GitSourceService.GitFetchOutcome packageSourceTree(Long projectId, Path uploadDir, Path sourceDir,
+            String rawUrl, String branch, boolean fetchDependencies, String commit,
+            Optional<FileInfo> existingFileInfo) throws IOException {
+        List<com.codeaudit.code_audit_backend.dto.DependencyFetchFailureDTO> depFetchFailures =
+                new ArrayList<com.codeaudit.code_audit_backend.dto.DependencyFetchFailureDTO>();
+        checkoutCommit(sourceDir, commit);
+        if (fetchDependencies) {
+            // 尽力拉取：失败转明细（不阻断打包与保存），进入项目时气泡提示
+            depFetchFailures = dependencyFetcher.fetchDependencies(sourceDir, dependencyCacheRoot(uploadDir));
+        }
+        String uuid = UUID.randomUUID().toString();
+        String packageFilename = uuid + ".zip";
+        Path zipPath = uploadDir.resolve(packageFilename);
+        validateSourceSize(sourceDir);
+        zipDirectory(sourceDir, zipPath, packageFilename);
+        validateZipSize(zipPath, packageFilename);
+
+        upsertFileInfo(projectId, uuid, packageFilename, zipPath, rawUrl, branch, existingFileInfo);
+        // 元数据仅是缓存复用键；此处失败若上抛，FileInfo 已换新而调用方可能保留旧 uuid（保存软路径），
+        // 二者将指向不一致——降级为告警，代价只是下次拉取无法复用、重新打包
+        writeCacheMetadataQuietly(uploadDir.resolve(CACHE_DIRECTORY_NAME).resolve(String.valueOf(projectId))
+                .resolve(CACHE_METADATA_NAME),
+                buildSourceKey(rawUrl, branch, fetchDependencies), commit);
+        clearCachedWorkTree(sourceDir);
+        return new GitSourceService.GitFetchOutcome(packageFilename, depFetchFailures);
     }
 
     @Override
@@ -294,11 +360,11 @@ public class GitSourceServiceImpl implements GitSourceService {
                 "init", "--quiet", sourceDir.toString());
     }
 
-    private void checkoutFetchedCommit(Path sourceDir) throws IOException {
+    private void checkoutCommit(Path sourceDir, String commit) throws IOException {
         runGit(sourceDir, Collections.<String, String>emptyMap(), false,
-                "checkout", "--force", "-B", CACHE_WORK_BRANCH, "FETCH_HEAD");
+                "checkout", "--force", "-B", CACHE_WORK_BRANCH, commit);
         runGit(sourceDir, Collections.<String, String>emptyMap(), false,
-                "reset", "--hard", "FETCH_HEAD");
+                "reset", "--hard", commit);
         runGit(sourceDir, Collections.<String, String>emptyMap(), false,
                 "clean", "-ffdx");
     }

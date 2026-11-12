@@ -4,6 +4,7 @@ import com.codeaudit.code_audit_backend.config.ScaRuntimeConfig;
 import com.codeaudit.code_audit_backend.entity.FileInfo;
 import com.codeaudit.code_audit_backend.repository.CredentialRepository;
 import com.codeaudit.code_audit_backend.service.FileInfoService;
+import com.codeaudit.code_audit_backend.service.GitSourceService;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.io.TempDir;
@@ -28,6 +29,7 @@ import java.util.zip.ZipInputStream;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.never;
@@ -149,6 +151,63 @@ class GitSourceServiceImplTest {
         assertFalse(Files.exists(withDepsPath));
         assertFalse(zipContainsEntry(uploadRoot.resolve(withoutDeps), "target/dependency/dep-marker.txt"));
         verify(fileInfoService, times(2)).saveFileInfo(any(FileInfo.class));
+    }
+
+    @Test
+    void repackageFromLocalCacheWorksWithoutRemoteAndFailsWhenCacheMissing(@TempDir Path tempDir)
+            throws Exception {
+        Path remoteRepository = tempDir.resolve("remote-localcache.git");
+        Path workingRepository = tempDir.resolve("working-localcache");
+        initializeRemoteRepository(remoteRepository, workingRepository, false);
+
+        AtomicReference<FileInfo> storedFileInfo = new AtomicReference<FileInfo>();
+        when(fileInfoService.getFileInfoByProjectId(45L))
+                .thenAnswer(invocation -> Optional.ofNullable(storedFileInfo.get()));
+        when(fileInfoService.saveFileInfo(any(FileInfo.class))).thenAnswer(invocation -> {
+            FileInfo saved = invocation.getArgument(0);
+            storedFileInfo.set(saved);
+            return saved;
+        });
+
+        Path uploadRoot = tempDir.resolve("uploads");
+        GitSourceServiceImpl service = new GitSourceServiceImpl(
+                credentialRepository, fileInfoService,
+                new com.codeaudit.common.artifact.LocalArtifactStore(uploadRoot), dependencyFetcher);
+        ReflectionTestUtils.setField(service, "uploadFilePath", uploadRoot.toString());
+        ReflectionTestUtils.setField(service, "maxSourceSizeMb", 64L);
+        ReflectionTestUtils.setField(service, "maxZipSizeMb", 64L);
+        ReflectionTestUtils.setField(service, "commandTimeoutSeconds", 60L);
+
+        String firstPackage = service.fetchAndPackage(45L, remoteRepository.toString(), "main", null, false, false)
+                .getPackageFilename();
+
+        // 删除远程仓库：本地缓存重打包必须完全不依赖远程（无多余 git fetch 的核心契约）
+        deleteRecursively(remoteRepository);
+
+        String repackaged = service.repackageFromLocalCache(45L, remoteRepository.toString(), "main", false)
+                .getPackageFilename();
+        assertNotEquals(firstPackage, repackaged);
+        assertFalse(Files.exists(uploadRoot.resolve(firstPackage)));
+        assertEquals("version-one\n", readZipEntry(uploadRoot.resolve(repackaged), "source.txt"));
+        verify(dependencyFetcher, never()).fetchDependencies(any(), any());
+
+        // 无缓存项目：抛 LocalCacheUnavailableException，由调用方回退远程拉取
+        assertThrows(GitSourceService.LocalCacheUnavailableException.class,
+                () -> service.repackageFromLocalCache(46L, remoteRepository.toString(), "main", false));
+    }
+
+    private void deleteRecursively(Path path) throws IOException {
+        if (!Files.exists(path)) {
+            return;
+        }
+        try (java.util.stream.Stream<Path> stream = Files.walk(path)) {
+            stream.sorted((a, b) -> b.getNameCount() - a.getNameCount()).forEach(p -> {
+                try {
+                    Files.deleteIfExists(p);
+                } catch (IOException ignored) {
+                }
+            });
+        }
     }
 
     private void initializeRemoteRepository(Path remoteRepository, Path workingRepository, boolean withPom)

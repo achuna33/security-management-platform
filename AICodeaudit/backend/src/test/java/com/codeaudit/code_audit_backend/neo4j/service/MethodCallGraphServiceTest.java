@@ -167,10 +167,11 @@ class MethodCallGraphServiceTest {
         service.cleanupProjectGraphBuild(42L, "build-1");
 
         org.mockito.InOrder order = inOrder(repository);
-        order.verify(repository).promotePendingCallRelationshipsForGraphBuild(42L, "build-1");
-        order.verify(repository).promotePendingMethodNodesForGraphBuild(42L, "build-1");
-        order.verify(repository).deleteStaleCallRelationshipsForGraphBuild(42L, "build-1");
-        order.verify(repository).deleteStaleMethodNodesForGraphBuild(42L, "build-1");
+        // Phase2b：清理改分批（Batch 变体，带批次上限）——先提升边/节点，再删旧边/节点
+        order.verify(repository).promotePendingCallRelationshipsForGraphBuildBatch(42L, "build-1", 5000);
+        order.verify(repository).promotePendingMethodNodesForGraphBuildBatch(42L, "build-1", 5000);
+        order.verify(repository).deleteStaleCallRelationshipsForGraphBuildBatch(42L, "build-1", 5000);
+        order.verify(repository).deleteStaleMethodNodesForGraphBuildBatch(42L, "build-1", 5000);
     }
 
     @Test

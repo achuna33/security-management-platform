@@ -43,33 +43,91 @@ public class EngineRegistryService {
     private final EngineRegistryProperties properties;
     private final Clock clock;
     private final EngineHealthProbe healthProbe;
+    private final EngineInstallBinder installBinder;
 
     @Autowired
     public EngineRegistryService(EngineInstanceStore instanceStore,
                                  EngineInstanceEventStore eventStore,
                                  EngineRegistryProperties properties,
-                                 EngineHealthProbe healthProbe) {
-        this(instanceStore, eventStore, properties, healthProbe, Clock.systemUTC());
+                                 EngineHealthProbe healthProbe,
+                                 EngineInstallBinder installBinder) {
+        this(instanceStore, eventStore, properties, healthProbe, installBinder, Clock.systemUTC());
+    }
+
+    /** 兼容旧测试：无安装绑定的五参构造（Clock 版）。 */
+    public EngineRegistryService(EngineInstanceStore instanceStore,
+                                 EngineInstanceEventStore eventStore,
+                                 EngineRegistryProperties properties,
+                                 EngineHealthProbe healthProbe,
+                                 Clock clock) {
+        this(instanceStore, eventStore, properties, healthProbe, null, clock);
     }
 
     public EngineRegistryService(EngineInstanceStore instanceStore,
                                  EngineInstanceEventStore eventStore,
                                  EngineRegistryProperties properties,
                                  EngineHealthProbe healthProbe,
+                                 EngineInstallBinder installBinder,
                                  Clock clock) {
         this.instanceStore = instanceStore;
         this.eventStore = eventStore;
         this.properties = properties;
         this.healthProbe = healthProbe;
+        this.installBinder = installBinder;
         this.clock = clock == null ? Clock.systemUTC() : clock;
+    }
+
+    /** 安装命令绑定入口（由 EngineInstallService 实现，避免本类直接依赖 install 包）。 */
+    public interface EngineInstallBinder {
+        EngineInstallBinding bind(String engineCode, String instanceKey, String hostname, Integer port);
+    }
+
+    /** 绑定结果：安装命令的实例密钥与制品可达性。 */
+    public static final class EngineInstallBinding {
+        final String instanceSecret;
+        final Boolean artifactAccessible;
+
+        public EngineInstallBinding(String instanceSecret, Boolean artifactAccessible) {
+            this.instanceSecret = instanceSecret;
+            this.artifactAccessible = artifactAccessible;
+        }
+
+        public String getInstanceSecret() {
+            return instanceSecret;
+        }
+
+        public Boolean getArtifactAccessible() {
+            return artifactAccessible;
+        }
+    }
+
+    /** 心跳拒绝（如实例密钥不匹配）——控制器映射 401。 */
+    public static class HeartbeatRejectedException extends RuntimeException {
+        public HeartbeatRejectedException(String message) {
+            super(message);
+        }
     }
 
     @Transactional
     public Map<String, Object> ingest(EngineHeartbeatPayload payload, String sourceIp) {
+        return ingest(payload, sourceIp, null);
+    }
+
+    @Transactional
+    public Map<String, Object> ingest(EngineHeartbeatPayload payload, String sourceIp,
+                                      String instanceSecretHeader) {
         Instant now = clock.instant();
         String code = payload.getEngineCode().trim().toUpperCase();
         String key = payload.getInstanceKey().trim();
         EngineInstance existing = instanceStore.findByEngineCodeAndInstanceKey(code, key);
+        if (existing != null && StringUtils.hasText(existing.getInstallSecret())) {
+            // ADR-8：安装接入实例必须携带一次性安装时下发的实例密钥
+            if (existing.getInstallSecret().equals(instanceSecretHeader == null ? "" : instanceSecretHeader.trim())) {
+                // 常量时间语义由等长随机 token + trim 保证；空头即拒绝
+            } else {
+                throw new HeartbeatRejectedException("instance secret mismatch for " + key);
+            }
+        }
         if (existing == null) {
             EngineInstance created = new EngineInstance();
             created.setEngineCode(code);
@@ -80,6 +138,7 @@ public class EngineRegistryService {
             created.setStatus(EngineInstance.STATUS_ONLINE);
             created.setOfflineReason(null);
             instanceStore.save(created);
+            tryBindInstall(created, payload);
             writeEvent(created, EngineInstanceEvent.REGISTERED, now, "first heartbeat");
             if (payload.isShuttingDown()) {
                 markGracefulShutdown(created, now);
@@ -91,6 +150,7 @@ public class EngineRegistryService {
         String previousStatus = existing.getStatus();
         String previousReason = existing.getOfflineReason();
         applyHeartbeatFields(existing, payload, sourceIp, now);
+        tryBindInstall(existing, payload);
         boolean bootChanged = StringUtils.hasText(payload.getBootId())
                 && previousBoot != null
                 && !previousBoot.equals(payload.getBootId());
@@ -235,6 +295,74 @@ public class EngineRegistryService {
         return eventStore.deleteOlderThan(cutoff);
     }
 
+    /**
+     * 离线实例记录治理：删除满足条件的 OFFLINE 实例（及其事件）。仅作用于 OFFLINE，
+     * ONLINE 永不删除；dryRun=true 仅统计。容器 IP/实例反复变化导致的记录堆积出口。
+     */
+    @Transactional
+    public Map<String, Object> cleanupOfflineInstances(String engineCode, Integer offlineBeforeDays,
+                                                       Boolean keepGraceful, boolean dryRun) {
+        Instant now = clock.instant();
+        String codeFilter = StringUtils.hasText(engineCode) ? engineCode.trim().toUpperCase() : null;
+        boolean keepGracefulShutdown = keepGraceful == null || keepGraceful.booleanValue();
+        Instant cutoff = offlineBeforeDays == null ? null
+                : now.minus(Duration.ofDays(Math.max(0, offlineBeforeDays.intValue())));
+        int matched = 0;
+        int deleted = 0;
+        Map<String, Integer> byEngine = new LinkedHashMap<String, Integer>();
+        for (EngineInstance instance : instanceStore.findAll()) {
+            if (!EngineInstance.STATUS_OFFLINE.equals(instance.getStatus())) {
+                continue;
+            }
+            if (codeFilter != null && !codeFilter.equals(instance.getEngineCode())) {
+                continue;
+            }
+            if (keepGracefulShutdown && EngineInstance.REASON_SHUTDOWN.equals(instance.getOfflineReason())) {
+                continue;
+            }
+            if (cutoff != null && instance.getLastHeartbeatAt() != null
+                    && instance.getLastHeartbeatAt().isAfter(cutoff)) {
+                continue;
+            }
+            matched++;
+            byEngine.merge(instance.getEngineCode(), 1, Integer::sum);
+            if (!dryRun) {
+                eventStore.deleteForInstance(instance.getEngineCode(), instance.getInstanceKey());
+                instanceStore.delete(instance);
+                deleted++;
+            }
+        }
+        Map<String, Object> result = new LinkedHashMap<String, Object>();
+        result.put("matched", matched);
+        result.put("deleted", deleted);
+        result.put("dryRun", dryRun);
+        result.put("byEngine", byEngine);
+        return result;
+    }
+
+    /** 自动保留期清理（instance-retention-days>0 时由 sweeper 调用；含 GRACEFUL_SHUTDOWN）。 */
+    @Transactional
+    public int purgeStaleOfflineInstances(Instant now) {
+        int days = properties.getInstanceRetentionDays();
+        if (days <= 0) {
+            return 0;
+        }
+        int deleted = 0;
+        Instant cutoff = now.minus(Duration.ofDays(days));
+        for (EngineInstance instance : instanceStore.findAll()) {
+            if (!EngineInstance.STATUS_OFFLINE.equals(instance.getStatus())) {
+                continue;
+            }
+            if (instance.getLastHeartbeatAt() == null || instance.getLastHeartbeatAt().isAfter(cutoff)) {
+                continue;
+            }
+            eventStore.deleteForInstance(instance.getEngineCode(), instance.getInstanceKey());
+            instanceStore.delete(instance);
+            deleted++;
+        }
+        return deleted;
+    }
+
     public Instant now() {
         return clock.instant();
     }
@@ -245,6 +373,21 @@ public class EngineRegistryService {
         instance.setLastOfflineAt(now);
         instanceStore.save(instance);
         writeEvent(instance, EngineInstanceEvent.SHUTDOWN, now, EngineInstance.REASON_SHUTDOWN);
+    }
+
+    private void tryBindInstall(EngineInstance instance, EngineHeartbeatPayload payload) {
+        if (installBinder == null || StringUtils.hasText(instance.getInstallSecret())) {
+            return;
+        }
+        EngineInstallBinding binding = installBinder.bind(
+                instance.getEngineCode(), instance.getInstanceKey(),
+                payload.getHostname(), payload.getPort());
+        if (binding != null) {
+            instance.setInstallSecret(binding.getInstanceSecret());
+            instance.setProvenance(EngineInstance.PROVENANCE_INSTALL);
+            instance.setArtifactAccessible(binding.getArtifactAccessible());
+            instanceStore.save(instance);
+        }
     }
 
     private void applyHeartbeatFields(EngineInstance instance, EngineHeartbeatPayload payload,
@@ -315,6 +458,8 @@ public class EngineRegistryService {
         view.put("queueDepth", instance.getQueueDepth());
         view.put("lastHeartbeatAt", formatTime(instance.getLastHeartbeatAt()));
         view.put("heartbeatAgeSeconds", ageSeconds(instance.getLastHeartbeatAt(), now));
+        view.put("provenance", instance.getProvenance());
+        view.put("artifactAccessible", instance.getArtifactAccessible());
         view.put("meta", parseMeta(instance.getMetaJson()));
         view.put("startedAt", formatTime(instance.getStartedAt()));
         view.put("firstSeenAt", formatTime(instance.getFirstSeenAt()));

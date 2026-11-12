@@ -1,11 +1,13 @@
 package com.codeaudit.code_audit_backend.audit.ai.agentloop;
 
 import com.codeaudit.code_audit_backend.audit.ai.agentloop.tools.ChatTools;
+import com.codeaudit.code_audit_backend.audit.ai.agentloop.tools.VulnIntelSearchTools;
 import com.codeaudit.code_audit_backend.audit.ai.nativeagent.RagSearchTool;
 import com.codeaudit.code_audit_backend.audit.ai.rag.RagRetriever;
 import com.codeaudit.code_audit_backend.audit.ai.skill.chatctx.ChatContextAggregator;
 import com.codeaudit.code_audit_backend.audit.ai.skill.chatctx.ProjectContextProviderRegistry;
 import com.codeaudit.code_audit_backend.repository.VulnerabilityRepository;
+import com.codeaudit.code_audit_backend.vulnintel.VulnIntelQueryService;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
@@ -23,12 +25,15 @@ public class ChatAgentToolboxConfig {
     public AgentToolbox chatAgentToolbox(RagRetriever ragRetriever,
                                          ChatContextAggregator chatContextAggregator,
                                          ProjectContextProviderRegistry projectContextProviderRegistry,
-                                         VulnerabilityRepository vulnerabilityRepository) {
+                                         VulnerabilityRepository vulnerabilityRepository,
+                                         VulnIntelQueryService vulnIntelQueryService) {
         AgentToolbox toolbox = new AgentToolbox();
         toolbox.register(AgentToolAdapter.fromAgentTool(new RagSearchTool(ragRetriever)));
         toolbox.register(ChatTools.projectContextTool(chatContextAggregator, projectContextProviderRegistry));
         toolbox.register(ChatTools.listFindingsTool(vulnerabilityRepository));
         toolbox.register(ChatTools.currentModelTool());
+        // 本地漏洞情报检索（知识面补齐）：对话可直接查「该产品/版本已知 CVE」
+        toolbox.register(VulnIntelSearchTools.searchVulnIntel(vulnIntelQueryService));
         return toolbox;
     }
 }

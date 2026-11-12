@@ -100,6 +100,9 @@ public class HitDefectAuditOrchestrator {
     /** TODO-212/PR-C（TODO-215）：鉴权控制覆盖事实供给（可选注入——缺席/开关关=恒 null，现行为）。 */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.codeaudit.code_audit_backend.audit.patrol.coverage.AuthzCoverageFactsService authzCoverageFactsService;
+    /** TODO-222：秘密真实度事实供给（可选注入——缺席/开关关=恒 null，现行为）。仅秘密范式（硬编码凭证族）消费。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private SecretRealnessFactsService secretRealnessFactsService;
 
     /** TODO-217 主轨道侧（TODO-212/PR-E）：对抗复核——控制范式 confirmed 的反驳者会话（默认关）。 */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
@@ -342,13 +345,24 @@ public class HitDefectAuditOrchestrator {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.codeaudit.code_audit_backend.analysis.chain.graph.Neo4jAdjacencyProvider graphAdjacencyProvider;
 
-    /** S6/TODO-074：计划驱动开关（默认关——关闭时批次与现状逐字节等价）。 */
-    @org.springframework.beans.factory.annotation.Value("${ai.audit.plan-enabled:false}")
+    /**
+     * S6/TODO-074：计划驱动开关（默认开——scope 通道上线后非 SAST 单元默认参与派发；
+     * 关闭时批次与现状逐字节等价）。
+     */
+    @org.springframework.beans.factory.annotation.Value("${ai.audit.plan-enabled:true}")
     private boolean planEnabled;
 
-    /** S6：计划模式——SAST_ONLY（兼容等价现状）/ STRUCTURED（并入 ENTRYPOINT 等源）。 */
-    @org.springframework.beans.factory.annotation.Value("${ai.audit.plan-mode:SAST_ONLY}")
+    /** S6：计划模式——SAST_ONLY（兼容等价现状）/ STRUCTURED（并入 ENTRYPOINT 等源，默认）。 */
+    @org.springframework.beans.factory.annotation.Value("${ai.audit.plan-mode:STRUCTURED}")
     private String planMode;
+
+    /** scope 通道：单批非 SAST 单元派发上限（成本闸）。 */
+    @org.springframework.beans.factory.annotation.Value("${ai.audit.plan.max-scope-units:50}")
+    private int planMaxScopeUnits;
+
+    /** scope 通道派发器（非 SAST 计划单元开放式审计；可选注入——缺席则 scope 通道静默关闭）。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.codeaudit.code_audit_backend.audit.ai.plan.ScopeAuditDispatcher scopeAuditDispatcher;
 
     /** A5/TODO-163 方向一：LLM 源发现互证复核——OFF（默认，零行为变化）/ SAMPLE（确定性抽样）/ FULL。 */
     @org.springframework.beans.factory.annotation.Value("${ai.audit.crosscheck-mode:OFF}")
@@ -773,6 +787,34 @@ public class HitDefectAuditOrchestrator {
                     ctx.streamErrorRecovered, this::dispatchOneTarget, batchExecutor(),
                     resolveReauditCooldownMs(streamErrorReauditCooldownSeconds),
                     streamErrorReauditEnabled, streamErrorReauditMaxRounds);
+
+            // scope 通道（无提示自主选题的通用化）：非 SAST 计划单元（ENTRYPOINT 优先）
+            // 开放式审计——单元级 Agent 可直接新建漏洞行（engine=AI_SCOPE）。
+            // 成本闸：plan.max-scope-units 上限 + 批次预算余额（熔断即止）；串行派发，
+            // 失败只记台账不阻断收批。
+            if (scopeAuditDispatcher != null && planCoordinator.active()) {
+                int scopeDispatched = 0;
+                int scopeFindings = 0;
+                for (com.codeaudit.code_audit_backend.model.AuditPlanUnitEntity unit
+                        : planCoordinator.pendingScopeUnits(planMaxScopeUnits)) {
+                    if (ctx.isCancelled() || ctx.budget.isTripped()) {
+                        break;
+                    }
+                    planCoordinator.onScopeDispatch(unit.getUnitKey());
+                    com.codeaudit.code_audit_backend.audit.ai.plan.ScopeAuditDispatcher.ScopeResult scopeResult =
+                            scopeAuditDispatcher.dispatch(unit, projectId, fileUuid);
+                    ctx.budget.recordUsage(scopeResult.tokens, 0);
+                    ctx.chainNodes.addAndGet(scopeResult.llmCalls);
+                    if (scopeResult.vulnerabilityId != null) {
+                        scopeFindings++;
+                    }
+                    planCoordinator.onScopeDone(unit.getUnitKey(), false, scopeResult.error != null,
+                            scopeResult.llmCalls, 0, scopeResult.tokens, 0);
+                    scopeDispatched++;
+                }
+                log.info("[Batch] scope 通道派发 {} 单元，新发现落库 {} projectId={}",
+                        scopeDispatched, scopeFindings, projectId);
+            }
             } catch (Throwable batchFailure) {
                 // P2：派发/补审阶段异常中止兜底——此前 allOf().join() 的 CompletionException
                 // 直接炸出批次，markRunning 的行永久 running、force 重置的行永久 pending，
@@ -1621,6 +1663,12 @@ public class HitDefectAuditOrchestrator {
         if (AuditParadigmRouting.isControlParadigm(ctx.getType()) && authzCoverageFactsService != null) {
             ctx.setAuthzCoverageFacts(
                     authzCoverageFactsService.factsForFile(projectId, auditVuln.getFile()));
+        }
+        // TODO-222：秘密范式（硬编码凭证族）缺陷注入确定性真实度事实（按缺陷文件+行读取制品源码；
+        // 服务缺席/开关关/失败=不注入，回落 LLM 自证——事实不裁决）
+        if (AuditParadigmRouting.isSecretParadigm(ctx.getType()) && secretRealnessFactsService != null) {
+            ctx.setSecretRealnessFacts(
+                    secretRealnessFactsService.factsForFinding(projectId, auditVuln));
         }
 
         // P1：重审参考种子优先级——target 快照（force 重置前捕获）> 路径行自身旧结论 >
@@ -3718,22 +3766,36 @@ public class HitDefectAuditOrchestrator {
                     defectId, conclusion, llmCalls);
         }
         // ── TODO-217 主轨道侧（TODO-212/PR-E）：控制范式 confirmed 的对抗复核 ──
+        // TODO-222 扩展：秘密范式（硬编码凭证族）confirmed 走专属反驳者
+        // （秘密存在性三问轴 + grep_source/read_source_file 工具面，透传真实度事实）。
         // 与 PoC 一致性门（证据完备性）正交：反驳者核「结论正确性」。overturn 只降级复核
         // （ADVERSARIAL_OVERTURN，结论文本保留推翻论证供人工裁决），不删结论；uncertain 不动作。
+        com.codeaudit.code_audit_backend.audit.patrol.AdversarialRecheckService.RecheckResult recheck = null;
         if (AiAuditAnswerParser.CONCLUSION_VULNERABLE.equals(conclusion)
                 && auditContext != null
-                && AuditParadigmRouting.isControlParadigm(auditContext.getType())
                 && adversarialRecheckService != null
                 && adversarialRecheckService.isMainTrackEnabled()) {
-            com.codeaudit.code_audit_backend.audit.patrol.AdversarialRecheckService.RecheckResult recheck =
-                    adversarialRecheckService.recheckMainTrack(
-                            path != null ? path.getProjectId() : null,
-                            parsed != null ? parsed.coreRiskFile : null,
-                            parsed != null ? parsed.method : null,
-                            auditContext.getType(),
-                            mainTrackConclusionJson(parsed),
-                            mainTrackEvidenceJson(parsed),
-                            auditContext.getAuthzCoverageFacts());
+            if (AuditParadigmRouting.isControlParadigm(auditContext.getType())) {
+                recheck = adversarialRecheckService.recheckMainTrack(
+                        path != null ? path.getProjectId() : null,
+                        parsed != null ? parsed.coreRiskFile : null,
+                        parsed != null ? parsed.method : null,
+                        auditContext.getType(),
+                        mainTrackConclusionJson(parsed),
+                        mainTrackEvidenceJson(parsed),
+                        auditContext.getAuthzCoverageFacts());
+            } else if (AuditParadigmRouting.isSecretParadigm(auditContext.getType())) {
+                recheck = adversarialRecheckService.recheckMainTrackSecret(
+                        path != null ? path.getProjectId() : null,
+                        parsed != null ? parsed.coreRiskFile : null,
+                        parsed != null ? parsed.method : null,
+                        auditContext.getType(),
+                        mainTrackConclusionJson(parsed),
+                        mainTrackEvidenceJson(parsed),
+                        auditContext.getSecretRealnessFacts());
+            }
+        }
+        if (recheck != null) {
             if (recheck.isOverturn()) {
                 log.info("主轨道对抗复核推翻一审（降级复核）defectId={} missedControl={}",
                         defectId, recheck.missedControlRef);
@@ -4705,6 +4767,7 @@ public class HitDefectAuditOrchestrator {
                 // （手动勾选与 SCA 组件漏洞不受阈值限制；hit 布尔旁路已由置信度机制取代）。
                 .filter(v -> explicitSelection
                         || isScaVulnerability(v)
+                        || isSecretParadigmCandidate(v)
                         || effectiveAuditConfidence(v) >= confidenceThreshold)
                 // 高级范围过滤（危害等级/漏洞类型/Web 输入源）：仅约束批量范围，与阈值旁路同口径
                 // ——显式点名漏洞不受限；未配置（未激活）全放行。
@@ -4741,6 +4804,23 @@ public class HitDefectAuditOrchestrator {
         }
         return com.codeaudit.code_audit_backend.audit.cpg.taint.TaintConfidencePolicy
                 .staticVerdictConfidence(FindingVerdict.resolve(proofStatus, null));
+    }
+
+    /**
+     * TODO-222：秘密范式（硬编码凭证族）批量准入旁路。
+     *
+     * <p>制品检测器产出的硬编码告警是单节点链，verdict=CANDIDATE（静态刻度 0.45）低于
+     * 默认批量阈值 0.5，导致该族默认进不了批量 AI 审计（只能显式点名/降阈值）。该族的
+     * 语义裁决在 AI 侧（秘密存在性三问：值真实∧用作凭证∧生产暴露），置信度门槛对其
+     * 降为「有引擎显式 CANDIDATE 命中」即可——PROVEN/有 confidenceScore 走原逻辑不受影响，
+     * INCONCLUSIVE/SANITIZED/NOT_REACHABLE 等否定或存疑 verdict 仍被拦。</p>
+     */
+    static boolean isSecretParadigmCandidate(VulnerabilityDTO vuln) {
+        return vuln != null
+                && AuditParadigmRouting.isSecretParadigm(vuln.getType())
+                && vuln.getConfidenceScore() == null
+                && vuln.getProofStatus() != null && !vuln.getProofStatus().trim().isEmpty()
+                && FindingVerdict.CANDIDATE == FindingVerdict.resolve(vuln.getProofStatus(), null);
     }
 
     private static boolean isInconclusiveFinding(VulnerabilityDTO vuln) {
@@ -5099,6 +5179,10 @@ public class HitDefectAuditOrchestrator {
         // 派生带检索工具（search_security_config/read_source_file）的工具箱视图，
         // 决策树「跨文件上下文用 search_security_config 获取」的指令由此获得工具面。
         agentCtx.setControlParadigm(AuditParadigmRouting.isControlParadigm(ctx != null ? ctx.getType() : null));
+        // TODO-222：秘密范式标记——硬编码凭证族缺陷在开关开启时由运行时派生
+        // 带检索工具（read_source_file/grep_source）的工具箱视图，
+        // 三问中 credential_usage/exposure_context 的跨文件自证由此获得工具面。
+        agentCtx.setSecretParadigm(AuditParadigmRouting.isSecretParadigm(ctx != null ? ctx.getType() : null));
         if (supplementedSignatures != null) {
             agentCtx.getSupplementedSignatures().addAll(supplementedSignatures);
         }

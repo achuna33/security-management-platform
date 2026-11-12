@@ -1,0 +1,414 @@
+{
+ "mode": "gold-diff",
+ "batch": "dev1",
+ "source": "eval/realworld-corpus/authz-cve-seeds.md §3（dev 集全量 10 例）",
+ "cases": [
+  {
+   "caseId": "cve-2020-17523-shiro",
+   "language": "java",
+   "vulnClass": "auth-bypass",
+   "split": "dev",
+   "contaminationTier": "high",
+   "deidStatus": "light",
+   "vulnProjectId": 120,
+   "fixedProjectId": 121,
+   "vulnRef": "e35a6694c8f428b71185800b4740eafd9fd7174f",
+   "fixedRef": "ab1ea4a2006f6bd6a2b5f72740b7135662f8f160",
+   "goldDiffFiles": [
+    "core/src/main/java/org/apache/shiro/util/AntPathMatcher.java",
+    "web/src/main/java/org/apache/shiro/web/filter/PathMatchingFilter.java",
+    "web/src/main/java/org/apache/shiro/web/filter/mgt/PathMatchingFilterChainResolver.java"
+   ],
+   "goldDiffFilesFixed": [
+    "core/src/main/java/org/apache/shiro/util/AntPathMatcher.java",
+    "web/src/main/java/org/apache/shiro/web/filter/PathMatchingFilter.java",
+    "web/src/main/java/org/apache/shiro/web/filter/mgt/PathMatchingFilterChainResolver.java"
+   ],
+   "goldAddedByFix": null,
+   "artifactVuln": "artifacts/gold-diff/dev1/cve-2020-17523-shiro.vuln.zip",
+   "artifactFixed": "artifacts/gold-diff/dev1/cve-2020-17523-shiro.fixed.zip",
+   "fileCount": {
+    "vuln": 3,
+    "fixed": 3
+   },
+   "reviewStatus": "single-annotated",
+   "upstream": {
+    "repo": "https://github.com/apache/shiro",
+    "cve": "CVE-2020-17523",
+    "fixCommit": "https://github.com/apache/shiro/commit/ab1ea4a2006f6bd6a2b5f72740b7135662f8f160",
+    "advisory": "https://github.com/advisories/GHSA-v98j-7crc-wvrj"
+   },
+   "vulnTaskId": 501,
+   "fixedTaskId": 502,
+   "vulnPatrolJobId": 74,
+   "fixedPatrolJobId": 75
+  },
+  {
+   "caseId": "cve-2022-22978-spring-security",
+   "language": "java",
+   "vulnClass": "auth-bypass",
+   "split": "dev",
+   "contaminationTier": "high",
+   "deidStatus": "light",
+   "vulnProjectId": 122,
+   "fixedProjectId": 123,
+   "vulnRef": "af95be34c65aa1bb59c6750d51c7d3ad145e077f",
+   "fixedRef": "70863952aeb9733499027714d38821db05654856",
+   "goldDiffFiles": [
+    "web/src/main/java/org/springframework/security/web/util/matcher/RegexRequestMatcher.java"
+   ],
+   "goldDiffFilesFixed": [
+    "web/src/main/java/org/springframework/security/web/util/matcher/RegexRequestMatcher.java"
+   ],
+   "goldAddedByFix": null,
+   "artifactVuln": "artifacts/gold-diff/dev1/cve-2022-22978-spring-security.vuln.zip",
+   "artifactFixed": "artifacts/gold-diff/dev1/cve-2022-22978-spring-security.fixed.zip",
+   "fileCount": {
+    "vuln": 1,
+    "fixed": 1
+   },
+   "reviewStatus": "single-annotated",
+   "upstream": {
+    "repo": "https://github.com/spring-projects/spring-security",
+    "cve": "CVE-2022-22978",
+    "fixCommit": "https://github.com/spring-projects/spring-security/commit/70863952aeb9733499027714d38821db05654856",
+    "advisory": "https://github.com/advisories/GHSA-hh32-7344-cg2f"
+   },
+   "vulnTaskId": 503,
+   "fixedTaskId": 504,
+   "vulnPatrolJobId": 76,
+   "fixedPatrolJobId": 77
+  },
+  {
+   "caseId": "cve-2021-29441-nacos",
+   "language": "java",
+   "vulnClass": "auth-bypass",
+   "split": "dev",
+   "contaminationTier": "high",
+   "deidStatus": "light",
+   "vulnProjectId": 124,
+   "fixedProjectId": 125,
+   "vulnRef": "c6f04d4cf8a4626064394e4f69eca5239ee05b94",
+   "fixedRef": "998947315ed567bd22b1e2aff1daeb4ee3ec370f",
+   "goldDiffFiles": [
+    "auth/src/main/java/com/alibaba/nacos/auth/common/AuthConfigs.java",
+    "core/src/main/java/com/alibaba/nacos/core/auth/AuthFilter.java"
+   ],
+   "goldDiffFilesFixed": [
+    "auth/src/main/java/com/alibaba/nacos/auth/common/AuthConfigs.java",
+    "auth/src/main/java/com/alibaba/nacos/auth/util/AuthHeaderUtil.java",
+    "core/src/main/java/com/alibaba/nacos/core/auth/AuthFilter.java"
+   ],
+   "goldAddedByFix": [
+    "AuthHeaderUtil.java"
+   ],
+   "artifactVuln": "artifacts/gold-diff/dev1/cve-2021-29441-nacos.vuln.zip",
+   "artifactFixed": "artifacts/gold-diff/dev1/cve-2021-29441-nacos.fixed.zip",
+   "fileCount": {
+    "vuln": 2,
+    "fixed": 3
+   },
+   "reviewStatus": "single-annotated",
+   "upstream": {
+    "repo": "https://github.com/alibaba/nacos",
+    "cve": "CVE-2021-29441",
+    "fixCommit": "https://github.com/alibaba/nacos/commit/998947315ed567bd22b1e2aff1daeb4ee3ec370f",
+    "advisory": "https://github.com/advisories/GHSA-36hp-jr8h-556f"
+   },
+   "vulnTaskId": 505,
+   "fixedTaskId": 506,
+   "vulnPatrolJobId": 78,
+   "fixedPatrolJobId": 79
+  },
+  {
+   "caseId": "cve-2023-27987-linkis",
+   "language": "java",
+   "vulnClass": "auth-bypass",
+   "split": "dev",
+   "contaminationTier": "medium",
+   "deidStatus": "light",
+   "vulnProjectId": 126,
+   "fixedProjectId": 127,
+   "vulnRef": "58d7c7e7770e4bc6fa67fc9f092facfa18ab16fe",
+   "fixedRef": "15a8bfffcac772c6a9fb8decba37294c3a10506b",
+   "goldDiffFiles": [
+    "linkis-commons/linkis-module/src/test/resources/linkis.properties",
+    "linkis-computation-governance/linkis-client/linkis-cli/linkis-cli-application/src/main/java/org/apache/linkis/cli/application/operator/ujes/UJESClientFactory.java",
+    "linkis-computation-governance/linkis-manager/linkis-manager-persistence/src/test/resources/linkis.properties",
+    "linkis-dist/package/conf/linkis.properties",
+    "linkis-public-enhancements/linkis-basedata-manager/src/test/resources/linkis.properties",
+    "linkis-public-enhancements/linkis-configuration/src/test/resources/linkis.properties",
+    "linkis-public-enhancements/linkis-context-service/linkis-cs-server/src/test/resources/linkis.properties",
+    "linkis-public-enhancements/linkis-datasource/linkis-metadata/src/test/resources/linkis.properties",
+    "linkis-public-enhancements/linkis-error-code/linkis-error-code-server/src/test/resources/linkis.properties",
+    "linkis-public-enhancements/linkis-jobhistory/src/test/resources/linkis.properties",
+    "linkis-public-enhancements/linkis-ps-common-lock/src/test/resources/linkis.properties",
+    "linkis-public-enhancements/linkis-script-dev/linkis-storage-script-dev-server/src/test/resources/linkis.properties",
+    "linkis-public-enhancements/linkis-udf/linkis-udf-service/src/test/resources/linkis.properties",
+    "linkis-public-enhancements/linkis-variable/src/test/resources/linkis.properties",
+    "linkis-spring-cloud-services/linkis-service-gateway/linkis-gateway-authentication/src/test/resources/linkis.properties"
+   ],
+   "goldDiffFilesFixed": [
+    "linkis-commons/linkis-module/src/test/resources/linkis.properties",
+    "linkis-computation-governance/linkis-client/linkis-cli/linkis-cli-application/src/main/java/org/apache/linkis/cli/application/operator/ujes/UJESClientFactory.java",
+    "linkis-computation-governance/linkis-manager/linkis-manager-persistence/src/test/resources/linkis.properties",
+    "linkis-dist/package/conf/linkis.properties",
+    "linkis-public-enhancements/linkis-basedata-manager/src/test/resources/linkis.properties",
+    "linkis-public-enhancements/linkis-configuration/src/test/resources/linkis.properties",
+    "linkis-public-enhancements/linkis-context-service/linkis-cs-server/src/test/resources/linkis.properties",
+    "linkis-public-enhancements/linkis-datasource/linkis-metadata/src/test/resources/linkis.properties",
+    "linkis-public-enhancements/linkis-error-code/linkis-error-code-server/src/test/resources/linkis.properties",
+    "linkis-public-enhancements/linkis-jobhistory/src/test/resources/linkis.properties",
+    "linkis-public-enhancements/linkis-ps-common-lock/src/test/resources/linkis.properties",
+    "linkis-public-enhancements/linkis-script-dev/linkis-storage-script-dev-server/src/test/resources/linkis.properties",
+    "linkis-public-enhancements/linkis-udf/linkis-udf-service/src/test/resources/linkis.properties",
+    "linkis-public-enhancements/linkis-variable/src/test/resources/linkis.properties",
+    "linkis-spring-cloud-services/linkis-service-gateway/linkis-gateway-authentication/src/test/resources/linkis.properties"
+   ],
+   "goldAddedByFix": null,
+   "artifactVuln": "artifacts/gold-diff/dev1/cve-2023-27987-linkis.vuln.zip",
+   "artifactFixed": "artifacts/gold-diff/dev1/cve-2023-27987-linkis.fixed.zip",
+   "fileCount": {
+    "vuln": 15,
+    "fixed": 15
+   },
+   "reviewStatus": "single-annotated",
+   "upstream": {
+    "repo": "https://github.com/apache/linkis",
+    "cve": "CVE-2023-27987",
+    "fixCommit": "https://github.com/apache/linkis/commit/15a8bfffcac772c6a9fb8decba37294c3a10506b",
+    "advisory": "https://github.com/advisories/GHSA-4x5h-xmv4-99wx"
+   },
+   "vulnTaskId": 507,
+   "fixedTaskId": 508,
+   "vulnPatrolJobId": 80,
+   "fixedPatrolJobId": 81
+  },
+  {
+   "caseId": "cve-2023-35168-dataease",
+   "language": "java",
+   "vulnClass": "idor",
+   "split": "dev",
+   "contaminationTier": "medium",
+   "deidStatus": "light",
+   "vulnProjectId": 128,
+   "fixedProjectId": 129,
+   "vulnRef": "2ab1e625c80dac4ae55ea069228ac801d30574b8",
+   "fixedRef": "ba90001d9816117ac0383a03db4ae6d1524ff0ab",
+   "goldDiffFiles": [
+    "backend/src/main/java/io/dataease/auth/aop/DePermissionAnnotationHandler.java",
+    "backend/src/main/java/io/dataease/controller/sys/SysUserController.java"
+   ],
+   "goldDiffFilesFixed": [
+    "backend/src/main/java/io/dataease/auth/aop/DePermissionAnnotationHandler.java",
+    "backend/src/main/java/io/dataease/controller/sys/SysUserController.java"
+   ],
+   "goldAddedByFix": null,
+   "artifactVuln": "artifacts/gold-diff/dev1/cve-2023-35168-dataease.vuln.zip",
+   "artifactFixed": "artifacts/gold-diff/dev1/cve-2023-35168-dataease.fixed.zip",
+   "fileCount": {
+    "vuln": 2,
+    "fixed": 2
+   },
+   "reviewStatus": "single-annotated",
+   "upstream": {
+    "repo": "https://github.com/dataease/dataease",
+    "cve": "CVE-2023-35168",
+    "fixCommit": "https://github.com/dataease/dataease/commit/ba90001d9816117ac0383a03db4ae6d1524ff0ab",
+    "advisory": "https://github.com/dataease/dataease/security/advisories/GHSA-c2r2-68p6-73xv"
+   },
+   "vulnTaskId": 509,
+   "fixedTaskId": 510,
+   "vulnPatrolJobId": 82,
+   "fixedPatrolJobId": 83
+  },
+  {
+   "caseId": "cve-2023-41322-glpi",
+   "language": "php",
+   "vulnClass": "vertical-authz",
+   "split": "dev",
+   "contaminationTier": "medium",
+   "deidStatus": "light",
+   "vulnProjectId": 130,
+   "fixedProjectId": 131,
+   "vulnRef": "c638fb177191b8315eeb61e4fd73bfcd5ddeae60",
+   "fixedRef": "797732fb42",
+   "goldDiffFiles": [
+    "src/User.php",
+    "tests/functional/User.php"
+   ],
+   "goldDiffFilesFixed": [
+    "src/User.php",
+    "tests/functional/User.php"
+   ],
+   "goldAddedByFix": null,
+   "artifactVuln": "artifacts/gold-diff/dev1/cve-2023-41322-glpi.vuln.zip",
+   "artifactFixed": "artifacts/gold-diff/dev1/cve-2023-41322-glpi.fixed.zip",
+   "fileCount": {
+    "vuln": 2,
+    "fixed": 2
+   },
+   "reviewStatus": "single-annotated",
+   "upstream": {
+    "repo": "https://github.com/glpi-project/glpi",
+    "cve": "CVE-2023-41322",
+    "fixCommit": "https://github.com/glpi-project/glpi/commit/797732fb42"
+   },
+   "vulnTaskId": 511,
+   "fixedTaskId": 512,
+   "vulnPatrolJobId": 84,
+   "fixedPatrolJobId": 69
+  },
+  {
+   "caseId": "cve-2023-41324-glpi",
+   "language": "php",
+   "vulnClass": "idor",
+   "split": "dev",
+   "contaminationTier": "medium",
+   "deidStatus": "light",
+   "vulnProjectId": 132,
+   "fixedProjectId": 133,
+   "vulnRef": "2d9099782e16b9b7d6914c8ad797f1540c8ea39c",
+   "fixedRef": "c638fb1771",
+   "goldDiffFiles": [
+    "src/User.php",
+    "tests/functional/User.php"
+   ],
+   "goldDiffFilesFixed": [
+    "src/User.php",
+    "tests/functional/User.php"
+   ],
+   "goldAddedByFix": null,
+   "artifactVuln": "artifacts/gold-diff/dev1/cve-2023-41324-glpi.vuln.zip",
+   "artifactFixed": "artifacts/gold-diff/dev1/cve-2023-41324-glpi.fixed.zip",
+   "fileCount": {
+    "vuln": 2,
+    "fixed": 2
+   },
+   "reviewStatus": "single-annotated",
+   "upstream": {
+    "repo": "https://github.com/glpi-project/glpi",
+    "cve": "CVE-2023-41324",
+    "fixCommit": "https://github.com/glpi-project/glpi/commit/c638fb1771"
+   },
+   "vulnTaskId": 513,
+   "fixedTaskId": 514,
+   "vulnPatrolJobId": 70,
+   "fixedPatrolJobId": 71
+  },
+  {
+   "caseId": "cve-2024-32882-wagtail",
+   "language": "python",
+   "vulnClass": "vertical-authz",
+   "split": "dev",
+   "contaminationTier": "medium",
+   "deidStatus": "light",
+   "vulnProjectId": 134,
+   "fixedProjectId": 135,
+   "vulnRef": "v6.0.2",
+   "fixedRef": "v6.0.3",
+   "goldDiffFiles": [
+    "wagtail/admin/views/generic/models.py",
+    "wagtail/snippets/views/snippets.py"
+   ],
+   "goldDiffFilesFixed": [
+    "wagtail/admin/views/generic/models.py",
+    "wagtail/snippets/views/snippets.py"
+   ],
+   "goldAddedByFix": null,
+   "artifactVuln": "artifacts/gold-diff/dev1/cve-2024-32882-wagtail.vuln.zip",
+   "artifactFixed": "artifacts/gold-diff/dev1/cve-2024-32882-wagtail.fixed.zip",
+   "fileCount": {
+    "vuln": 15,
+    "fixed": 15
+   },
+   "reviewStatus": "single-annotated",
+   "upstream": {
+    "repo": "https://github.com/wagtail/wagtail",
+    "cve": "CVE-2024-32882",
+    "fixCommit": "https://github.com/wagtail/wagtail/commit/fa0d4829f9c81eefb37cc058e2fa1b6a918741da",
+    "advisory": "https://github.com/wagtail/wagtail/security/advisories/GHSA-w2v8-php4-p8hc"
+   },
+   "vulnTaskId": 515,
+   "fixedTaskId": 516,
+   "deferred": "PYTHON Worker 未启用（环境项，README 2026-10-31 已登记）"
+  },
+  {
+   "caseId": "cve-2021-45232-apisix-dashboard",
+   "language": "go",
+   "vulnClass": "auth-bypass",
+   "split": "dev",
+   "contaminationTier": "high",
+   "deidStatus": "light",
+   "vulnProjectId": 136,
+   "fixedProjectId": 139,
+   "vulnRef": "ffa596d68b17b8a583ef641aeffb096b0b1428e5",
+   "fixedRef": "b565f7cd090e9ee2043fbb726fbaae01737f83cd",
+   "goldDiffFiles": [
+    "api/internal/core/server/http.go",
+    "api/internal/filter/authentication.go",
+    "api/internal/route.go"
+   ],
+   "goldDiffFilesFixed": [
+    "api/internal/core/server/http.go",
+    "api/internal/filter/authentication.go",
+    "api/internal/route.go"
+   ],
+   "goldAddedByFix": null,
+   "artifactVuln": "artifacts/gold-diff/dev1/cve-2021-45232-apisix-dashboard.vuln.zip",
+   "artifactFixed": "artifacts/gold-diff/dev1/cve-2021-45232-apisix-dashboard.fixed.zip",
+   "fileCount": {
+    "vuln": 32,
+    "fixed": 32
+   },
+   "reviewStatus": "single-annotated",
+   "upstream": {
+    "repo": "https://github.com/apache/apisix-dashboard",
+    "cve": "CVE-2021-45232",
+    "fixCommit": "https://github.com/apache/apisix-dashboard/commit/b565f7cd090e9ee2043fbb726fbaae01737f83cd",
+    "advisory": "https://github.com/advisories/GHSA-wcxq-f256-53xp"
+   },
+   "vulnTaskId": 519,
+   "fixedTaskId": 520,
+   "vulnPatrolJobId": 85,
+   "fixedPatrolJobId": 86
+  },
+  {
+   "caseId": "cve-2023-22893-strapi",
+   "language": "javascript",
+   "vulnClass": "auth-bypass",
+   "split": "dev",
+   "contaminationTier": "high",
+   "deidStatus": "light",
+   "vulnProjectId": 137,
+   "fixedProjectId": 138,
+   "vulnRef": "16fb8dfe0c3fdcf995a05e0886f51b7b77dfd3eb",
+   "fixedRef": "eeab43b57707d7ef275076d27be6eabc72bd71a7",
+   "goldDiffFiles": [
+    "packages/plugins/users-permissions/server/services/providers-registry.js"
+   ],
+   "goldDiffFilesFixed": [
+    "packages/plugins/users-permissions/server/services/providers-registry.js"
+   ],
+   "goldAddedByFix": null,
+   "artifactVuln": "artifacts/gold-diff/dev1/cve-2023-22893-strapi.vuln.zip",
+   "artifactFixed": "artifacts/gold-diff/dev1/cve-2023-22893-strapi.fixed.zip",
+   "fileCount": {
+    "vuln": 19,
+    "fixed": 19
+   },
+   "reviewStatus": "single-annotated",
+   "upstream": {
+    "repo": "https://github.com/strapi/strapi",
+    "cve": "CVE-2023-22893",
+    "fixCommit": "https://github.com/strapi/strapi/commit/46f8f98378338f18b5c6139d0157a8f71bf4de83",
+    "fixedCommit": "https://github.com/strapi/strapi/commit/eeab43b57707d7ef275076d27be6eabc72bd71a7",
+    "advisory": "https://github.com/strapi/strapi/security/advisories/GHSA-583x-23h9-f5w7"
+   },
+   "vulnTaskId": 517,
+   "fixedTaskId": 518,
+   "vulnPatrolJobId": 87,
+   "fixedPatrolJobId": 73
+  }
+ ]
+}

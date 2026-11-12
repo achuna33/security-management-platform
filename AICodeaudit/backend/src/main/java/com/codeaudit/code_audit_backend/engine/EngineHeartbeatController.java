@@ -51,7 +51,14 @@ public class EngineHeartbeatController {
             return badRequest("engineCode is not in the whitelist");
         }
         String sourceIp = resolveSourceIp(request);
-        Map<String, Object> ack = registryService.ingest(payload, sourceIp);
+        String instanceSecret = request.getHeader(EngineHeartbeatPaths.INSTANCE_SECRET_HEADER);
+        Map<String, Object> ack;
+        try {
+            ack = registryService.ingest(payload, sourceIp, instanceSecret);
+        } catch (EngineRegistryService.HeartbeatRejectedException e) {
+            return ResponseEntity.status(ErrorCode.UNAUTHORIZED.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.UNAUTHORIZED, e.getMessage(), null));
+        }
         return ResponseEntity.ok(ack);
     }
 

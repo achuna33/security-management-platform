@@ -123,4 +123,73 @@ class ControlParadigmToolboxFactoryTest {
         assertNotNull(out);
         assertTrue(out.contains("制品归档不可用"), "非 zip 会话须引导按证据不足处理，实际: " + out);
     }
+
+    // ── TODO-222：秘密范式（硬编码凭证族）工具面分支 ──
+
+    /** 打开不可用归档会话并按范式打标（secret=true 时 control 恒 false——互斥）。 */
+    private static NativeAgentAuditContext secretContextWithSession(Path dir) {
+        ProjectArchiveSession session = ProjectArchiveSession.open(
+                dir.resolve("missing-artifact").toString(), "artifact.zip", null);
+        NativeAgentAuditContext ctx = new NativeAgentAuditContext();
+        ctx.setSecretParadigm(true);
+        ctx.setArchiveSession(session);
+        return ctx;
+    }
+
+    @Test
+    void 秘密范式开关开_派生视图挂载读取与检索工具() {
+        AgentToolbox base = baseToolbox();
+        NativeAgentAuditContext ctx = secretContextWithSession(tempDir);
+
+        AgentToolbox derived = ControlParadigmToolboxFactory.derive(
+                base, ctx, false, null, true);
+
+        assertNotNull(derived);
+        assertNotSame(base, derived);
+        assertTrue(derived.has("supplement_methods"), "基础工具保留");
+        assertTrue(derived.has("read_source_file"), "秘密范式须能读取制品源文件（配置覆盖核查）");
+        assertTrue(derived.has("grep_source"), "秘密范式须能正则检索（常量用途追踪）");
+        assertFalse(derived.has("search_security_config"), "秘密范式不需要 authz 检索工具");
+        assertEquals(3, derived.toolNames().size());
+    }
+
+    @Test
+    void 秘密范式开关关_返回原实例_零漂移() {
+        AgentToolbox base = baseToolbox();
+        NativeAgentAuditContext ctx = secretContextWithSession(tempDir);
+        assertSame(base, ControlParadigmToolboxFactory.derive(base, ctx, true, null, false));
+    }
+
+    @Test
+    void 秘密范式派生_不回写共享工具箱() {
+        AgentToolbox base = baseToolbox();
+        NativeAgentAuditContext ctx = secretContextWithSession(tempDir);
+
+        ControlParadigmToolboxFactory.derive(base, ctx, false, null, true);
+
+        assertFalse(base.has("read_source_file"), "共享 Bean 工具箱不得被污染");
+        assertFalse(base.has("grep_source"), "共享 Bean 工具箱不得被污染");
+        assertEquals(1, base.toolNames().size());
+    }
+
+    @Test
+    void 双范式未命中_返回原实例() {
+        AgentToolbox base = baseToolbox();
+        NativeAgentAuditContext ctx = contextWithSession(tempDir, false);
+        ctx.setSecretParadigm(false);
+        // 两开关全开但范式均未命中：原实例返回（污点类缺陷工具面零变化）
+        assertSame(base, ControlParadigmToolboxFactory.derive(base, ctx, true, null, true));
+    }
+
+    @Test
+    void 秘密范式派生工具可执行_非zip会话返回引导语() {
+        AgentToolbox base = baseToolbox();
+        NativeAgentAuditContext ctx = secretContextWithSession(tempDir);
+        AgentToolbox derived = ControlParadigmToolboxFactory.derive(base, ctx, false, null, true);
+
+        String out = derived.dispatch("grep_source", new HashMap<String, Object>());
+        assertNotNull(out);
+        assertTrue(out.contains("参数 pattern 必填") || out.contains("制品归档不可用"),
+                "grep_source 须可分发执行，实际: " + out);
+    }
 }

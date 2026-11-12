@@ -19,4 +19,10 @@ public interface EngineInstanceEventRepository extends JpaRepository<EngineInsta
     @Modifying
     @Query("delete from EngineInstanceEvent e where e.occurredAt < :cutoff")
     int deleteByOccurredAtBefore(@Param("cutoff") Instant cutoff);
+
+    @Modifying
+    @Query("delete from EngineInstanceEvent e where e.engineCode = :engineCode "
+            + "and e.instanceKey = :instanceKey")
+    int deleteByEngineCodeAndInstanceKey(@Param("engineCode") String engineCode,
+                                         @Param("instanceKey") String instanceKey);
 }

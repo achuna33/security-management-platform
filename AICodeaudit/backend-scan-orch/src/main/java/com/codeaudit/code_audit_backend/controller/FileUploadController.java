@@ -805,10 +805,19 @@ public class FileUploadController {
                 String resolvedEntry = entryName;
                 if (resolvedEntry == null && className != null && !looksLikeArchiveEntryHint(className)) {
                     // 类名索引优先：一次流式遍历构建的 FQCN→条目映射，O(1) 命中，
-                    // 免全包扫描与嵌套 jar 临时解包；混淆短名跨 jar 撞名也不会错配
+                    // 免全包扫描与嵌套 jar 临时解包；混淆短名跨 jar 撞名也不会错配。
+                    // 索引值沿用 NestedArchiveEntryReader 的归一化路径（src/main/java
+                    // 锚点截断、BOOT-INF 剥离），包装根/双层 src/main 制品会与真实条目
+                    // 名错位——命中但顶层归档内不存在时不可短路，回落下方全量解析兜底
                     String indexed = artifactClassIndexService.lookupEntry(jarPath, className);
                     if (indexed != null && !indexed.isEmpty()) {
-                        resolvedEntry = indexed.indexOf('!') >= 0 ? "NESTED:" + indexed : indexed;
+                        String candidate = indexed.indexOf('!') >= 0 ? "NESTED:" + indexed : indexed;
+                        if (candidate.startsWith("NESTED:") || topLevelEntryExists(effectivePath, candidate)) {
+                            resolvedEntry = candidate;
+                        } else {
+                            log.debug("[jar-file-content] indexed entry not present in artifact, "
+                                    + "fallback to full scan: {}", candidate);
+                        }
                     }
                 }
                 if (resolvedEntry == null) {
@@ -1353,6 +1362,15 @@ public class FileUploadController {
             }
         }
         return bestFqn != null ? bestFqn : bestSimple;
+    }
+
+    /** 索引条目在顶层归档中的存在性校验（索引值为归一化路径，与真实条目名错位时返回 false）。 */
+    private boolean topLevelEntryExists(Path effectivePath, String entryName) {
+        try (ZipFile zipFile = new ZipFile(effectivePath.toFile())) {
+            return zipFile.getEntry(entryName) != null;
+        } catch (IOException e) {
+            return false;
+        }
     }
 
     private String resolveEntryNameInZip(Path zipPath, String className) throws IOException {

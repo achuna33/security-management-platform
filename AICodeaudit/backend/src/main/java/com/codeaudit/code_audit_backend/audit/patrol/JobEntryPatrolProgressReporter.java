@@ -59,7 +59,10 @@ public class JobEntryPatrolProgressReporter implements EntryPatrolOrchestrator.P
 
     @Override
     public void onProgress(int processedCount, int totalCount) {
-        int percent = totalCount <= 0 ? 0 : (int) Math.round(processedCount * 100.0 / totalCount);
+        int raw = totalCount <= 0 ? 0 : (int) Math.round(processedCount * 100.0 / totalCount);
+        // 夹取 0..100：深审二阶段会以原 total 继续上报（processed 可超 total，
+        // 实测出现过 200%——gold-diff dev1 基准 2026-11-12 踩坑），展示层不得越界
+        final int percent = Math.max(0, Math.min(100, raw));
         updateJob(job -> job.setProgressPercent(percent));
     }
 

@@ -30,9 +30,9 @@ public class MethodCallGraphService {
     private static final long NEO4J_WRITE_RETRY_BASE_DELAY_MS = 150L;
     private static final long NEO4J_WRITE_RETRY_MAX_DELAY_MS = 2000L;
     private static final long NEO4J_WRITE_RETRY_JITTER_MS = 75L;
-    /** 回滚分批：每批删除量与最大轮次（5000 × 1000 = 500 万上限，防御性兜底）。 */
-    private static final int ROLLBACK_BATCH_LIMIT = 5000;
-    private static final int ROLLBACK_MAX_ROUNDS = 1000;
+    /** 图治理分批：每批处理量与最大轮次（5000 × 1000 = 500 万上限，防御性兜底）。 */
+    private static final int GRAPH_BATCH_LIMIT = 5000;
+    private static final int GRAPH_BATCH_MAX_ROUNDS = 1000;
     static final String REL_SOURCE_SOURCE = "SOURCE";
     static final String REL_SOURCE_BYTECODE = "BYTECODE";
     static final String REL_SOURCE_SYNTHETIC = "SYNTHETIC";
@@ -276,16 +276,34 @@ public class MethodCallGraphService {
                 projectId, files.size(), methodNodes.size(), relationships.size(), graphBuildId);
     }
 
-    @Transactional
+    /**
+     * 旧调用图清理：promote 本代 pending 数据（边→节点），再删除旧代 stale 数据（边→节点）。
+     *
+     * <p>四步均走分批循环、每批独立事务——单事务在数十万节点/边量级（如 GeoServer
+     * 77k 方法/148k 边）会撞 dbms.memory.transaction.total.max（与回滚路径同根因，
+     * 回滚已先行改造，此处对齐）。批间失败会留下部分提升/删除，但语义幂等：未提升
+     * 完的 pending 数据在下轮构建按 stale 删除收敛，不影响下次构建正确性。</p>
+     */
     public void cleanupProjectGraphBuild(Long projectId, String graphBuildId) {
         if (projectId == null || !StringUtils.hasText(graphBuildId)) {
             return;
         }
         try {
-            methodRepository.promotePendingCallRelationshipsForGraphBuild(projectId, graphBuildId);
-            methodRepository.promotePendingMethodNodesForGraphBuild(projectId, graphBuildId);
-            methodRepository.deleteStaleCallRelationshipsForGraphBuild(projectId, graphBuildId);
-            methodRepository.deleteStaleMethodNodesForGraphBuild(projectId, graphBuildId);
+            long promotedRels = runInBatches("旧调用图提升边", () ->
+                    methodRepository.promotePendingCallRelationshipsForGraphBuildBatch(
+                            projectId, graphBuildId, GRAPH_BATCH_LIMIT));
+            long promotedNodes = runInBatches("旧调用图提升节点", () ->
+                    methodRepository.promotePendingMethodNodesForGraphBuildBatch(
+                            projectId, graphBuildId, GRAPH_BATCH_LIMIT));
+            long staleRels = runInBatches("旧调用图删除旧边", () ->
+                    methodRepository.deleteStaleCallRelationshipsForGraphBuildBatch(
+                            projectId, graphBuildId, GRAPH_BATCH_LIMIT));
+            long staleNodes = runInBatches("旧调用图删除旧节点", () ->
+                    methodRepository.deleteStaleMethodNodesForGraphBuildBatch(
+                            projectId, graphBuildId, GRAPH_BATCH_LIMIT));
+            log.info("[Phase2b] 旧调用图清理完成: projectId={} graphBuildId={} promotedRels={} "
+                            + "promotedNodes={} staleRels={} staleNodes={}",
+                    projectId, graphBuildId, promotedRels, promotedNodes, staleRels, staleNodes);
         } catch (Exception e) {
             throw new CallGraphFileSaveException(
                     "project-" + projectId,
@@ -293,7 +311,6 @@ public class MethodCallGraphService {
                     "Neo4j 旧调用图清理失败: " + failureMessage(e),
                     e);
         }
-        log.info("[Phase2b] 旧调用图清理完成: projectId={} graphBuildId={}", projectId, graphBuildId);
     }
 
     /**
@@ -309,8 +326,12 @@ public class MethodCallGraphService {
             return;
         }
         try {
-            long deletedRels = deleteInBatches(graphBuildId, projectId, true);
-            long deletedNodes = deleteInBatches(graphBuildId, projectId, false);
+            long deletedRels = runInBatches("失败构建回滚删边", () ->
+                    methodRepository.deleteNewPendingCallRelationshipsForGraphBuildBatch(
+                            projectId, graphBuildId, GRAPH_BATCH_LIMIT));
+            long deletedNodes = runInBatches("失败构建回滚删节点", () ->
+                    methodRepository.deleteNewPendingMethodNodesForGraphBuildBatch(
+                            projectId, graphBuildId, GRAPH_BATCH_LIMIT));
             methodRepository.clearPendingCallBuildForProject(projectId, graphBuildId);
             methodRepository.clearPendingMethodBuildForProject(projectId, graphBuildId);
             log.info("[Phase2b] 失败调用图回滚完成: projectId={} graphBuildId={} rels={} nodes={}",
@@ -324,21 +345,26 @@ public class MethodCallGraphService {
         }
     }
 
-    private long deleteInBatches(String graphBuildId, Long projectId, boolean relationships) {
+    /** 单批 Neo4j 图治理操作（批上限由 GRAPH_BATCH_LIMIT 约定）：返回本批处理行数。 */
+    private interface GraphBatchOperation {
+        long run();
+    }
+
+    /**
+     * 分批执行图治理操作，每批独立事务（repository 查询方法默认事务保证），
+     * 循环直至本批返回值小于批上限。达到轮次上限未处理净时仅告警——操作幂等，
+     * 下轮图治理清扫继续收敛。
+     */
+    private long runInBatches(String operation, GraphBatchOperation op) {
         long total = 0L;
-        for (int round = 0; round < ROLLBACK_MAX_ROUNDS; round++) {
-            long deleted = relationships
-                    ? methodRepository.deleteNewPendingCallRelationshipsForGraphBuildBatch(
-                            projectId, graphBuildId, ROLLBACK_BATCH_LIMIT)
-                    : methodRepository.deleteNewPendingMethodNodesForGraphBuildBatch(
-                            projectId, graphBuildId, ROLLBACK_BATCH_LIMIT);
-            total += deleted;
-            if (deleted < ROLLBACK_BATCH_LIMIT) {
+        for (int round = 0; round < GRAPH_BATCH_MAX_ROUNDS; round++) {
+            long changed = op.run();
+            total += changed;
+            if (changed < GRAPH_BATCH_LIMIT) {
                 return total;
             }
         }
-        log.warn("[Phase2b] 回滚分批达到轮次上限，未删净（下轮图治理继续）: projectId={} graphBuildId={}",
-                projectId, graphBuildId);
+        log.warn("[Phase2b] {} 分批达到轮次上限，未处理净（下轮图治理继续收敛）", operation);
         return total;
     }
 

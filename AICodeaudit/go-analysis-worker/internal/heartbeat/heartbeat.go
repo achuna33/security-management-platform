@@ -16,14 +16,17 @@ import (
 )
 
 type Config struct {
-	ServerURL    string
-	Token        string
-	Interval     time.Duration
-	EngineCode   string
-	Port         int
-	Version      string
-	Contract     string
-	Load         func() (maxConcurrency, activeRuns, queueDepth int)
+	ServerURL string
+	Token     string
+	// InstanceSecret 安装命令接入的实例密钥（ADR-8）：服务端绑定后必须随心跳携带，
+	// 防伪造心跳冒充已安装实例劫持任务路由。静态部署（compose）不设置，行为不变。
+	InstanceSecret string
+	Interval       time.Duration
+	EngineCode     string
+	Port           int
+	Version        string
+	Contract       string
+	Load           func() (maxConcurrency, activeRuns, queueDepth int)
 }
 
 type Payload struct {
@@ -66,14 +69,15 @@ func FromEnv(engineCode string, port int, version, contract string, load func() 
 		}
 	}
 	return Config{
-		ServerURL:  strings.TrimSpace(os.Getenv("ENGINE_HEARTBEAT_SERVER_URL")),
-		Token:      os.Getenv("ENGINE_HEARTBEAT_TOKEN"),
-		Interval:   interval,
-		EngineCode: engineCode,
-		Port:       port,
-		Version:    version,
-		Contract:   contract,
-		Load:       load,
+		ServerURL:      strings.TrimSpace(os.Getenv("ENGINE_HEARTBEAT_SERVER_URL")),
+		Token:          os.Getenv("ENGINE_HEARTBEAT_TOKEN"),
+		InstanceSecret: os.Getenv("ENGINE_HEARTBEAT_INSTANCE_SECRET"),
+		Interval:       interval,
+		EngineCode:     engineCode,
+		Port:           port,
+		Version:        version,
+		Contract:       contract,
+		Load:           load,
 	}
 }
 
@@ -134,6 +138,9 @@ func (c *Client) SendOnce(shuttingDown bool) error {
 	req.Header.Set("Content-Type", "application/json")
 	if c.cfg.Token != "" {
 		req.Header.Set("X-Heartbeat-Token", c.cfg.Token)
+	}
+	if c.cfg.InstanceSecret != "" {
+		req.Header.Set("X-Heartbeat-Instance-Secret", c.cfg.InstanceSecret)
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {

@@ -6,6 +6,7 @@ import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.Collection;
 import java.util.List;
 
 /** 入口巡检批次仓库（TODO-191 PR-B），查询面与 AiAuditBatchJobRepository 同族。 */
@@ -15,6 +16,9 @@ public interface EntryPatrolJobRepository extends JpaRepository<EntryPatrolJob, 
     List<EntryPatrolJob> findByProjectIdOrderByCreatedAtDesc(Long projectId);
 
     List<EntryPatrolJob> findTop3ByProjectIdOrderByCreatedAtDesc(Long projectId);
+
+    /** 启动恢复器消费：重启前未终态（pending/running）批次，按提交顺序重放。 */
+    List<EntryPatrolJob> findByStatusInOrderByIdAsc(Collection<EntryPatrolJob.JobStatus> statuses);
 
     @Modifying
     @Transactional

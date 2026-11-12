@@ -20,7 +20,9 @@ public class CoverageLedger {
         BUDGET_DIFF_ONLY,
         CONTEXT_OVERFLOW,
         ENGINE_ERROR,
-        SUPERSET_VIOLATION_HOLD
+        SUPERSET_VIOLATION_HOLD,
+        /** 范围审计（scope）单元批次预算耗尽未派发。 */
+        SCOPE_BUDGET
     }
 
     @Data

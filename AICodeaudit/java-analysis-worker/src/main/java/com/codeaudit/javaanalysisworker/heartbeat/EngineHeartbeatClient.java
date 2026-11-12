@@ -32,6 +32,7 @@ public class EngineHeartbeatClient {
 
     private final String serverUrl;
     private final String token;
+    private final String instanceSecret;
     private final int intervalSeconds;
     private final int port;
     private final AnalysisRunStore runStore;
@@ -47,11 +48,13 @@ public class EngineHeartbeatClient {
     public EngineHeartbeatClient(
             @Value("${worker.heartbeat.server-url:}") String serverUrl,
             @Value("${worker.heartbeat.token:}") String token,
+            @Value("${worker.heartbeat.instance-secret:}") String instanceSecret,
             @Value("${worker.heartbeat.interval-seconds:15}") int intervalSeconds,
             @Value("${server.port:18083}") int port,
             AnalysisRunStore runStore) {
         this.serverUrl = serverUrl == null ? "" : serverUrl.trim();
         this.token = token == null ? "" : token;
+        this.instanceSecret = instanceSecret == null ? "" : instanceSecret;
         this.intervalSeconds = Math.max(5, intervalSeconds);
         this.port = port;
         this.runStore = runStore;
@@ -107,6 +110,10 @@ public class EngineHeartbeatClient {
             connection.setRequestProperty("Content-Type", "application/json");
             if (StringUtils.hasText(token)) {
                 connection.setRequestProperty("X-Heartbeat-Token", token);
+            }
+            // 安装命令接入的实例密钥（ADR-8）：服务端绑定后必须携带，防伪造心跳冒充实例
+            if (StringUtils.hasText(instanceSecret)) {
+                connection.setRequestProperty("X-Heartbeat-Instance-Secret", instanceSecret);
             }
             byte[] body = MAPPER.writeValueAsBytes(buildPayload(shuttingDown));
             connection.setFixedLengthStreamingMode(body.length);

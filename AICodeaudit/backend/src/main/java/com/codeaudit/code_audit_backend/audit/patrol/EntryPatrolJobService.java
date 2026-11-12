@@ -50,7 +50,8 @@ public class EntryPatrolJobService {
 
     private final ExecutorService jobExecutor = new ThreadPoolExecutor(
             1, 2, 60L, TimeUnit.SECONDS,
-            new LinkedBlockingQueue<Runnable>(16),
+            // 容量 16→64：自动巡检（扫描成功即派发）峰值 + 启动恢复重入队会叠加排队
+            new LinkedBlockingQueue<Runnable>(64),
             new ThreadPoolExecutor.CallerRunsPolicy());
 
     public static final class PatrolJobStartResult {
@@ -97,9 +98,19 @@ public class EntryPatrolJobService {
         } catch (Exception e) {
             log.warn("[EntryPatrol] 动态会话创建失败 jobId={}: {}", jobId, e.getMessage());
         }
+        submitJobRun(jobId, projectId, batchSession, concurrency, priorityFloor, maxEntries, tokenBudget);
+        return new PatrolJobStartResult(jobId, batchSession != null ? batchSession.getId() : null);
+    }
+
+    /**
+     * 提交批次执行（新建与启动恢复共用）：注册取消 flag → 组装 reporter/options → 入内存执行队列。
+     * 会话可为 null（恢复路径不重建会话，工作台仅记录恢复后的新生事件）。
+     */
+    private void submitJobRun(Long jobId, Long projectId, AiChatSession session,
+                              Integer concurrency, Integer priorityFloor, Integer maxEntries,
+                              Long tokenBudget) {
         AtomicBoolean cancelFlag = new AtomicBoolean(false);
         activeCancels.put(jobId, cancelFlag);
-        final AiChatSession session = batchSession;
         EntryPatrolOrchestrator.ProgressReporter reporter = new JobEntryPatrolProgressReporter(
                 jobId, jobRepository, cancelFlag, aiChatSessionService, session);
 
@@ -146,7 +157,87 @@ public class EntryPatrolJobService {
                 entryPatrolDeepAuditService.runQuietly(projectId);
             }
         });
-        return new PatrolJobStartResult(jobId, session != null ? session.getId() : null);
+    }
+
+    /**
+     * 启动恢复（gold-diff dev1 基准 2026-11-12 踩坑）：巡检批次执行是 POST 时入内存队列的
+     * Runnable（无持久调度），后端重启后 running/pending 行成死信。恢复策略：
+     * 已请求取消 → cancelled 落定；running（重启即死，无法安全续跑）→ failed 标记可重发；
+     * pending 未取消 → 按 optionsJson 快照重入队（会话不重建，工作台仅记录恢复后新生事件）。
+     * 单机应用无需分布式锁；恢复单批失败不影响其余批次。
+     */
+    public Map<String, Integer> recoverInterruptedJobs() {
+        List<EntryPatrolJob> interrupted = jobRepository.findByStatusInOrderByIdAsc(
+                java.util.Arrays.asList(EntryPatrolJob.JobStatus.pending, EntryPatrolJob.JobStatus.running));
+        int failed = 0;
+        int cancelled = 0;
+        int resubmitted = 0;
+        for (EntryPatrolJob job : interrupted) {
+            try {
+                if (Boolean.TRUE.equals(job.getCancelRequested())) {
+                    job.setStatus(EntryPatrolJob.JobStatus.cancelled);
+                    job.setErrorMessage("后端重启时已请求取消（启动恢复器落定）");
+                    jobRepository.save(job);
+                    cancelled++;
+                } else if (job.getStatus() == EntryPatrolJob.JobStatus.running) {
+                    job.setStatus(EntryPatrolJob.JobStatus.failed);
+                    job.setErrorMessage("后端重启中断（启动恢复器标记，可重新发起）");
+                    jobRepository.save(job);
+                    failed++;
+                } else {
+                    // 年龄阈值（生产实战教训 2026-11-12：恢复器无差别捞活，把 10-30 的 legacy
+                    // pending 死信也复活重跑烧 token）——pending 超窗（24h）不自动重入队，标 failed 可见
+                    java.time.LocalDateTime staleBefore = java.time.LocalDateTime.now().minusHours(24);
+                    if (job.getUpdatedAt() != null && job.getUpdatedAt().isBefore(staleBefore)) {
+                        job.setStatus(EntryPatrolJob.JobStatus.failed);
+                        job.setErrorMessage("pending 批次过期（updated 超 24h 恢复窗，未自动重入队）");
+                        jobRepository.save(job);
+                        failed++;
+                        log.info("[EntryPatrol] 启动恢复：过期 pending 不重入队 jobId={} projectId={} updatedAt={}",
+                                job.getId(), job.getProjectId(), job.getUpdatedAt());
+                        continue;
+                    }
+                    com.alibaba.fastjson2.JSONObject opts = parseOptionsJson(job);
+                    job.setProgressPercent(0);
+                    job.setErrorMessage(null);
+                    jobRepository.save(job);
+                    submitJobRun(job.getId(), job.getProjectId(), null,
+                            opts.getInteger("concurrency"), opts.getInteger("priorityFloor"),
+                            opts.getInteger("maxEntries"), opts.getLong("tokenBudget"));
+                    resubmitted++;
+                    log.info("[EntryPatrol] 启动恢复：重入队 pending 批次 jobId={} projectId={}",
+                            job.getId(), job.getProjectId());
+                }
+            } catch (Exception e) {
+                log.warn("[EntryPatrol] 启动恢复单批次失败 jobId={}: {}", job.getId(), e.getMessage());
+                job.setStatus(EntryPatrolJob.JobStatus.failed);
+                job.setErrorMessage("启动恢复失败: " + e.getMessage());
+                jobRepository.save(job);
+                failed++;
+            }
+        }
+        Map<String, Integer> out = new LinkedHashMap<String, Integer>();
+        out.put("failed", failed);
+        out.put("cancelled", cancelled);
+        out.put("resubmitted", resubmitted);
+        if (failed + cancelled + resubmitted > 0) {
+            log.info("[EntryPatrol] 启动恢复完成：重入队={} 标记失败={} 落定取消={}",
+                    resubmitted, failed, cancelled);
+        }
+        return out;
+    }
+
+    /** optionsJson 容错解析（空/损坏返回空对象，字段缺省 null=沿用默认）。 */
+    private static com.alibaba.fastjson2.JSONObject parseOptionsJson(EntryPatrolJob job) {
+        String json = job.getOptionsJson();
+        if (json == null || json.trim().isEmpty()) {
+            return new com.alibaba.fastjson2.JSONObject();
+        }
+        try {
+            return com.alibaba.fastjson2.JSON.parseObject(json);
+        } catch (Exception e) {
+            return new com.alibaba.fastjson2.JSONObject();
+        }
     }
 
     public Map<String, Object> getJobStatus(Long jobId) {

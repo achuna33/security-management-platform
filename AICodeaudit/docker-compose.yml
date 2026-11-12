@@ -51,8 +51,12 @@ services:
     restart: unless-stopped
     environment:
       NEO4J_AUTH: neo4j/${NEO4J_PASSWORD:-changeme}
-      NEO4J_server_memory_heap_initial__size: 512m
-      NEO4J_server_memory_heap_max__size: 1G
+      NEO4J_server_memory_heap_initial__size: 1G
+      NEO4J_server_memory_heap_max__size: 2G
+      # 大型仓库（如 GeoServer）调用图写入时事务总内存超默认上限（heap 的 70%）：
+      # "dbms.memory.transaction.total.max threshold reached"。显式放宽到 1536m。
+      NEO4J_dbms_memory_transaction_total_max: 1536m
+      NEO4J_server_memory_pagecache_size: 512M
     volumes:
       - neo4j_data:/data
     healthcheck:
@@ -64,7 +68,8 @@ services:
     deploy:
       resources:
         limits:
-          memory: 2g
+          # heap 2G + pagecache 512M + 运行时开销，容器上限同步放宽到 3g
+          memory: 3g
           cpus: '1'
 
   # 补码内容库正文层(docs/supplement-code-store-design.md §2.3/§8.2)
@@ -306,8 +311,19 @@ services:
       LICENSE_BOOTSTRAP_SECRET: ${LICENSE_BOOTSTRAP_SECRET}
       ENGINE_HEARTBEAT_TOKEN: ${ENGINE_HEARTBEAT_TOKEN:-}
       ENGINE_REGISTRY_ENABLED: ${ENGINE_REGISTRY_ENABLED:-true}
+      # ── 扫描引擎安装命令（OpsMonitor「扫描引擎」Tab）──────────────────
+      # dist 卷：scripts/pack-engine-dist.sh 产出注入（docker cp 或临时挂宿主目录均可）
+      ENGINE_INSTALL_ENABLED: ${ENGINE_INSTALL_ENABLED:-true}
+      ENGINE_INSTALL_DIST_DIR: ${ENGINE_INSTALL_DIST_DIR:-/app/engine-dist}
+      # 容器可达的本 Server 地址（安装命令里渲染；留空则按前端传入/请求推导）
+      ENGINE_INSTALL_ADVERTISED_BASE_URL: ${ENGINE_INSTALL_ADVERTISED_BASE_URL:-}
+      ENGINE_INSTALL_TOKEN_TTL_MINUTES: ${ENGINE_INSTALL_TOKEN_TTL_MINUTES:-1440}
+      # ── 离线实例记录保留（0=不自动清理）/ 任务动态路由（空=全静态）─────
+      ENGINE_REGISTRY_INSTANCE_RETENTION_DAYS: ${ENGINE_REGISTRY_INSTANCE_RETENTION_DAYS:-0}
+      ENGINE_ROUTING_MODES: ${ENGINE_ROUTING_MODES:-}
     volumes:
       - uploads_data:/app/uploads
+      - engine_dist_data:/app/engine-dist
       - ./config:/app/config
       - ./third-party:/app/third-party:ro
       - ./tools:/app/tools:ro
@@ -346,3 +362,5 @@ volumes:
   neo4j_data:
   uploads_data:
   minio_data:
+  # 扫描引擎安装包分发目录（scripts/pack-engine-dist.sh 产物 → backend 安装命令下载）
+  engine_dist_data:

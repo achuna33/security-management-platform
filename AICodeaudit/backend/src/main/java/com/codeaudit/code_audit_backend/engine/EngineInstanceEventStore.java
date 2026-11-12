@@ -14,4 +14,7 @@ public interface EngineInstanceEventStore {
     long count();
 
     int deleteOlderThan(Instant cutoff);
+
+    /** 删除某实例的全部事件（离线记录清理时连带删除）。 */
+    int deleteForInstance(String engineCode, String instanceKey);
 }

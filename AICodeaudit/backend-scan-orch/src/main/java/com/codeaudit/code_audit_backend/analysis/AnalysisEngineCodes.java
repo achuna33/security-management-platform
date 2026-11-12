@@ -19,6 +19,8 @@ public final class AnalysisEngineCodes {
     public static final String AI_MEM = "AI_MEM";
     /** TODO-191：入口巡检通道——Agent 自主发现缺失型控制漏洞（不注册为扫描引擎，仅作 finding 引擎标识）。 */
     public static final String AI_PATROL = "AI_PATROL";
+    /** 计划层范围审计通道——非 SAST 计划单元（ENTRYPOINT/HIGH_RISK/DIFF）的开放式 Agent 审计 finding 标识。 */
+    public static final String AI_SCOPE = "AI_SCOPE";
     public static final String EXTERNAL_SARIF = "EXTERNAL_SARIF";
     public static final String HYBRID = "HYBRID";
     public static final String HYBRID_CODEQL = "HYBRID_CODEQL";

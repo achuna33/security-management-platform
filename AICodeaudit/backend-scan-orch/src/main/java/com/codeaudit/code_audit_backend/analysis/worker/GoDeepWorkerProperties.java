@@ -14,6 +14,13 @@ public class GoDeepWorkerProperties {
     private String endpoint = "";
     private String apiKey = "";
     private String authHeaderName = "X-Worker-Token";
+
+    /**
+     * 派发 endpoint 解析出口（引擎注册表动态路由）：Spring 注入；直接 new（测试）
+     * 时为 null，回落静态行为。
+     */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private WorkerEndpointResolver endpointResolver;
     private int connectTimeoutMillis = 3000;
     private int readTimeoutMillis = 60000;
     /**
@@ -38,6 +45,8 @@ public class GoDeepWorkerProperties {
         if (!StringUtils.hasText(endpoint)) {
             return "";
         }
-        return endpoint.trim().replaceAll("/+$", "");
+        String base = endpoint.trim().replaceAll("/+$", "");
+        WorkerEndpointResolver resolver = endpointResolver;
+        return resolver == null ? base : resolver.resolve("GO_DEEP", base);
     }
 }

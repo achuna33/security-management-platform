@@ -17,6 +17,7 @@ final class HeartbeatClient
         private int $port,
         private string $bootId,
         private string $hostname,
+        private string $instanceSecret = '',
     ) {
     }
 
@@ -26,8 +27,10 @@ final class HeartbeatClient
         $token = (string) (getenv('ENGINE_HEARTBEAT_TOKEN') ?: '');
         $interval = (int) (getenv('ENGINE_HEARTBEAT_INTERVAL_SECONDS') ?: 15);
         $port = (int) (getenv('PHP_WORKER_PORT') ?: 18087);
+        // 安装命令接入的实例密钥（ADR-8）：服务端绑定后必须随心跳携带
+        $secret = trim((string) (getenv('ENGINE_HEARTBEAT_INSTANCE_SECRET') ?: ''));
         $hostname = gethostname() ?: 'php-analysis-worker';
-        return new self($url, $token, max(5, $interval), $port, bin2hex(random_bytes(8)), $hostname);
+        return new self($url, $token, max(5, $interval), $port, bin2hex(random_bytes(8)), $hostname, $secret);
     }
 
     public function serverUrl(): string
@@ -101,6 +104,9 @@ final class HeartbeatClient
         ];
         if ($this->token !== '') {
             $headers[] = 'X-Heartbeat-Token: ' . $this->token;
+        }
+        if ($this->instanceSecret !== '') {
+            $headers[] = 'X-Heartbeat-Instance-Secret: ' . $this->instanceSecret;
         }
         $ctx = stream_context_create([
             'http' => [

@@ -186,4 +186,50 @@ class AuditPlanServiceTest {
                 Collections.singletonList(sastUnit("vuln:1")));
         assertEquals(Long.valueOf(1L), planId); // 无 Neo4j：ENTRYPOINT 源空，SAST 单元照常
     }
+
+    /** scope 通道（WI-4）：非 SAST 待派发单元——ENTRYPOINT 优先、mandatory/已处置/纯 LLM 排除、上限截取。 */
+    @Test
+    void pendingScopeUnits_排序过滤与上限() {
+        AuditPlanUnitEntity entrypoint = new AuditPlanUnitEntity();
+        entrypoint.setUnitKey("ep:1");
+        entrypoint.setOrigins("ENTRYPOINT");
+        entrypoint.setMandatory(false);
+        entrypoint.setStatus("PENDING");
+        AuditPlanUnitEntity highRisk = new AuditPlanUnitEntity();
+        highRisk.setUnitKey("hr:1");
+        highRisk.setOrigins("HIGH_RISK_HEURISTIC");
+        highRisk.setMandatory(false);
+        highRisk.setStatus("PENDING");
+        AuditPlanUnitEntity diff = new AuditPlanUnitEntity();
+        diff.setUnitKey("diff:1");
+        diff.setOrigins("INCREMENTAL_DIFF");
+        diff.setMandatory(false);
+        diff.setStatus("PENDING");
+        AuditPlanUnitEntity llmOnly = new AuditPlanUnitEntity();
+        llmOnly.setUnitKey("llm:1");
+        llmOnly.setOrigins("LLM_FINDING");
+        llmOnly.setMandatory(false);
+        llmOnly.setStatus("PENDING");
+        AuditPlanUnitEntity mandatorySast = new AuditPlanUnitEntity();
+        mandatorySast.setUnitKey("vuln:1");
+        mandatorySast.setOrigins("SAST_FINDING");
+        mandatorySast.setMandatory(true);
+        mandatorySast.setStatus("PENDING");
+        AuditPlanUnitEntity audited = new AuditPlanUnitEntity();
+        audited.setUnitKey("hr:0");
+        audited.setOrigins("HIGH_RISK_HEURISTIC");
+        audited.setMandatory(false);
+        audited.setStatus("AUDITED");
+        when(unitRepository.findByPlanIdOrderByIdAsc(1L))
+                .thenReturn(Arrays.asList(mandatorySast, audited, diff, llmOnly, highRisk, entrypoint));
+
+        List<AuditPlanUnitEntity> scope = service.pendingScopeUnits(1L, 2);
+
+        assertEquals(Arrays.asList("ep:1", "hr:1"),
+                Arrays.asList(scope.get(0).getUnitKey(), scope.get(1).getUnitKey()));
+        // limit 放宽时 DIFF 单元排第三；纯 LLM/mandatory/已处置永不入选
+        List<AuditPlanUnitEntity> all = service.pendingScopeUnits(1L, 10);
+        assertEquals(3, all.size());
+        assertEquals("diff:1", all.get(2).getUnitKey());
+    }
 }

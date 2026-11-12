@@ -74,6 +74,20 @@ final class EntryPatrolPrompts {
         return buildUserPrompt(entry, sourceText, null, null);
     }
 
+    /** 项目级元数据行（知识面注入）：项目名+版本+语言——逐入口与情报 pass 共用。 */
+    static String projectMetaLine(com.codeaudit.code_audit_backend.dto.ProjectConfigDTO config) {
+        if (config == null) {
+            return "";
+        }
+        return "【项目】" + nullSafe(config.getProjectName())
+                + " | 版本: " + nullSafe(config.getVersion())
+                + " | 语言: " + nullSafe(config.getLanguage()) + "\n";
+    }
+
+    private static String nullSafe(String value) {
+        return value == null || value.trim().isEmpty() ? "未知" : value.trim();
+    }
+
     /**
      * 带预加载关联文件的变体（基准评测 v2 差距修复，2026-10-31）：
      * suppliedServiceText 是入口调用的 Service 层源码——Agent 不必消耗工具轮次去
@@ -146,6 +160,69 @@ final class EntryPatrolPrompts {
                 + "提交结论前可用 run_sast_rules 查该范围内既有引擎命中（只读）——"
                 + "区分「新发现」与「已知变体」并引用其行号作对照证据，需要细节时用 get_finding(id)，"
                 + "然后仅输出 JSON 结论。");
+        return sb.toString();
+    }
+
+    /**
+     * 项目级「已知漏洞指纹定位」pass（无提示独立发现的知识面闭环）——方法论：
+     * 项目名+版本 → 本地情报库指纹 → 版本区间适配 → 一方源码定位证据 → 结构化结论。
+     * 输出契约与巡检 JSON 同构（verdict 字段名换 applicable，便于逐条复用
+     * EntryPatrolAnswerParser + evidenceGuard + persistFinding 守门/落库链）。
+     */
+    static final String INTEL_SYSTEM_PROMPT = "你是漏洞情报领域审计智能体，任务是对一个项目做「已知漏洞指纹定位」——"
+            + "依据项目名与版本，从本地情报库检索已知 CVE，判断版本适配性，并在制品源码中定位证据。\n"
+            + "工作流（必须依次执行，不得跳步）：\n"
+            + "1. 用 search_vuln_intel 按项目名/常见包坐标前缀查情报（可多次、换关键词——"
+            + "产品名、group:artifact、知名子模块名都要试；已知 CVE 编号时直接按编号查）。\n"
+            + "2. 对每条情报做版本适配判定：受影响版本区间是否覆盖当前版本？不适用的明确排除。\n"
+            + "3. 对版本适配的 CVE 做源码指纹定位：用 grep_source 检索该漏洞的特征 API/模式"
+            + "（如 XPath/jxpath/PropertyName 求值链、已知危险函数、触发入口类名），"
+            + "用 read_source_file 读取命中文件确认调用形态；必要时用 search_security_config "
+            + "查鉴权配置判断该路径是否需要认证。\n"
+            + "4. 逐条输出结论。判定纪律：源码中定位到可达触发形态（入口/危险调用任一侧均可）"
+            + "且版本在受影响区间 → applicable=存在漏洞；源码确无该指纹（检索后未命中）→ "
+            + "applicable=不是漏洞；版本区间不明确、依赖源码不在制品内无法确认 → "
+            + "applicable=需要人工复核——宁可复核不可无证据断言。\n"
+            + "输出纪律：最终回答只输出一个 JSON 对象（无 markdown 围栏、无多余文字）：\n"
+            + "{\"findings\":[{\"cve_id\":\"CVE-XXXX-YYYYY\",\"package\":\"坐标或产品名\","
+            + "\"severity\":\"HIGH|MEDIUM|LOW\",\"applicable\":\"存在漏洞|不是漏洞|需要人工复核\","
+            + "\"vuln_category\":\"AUTH_BYPASS|JWT_AUTH_BYPASS|IDOR|SENSITIVE_DATA_EXPOSURE|"
+            + "SESSION_FIXATION|WEAK_PASSWORD|BUSINESS_LOGIC|INFORMATION_LEAK|KNOWN_CVE\","
+            + "\"authz_present\":\"是|否|未知\",\"authz_evidence\":{\"layers\":[...],\"detail\":\"...\"},"
+            + "\"ownership_binding\":\"是|否|未知\",\"client_trust_violation\":\"是|否|未知\","
+            + "\"control_effective\":\"是|否|未知\","
+            + "\"risk_evidence\":\"风险论证：漏洞原理+版本判定+源码定位链路（≥80字）\","
+            + "\"defect_components\":[{\"title\":\"触发组件\",\"code_ref\":\"file.java:12\","
+            + "\"why\":\"该组件如何构成风险\"}],"
+            + "\"evidence_refs\":[{\"kind\":\"intel_ref|code_ref|config_ref|tool_trace\","
+            + "\"ref\":\"CVE 编号 或 file:line\",\"quote\":\"引用原文（≤200字）\","
+            + "\"note\":\"该证据支撑什么论点\"}],"
+            + "\"fix_suggestions\":\"修复建议（升级版本/缓解措施）\"}]}\n"
+            + "evidence_refs 纪律：每条「存在漏洞」结论必须同时携带 intel_ref（CVE 编号与版本区间判定）"
+            + "与至少一条 code_ref（制品内源码定位 file:line——没有源码定位的证据不足，会被守门拒绝）。"
+            + "未命中源码指纹时如实输出 applicable=需要人工复核并说明检索过什么。";
+
+    /** 情报 pass 的用户 prompt：项目元数据 + 入口面概览（攻击面导航，免盲目 grep）。 */
+    static String buildIntelUserPrompt(com.codeaudit.code_audit_backend.dto.ProjectConfigDTO config,
+                                       java.util.List<com.codeaudit.code_audit_backend.scan.inventory.EntryRecord> entries) {
+        StringBuilder sb = new StringBuilder();
+        sb.append(projectMetaLine(config));
+        sb.append("【任务】对该项目做已知漏洞指纹定位：先用 search_vuln_intel 查该产品/版本的已知 CVE，"
+                + "再对版本适配的条目在制品源码中定位触发证据，按系统提示输出 findings JSON。\n");
+        if (entries != null && !entries.isEmpty()) {
+            sb.append("【入口面概览（攻击面导航，").append(entries.size()).append(" 个高优先级入口，"
+                    + "定位触发入口时可配合使用）】\n");
+            int shown = 0;
+            for (com.codeaudit.code_audit_backend.scan.inventory.EntryRecord entry : entries) {
+                if (shown++ >= 30) {
+                    sb.append("…（其余 ").append(entries.size() - 30).append(" 个省略）\n");
+                    break;
+                }
+                sb.append("- ").append(entry.getRoute() != null ? entry.getRoute() : "(无路由)")
+                        .append(" ").append(entry.getClassName()).append('#').append(entry.getMethodName())
+                        .append(" ").append(entry.getFilePath()).append('\n');
+            }
+        }
         return sb.toString();
     }
 }

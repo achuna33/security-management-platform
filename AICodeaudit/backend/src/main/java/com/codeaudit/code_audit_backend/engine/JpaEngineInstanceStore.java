@@ -28,6 +28,12 @@ public class JpaEngineInstanceStore implements EngineInstanceStore {
     }
 
     @Override
+    @Transactional
+    public void delete(EngineInstance instance) {
+        repository.delete(instance);
+    }
+
+    @Override
     public List<EngineInstance> findAll() {
         return repository.findAll();
     }

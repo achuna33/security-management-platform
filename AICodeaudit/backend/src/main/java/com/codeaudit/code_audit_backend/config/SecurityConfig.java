@@ -1,6 +1,7 @@
 package com.codeaudit.code_audit_backend.config;
 
 import com.codeaudit.code_audit_backend.engine.EngineHeartbeatPaths;
+import com.codeaudit.code_audit_backend.engine.install.EngineInstallPaths;
 import com.codeaudit.code_audit_backend.security.CiTokenAuthenticationFilter;
 import com.codeaudit.code_audit_backend.security.EngineHeartbeatTokenFilter;
 import com.codeaudit.code_audit_backend.security.JwtAuthenticationFilter;
@@ -59,6 +60,12 @@ public class SecurityConfig extends WebSecurityConfigurerAdapter {
             .antMatchers(HttpMethod.GET, "/actuator/health", "/actuator/health/**",
                     "/actuator/info", "/actuator/prometheus").permitAll()
             .antMatchers(HttpMethod.POST, EngineHeartbeatPaths.INGEST).permitAll()
+            // 引擎安装命令 Agent 端点：鉴权 = 路径中的一次性 token（控制器内
+            // resolveActive 校验存在/有效期/终态），与心跳同属 /internal 面。
+            // 尾斜杠变体会因路径变量匹配失败自然 404，无绕过面（对照心跳
+            // EngineHeartbeatPaths 的尾斜杠教训：本组端点校验在控制器而非 filter）。
+            .antMatchers(HttpMethod.GET, EngineInstallPaths.PREFIX + "/**").permitAll()
+            .antMatchers(HttpMethod.POST, EngineInstallPaths.PREFIX + "/**").permitAll()
             // ── P0 授权面集中收口（2026-10 专家复审整改）───────────────────────────
             // 方法级 @PreAuthorize 覆盖之外的 URL 层最低角色：48 个零注解 Controller 的
             // 主要风险面在此兜底。CI token 端点（scan-tasks/audit-tasks/export/gate）
@@ -86,7 +93,15 @@ public class SecurityConfig extends WebSecurityConfigurerAdapter {
                     .hasAnyAuthority("ROLE_SUPER_ADMIN", "ROLE_ADMIN")
             .antMatchers(HttpMethod.PUT, "/api/projects/**")
                     .hasAnyAuthority("ROLE_SUPER_ADMIN", "ROLE_ADMIN")
-            // ── 收口结束 ────────────────────────────────────────────────────────
+            // ── 收口结束 ──────────────────────────────────────────────────────
+            // 4) 离线引擎实例记录清理（破坏性：连事件一并删除）：ADMIN+
+            .antMatchers(HttpMethod.POST, "/api/system-monitor/engines/instances/cleanup")
+                    .hasAnyAuthority("ROLE_SUPER_ADMIN", "ROLE_ADMIN")
+            // 安装命令撤销/生成属系统资产变更：ADMIN+（查询/预览保持登录即可）
+            .antMatchers(HttpMethod.POST, "/api/system-monitor/engines/install-commands")
+                    .hasAnyAuthority("ROLE_SUPER_ADMIN", "ROLE_ADMIN")
+            .antMatchers(HttpMethod.DELETE, "/api/system-monitor/engines/install-commands/**")
+                    .hasAnyAuthority("ROLE_SUPER_ADMIN", "ROLE_ADMIN")
             .antMatchers(HttpMethod.GET, "/api/rbac/roles").authenticated()
             .antMatchers(HttpMethod.GET, "/api/rbac/me").authenticated()
             .antMatchers("/api/rbac/**").hasAnyAuthority("ROLE_SUPER_ADMIN", "perm:role:assign")

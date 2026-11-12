@@ -23,6 +23,10 @@ public class EngineInstance {
     public static final String REASON_TIMEOUT = "HEARTBEAT_TIMEOUT";
     public static final String REASON_SHUTDOWN = "GRACEFUL_SHUTDOWN";
 
+    /** 注册来源：安装命令接入（可被路由信任）/ 静态心跳注册（仅监控展示）。 */
+    public static final String PROVENANCE_INSTALL = "INSTALL_COMMAND";
+    public static final String PROVENANCE_STATIC = "STATIC_HEARTBEAT";
+
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
@@ -71,6 +75,21 @@ public class EngineInstance {
     /** 最近一次心跳携带的 meta（JSON，含心跳通道健康统计 hbFailsStreak/hbFailsTotal/hbLastOkEpochMs）。 */
     @Column(name = "meta_json", length = 1024)
     private String metaJson;
+
+    /** 注册来源（INSTALL_COMMAND/STATIC_HEARTBEAT），默认静态心跳。 */
+    @Column(name = "provenance", length = 32)
+    private String provenance = PROVENANCE_STATIC;
+
+    /**
+     * 安装命令下发的实例密钥：非空时心跳必须携带匹配的 X-Heartbeat-Instance-Secret，
+     * 否则拒绝（防伪造心跳冒充已安装实例劫持任务路由，ADR-8）。
+     */
+    @Column(name = "install_secret", length = 128)
+    private String installSecret;
+
+    /** 安装时上报的共享制品目录可达性（不可达 = 仅监控，不参与任务路由）。 */
+    @Column(name = "artifact_accessible")
+    private Boolean artifactAccessible;
 
     @Column(name = "first_seen_at")
     private Instant firstSeenAt;
@@ -210,6 +229,30 @@ public class EngineInstance {
 
     public void setMetaJson(String metaJson) {
         this.metaJson = metaJson;
+    }
+
+    public String getProvenance() {
+        return provenance;
+    }
+
+    public void setProvenance(String provenance) {
+        this.provenance = provenance;
+    }
+
+    public String getInstallSecret() {
+        return installSecret;
+    }
+
+    public void setInstallSecret(String installSecret) {
+        this.installSecret = installSecret;
+    }
+
+    public Boolean getArtifactAccessible() {
+        return artifactAccessible;
+    }
+
+    public void setArtifactAccessible(Boolean artifactAccessible) {
+        this.artifactAccessible = artifactAccessible;
     }
 
     public Instant getFirstSeenAt() {

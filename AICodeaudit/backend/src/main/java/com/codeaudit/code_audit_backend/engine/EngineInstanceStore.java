@@ -11,6 +11,8 @@ public interface EngineInstanceStore {
 
     EngineInstance save(EngineInstance instance);
 
+    void delete(EngineInstance instance);
+
     List<EngineInstance> findAll();
 
     List<EngineInstance> findOnlineWithHeartbeatBefore(Instant cutoff);

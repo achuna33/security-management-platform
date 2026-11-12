@@ -27,8 +27,10 @@ public class EngineRegistrySweeper {
         try {
             int marked = registryService.sweepOffline(registryService.now());
             int purged = registryService.purgeOldEvents(registryService.now());
-            if (marked > 0 || purged > 0) {
-                log.info("engine registry sweep markedOffline={} purgedEvents={}", marked, purged);
+            int droppedInstances = registryService.purgeStaleOfflineInstances(registryService.now());
+            if (marked > 0 || purged > 0 || droppedInstances > 0) {
+                log.info("engine registry sweep markedOffline={} purgedEvents={} droppedOfflineInstances={}",
+                        marked, purged, droppedInstances);
             }
         } catch (Exception e) {
             log.warn("engine registry sweep failed: {}", e.getMessage());

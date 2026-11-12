@@ -239,17 +239,27 @@ public interface MethodRepository extends Neo4jRepository<Method, String> {
            "               ELSE r.bindingResolution END")
     void batchMergeCallRelationships(@Param("rels") List<Map<String, Object>> rels);
 
+    /**
+     * 分批清理（大图场景）：提升本代 pending Method 节点，每批至多 batchLimit 个并
+     * 返回本批数量，调用方循环直至返回值小于批上限。与回滚分批同因：单事务在
+     * 数十万量级会撞 dbms.memory.transaction.total.max。
+     */
     @Query("MATCH (m:Method) WHERE m.projectId = $projectId " +
            "AND m.pendingGraphBuildId = $graphBuildId " +
+           "WITH m LIMIT $batchLimit " +
            "SET m.graphBuildId = $graphBuildId " +
-           "REMOVE m.pendingGraphBuildId, m.pendingGraphBuildNew")
-    void promotePendingMethodNodesForGraphBuild(
+           "REMOVE m.pendingGraphBuildId, m.pendingGraphBuildNew " +
+           "RETURN count(m) AS updated")
+    long promotePendingMethodNodesForGraphBuildBatch(
             @Param("projectId") Long projectId,
-            @Param("graphBuildId") String graphBuildId);
+            @Param("graphBuildId") String graphBuildId,
+            @Param("batchLimit") int batchLimit);
 
+    /** 分批清理：提升本代 pending CALLS 边（含 pending 属性落正式位）。 */
     @Query("MATCH (a:Method)-[rel:CALLS]->(b:Method) " +
            "WHERE a.projectId = $projectId AND b.projectId = $projectId " +
            "AND rel.pendingGraphBuildId = $graphBuildId " +
+           "WITH rel LIMIT $batchLimit " +
            "SET rel.graphBuildId = $graphBuildId, " +
            "    rel.sources = coalesce(rel.pendingSources, []), " +
            "    rel.syntheticReason = rel.pendingSyntheticReason, " +
@@ -260,10 +270,12 @@ public interface MethodRepository extends Neo4jRepository<Method, String> {
            "REMOVE rel.pendingGraphBuildId, rel.pendingGraphBuildNew, " +
            "       rel.pendingSources, rel.pendingSyntheticReason, " +
            "       rel.pendingBindingBeanName, rel.pendingBindingSource, " +
-           "       rel.pendingBindingStrong, rel.pendingBindingResolution")
-    void promotePendingCallRelationshipsForGraphBuild(
+           "       rel.pendingBindingStrong, rel.pendingBindingResolution " +
+           "RETURN count(rel) AS updated")
+    long promotePendingCallRelationshipsForGraphBuildBatch(
             @Param("projectId") Long projectId,
-            @Param("graphBuildId") String graphBuildId);
+            @Param("graphBuildId") String graphBuildId,
+            @Param("batchLimit") int batchLimit);
 
     @Query("MATCH (a:Method)-[rel:CALLS]->(b:Method) " +
            "WHERE a.projectId = $projectId AND b.projectId = $projectId " +
@@ -325,20 +337,24 @@ public interface MethodRepository extends Neo4jRepository<Method, String> {
             @Param("projectId") Long projectId,
             @Param("graphBuildId") String graphBuildId);
 
+    /** 分批清理：删除旧代 CALLS 边（graphBuildId 非本代），每批独立事务。 */
     @Query("MATCH (a:Method)-[rel:CALLS]->(b:Method) " +
            "WHERE a.projectId = $projectId AND b.projectId = $projectId " +
            "AND coalesce(rel.graphBuildId, '') <> $graphBuildId " +
-           "DELETE rel")
-    void deleteStaleCallRelationshipsForGraphBuild(
+           "WITH rel LIMIT $batchLimit DELETE rel RETURN count(rel) AS deleted")
+    long deleteStaleCallRelationshipsForGraphBuildBatch(
             @Param("projectId") Long projectId,
-            @Param("graphBuildId") String graphBuildId);
+            @Param("graphBuildId") String graphBuildId,
+            @Param("batchLimit") int batchLimit);
 
+    /** 分批清理：删除旧代 Method 节点（DETACH 连带剩余边）。 */
     @Query("MATCH (m:Method) WHERE m.projectId = $projectId " +
            "AND coalesce(m.graphBuildId, '') <> $graphBuildId " +
-           "DETACH DELETE m")
-    void deleteStaleMethodNodesForGraphBuild(
+           "WITH m LIMIT $batchLimit DETACH DELETE m RETURN count(m) AS deleted")
+    long deleteStaleMethodNodesForGraphBuildBatch(
             @Param("projectId") Long projectId,
-            @Param("graphBuildId") String graphBuildId);
+            @Param("graphBuildId") String graphBuildId,
+            @Param("batchLimit") int batchLimit);
 
     /**
      * 查询指定项目中、指定类（及其内部类）的所有调用关系。

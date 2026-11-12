@@ -35,6 +35,18 @@ final class InMemoryEngineInstanceStore implements EngineInstanceStore {
     }
 
     @Override
+    public synchronized void delete(EngineInstance instance) {
+        java.util.Iterator<EngineInstance> it = rows.iterator();
+        while (it.hasNext()) {
+            EngineInstance row = it.next();
+            if (instance.getId() != null && instance.getId().equals(row.getId())) {
+                it.remove();
+                return;
+            }
+        }
+    }
+
+    @Override
     public synchronized List<EngineInstance> findAll() {
         return new ArrayList<EngineInstance>(rows);
     }
@@ -119,6 +131,20 @@ final class InMemoryEngineInstanceEventStore implements EngineInstanceEventStore
         while (it.hasNext()) {
             EngineInstanceEvent event = it.next();
             if (event.getOccurredAt().isBefore(cutoff)) {
+                it.remove();
+                removed++;
+            }
+        }
+        return removed;
+    }
+
+    @Override
+    public synchronized int deleteForInstance(String engineCode, String instanceKey) {
+        int removed = 0;
+        java.util.Iterator<EngineInstanceEvent> it = rows.iterator();
+        while (it.hasNext()) {
+            EngineInstanceEvent event = it.next();
+            if (engineCode.equals(event.getEngineCode()) && instanceKey.equals(event.getInstanceKey())) {
                 it.remove();
                 removed++;
             }

@@ -433,8 +433,12 @@ const DefectAudit: React.FC = () => {
     } catch (error) {
       console.error('获取源代码失败:', error);
       const messageText = error instanceof Error ? error.message : '获取源代码失败';
-      // 报错文案不进代码面板正文：置空内容 + 记录错误态，由 DefectAuditContent 渲染错误提示
-      applySourceContent(projectId, className, '');
+      // 报错文案不进代码面板正文：真正置空内容（不走 applySourceContent 的
+      // “空串 → 暂无代码内容”占位兜底，否则占位文案是真值、错误框分支永远不可达），
+      // 记录错误态后由 DefectAuditContent 的 sourceLoadError 分支渲染错误详情
+      loadedSourceRef.current = { projectId, className, content: '', decompiled: false };
+      setSourceCode('');
+      setCurrentSourceClass(className);
       setSourceLoadError(`${messageText}（${className}）`);
       return 0;
     }

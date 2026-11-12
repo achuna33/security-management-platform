@@ -33,6 +33,14 @@ public final class NativeAgentAuditContext {
      */
     private boolean controlParadigm;
 
+    /**
+     * TODO-222：秘密范式标记——缺陷类型属硬编码凭证族
+     * （{@link com.codeaudit.code_audit_backend.audit.ai.AuditParadigmRouting#isSecretParadigm}）时，
+     * PI 路径为该次审计派生带检索工具（read_source_file/grep_source）的工具箱视图，
+     * 供三问中 credential_usage（常量用途追踪）与 exposure_context（配置覆盖核查）跨文件自证。
+     */
+    private boolean secretParadigm;
+
     /** S9/TODO-077 Phase C：取消桥——编排器取消传导到运行时（AgentGraphRunner onTurnStarted 回查）。 */
     private volatile boolean cancelled;
 
@@ -110,6 +118,14 @@ public final class NativeAgentAuditContext {
 
     public void setControlParadigm(boolean controlParadigm) {
         this.controlParadigm = controlParadigm;
+    }
+
+    public boolean isSecretParadigm() {
+        return secretParadigm;
+    }
+
+    public void setSecretParadigm(boolean secretParadigm) {
+        this.secretParadigm = secretParadigm;
     }
 
     public boolean isCancelled() {

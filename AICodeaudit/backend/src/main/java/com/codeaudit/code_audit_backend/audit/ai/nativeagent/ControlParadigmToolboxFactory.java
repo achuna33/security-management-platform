@@ -21,32 +21,54 @@ public final class ControlParadigmToolboxFactory {
 
     public static final String TOOL_SEARCH_SECURITY_CONFIG = "search_security_config";
     public static final String TOOL_READ_SOURCE_FILE = "read_source_file";
+    /** TODO-222：秘密范式检索工具（通用正则检索——常量用途追踪/配置覆盖核查）。 */
+    public static final String TOOL_GREP_SOURCE = "grep_source";
 
     private ControlParadigmToolboxFactory() {
     }
 
     /** 兼容重载：内置默认模式库（等价 PR-A 行为）。 */
     public static AgentToolbox derive(AgentToolbox baseToolbox, NativeAgentAuditContext ctx, boolean enabled) {
-        return derive(baseToolbox, ctx, enabled, null);
+        return derive(baseToolbox, ctx, enabled, null, false);
+    }
+
+    /** 兼容重载：内置默认模式库，秘密范式开关关（TODO-222 前行为）。 */
+    public static AgentToolbox derive(AgentToolbox baseToolbox, NativeAgentAuditContext ctx, boolean enabled,
+                                      SecurityConfigPatternLibrary library) {
+        return derive(baseToolbox, ctx, enabled, library, false);
     }
 
     /**
-     * 派生生效工具箱：三条件全满足时返回挂载检索工具的 scoped 视图，否则原样返回基础工具箱。
+     * 派生生效工具箱：按范式路由命中分支挂载检索工具的 scoped 视图，否则原样返回基础工具箱。
      *
-     * @param baseToolbox 共享审计工具箱（可为 null——图设施缺席时装配侧本就不注入）
-     * @param ctx         审计上下文（范式标记 + 归档会话）
-     * @param enabled     行为开关 ai.audit.control-paradigm-tools.enabled（默认 false=零漂移）
-     * @param library     安全配置模式库（null=内置默认层）
+     * <p>TODO-222 起双范式分支（互斥——范式路由清单不重叠，secret 分支仅在控制分支未命中时评估）：
+     * 控制范式 → search_security_config + read_source_file（跨文件鉴权证据）；
+     * 秘密范式（硬编码凭证族）→ read_source_file + grep_source（常量用途/配置覆盖）。
+     * 两分支共用隔离纪律：scopedView 复制注册表不回写共享 Bean，非命中范式工具面零变化。</p>
+     *
+     * @param baseToolbox       共享审计工具箱（可为 null——图设施缺席时装配侧本就不注入）
+     * @param ctx               审计上下文（范式标记 + 归档会话）
+     * @param enabled           控制范式开关 ai.audit.control-paradigm-tools.enabled（默认 false=零漂移）
+     * @param library           安全配置模式库（null=内置默认层；仅控制范式消费）
+     * @param secretToolsEnabled 秘密范式开关 ai.audit.secret-paradigm-tools.enabled（默认 false=零漂移）
      */
     public static AgentToolbox derive(AgentToolbox baseToolbox, NativeAgentAuditContext ctx, boolean enabled,
-                                      SecurityConfigPatternLibrary library) {
-        if (baseToolbox == null || !enabled || ctx == null
-                || !ctx.isControlParadigm() || ctx.getArchiveSession() == null) {
+                                      SecurityConfigPatternLibrary library, boolean secretToolsEnabled) {
+        if (baseToolbox == null || ctx == null || ctx.getArchiveSession() == null) {
             return baseToolbox;
         }
-        AgentToolbox scoped = baseToolbox.scopedView(null);
-        scoped.register(ArchiveSearchTools.searchSecurityConfig(ctx.getArchiveSession(), library));
-        scoped.register(ArchiveSearchTools.readSourceFile(ctx.getArchiveSession()));
-        return scoped;
+        if (enabled && ctx.isControlParadigm()) {
+            AgentToolbox scoped = baseToolbox.scopedView(null);
+            scoped.register(ArchiveSearchTools.searchSecurityConfig(ctx.getArchiveSession(), library));
+            scoped.register(ArchiveSearchTools.readSourceFile(ctx.getArchiveSession()));
+            return scoped;
+        }
+        if (secretToolsEnabled && ctx.isSecretParadigm()) {
+            AgentToolbox scoped = baseToolbox.scopedView(null);
+            scoped.register(ArchiveSearchTools.readSourceFile(ctx.getArchiveSession()));
+            scoped.register(ArchiveSearchTools.grepSource(ctx.getArchiveSession()));
+            return scoped;
+        }
+        return baseToolbox;
     }
 }

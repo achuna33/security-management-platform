@@ -9,6 +9,8 @@ const crypto = require('crypto');
 function createHeartbeat(options) {
   let serverUrl = String(options.serverUrl || '').trim();
   const token = options.token || '';
+  // 安装命令接入的实例密钥（ADR-8）：服务端绑定后必须随心跳携带
+  const instanceSecret = String(options.instanceSecret || process.env.ENGINE_HEARTBEAT_INSTANCE_SECRET || '').trim();
   const intervalSeconds = Math.max(5, Number(options.intervalSeconds || 15));
   const port = Number(options.port || 18089);
   const load = typeof options.load === 'function' ? options.load : () => ({ maxConcurrency: 2, activeRuns: 0, queueDepth: 0 });
@@ -60,7 +62,12 @@ function createHeartbeat(options) {
         port: target.port,
         path: target.pathname,
         method: 'POST',
-        headers: {
+        headers: instanceSecret ? {
+          'Content-Type': 'application/json',
+          'Content-Length': body.length,
+          'X-Heartbeat-Token': token,
+          'X-Heartbeat-Instance-Secret': instanceSecret,
+        } : {
           'Content-Type': 'application/json',
           'Content-Length': body.length,
           'X-Heartbeat-Token': token,

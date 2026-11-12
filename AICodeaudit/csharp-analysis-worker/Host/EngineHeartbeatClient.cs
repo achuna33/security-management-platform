@@ -8,6 +8,7 @@ public sealed class EngineHeartbeatClient
     private readonly HttpClient _http;
     private readonly string _serverUrl;
     private readonly string _token;
+    private readonly string _instanceSecret;
     private readonly int _port;
     private readonly string _bootId = Guid.NewGuid().ToString();
     private readonly string _hostname = Environment.MachineName;
@@ -18,10 +19,16 @@ public sealed class EngineHeartbeatClient
     private long _lastOkEpochMs;
 
     public EngineHeartbeatClient(HttpClient http, string serverUrl, string token, int port)
+        : this(http, serverUrl, token, "", port)
+    {
+    }
+
+    public EngineHeartbeatClient(HttpClient http, string serverUrl, string token, string instanceSecret, int port)
     {
         _http = http;
         _serverUrl = (serverUrl ?? "").Trim();
         _token = token ?? "";
+        _instanceSecret = (instanceSecret ?? "").Trim();
         _port = port;
     }
 
@@ -29,6 +36,8 @@ public sealed class EngineHeartbeatClient
     {
         var url = Environment.GetEnvironmentVariable("ENGINE_HEARTBEAT_SERVER_URL") ?? "";
         var token = Environment.GetEnvironmentVariable("ENGINE_HEARTBEAT_TOKEN") ?? "";
+        // 安装命令接入的实例密钥（ADR-8）：服务端绑定后必须随心跳携带
+        var secret = Environment.GetEnvironmentVariable("ENGINE_HEARTBEAT_INSTANCE_SECRET") ?? "";
         var urls = Environment.GetEnvironmentVariable("CSHARP_WORKER_URL")
                    ?? Environment.GetEnvironmentVariable("ASPNETCORE_URLS")
                    ?? "http://0.0.0.0:18088";
@@ -38,7 +47,7 @@ public sealed class EngineHeartbeatClient
         {
             port = parsed;
         }
-        return new EngineHeartbeatClient(http, url, token, port);
+        return new EngineHeartbeatClient(http, url, token, secret, port);
     }
 
     public bool HasServerUrl => _serverUrl.Length > 0;
@@ -82,6 +91,10 @@ public sealed class EngineHeartbeatClient
             if (_token.Length > 0)
             {
                 req.Headers.TryAddWithoutValidation("X-Heartbeat-Token", _token);
+            }
+            if (_instanceSecret.Length > 0)
+            {
+                req.Headers.TryAddWithoutValidation("X-Heartbeat-Instance-Secret", _instanceSecret);
             }
             using var resp = await _http.SendAsync(req, cancellationToken).ConfigureAwait(false);
             if ((int)resp.StatusCode is >= 200 and < 300)

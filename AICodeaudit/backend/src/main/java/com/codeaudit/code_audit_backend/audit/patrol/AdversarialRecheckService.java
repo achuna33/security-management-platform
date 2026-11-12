@@ -130,6 +130,33 @@ public class AdversarialRecheckService {
     public RecheckResult recheckMainTrack(Long projectId, String file, String methodName,
                                           String vulnType, String conclusionJson,
                                           String evidenceJson, String coverageFact) {
+        return recheckMainTrackCommon(projectId, file,
+                AdversarialRecheckPrompts.SYSTEM_PROMPT,
+                AdversarialRecheckPrompts.buildMainTrackUserPrompt(
+                        file, methodName, vulnType, conclusionJson, evidenceJson, coverageFact),
+                false);
+    }
+
+    /**
+     * TODO-222：主轨道秘密范式（硬编码凭证族 confirmed）反驳复核入口——
+     * 判定主轴从控制存在性换为秘密存在性三问，工具面换 grep_source/read_source_file。
+     * 任何失败 → uncertain（不动作），开关与 recheckMainTrack 共用
+     * {@code ai.audit.hit-defect.adversarial-recheck-enabled}。
+     */
+    public RecheckResult recheckMainTrackSecret(Long projectId, String file, String methodName,
+                                                String vulnType, String conclusionJson,
+                                                String evidenceJson, String secretFact) {
+        return recheckMainTrackCommon(projectId, file,
+                AdversarialRecheckPrompts.SECRET_SYSTEM_PROMPT,
+                AdversarialRecheckPrompts.buildMainTrackSecretUserPrompt(
+                        file, methodName, vulnType, conclusionJson, evidenceJson, secretFact),
+                true);
+    }
+
+    /** 主轨道反驳会话公共路径：开制品 → 按范式装配工具面 → 独立会话 → 解析裁决。 */
+    private RecheckResult recheckMainTrackCommon(Long projectId, String file,
+                                                 String systemPrompt, String userPrompt,
+                                                 boolean secretToolbox) {
         if (skillEngineInvoker == null) {
             return uncertain("复核设施缺席");
         }
@@ -142,16 +169,20 @@ public class AdversarialRecheckService {
             }
             try (ProjectArchiveSession session = ProjectArchiveSession.open(
                     uploadFilePath, config.getFileUuid(), new DefaultCodeParser())) {
-                AgentToolbox toolbox = new AgentToolbox()
-                        .register(ArchiveSearchTools.searchSecurityConfig(session))
-                        .register(ArchiveSearchTools.readSourceFile(session));
+                AgentToolbox toolbox;
+                if (secretToolbox) {
+                    toolbox = new AgentToolbox()
+                            .register(ArchiveSearchTools.readSourceFile(session))
+                            .register(ArchiveSearchTools.grepSource(session));
+                } else {
+                    toolbox = new AgentToolbox()
+                            .register(ArchiveSearchTools.searchSecurityConfig(session))
+                            .register(ArchiveSearchTools.readSourceFile(session));
+                }
                 AgentGraphRunner runner = new AgentGraphRunner(
                         new SkillEngineStreamingTurnRunner(skillEngineInvoker), toolbox);
                 runner.setMaxToolOutputChars(PiScenePolicy.INSPECTION_TOOL_OUTPUT_MAX_CHARS);
-                NativeAgentOutcome outcome = runner.run(
-                        AdversarialRecheckPrompts.SYSTEM_PROMPT,
-                        AdversarialRecheckPrompts.buildMainTrackUserPrompt(
-                                file, methodName, vulnType, conclusionJson, evidenceJson, coverageFact),
+                NativeAgentOutcome outcome = runner.run(systemPrompt, userPrompt,
                         PiScenePolicy.forInspection(recheckMaxTurns), null, null, null);
                 if (outcome == null || !outcome.hasAnswer() || outcome.getFullAnswer() == null) {
                     return uncertain("反驳会话无答案");

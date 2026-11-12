@@ -92,6 +92,11 @@ public class EntryPatrolDeepAuditService {
     @Value("${ai.audit.entry-patrol.deep-audit-max-total-tokens:1000000}")
     private long deepMaxTotalTokens;
 
+    /** 单行深审有界等待（gold-diff dev1 生产实战 2026-11-12：无超时 get() 在 LLM 挂起时把
+     * 巡检执行器唯一线程永久焊死——批次队列自此停摆只能重启解锁；超时即取消该行）。 */
+    @Value("${ai.audit.entry-patrol.deep-audit-row-timeout-seconds:900}")
+    private long deepRowTimeoutSeconds;
+
     /**
      * TODO-212/PR-B（TODO-214）：模式库项目级增量——与巡检同款绑定（技能目录 patterns/
      * security-config.txt + 总开关），深审的 search_security_config 与一段巡检同一模式库。
@@ -221,7 +226,11 @@ public class EntryPatrolDeepAuditService {
             }
             for (Future<?> f : futures) {
                 try {
-                    f.get();
+                    f.get(deepRowTimeoutSeconds, java.util.concurrent.TimeUnit.SECONDS);
+                } catch (java.util.concurrent.TimeoutException te) {
+                    f.cancel(true);
+                    log.warn("[EntryPatrolDeep] 单行深审超时({}s)取消 projectId={}（执行器线程不得被挂起任务无限占用）",
+                            deepRowTimeoutSeconds, projectId);
                 } catch (Exception ignored) {
                     // 单行失败已在 auditOneSafe 内落 FAILED
                 }

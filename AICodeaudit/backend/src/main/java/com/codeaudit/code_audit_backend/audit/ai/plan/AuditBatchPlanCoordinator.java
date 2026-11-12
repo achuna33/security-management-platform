@@ -98,6 +98,67 @@ public class AuditBatchPlanCoordinator {
         ledger.recordDispatch("vuln:" + defectId, true, AuditPlanUnit.DepthSuggestion.DEEP);
     }
 
+    // ───────────── scope 通道（非 SAST 计划单元派发，WI-4 接线） ─────────────
+
+    /** 待派发非 SAST 单元（ENTRYPOINT 优先；计划未激活/查询失败返回空——批次不因此失败）。 */
+    public List<com.codeaudit.code_audit_backend.model.AuditPlanUnitEntity> pendingScopeUnits(int limit) {
+        if (!active()) {
+            return new ArrayList<com.codeaudit.code_audit_backend.model.AuditPlanUnitEntity>();
+        }
+        try {
+            return planService.pendingScopeUnits(planId, limit);
+        } catch (Exception e) {
+            log.warn("scope 单元查询失败（跳过范围审计）planId={}: {}", planId, e.getMessage());
+            return new ArrayList<com.codeaudit.code_audit_backend.model.AuditPlanUnitEntity>();
+        }
+    }
+
+    /** scope 单元派发时点：计划置 DISPATCHED（失败保持 PENDING 交守门暴露）。 */
+    public void onScopeDispatch(String unitKey) {
+        if (unitKey == null || !active()) {
+            return;
+        }
+        ledger.recordDispatch(unitKey, false, AuditPlanUnit.DepthSuggestion.DEEP);
+        try {
+            planService.markUnit(planId, unitKey, AuditPlanUnit.UnitStatus.DISPATCHED);
+        } catch (Exception e) {
+            log.warn("scope 单元 DISPATCHED 推进失败 planId={} unit={}: {}", planId, unitKey, e.getMessage());
+        }
+    }
+
+    /** scope 单元处置完成（预算跳过/失败同记台账——非 mandatory 不影响 INV-1 守门）。 */
+    public void onScopeDone(String unitKey, boolean skipped, boolean failed, int llmCalls,
+                            long durationMs, long tokensIn, long tokensOut) {
+        if (unitKey == null || !enabled) {
+            return;
+        }
+        if (failed) {
+            ledger.recordSkippedIfNonMandatory(unitKey, false,
+                    com.codeaudit.code_audit_backend.analysis.plan.CoverageLedger.SkipReason.ENGINE_ERROR);
+            return;
+        }
+        if (skipped) {
+            ledger.recordSkippedIfNonMandatory(unitKey, false,
+                    com.codeaudit.code_audit_backend.analysis.plan.CoverageLedger.SkipReason.SCOPE_BUDGET);
+            if (active()) {
+                try {
+                    planService.markUnit(planId, unitKey, AuditPlanUnit.UnitStatus.SKIPPED);
+                } catch (Exception e) {
+                    log.warn("scope 单元 SKIPPED 推进失败 planId={} unit={}: {}", planId, unitKey, e.getMessage());
+                }
+            }
+            return;
+        }
+        ledger.recordAudited(unitKey, tokensIn, tokensOut, llmCalls, 0, durationMs);
+        if (active()) {
+            try {
+                planService.markUnit(planId, unitKey, AuditPlanUnit.UnitStatus.AUDITED);
+            } catch (Exception e) {
+                log.warn("scope 单元 AUDITED 推进失败 planId={} unit={}: {}", planId, unitKey, e.getMessage());
+            }
+        }
+    }
+
     /**
      * 单个缺陷处置完成（skipped 也算处置——INV-1 的「处置」含跳过留痕）。
      * failed 的缺陷不推进计划单元（保持非终态交 INV-1 守门响亮暴露），台账记 ENGINE_ERROR
