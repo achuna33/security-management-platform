@@ -93,7 +93,39 @@ public class AiAuditBatchJobService {
         }
         job.setOptionsJson(opts.toJSONString());
         job = jobRepository.save(job);
+        return startJobExecution(job, projectId, effectiveSkip, effectiveForce, concurrency, reviewReasonCodes,
+                null, null);
+    }
 
+    /**
+     * 扫描后自动兜底批次（options_json 记 trigger=auto-fallback）：点名 defectIds 审计，
+     * orchestrator 对显式点名旁路置信度阈值过滤——用于「按阈值无可审候选、但仍存在未审漏洞」的
+     * 场景（典型：快速引擎产物全部为 CANDIDATE@0.45，低于默认阈值 0.5，常规批次永远空转）。
+     */
+    public BatchJobStartResult createAndStartWithDefectIds(Long projectId, java.util.List<Long> defectIds,
+                                                           int concurrency) {
+        if (defectIds == null || defectIds.isEmpty()) {
+            throw new IllegalArgumentException("defectIds must not be empty");
+        }
+        AiAuditBatchJob job = new AiAuditBatchJob();
+        job.setProjectId(projectId);
+        job.setStatus(AiAuditBatchJob.JobStatus.pending);
+        JSONObject opts = new JSONObject();
+        opts.put("skipAudited", false);
+        opts.put("force", false);
+        opts.put("concurrency", concurrency);
+        opts.put("trigger", "auto-fallback");
+        opts.put("defectIds", defectIds);
+        job.setOptionsJson(opts.toJSONString());
+        job = jobRepository.save(job);
+        return startJobExecution(job, projectId, false, false, concurrency, null, defectIds, "auto-fallback");
+    }
+
+    /** 统一的批次执行段：审计日志、动态会话、进度上报器、异步派发与结果返回。 */
+    private BatchJobStartResult startJobExecution(AiAuditBatchJob job, Long projectId, boolean skipAudited,
+                                                  boolean force, int concurrency,
+                                                  java.util.Set<String> reviewReasonCodes,
+                                                  java.util.List<Long> defectIds, String trigger) {
         final Long jobId = job.getId();
         AiAuditLogRecord record = AiAuditLogRecord.of(
                         AiAuditLogEventType.BATCH_JOB_CREATED, AiAuditLogEventType.STATUS_RUNNING)
@@ -101,11 +133,17 @@ public class AiAuditBatchJobService {
                 .projectId(projectId)
                 .jobId(jobId)
                 .scene("defect_audit")
-                .detail("skipAudited", effectiveSkip)
-                .detail("force", effectiveForce)
+                .detail("skipAudited", skipAudited)
+                .detail("force", force)
                 .detail("concurrency", concurrency);
         if (reviewReasonCodes != null && !reviewReasonCodes.isEmpty()) {
             record.detail("reviewReasonCodes", String.join(",", reviewReasonCodes));
+        }
+        if (trigger != null) {
+            record.detail("trigger", trigger);
+        }
+        if (defectIds != null && !defectIds.isEmpty()) {
+            record.detail("defectCount", String.valueOf(defectIds.size()));
         }
         aiAuditLogService.record(record);
         // 批量审计动态会话：批次即会话（scene=batch_audit:{jobId}），供工作台实时展示与回放；
@@ -130,10 +168,11 @@ public class AiAuditBatchJobService {
         HitDefectAuditOptions options = HitDefectAuditOptions.builder()
                 .projectId(projectId)
                 .scene("defect_audit")
-                .skipAudited(effectiveSkip)
-                .force(effectiveForce)
+                .skipAudited(skipAudited)
+                .force(force)
                 .concurrency(concurrency)
                 .reviewReasonCodes(reviewReasonCodes != null ? reviewReasonCodes : java.util.Collections.emptySet())
+                .defectIds(defectIds != null ? defectIds : java.util.Collections.emptyList())
                 .cancelFlag(cancelled)
                 .build();
 

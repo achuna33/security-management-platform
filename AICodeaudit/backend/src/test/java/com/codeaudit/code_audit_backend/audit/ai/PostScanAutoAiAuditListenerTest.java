@@ -21,6 +21,7 @@ import com.codeaudit.code_audit_backend.service.VulnerabilityService;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
@@ -156,5 +157,64 @@ class PostScanAutoAiAuditListenerTest {
 
         assertDoesNotThrow(() -> listener.onScanTaskSucceeded(event()));
         verify(aiAuditBatchJobService, never()).createAndStart(anyLong(), eq(true), eq(false), eq(0));
+    }
+
+    @Test
+    void 候选全低于阈值但未审_兜底点名派发topN() {
+        ReflectionTestUtils.setField(listener, "fallbackTopN", 2);
+        when(projectConfigService.getProjectConfigByProjectId(68L)).thenReturn(config(true));
+        noActiveJob();
+        VulnerabilityDTO high = candidateVuln(1L, "HIGH", 0.45D);
+        VulnerabilityDTO criticalHigh = candidateVuln(2L, "CRITICAL", 0.45D);
+        VulnerabilityDTO criticalLow = candidateVuln(3L, "CRITICAL", 0.4D);
+        when(vulnerabilityService.getVulnerabilitiesByProjectId(68L))
+                .thenReturn(Arrays.asList(high, criticalHigh, criticalLow, auditedVuln(4L)));
+        when(aiAuditBatchJobService.createAndStartWithDefectIds(eq(68L), any(), eq(0)))
+                .thenReturn(new AiAuditBatchJobService.BatchJobStartResult(9902L, 8802L));
+
+        listener.onScanTaskSucceeded(event());
+
+        // 常规增量批次不派发（阈值口径候选为0）
+        verify(aiAuditBatchJobService, never()).createAndStart(anyLong(), eq(true), eq(false), eq(0));
+        // 兜底批次：按 严重级(CRITICAL 优先) → 置信度降序 → id 升序 取 topN=2
+        verify(aiAuditBatchJobService).createAndStartWithDefectIds(68L, Arrays.asList(2L, 3L), 0);
+    }
+
+    @Test
+    void 候选全低于阈值且兜底关闭_不派发() {
+        ReflectionTestUtils.setField(listener, "fallbackTopN", 0);
+        when(projectConfigService.getProjectConfigByProjectId(68L)).thenReturn(config(true));
+        noActiveJob();
+        when(vulnerabilityService.getVulnerabilitiesByProjectId(68L))
+                .thenReturn(Collections.singletonList(candidateVuln(1L, "HIGH", 0.45D)));
+
+        listener.onScanTaskSucceeded(event());
+
+        verify(aiAuditBatchJobService, never()).createAndStart(anyLong(), eq(true), eq(false), eq(0));
+        verify(aiAuditBatchJobService, never()).createAndStartWithDefectIds(anyLong(), any(), anyInt());
+    }
+
+    @Test
+    void 阈值内有待审候选_走常规批次不做兜底() {
+        when(projectConfigService.getProjectConfigByProjectId(68L)).thenReturn(config(true));
+        noActiveJob();
+        when(vulnerabilityService.getVulnerabilitiesByProjectId(68L))
+                .thenReturn(Arrays.asList(auditedVuln(1L), unauditedVuln(2L)));
+        when(aiAuditBatchJobService.createAndStart(68L, true, false, 0))
+                .thenReturn(new AiAuditBatchJobService.BatchJobStartResult(9903L, 8803L));
+
+        listener.onScanTaskSucceeded(event());
+
+        verify(aiAuditBatchJobService).createAndStart(68L, true, false, 0);
+        verify(aiAuditBatchJobService, never()).createAndStartWithDefectIds(anyLong(), any(), anyInt());
+    }
+
+    /** 未审且显式低置信（模拟快速引擎 CANDIDATE 产物），阈值口径下不可入选 */
+    private VulnerabilityDTO candidateVuln(Long id, String severity, Double confidence) {
+        VulnerabilityDTO dto = new VulnerabilityDTO();
+        dto.setId(id);
+        dto.setSeverity(severity);
+        dto.setConfidenceScore(confidence);
+        return dto;
     }
 }

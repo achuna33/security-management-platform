@@ -1,6 +1,7 @@
 package com.codeaudit.code_audit_backend.controller;
 
 import com.codeaudit.code_audit_backend.audit.AuditTaskProcessor;
+import com.codeaudit.code_audit_backend.audit.ScanTaskEventPublisher;
 import com.codeaudit.code_audit_backend.audit.ai.AiAuditConcurrencyGovernor;
 import com.codeaudit.code_audit_backend.analysis.worker.WorkerLogStore;
 import com.codeaudit.code_audit_backend.dto.AuditTaskDTO;
@@ -33,6 +34,7 @@ public class AuditTaskController {
     private final IncrementalScanRuntimeMetrics incrementalScanRuntimeMetrics;
     private final WorkerLogStore workerLogStore;
     private final AiAuditConcurrencyGovernor aiAuditConcurrencyGovernor;
+    private final ScanTaskEventPublisher scanTaskEventPublisher;
 
     @GetMapping
     public ResponseEntity<List<AuditTaskDTO>> getAllAuditTasks(
@@ -124,6 +126,10 @@ public class AuditTaskController {
     @PatchMapping("/{id:[0-9]+}/complete")
     public ResponseEntity<AuditTaskDTO> completeAuditTask(@PathVariable Long id, @RequestBody String resultSummary) {
         AuditTaskDTO completedTask = auditTaskService.completeAuditTask(id, resultSummary);
+        // 外部完成回调路径与 AuditTaskProcessor 的成功收尾对齐：补发扫描成功事件，
+        // 否则经此路径完成的任务无法触发扫描后自动 AI 审计等监听逻辑。
+        // 发布器自身吞异常，不影响完成主流程；进程内处理路径不会重复走这里。
+        scanTaskEventPublisher.taskSucceeded(id, completedTask != null ? completedTask.getProjectId() : null);
         return ResponseEntity.ok(completedTask);
     }
 

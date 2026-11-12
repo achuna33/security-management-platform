@@ -29,7 +29,12 @@ import lombok.RequiredArgsConstructor;
  *       「显式开启才自动跑」收口，避免从未配置过的项目被意外烧 LLM 调用；</li>
  *   <li>与手动入口的防重口径一致：项目已有 pending/running 批次时不叠加派发；</li>
  *   <li>增量语义：{@code skipAudited=true, force=false}——只补审未审漏洞，绝不覆盖已有结论；</li>
- *   <li>候选为空（无可审漏洞）时静默跳过；</li>
+ *   <li>候选饥饿兜底：按置信度阈值无可审候选、但仍存在未审漏洞时（典型：快速引擎产物
+ *       全为 CANDIDATE 低于阈值），按「严重级 → 置信度 → id」排序取 top-N 点名派发
+ *       兜底批次（{@code ai.audit.auto-start-fallback-topn}，默认 20）——LLM 成本仍受
+ *       项目级 aiAuditEnabled 与全局开关双重闸门约束；</li>
+ *   <li>所有跳过/派发决策均记 WARN 日志（容器控制台默认 WARN 起），确保「扫描完成后
+ *       为什么没自动深审」可从日志直接回答；</li>
  *   <li>全局旁路开关 {@code ai.audit.auto-start-after-scan}（默认 true）供运维一键停用。</li>
  * </ul>
  *
@@ -49,6 +54,10 @@ public class PostScanAutoAiAuditListener {
     @Value("${ai.audit.auto-start-after-scan:true}")
     private boolean autoStartAfterScan;
 
+    /** 候选饥饿兜底批次的点名上限：0 或负数视为关闭兜底 */
+    @Value("${ai.audit.auto-start-fallback-topn:20}")
+    private int fallbackTopN;
+
     @EventListener
     public void onScanTaskSucceeded(ScanTaskSucceededEvent event) {
         try {
@@ -61,15 +70,17 @@ public class PostScanAutoAiAuditListener {
 
     private void autoStart(Long taskId, Long projectId) {
         if (!autoStartAfterScan) {
+            log.warn("全局开关 ai.audit.auto-start-after-scan 已关闭，跳过自动派发 projectId={} taskId={}",
+                    projectId, taskId);
             return;
         }
         ProjectConfigDTO config = projectConfigService.getProjectConfigByProjectId(projectId);
         if (config == null || !Boolean.TRUE.equals(config.getAiAuditEnabled())) {
-            log.info("项目未显式开启 AI 审计，跳过自动派发 projectId={} taskId={}", projectId, taskId);
+            log.warn("项目未显式开启 AI 审计，跳过自动派发 projectId={} taskId={}", projectId, taskId);
             return;
         }
         if (hasActiveBatchJob(projectId)) {
-            log.info("项目已有进行中的 AI 审计批次，跳过自动派发 projectId={} taskId={}", projectId, taskId);
+            log.warn("项目已有进行中的 AI 审计批次，跳过自动派发 projectId={} taskId={}", projectId, taskId);
             return;
         }
         double threshold = ProjectConfigServiceImpl.normalizeAiAuditThreshold(
@@ -83,14 +94,78 @@ public class PostScanAutoAiAuditListener {
         }
         int pending = HitDefectAuditOrchestrator.selectCandidates(
                 all, null, threshold, scopeFilter, true, false).size();
-        if (pending == 0) {
-            log.info("项目无待审漏洞，跳过自动派发 projectId={} taskId={}", projectId, taskId);
+        if (pending > 0) {
+            AiAuditBatchJobService.BatchJobStartResult started =
+                    aiAuditBatchJobService.createAndStart(projectId, true, false, 0);
+            log.warn("扫描成功自动发起 AI 漏洞审计 projectId={} taskId={} jobId={} 待审={} 条（阈值={} 漏洞总数={}）",
+                    projectId, taskId, started.getJobId(), pending, threshold,
+                    all == null ? 0 : all.size());
+            return;
+        }
+        // 候选饥饿兜底：阈值口径无可审候选时，用 threshold=0 口径复核是否存在未审漏洞
+        List<VulnerabilityDTO> unaudited = HitDefectAuditOrchestrator.selectCandidates(
+                all, null, 0.0d, scopeFilter, true, false);
+        if (unaudited.isEmpty()) {
+            log.warn("项目无待审漏洞，跳过自动派发 projectId={} taskId={}（阈值={} 漏洞总数={}）",
+                    projectId, taskId, threshold, all == null ? 0 : all.size());
+            return;
+        }
+        if (fallbackTopN <= 0) {
+            log.warn("待审候选为0但仍有 {} 条未审漏洞（均低于阈值 {}），兜底派发已由 "
+                            + "ai.audit.auto-start-fallback-topn={} 关闭 projectId={} taskId={}",
+                    unaudited.size(), threshold, fallbackTopN, projectId, taskId);
+            return;
+        }
+        List<Long> fallbackDefectIds = new java.util.ArrayList<Long>();
+        for (VulnerabilityDTO candidate : sortedFallbackCandidates(unaudited)) {
+            if (fallbackDefectIds.size() >= fallbackTopN) {
+                break;
+            }
+            if (candidate.getId() != null) {
+                fallbackDefectIds.add(candidate.getId());
+            }
+        }
+        if (fallbackDefectIds.isEmpty()) {
+            log.warn("待审候选为0且兜底候选均无缺陷 id，跳过自动派发 projectId={} taskId={}", projectId, taskId);
             return;
         }
         AiAuditBatchJobService.BatchJobStartResult started =
-                aiAuditBatchJobService.createAndStart(projectId, true, false, 0);
-        log.info("扫描成功自动发起 AI 漏洞审计 projectId={} taskId={} jobId={} 待审={} 条",
-                projectId, taskId, started.getJobId(), pending);
+                aiAuditBatchJobService.createAndStartWithDefectIds(projectId, fallbackDefectIds, 0);
+        log.warn("待审候选为0但仍有 {} 条未审漏洞（均低于阈值 {}），自动兜底派发 topN={} jobId={} "
+                        + "projectId={} taskId={}",
+                unaudited.size(), threshold, fallbackDefectIds.size(), started.getJobId(), projectId, taskId);
+    }
+
+    /** 兜底批次排序：严重级升序（CRITICAL 优先）→ 置信度降序 → id 升序（稳定去随机） */
+    private static List<VulnerabilityDTO> sortedFallbackCandidates(List<VulnerabilityDTO> unaudited) {
+        List<VulnerabilityDTO> sorted = new java.util.ArrayList<VulnerabilityDTO>(unaudited);
+        sorted.sort(java.util.Comparator
+                .comparingInt((VulnerabilityDTO v) -> severityRank(v.getSeverity()))
+                .thenComparing(v -> v.getConfidenceScore() == null
+                        ? Double.valueOf(0.0d) : Double.valueOf(v.getConfidenceScore()),
+                        java.util.Comparator.reverseOrder())
+                .thenComparing(VulnerabilityDTO::getId,
+                        java.util.Comparator.nullsLast(java.util.Comparator.naturalOrder())));
+        return sorted;
+    }
+
+    private static int severityRank(String severity) {
+        if (severity == null) {
+            return 4;
+        }
+        switch (severity.toUpperCase(java.util.Locale.ROOT)) {
+            case "CRITICAL":
+                return 0;
+            case "HIGH":
+                return 1;
+            case "MEDIUM":
+                return 2;
+            case "LOW":
+            case "INFO":
+                return 3;
+            default:
+                return 4;
+        }
     }
 
     private boolean hasActiveBatchJob(Long projectId) {
