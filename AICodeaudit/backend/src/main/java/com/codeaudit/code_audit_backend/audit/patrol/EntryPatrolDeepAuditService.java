@@ -177,6 +177,9 @@ public class EntryPatrolDeepAuditService {
     /** 巡逻批次结束钩子的同步入口（调用方已在后台线程，直接执行并吞异常）。 */
     public void runQuietly(Long projectId) {
         if (!enabled) {
+            // 跳过决策必须可观测（容器控制台默认 WARN 起）
+            log.warn("[EntryPatrolDeep] 深审开关未开启（ai.audit.entry-patrol.deep-audit-enabled），"
+                    + "跳过批次后深审 projectId={}", projectId);
             return;
         }
         try {
