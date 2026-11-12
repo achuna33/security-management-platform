@@ -28,6 +28,24 @@ public class MyBatisSqlInjectionDetector implements SecurityIssueDetector {
     private static final String DESCRIPTION = "可能的MyBatis SQL注入漏洞：`${}` 会将参数直接拼接进SQL文本。";
     private static final String RECOMMENDATION = "在MyBatis中优先使用 `#{}` 参数绑定；对排序字段、表名、列名等结构化输入必须做白名单校验。";
 
+    /**
+     * MBG（MyBatis Generator）Example 模板生成的 `${}` 占位符：值由 Java 端 Example/构造逻辑写入，
+     * 并非直接拼接用户输入，属于确定性模板代码——按每文件一条聚合降级为 low，不再逐条淹没高危队列。
+     * 刻意收窄枚举：`${column}`/`${order}`/`${value}` 等可能是真实用户参数的名字不在此列。
+     */
+    private static final Set<String> MBG_TEMPLATE_PLACEHOLDERS = Collections.unmodifiableSet(
+            new LinkedHashSet<String>(java.util.Arrays.asList(
+                    "criterion.condition", "criterion.value", "criterion.secondValue", "orderByClause", "distinct")));
+    private static final String MBG_TEMPLATE_SEVERITY = "low";
+    private static final String MBG_TEMPLATE_SLINK = "mybatis-sql-injection-mbg-template";
+    private static final String MBG_TEMPLATE_METHOD = "mbg-template";
+    private static final String MBG_TEMPLATE_DESCRIPTION_PREFIX =
+            "MBG 生成代码模板占位符（MyBatis Generator Example 模式）：`${}` 为生成器固定模板，"
+                    + "参数值由 Java 端 Example/构造逻辑写入，非直接拼接用户输入。命中明细：";
+    private static final String MBG_TEMPLATE_RECOMMENDATION =
+            "MyBatis Generator 模板代码：请确认 Java 调用方是否将请求参数写入 Example 条件"
+                    + "或 setOrderByClause 后再决定处置；业务代码仍应优先使用 `#{}` 参数绑定。";
+
     private static final Pattern DOLLAR_PLACEHOLDER_PATTERN = Pattern.compile("\\$\\{\\s*([^}]+?)\\s*\\}");
     private static final Pattern SQL_ANNOTATION_START_PATTERN = Pattern.compile(
             "@(Select|Update|Delete|Insert)\\s*\\("
@@ -122,6 +140,7 @@ public class MyBatisSqlInjectionDetector implements SecurityIssueDetector {
         String[] lines = code.split("\\r?\\n", -1);
         boolean inComment = false;
         String currentStatementId = "";
+        Map<String, List<Integer>> mbgTemplateHits = new java.util.TreeMap<String, List<Integer>>();
         for (int index = 0; index < lines.length; index++) {
             String line = lines[index];
             String effectiveLine = line;
@@ -148,11 +167,12 @@ public class MyBatisSqlInjectionDetector implements SecurityIssueDetector {
                 currentStatementId = statementStartMatcher.group(2) != null ? statementStartMatcher.group(2).trim() : "";
             }
             collectDollarPlaceholders(effectiveLine, index + 1, filePath, currentStatementId,
-                    "MyBatis Mapper XML 中使用 `${}` 直接拼接参数", vulnerabilities, fingerprints);
+                    "MyBatis Mapper XML 中使用 `${}` 直接拼接参数", vulnerabilities, fingerprints, mbgTemplateHits);
             if (XML_STATEMENT_END_PATTERN.matcher(effectiveLine).find()) {
                 currentStatementId = "";
             }
         }
+        flushMbgTemplateFinding(filePath, vulnerabilities, fingerprints, mbgTemplateHits);
     }
 
     private void scanMapperAnnotations(String code, String filePath, List<VulnerabilityDTO> vulnerabilities, Set<String> fingerprints) {
@@ -547,13 +567,83 @@ public class MyBatisSqlInjectionDetector implements SecurityIssueDetector {
     }
 
     private void collectDollarPlaceholders(String text, int lineNumber, String filePath, String methodName, String reason,
-                                           List<VulnerabilityDTO> vulnerabilities, Set<String> fingerprints) {
+                                           List<VulnerabilityDTO> vulnerabilities, Set<String> fingerprints,
+                                           Map<String, List<Integer>> mbgTemplateHits) {
         Matcher matcher = DOLLAR_PLACEHOLDER_PATTERN.matcher(text);
         while (matcher.find()) {
             String placeholder = matcher.group(1).trim();
+            if (MBG_TEMPLATE_PLACEHOLDERS.contains(placeholder)) {
+                List<Integer> lineHits = mbgTemplateHits.get(placeholder);
+                if (lineHits == null) {
+                    lineHits = new ArrayList<Integer>();
+                    mbgTemplateHits.put(placeholder, lineHits);
+                }
+                lineHits.add(lineNumber);
+                continue;
+            }
             addFinding(vulnerabilities, fingerprints, lineNumber, filePath, methodName,
                     reason + "：`${" + placeholder + "}`");
         }
+    }
+
+    /**
+     * MBG 模板占位符按每文件一条聚合降级：severity=low、hit=false、独立 slink 规则锚，
+     * 描述中列出占位符种类、命中次数与行号，保留可追溯性。
+     */
+    private void flushMbgTemplateFinding(String filePath, List<VulnerabilityDTO> vulnerabilities,
+                                         Set<String> fingerprints, Map<String, List<Integer>> mbgTemplateHits) {
+        if (mbgTemplateHits.isEmpty()) {
+            return;
+        }
+        String file = filePath == null ? "" : filePath;
+        String fingerprint = file + ":mbg-template";
+        if (!fingerprints.add(fingerprint)) {
+            return;
+        }
+        int firstLine = Integer.MAX_VALUE;
+        StringBuilder summary = new StringBuilder();
+        for (Map.Entry<String, List<Integer>> entry : mbgTemplateHits.entrySet()) {
+            List<Integer> lineHits = entry.getValue();
+            if (!lineHits.isEmpty() && lineHits.get(0) < firstLine) {
+                firstLine = lineHits.get(0);
+            }
+            if (summary.length() > 0) {
+                summary.append("；");
+            }
+            summary.append("${").append(entry.getKey()).append("}×").append(lineHits.size())
+                    .append("@").append(compactLines(lineHits));
+        }
+        VulnerabilityDTO vulnerability = new VulnerabilityDTO();
+        vulnerability.setType(TYPE);
+        vulnerability.setSeverity(MBG_TEMPLATE_SEVERITY);
+        vulnerability.setLine(String.valueOf(firstLine));
+        vulnerability.setFile(filePath);
+        vulnerability.setMethodName(MBG_TEMPLATE_METHOD);
+        // 模板占位符未经污点确认，按未证实处理
+        vulnerability.setHit(Boolean.FALSE);
+        // 独立规则锚：台账可按此分组，且与逐条发现的指纹天然区分
+        vulnerability.setSlink(MBG_TEMPLATE_SLINK);
+        vulnerability.setDescription(MBG_TEMPLATE_DESCRIPTION_PREFIX + summary);
+        vulnerability.setRecommendation(MBG_TEMPLATE_RECOMMENDATION);
+        vulnerability.setStatus("open");
+        vulnerability.setDetectedTime(LocalDateTime.now());
+        vulnerabilities.add(vulnerability);
+    }
+
+    /** 行号列表压缩展示：最多列 8 个，超出以 … 截断 */
+    private static String compactLines(List<Integer> lineHits) {
+        StringBuilder builder = new StringBuilder("L");
+        int limit = Math.min(lineHits.size(), 8);
+        for (int index = 0; index < limit; index++) {
+            if (index > 0) {
+                builder.append(",");
+            }
+            builder.append(lineHits.get(index));
+        }
+        if (lineHits.size() > limit) {
+            builder.append("…");
+        }
+        return builder.toString();
     }
 
     private void addFinding(List<VulnerabilityDTO> vulnerabilities, Set<String> fingerprints,

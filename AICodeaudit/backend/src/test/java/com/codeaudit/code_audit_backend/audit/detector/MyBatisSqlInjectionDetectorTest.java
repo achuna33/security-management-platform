@@ -53,6 +53,78 @@ class MyBatisSqlInjectionDetectorTest {
     }
 
     @Test
+    void aggregatesMbgExamplePlaceholdersIntoSingleLowFinding() {
+        // MBG（MyBatis Generator）Example 模板：criterion.* / orderByClause / distinct
+        String code = "<mapper namespace=\"demo.UserExampleMapper\">\n"
+                + "  <select id=\"selectByExample\">\n"
+                + "    <if test=\"criterion.noValue\">\n"
+                + "      and ${criterion.condition}\n"
+                + "    </if>\n"
+                + "    <if test=\"criterion.singleValue\">\n"
+                + "      and ${criterion.condition} #{criterion.value}\n"
+                + "    </if>\n"
+                + "    <if test=\"criterion.betweenValue\">\n"
+                + "      and ${criterion.condition} #{criterion.value} and #{criterion.secondValue}\n"
+                + "    </if>\n"
+                + "    <if test=\"distinct\">${distinct}</if>\n"
+                + "    order by ${orderByClause}\n"
+                + "  </select>\n"
+                + "</mapper>";
+
+        List<VulnerabilityDTO> findings = detector.detect(
+                code,
+                "xml",
+                "src/main/resources/mapper/UserExampleMapper.xml"
+        );
+
+        assertEquals(1, findings.size());
+        VulnerabilityDTO aggregated = findings.get(0);
+        assertEquals("SQL_INJECTION", aggregated.getType());
+        assertEquals("low", aggregated.getSeverity());
+        assertEquals(Boolean.FALSE, aggregated.getHit());
+        assertEquals("mybatis-sql-injection-mbg-template", aggregated.getSlink());
+        assertEquals("mbg-template", aggregated.getMethodName());
+        // 首个占位符出现在第 4 行
+        assertEquals("4", aggregated.getLine());
+        // 聚合描述需包含各占位符种类与命中次数（criterion.condition×3、orderByClause×1、distinct×1）
+        assertTrue(aggregated.getDescription().contains("${criterion.condition}×3"));
+        assertTrue(aggregated.getDescription().contains("${orderByClause}×1"));
+        assertTrue(aggregated.getDescription().contains("${distinct}×1"));
+    }
+
+    @Test
+    void keepsNonTemplatePlaceholdersAsSeparateHighFindings() {
+        // ${order} 可能是真实用户参数，不能被 MBG 模板降级吞掉
+        String code = "<mapper namespace=\"demo.UserMapper\">\n"
+                + "  <select id=\"listUsers\">\n"
+                + "    select * from users\n"
+                + "    <if test=\"criterion.noValue\">and ${criterion.condition}</if>\n"
+                + "    order by ${order}\n"
+                + "  </select>\n"
+                + "</mapper>";
+
+        List<VulnerabilityDTO> findings = detector.detect(
+                code,
+                "xml",
+                "src/main/resources/mapper/UserMapper.xml"
+        );
+
+        assertEquals(2, findings.size());
+        VulnerabilityDTO templateFinding = findings.stream()
+                .filter(f -> "mybatis-sql-injection-mbg-template".equals(f.getSlink()))
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("缺少 MBG 聚合发现"));
+        assertEquals("low", templateFinding.getSeverity());
+        VulnerabilityDTO realParamFinding = findings.stream()
+                .filter(f -> "mybatis-sql-injection".equals(f.getSlink()))
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("缺少非模板占位符发现"));
+        assertEquals("high", realParamFinding.getSeverity());
+        assertEquals("5", realParamFinding.getLine());
+        assertTrue(realParamFinding.getDescription().contains("${order}"));
+    }
+
+    @Test
     void ignoresPomXmlMavenPlaceholders() {
         String code = "<project>\n"
                 + "  <properties>\n"
