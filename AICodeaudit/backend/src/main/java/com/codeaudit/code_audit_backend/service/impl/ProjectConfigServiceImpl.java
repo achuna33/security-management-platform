@@ -157,7 +157,9 @@ public class ProjectConfigServiceImpl implements ProjectConfigService {
         dto.setDepFetchFailures(projectConfig.getDepFetchFailures());
         dto.setAiAuditConfidenceThreshold(normalizeAiAuditThreshold(projectConfig.getAiAuditConfidenceThreshold()));
         dto.setAiAuditEnabled(!Boolean.FALSE.equals(projectConfig.getAiAuditEnabled()));
-        dto.setAiAuditEntryPatrolEnabled(Boolean.TRUE.equals(projectConfig.getAiAuditEntryPatrolEnabled()));
+        // 巡检三态开关直传（NULL=继承 aiAuditEnabled，判定在 EntryPatrolAutoListener.patrolEnabledFor）——
+        // 此处若把 NULL 归一成 FALSE 会让「默认自动巡检」的继承语义失效
+        dto.setAiAuditEntryPatrolEnabled(projectConfig.getAiAuditEntryPatrolEnabled());
         dto.setAiAuditModel(projectConfig.getAiAuditModel());
         dto.setAiRagModel(projectConfig.getAiRagModel());
         dto.setAiEmbeddingModel(projectConfig.getAiEmbeddingModel());

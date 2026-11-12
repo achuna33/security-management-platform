@@ -149,10 +149,13 @@ public class ProjectConfig {
 
     /**
      * 入口巡检轨道开关（TODO-191）：Agent 以入口清单为单元自主发现权限/越权/逻辑类漏洞。
-     * 显式 TRUE 才开启（与 AI 审计总开关同款「显式开启」纪律）；DDL 默认 0 保护存量项目。
+     * 三态语义（与 EntryPatrolAutoListener.patrolEnabledFor 对齐）：NULL 继承
+     * {@link #aiAuditEnabled}——开了 AI 审计的项目默认获得巡检（产品决策：默认自动开，
+     * 前端从未暴露该开关，NULL 即系统默认）；显式 TRUE/FALSE 受尊重，关闭走显式 FALSE。
+     * V5 迁移已把列改为 NULL DEFAULT NULL 并将存量 0 值（均为系统默认）归位 NULL。
      */
-    @Column(name = "ai_audit_entry_patrol_enabled", nullable = false, columnDefinition = "TINYINT(1) NOT NULL DEFAULT 0")
-    private Boolean aiAuditEntryPatrolEnabled = false;
+    @Column(name = "ai_audit_entry_patrol_enabled")
+    private Boolean aiAuditEntryPatrolEnabled;
 
     /**
      * 项目级 AI 审计模型覆盖：仅覆盖模型名，凭据/端点沿用系统用途绑定的条目。

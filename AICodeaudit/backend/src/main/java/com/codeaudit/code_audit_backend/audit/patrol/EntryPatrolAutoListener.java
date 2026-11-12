@@ -44,26 +44,33 @@ public class EntryPatrolAutoListener {
     public void onScanTaskSucceeded(ScanTaskSucceededEvent event) {
         try {
             if (!autoStartPatrolAfterScan) {
-                return; // 全局旁路：零查询（与缺陷轨同款契约）
+                log.warn("全局开关 ai.audit.entry-patrol.auto-start-after-scan 已关闭，跳过自动巡检 "
+                        + "projectId={} taskId={}", event.getProjectId(), event.getTaskId());
+                return; // 全局旁路：不再零查询——跳过决策必须可观测（与缺陷轨同款契约）
             }
             Long projectId = event.getProjectId();
             ProjectConfigDTO config = projectConfigService.getProjectConfigByProjectId(projectId);
             if (config == null || !patrolEnabledFor(config)) {
-                return; // 项目闸门未开（静默——继承式：NULL 时随 aiAuditEnabled）
+                log.warn("项目巡检未启用，跳过自动派发 projectId={} taskId={}（configNull={} "
+                                + "patrolFlag={} aiAuditEnabled={}：NULL 继承 aiAuditEnabled，关闭需显式 FALSE）",
+                        projectId, event.getTaskId(), config == null,
+                        config == null ? null : config.getAiAuditEntryPatrolEnabled(),
+                        config == null ? null : config.getAiAuditEnabled());
+                return;
             }
             if (hasActivePatrolJob(projectId)) {
-                log.info("项目已有进行中的入口巡检批次，跳过自动派发 projectId={} taskId={}",
+                log.warn("项目已有进行中的入口巡检批次，跳过自动派发 projectId={} taskId={}",
                         projectId, event.getTaskId());
                 return;
             }
             if (entryInventoryService.loadEntries(projectId).isEmpty()) {
-                log.info("项目入口清单为空（未扫描或无入口），跳过自动巡检 projectId={} taskId={}",
+                log.warn("项目入口清单为空（未扫描或无入口），跳过自动巡检 projectId={} taskId={}",
                         projectId, event.getTaskId());
                 return;
             }
             EntryPatrolJobService.PatrolJobStartResult started =
                     entryPatrolJobService.createAndStart(projectId, null, null, null);
-            log.info("扫描成功自动发起入口巡检 projectId={} taskId={} jobId={}",
+            log.warn("扫描成功自动发起入口巡检 projectId={} taskId={} jobId={}",
                     projectId, event.getTaskId(), started.getJobId());
         } catch (Exception ex) {
             log.warn("扫描后自动入口巡检失败（不外抛）taskId={} projectId={}: {}",
