@@ -85,6 +85,14 @@ public class SastRuleNeo4jEngine {
         vulnerabilityService.deleteByProjectId(projectId);
     }
 
+    /**
+     * 引擎隔离的全量删除（多引擎 fan-out 竞态修复）：扫描流水线全量分支应使用本方法，
+     * 仅删本引擎同族任务行 + 无任务归属历史行；整项目删除保留给管理端显式清空入口。
+     */
+    public void deleteVulnerabilitiesByProjectIdAndEngine(Long projectId, String engine) {
+        vulnerabilityService.deleteByProjectIdAndEngineScope(projectId, engine);
+    }
+
     public void prepareProjectRescan(Long projectId) {
         log.info("准备覆盖扫描 projectId={}：清理 Neo4j 图数据", projectId);
         try {

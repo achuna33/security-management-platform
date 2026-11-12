@@ -232,7 +232,9 @@ public class ScanPipelineWorker {
             aiConclusionBackupService.backupProject(executionCtx.getProjectId());
             // 删除前备份全量结果行：分析中途失败时由 run 包装层恢复（幂等，复用未消费快照）
             scanResultSnapshotService.backupProject(executionCtx.getProjectId());
-            sastRuleNeo4jEngine.deleteVulnerabilitiesByProjectId(executionCtx.getProjectId());
+            // 引擎隔离删除：polyglot fan-out 下后完成的引擎不得清掉先完成引擎的漏洞行
+            sastRuleNeo4jEngine.deleteVulnerabilitiesByProjectIdAndEngine(
+                    executionCtx.getProjectId(), executionCtx.getEngine());
             componentPersistenceService.deleteByProjectId(executionCtx.getProjectId());
             sastRuleNeo4jEngine.prepareProjectRescan(executionCtx.getProjectId());
             callGraphCacheService.invalidateCallGraph(executionCtx.getProjectId());
@@ -243,7 +245,9 @@ public class ScanPipelineWorker {
             reporter.update(5, ScanStage.PREPARE, "全量扫描清理旧漏洞与组件快照，保留可复用调用图...");
             aiConclusionBackupService.backupProject(executionCtx.getProjectId());
             scanResultSnapshotService.backupProject(executionCtx.getProjectId());
-            sastRuleNeo4jEngine.deleteVulnerabilitiesByProjectId(executionCtx.getProjectId());
+            // 引擎隔离删除：同上——全量分支只清本引擎同族任务行，跨引擎行保留
+            sastRuleNeo4jEngine.deleteVulnerabilitiesByProjectIdAndEngine(
+                    executionCtx.getProjectId(), executionCtx.getEngine());
             componentPersistenceService.deleteByProjectId(executionCtx.getProjectId());
             taintResumeStore.clearForProject(executionCtx.getProjectId().intValue());
         }
