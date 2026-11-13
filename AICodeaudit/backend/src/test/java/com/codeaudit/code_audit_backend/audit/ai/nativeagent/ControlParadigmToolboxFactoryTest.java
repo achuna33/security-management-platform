@@ -192,4 +192,78 @@ class ControlParadigmToolboxFactoryTest {
         assertTrue(out.contains("参数 pattern 必填") || out.contains("制品归档不可用"),
                 "grep_source 须可分发执行，实际: " + out);
     }
+
+    // ── TODO-224：通用归档读分支（read_source_file/grep_source 全缺陷常驻挂载） ──
+
+    @Test
+    void 通用归档读开_污点缺陷挂载读取与检索工具() {
+        AgentToolbox base = baseToolbox();
+        NativeAgentAuditContext ctx = contextWithSession(tempDir, false); // 非范式（常规污点缺陷）
+
+        AgentToolbox derived = ControlParadigmToolboxFactory.derive(base, ctx, false, null, false, true);
+
+        assertNotNull(derived);
+        assertNotSame(base, derived, "通用分支必须派生 scoped 视图");
+        assertTrue(derived.has("supplement_methods"), "基础工具保留");
+        assertTrue(derived.has("read_source_file"), "常规污点缺陷须能读制品源文件（链外事实）");
+        assertTrue(derived.has("grep_source"), "常规污点缺陷须能正则检索（链外事实）");
+        assertFalse(derived.has("search_security_config"), "authz 检索仍限控制范式");
+        assertEquals(3, derived.toolNames().size());
+    }
+
+    @Test
+    void 通用归档读关_污点缺陷返回原实例_零漂移() {
+        AgentToolbox base = baseToolbox();
+        NativeAgentAuditContext ctx = contextWithSession(tempDir, false);
+        assertSame(base, ControlParadigmToolboxFactory.derive(base, ctx, true, null, true, false));
+    }
+
+    @Test
+    void 通用归档读开_控制范式叠加_search仍在grep常驻() {
+        AgentToolbox base = baseToolbox();
+        NativeAgentAuditContext ctx = contextWithSession(tempDir, true);
+
+        AgentToolbox derived = ControlParadigmToolboxFactory.derive(base, ctx, true, null, false, true);
+
+        assertNotNull(derived);
+        assertNotSame(base, derived);
+        assertTrue(derived.has("search_security_config"), "控制范式专属工具仍在");
+        assertTrue(derived.has("read_source_file"));
+        assertTrue(derived.has("grep_source"), "通用分支的 grep 在控制范式叠加时不丢失");
+        assertEquals(4, derived.toolNames().size());
+    }
+
+    @Test
+    void 通用归档读开_秘密范式复用通用分支() {
+        AgentToolbox base = baseToolbox();
+        NativeAgentAuditContext ctx = secretContextWithSession(tempDir);
+
+        AgentToolbox derived = ControlParadigmToolboxFactory.derive(base, ctx, false, null, true, true);
+
+        assertNotNull(derived);
+        assertNotSame(base, derived);
+        assertTrue(derived.has("read_source_file"));
+        assertTrue(derived.has("grep_source"));
+        assertFalse(derived.has("search_security_config"));
+        assertEquals(3, derived.toolNames().size(), "secret 分支工具集与通用分支重合，直接复用");
+    }
+
+    @Test
+    void 通用归档读派生_不回写共享工具箱() {
+        AgentToolbox base = baseToolbox();
+        NativeAgentAuditContext ctx = contextWithSession(tempDir, false);
+
+        ControlParadigmToolboxFactory.derive(base, ctx, false, null, false, true);
+
+        assertFalse(base.has("read_source_file"), "共享 Bean 工具箱不得被污染");
+        assertFalse(base.has("grep_source"), "共享 Bean 工具箱不得被污染");
+        assertEquals(1, base.toolNames().size());
+    }
+
+    @Test
+    void 通用归档读开_归档会话缺席_原样返回() {
+        AgentToolbox base = baseToolbox();
+        NativeAgentAuditContext ctx = new NativeAgentAuditContext(); // 无归档会话
+        assertSame(base, ControlParadigmToolboxFactory.derive(base, ctx, true, null, true, true));
+    }
 }

@@ -170,6 +170,8 @@ const ConversationLog: React.FC<ConversationLogProps> = ({
   const [selectedRun, setSelectedRun] = useState<string | null>(null);
   const lastIdRef = useRef<number>(0);
   const prevSignalRef = useRef<number>(refreshSignal);
+  /** 新审计开始时丢弃的旧 runId——发现模式只采纳与之不同的新 run（新 run 首条消息落库前，后端“最新 run”仍是旧 run，不能采纳） */
+  const discardedRunRef = useRef<string | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
 
   const loadFull = useCallback((runId?: string | null) => {
@@ -188,13 +190,35 @@ const ConversationLog: React.FC<ConversationLogProps> = ({
       .finally(() => setLoading(false));
   }, [defectId]);
 
-  /** 增量拉取（afterId 游标，追加进当前运行） */
+  /**
+   * 增量拉取（afterId 游标，追加进当前运行）。
+   * 发现模式：无当前 run 或游标为空（新审计首轮/无历史日志）时，不带 runId 拉最新 run——
+   * 后端返回最新消息所在 run；新 run 出现或首批消息到达即全量采纳，随后转入正常增量。
+   * （修复：此前两个早退使无历史缺陷在新审计期间轮询永远空转，新 run 发现不了。）
+   */
   const loadIncremental = useCallback(() => {
-    if (!defectId || !lastIdRef.current) return;
-    const runId = selectedRun ?? data?.runId;
-    if (!runId) return;
+    if (!defectId) return;
+    const currentRun = selectedRun ?? data?.runId ?? null;
+    if (!currentRun || !lastIdRef.current) {
+      get<ConvResponse>(`/api/ai-audit/defects/${defectId}/conversation`)
+        .then((d) => {
+          const incoming = d?.messages ?? [];
+          if (!d?.runId || incoming.length === 0) return;
+          // 只采纳真正的新 run：新 run 首条消息落库前“最新 run”仍是旧 run（预热期），等下一拍
+          if (discardedRunRef.current && d.runId === discardedRunRef.current) return;
+          if (d.runId !== currentRun || !lastIdRef.current) {
+            setData(d);
+            setMessages(incoming);
+            const ids = incoming.map((m) => m.id ?? 0);
+            lastIdRef.current = ids.length ? Math.max(...ids) : 0;
+            setSelectedRun(d.runId);
+          }
+        })
+        .catch(() => {});
+      return;
+    }
     get<ConvResponse>(
-      `/api/ai-audit/defects/${defectId}/conversation?runId=${encodeURIComponent(runId)}&afterId=${lastIdRef.current}`,
+      `/api/ai-audit/defects/${defectId}/conversation?runId=${encodeURIComponent(currentRun)}&afterId=${lastIdRef.current}`,
     )
       .then((d) => {
         const incoming = d?.messages ?? [];
@@ -227,12 +251,30 @@ const ConversationLog: React.FC<ConversationLogProps> = ({
     return () => clearInterval(timer);
   }, [live, loadIncremental]);
 
+  // 新一轮审计开始（refreshSignal +1）：丢弃旧 run 与游标进入发现模式——新 run 首条消息落库即切换
   useEffect(() => {
     if (refreshSignal !== prevSignalRef.current) {
       prevSignalRef.current = refreshSignal;
-      if (live) loadIncremental();
+      if (live) {
+        discardedRunRef.current = selectedRun ?? data?.runId ?? null;
+        setSelectedRun(null);
+        setData(null);
+        setMessages([]);
+        lastIdRef.current = 0;
+        loadIncremental();
+      }
     }
   }, [refreshSignal, live, loadIncremental]);
+
+  // 审计刚结束（live true→false）：兜底拉最新 run 全量（含最终收束消息与 summary；
+  // 修复：此前结束后不再拉取，面板停留在旧 run 或「暂无对话日志」直到手动重开）
+  const prevLiveRef = useRef(live);
+  useEffect(() => {
+    if (prevLiveRef.current && !live) {
+      loadFull(null);
+    }
+    prevLiveRef.current = live;
+  }, [live, loadFull]);
 
   // live 追加后滚动到底部
   useEffect(() => {

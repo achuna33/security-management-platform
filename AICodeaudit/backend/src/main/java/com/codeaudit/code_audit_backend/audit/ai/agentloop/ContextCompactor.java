@@ -10,8 +10,9 @@ import java.util.List;
  * <p>
  * 保留（逐字）：system 消息、首条 user 消息（审计 prompt 载体——调用链/规则/Sink 都在
  * 其中，对齐 {@code AuditChatHistoryReplayer} 的载体不裁剪纪律）、最近 K 条消息。
- * 中段（载体之后、近窗之前）替换为一条 user 角色的结构化摘要（每轮一行：
- * assistant 请求了什么工具 / tool 返回了多少字符）。
+ * 中段（载体之后、近窗之前）替换为一条 user 角色的结构化摘要：assistant 一行元数据、
+ * tool 消息优先提取结构骨架（方法签名/调用对/receiptId 收据——{@link ToolSkeletonExtractor}），
+ * 无锚点回落一行元数据；整段摘要受 {@link #DIGEST_TOTAL_MAX_CHARS} 总预算钳制。
  * <p>
  * 协议安全：压缩边界必须落在 user/system 消息上——OpenAI 兼容协议要求 tool 消息
  * 紧跟其 assistant(toolCalls) 消息，若边界切在工具组中间会产生悬空 toolCallId。
@@ -21,6 +22,8 @@ public final class ContextCompactor {
 
     /** 摘要每轮的一行上限（摘要自身不得成为新的膨胀源）。 */
     private static final int DIGEST_LINE_MAX_CHARS = 200;
+    /** 整段摘要总预算（骨架提取升级后防摘要自身膨胀：超限截断并列出截断标记）。 */
+    static final int DIGEST_TOTAL_MAX_CHARS = 6000;
 
     /** 默认近窗保留条数（Governor/Runner 共用）。 */
     public static final int DEFAULT_KEEP_RECENT = 3;
@@ -104,23 +107,53 @@ public final class ContextCompactor {
         return -1;
     }
 
-    /** 中段结构化摘要：每条消息一行（工具名/字符数），不搬运原文。 */
+    /** 中段结构化摘要：assistant 一行元数据、tool 优先结构骨架（无锚点回落元数据行），总预算钳制。 */
     static String digest(List<AuditLlmMessage> messages, int from, int toExclusive) {
         StringBuilder sb = new StringBuilder();
         sb.append("【上下文压缩】以下为此前 ").append(toExclusive - from)
                 .append(" 条中间对话的结构化摘要（原文已省略；覆盖事实以工具收据为准）：\n");
+        boolean budgetCut = false;
         for (int i = from; i < toExclusive; i++) {
             AuditLlmMessage message = messages.get(i);
             if (message == null) {
                 continue;
             }
-            String line = "[" + (i + 1) + "] " + describe(message);
-            if (line.length() > DIGEST_LINE_MAX_CHARS) {
-                line = line.substring(0, DIGEST_LINE_MAX_CHARS) + "…";
+            String block = describeBlock(message, i);
+            if (sb.length() + block.length() + 1 > DIGEST_TOTAL_MAX_CHARS) {
+                budgetCut = true;
+                break;
             }
-            sb.append(line).append('\n');
+            sb.append(block).append('\n');
+        }
+        if (budgetCut) {
+            sb.append("…（摘要总预算 ").append(DIGEST_TOTAL_MAX_CHARS)
+                    .append(" 字符耗尽，其余中段消息未列出）\n");
         }
         sb.append("请基于以上摘要与后续逐字消息继续审计；不要重复请求已摘要的代码。");
+        return sb.toString();
+    }
+
+    /**
+     * 单条消息的摘要块：tool 消息先提取结构骨架（签名/调用对/收据引用），无锚点回落
+     * 一行元数据（保留「返回 N 字符」措辞——观测面依赖此规模描述）。
+     */
+    private static String describeBlock(AuditLlmMessage message, int index) {
+        String header = "[" + (index + 1) + "] " + describe(message);
+        if (header.length() > DIGEST_LINE_MAX_CHARS) {
+            header = header.substring(0, DIGEST_LINE_MAX_CHARS) + "…";
+        }
+        if (!AuditLlmMessage.ROLE_TOOL.equals(message.getRole())) {
+            return header;
+        }
+        String skeleton = ToolSkeletonExtractor.extract(message.getName(), message.getContent(),
+                ToolSkeletonExtractor.SKELETON_PER_MESSAGE_MAX_CHARS);
+        if (skeleton == null) {
+            return header;
+        }
+        StringBuilder sb = new StringBuilder(header).append(" 骨架：");
+        for (String line : skeleton.split("\n", -1)) {
+            sb.append("\n  ").append(line);
+        }
         return sb.toString();
     }
 

@@ -131,6 +131,14 @@ public class NativeAgentRuntime {
     @Value("${ai.audit.scene.audit.max-turns:16}")
     private int auditSceneMaxTurns;
 
+    /**
+     * 审计 PI 轮次预算（scene.* 配置族；钳 3..max-turns，默认 10）。
+     * 解耦整改：此前公式 maxInnerRounds+2 导致实际仅 4 轮且与本上限隐性耦合；
+     * 遗留单发内循环（runAuditGraph）仍用 maxInnerRounds，两层预算自此分离。
+     */
+    @Value("${ai.audit.scene.audit.turns:10}")
+    private int auditSceneTurns;
+
     /** W1/TODO-166：审计 PI 单工具输出上限（默认 24000=AgentGraphRunner 旧默认，零漂移）。 */
     @Value("${ai.audit.scene.audit.tool-output-max-chars:24000}")
     private int auditSceneToolOutputMaxChars;
@@ -182,6 +190,29 @@ public class NativeAgentRuntime {
      */
     @Value("${ai.audit.secret-paradigm-tools.enabled:false}")
     private boolean secretParadigmToolsEnabled;
+
+    /**
+     * TODO-224：通用归档读开关——开启后 read_source_file/grep_source 对<b>所有范式</b>缺陷
+     * （含常规 SAST 污点缺陷）挂载：污点判真/判伪常需链外事实（全局拦截器/常量定义/配置放行），
+     * 此前仅控制/秘密范式有"眼睛"。默认 false=行为零漂移（application.properties 显式 true 启用）。
+     */
+    @Value("${ai.audit.archive-read-tools.enabled:false}")
+    private boolean archiveReadToolsEnabled;
+
+    /**
+     * TODO-225：末轮收割——末轮保留工具+收束指令+有界收割调用（模型可取最后一块证据后
+     * 仍给最终答案）。默认 false=行为零漂移（application.properties 显式 true 启用）。
+     */
+    @Value("${ai.audit.agent-final-turn-harvest-enabled:false}")
+    private boolean agentFinalTurnHarvest;
+
+    /** TODO-225：run 墙钟联动因子（键已存在，仅补绑定——审计路径按 max(配置, 轮数×单轮帽) 放大预算）。 */
+    @Value("${ai.audit.agent-run-timeout-seconds:1800}")
+    private int agentRunTimeoutSeconds;
+
+    /** TODO-225：run 墙钟联动因子（Agent 单轮墙钟帽，见 SkillEngineInvoker 配置）。 */
+    @Value("${ai.audit.agent-turn-timeout-seconds:300}")
+    private int agentTurnTimeoutSeconds;
 
     /**
      * TODO-212/PR-B（TODO-214）：主轨道模式库项目级增量文件（可选路径；空=纯内置层）。
@@ -442,21 +473,48 @@ public class NativeAgentRuntime {
     /** W4/TODO-169：影子采样门（懒建；rate/max 可配）。 */
     private volatile com.codeaudit.code_audit_backend.audit.ai.agentloop.ShadowSampleGate shadowGate;
 
+    /**
+     * TODO-224：每调用轮次预算——上下文覆盖（编排器按轮型注入：FULL_ONCE 补码轮
+     * supplement-round-turns / SEGMENTED 段轮 segment-round-turns）优先，
+     * 0=未覆盖回落全局配置 auditSceneTurns（scene.audit.turns）。
+     */
+    static int effectiveAuditTurns(int configuredTurns, NativeAgentAuditContext ctx) {
+        return ctx != null && ctx.getTurnsOverride() > 0 ? ctx.getTurnsOverride() : configuredTurns;
+    }
+
+    /**
+     * TODO-225：审计路径 run 墙钟随有效轮次联动——max(配置值, 轮数×单轮帽)：深轮探索
+     * 不被 1800s 静态预算先于轮数截停；配置值 0（显式禁用）恒 0。
+     */
+    static long scaledAuditRunTimeoutMs(int configuredSeconds, int turnTimeoutSeconds, int effectiveTurns) {
+        if (configuredSeconds <= 0) {
+            return 0L;
+        }
+        long configuredMs = configuredSeconds * 1000L;
+        long byTurnsMs = Math.max(0, effectiveTurns) * Math.max(0, turnTimeoutSeconds) * 1000L;
+        return Math.max(configuredMs, byTurnsMs);
+    }
+
     /** 影子路径静默版（不递归影子）。 */
     private NativeAgentOutcome runViaAgentGraphQuiet(NativeAgentRequest request,
                                                      NativeAgentAuditContext ctx,
                                                      StreamDeltaListener listener) {
+        // TODO-225：实参修复——影子与主路径同一轮次预算（此前残留旧 maxInnerRounds 推导，影子被钳 3 轮失真）
         PiScenePolicy policy = PiScenePolicy.forScene(request.getScene(),
-                ctx != null ? ctx.getMaxInnerRounds() : 3,
+                effectiveAuditTurns(auditSceneTurns, ctx),
                 auditSceneMaxTurns, auditSceneToolOutputMaxChars);
         AgentGraphRunner runner = new AgentGraphRunner(
                 new SkillEngineStreamingTurnRunner(skillEngineInvoker, false,
                         request.getSnapshotModel(), request.getSnapshotProvider(),
                         request.getSnapshotBinding()),
                 ControlParadigmToolboxFactory.derive(auditAgentToolbox, ctx, controlParadigmToolsEnabled,
-                            controlParadigmPatternLibrary(), secretParadigmToolsEnabled));
+                            controlParadigmPatternLibrary(), secretParadigmToolsEnabled, archiveReadToolsEnabled));
         runner.setMaxToolOutputChars(policy.effectiveToolOutputChars(AgentGraphRunner.DEFAULT_MAX_TOOL_OUTPUT_CHARS));
         runner.setContextGovernor(newContextGovernorOrNull(false, request.getSnapshotModel())); // W2/TODO-167
+        // TODO-225：末轮收割 + run 墙钟随轮次联动（与主路径镜像）
+        runner.setFinalTurnHarvest(agentFinalTurnHarvest);
+        runner.setRunTimeoutMs(scaledAuditRunTimeoutMs(
+                agentRunTimeoutSeconds, agentTurnTimeoutSeconds, policy.getMaxTurns()));
         wireToolContext(runner, ctx);
         // S9 Phase B 会话种子桥：request 已携带 prompt（含历史拼装），此处不重复注入
         return runner.run(request.getPrompt(), request.getPrompt(), policy, listener, null, null);
@@ -490,20 +548,24 @@ public class NativeAgentRuntime {
                                                 StreamDeltaListener listener) {
         try {
             PiScenePolicy policy = PiScenePolicy.forScene(request.getScene(),
-                    ctx != null ? ctx.getMaxInnerRounds() : 3,
+                    effectiveAuditTurns(auditSceneTurns, ctx),
                     auditSceneMaxTurns, auditSceneToolOutputMaxChars);
             AgentGraphRunner runner = new AgentGraphRunner(
                     new SkillEngineStreamingTurnRunner(skillEngineInvoker, false,
                             request.getSnapshotModel(), request.getSnapshotProvider(),
                             request.getSnapshotBinding()),
                     ControlParadigmToolboxFactory.derive(auditAgentToolbox, ctx, controlParadigmToolsEnabled,
-                            controlParadigmPatternLibrary(), secretParadigmToolsEnabled));
+                            controlParadigmPatternLibrary(), secretParadigmToolsEnabled, archiveReadToolsEnabled));
             // W1/TODO-166：单工具输出上限收进场景策略单源
             runner.setMaxToolOutputChars(policy.effectiveToolOutputChars(AgentGraphRunner.DEFAULT_MAX_TOOL_OUTPUT_CHARS));
             // W2/TODO-167：上下文治理（默认关闭）
             runner.setContextGovernor(newContextGovernorOrNull(false, request.getSnapshotModel()));
             // W3/TODO-168：单轮失败就地恢复（默认关闭）
             runner.setErrorRecoveryEnabled(runResumeEnabled);
+            // TODO-225：末轮收割 + run 墙钟随有效轮次联动（深轮探索不被静态 1800s 先截停）
+            runner.setFinalTurnHarvest(agentFinalTurnHarvest);
+            runner.setRunTimeoutMs(scaledAuditRunTimeoutMs(
+                    agentRunTimeoutSeconds, agentTurnTimeoutSeconds, policy.getMaxTurns()));
             wireToolContext(runner, ctx);
             // 执行事件先行：recorder 生成 runId（执行事件与对话日志共用同一运行分组）
             final com.codeaudit.code_audit_backend.audit.ai.agentloop.AuditExecutionEventRecorder execRecorder =

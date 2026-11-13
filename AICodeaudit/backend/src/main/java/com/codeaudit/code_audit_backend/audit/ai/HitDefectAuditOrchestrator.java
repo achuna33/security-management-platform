@@ -178,6 +178,17 @@ public class HitDefectAuditOrchestrator {
     @Value("${ai.audit.supplement-max-chars-per-round:24000}")
     private int supplementMaxCharsPerRound;
 
+    /**
+     * TODO-224：FULL_ONCE 补码轮（iteration>0）走 Agent 图时的轮次预算——
+     * 对齐 SEGMENTED「每轮走图」先例，补码轮模型可用工具自证；钳成本取小预算（默认 4）。
+     */
+    @Value("${ai.audit.scene.audit.supplement-round-turns:4}")
+    private int supplementRoundTurns;
+
+    /** TODO-224：SEGMENTED 段轮走图的轮次预算（默认 3=恢复旧公式 maxInnerRounds(1)+2 语义，修 turns 解耦漂移）。 */
+    @Value("${ai.audit.scene.audit.segment-round-turns:3}")
+    private int segmentRoundTurns;
+
     /** 连续仅引导文案、无 requested_methods 的最大轮次，超过则提前终止补码循环。 */
     private static final int MAX_CONSECUTIVE_GUIDANCE_ROUNDS = 2;
 
@@ -1801,12 +1812,16 @@ public class HitDefectAuditOrchestrator {
 
             long t0 = System.currentTimeMillis();
             LlmStreamOutcome outcome;
-            boolean innerGraph = nativeInnerSupplement && nativeAgentRuntime != null && iteration == 0;
+            // TODO-224：补码轮（iteration>0）同样走 Agent 图（对齐 SEGMENTED 每轮走图先例）——
+            // 模型在补码轮内可直接 function call 取码/查图/读归档，不再单发隔空等下一轮；
+            // 轮次预算按轮型注入：首审 0=全局默认（scene.audit.turns），补码轮 supplement-round-turns
+            boolean innerGraph = nativeInnerSupplement && nativeAgentRuntime != null;
             if (innerGraph) {
                 NativeAgentOutcome agentOut = runNativeAuditGraph(
                         projectId, defectId, prompt, inputs, ctx, archiveSession,
                         supplementedSignatures, chatSession, reporter,
-                        Math.max(0, maxIterations - 1));
+                        Math.max(0, maxIterations - 1),
+                        iteration == 0 ? 0 : supplementRoundTurns);
                 outcome = toStreamOutcome(agentOut);
                 llmCalls += Math.max(1, agentOut.getLlmCalls());
                 tokensIn += agentOut.getTokensIn();
@@ -2062,7 +2077,7 @@ public class HitDefectAuditOrchestrator {
             if (innerGraph) {
                 NativeAgentOutcome agentOut = runNativeAuditGraph(
                         projectId, defectId, prompt, inputs, ctx, archiveSession,
-                        supplementedSignatures, chatSession, reporter, 1);
+                        supplementedSignatures, chatSession, reporter, 1, segmentRoundTurns);
                 outcome = toStreamOutcome(agentOut);
                 llmCalls += Math.max(1, agentOut.getLlmCalls());
                 tokensIn += agentOut.getTokensIn();
@@ -5169,7 +5184,7 @@ public class HitDefectAuditOrchestrator {
                                                    Set<String> supplementedSignatures,
                                                    AiChatSession chatSession,
                                                    HitDefectAuditProgressReporter reporter,
-                                                   int maxInnerRounds) {
+                                                   int maxInnerRounds, int turnsOverride) {
         NativeAgentAuditContext agentCtx = new NativeAgentAuditContext();
         agentCtx.setProjectId(projectId);
         agentCtx.setDefectId(defectId);
@@ -5187,6 +5202,7 @@ public class HitDefectAuditOrchestrator {
             agentCtx.getSupplementedSignatures().addAll(supplementedSignatures);
         }
         agentCtx.setMaxInnerRounds(Math.max(0, maxInnerRounds));
+        agentCtx.setTurnsOverride(Math.max(0, turnsOverride)); // TODO-224：0=全局默认轮次预算
         agentCtx.setMaxCharsPerRound(supplementMaxCharsPerRound);
         agentCtx.setInnerSupplementEnabled(true);
         agentCtx.setChunkResolver(new NativeAgentAuditContext.ChunkResolver() {

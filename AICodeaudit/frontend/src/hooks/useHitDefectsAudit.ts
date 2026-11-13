@@ -179,6 +179,10 @@ function attachHitDefectsListeners(
 
   es.addEventListener('message', (e) => {
     if (runId !== runIdRef.current) return;
+    // 后端 hit-defects 协议无独立 start 事件（遗留监听名，后端从未发送）——
+    // 首个 message 即证明流已建立，放行 complete/audit_done 门控，否则 onComplete
+    // 永不触发、单漏洞审计抽屉永久卡在「正在 AI 审计…100%」
+    gotStartRef.current = true;
     const d = parseEventData(e);
     if (!d) return;
     const acceptStream = callbacksRef.current.shouldAcceptStream?.() ?? true;

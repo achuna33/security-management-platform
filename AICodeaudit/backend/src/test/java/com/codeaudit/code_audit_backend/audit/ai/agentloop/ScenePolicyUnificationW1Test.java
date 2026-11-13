@@ -18,7 +18,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * W1/TODO-166 场景策略统一契约：
- * ① 三场景（audit/chat/inspection）轮次与输出上限出自同一策略工厂，默认值=旧常量零漂移；
+ * ① 三场景（audit/chat/inspection）轮次与输出上限出自同一策略工厂；审计轮次预算直传
+ * （解耦整改：不再由 maxInnerRounds+2 推导，钳 3..ceiling，部署默认 ai.audit.scene.audit.turns=10）；
  * ② forInspection 吸收 PiAgentLoop 构造器的 2..64 钳制；
  * ③ 轮预算耗尽标记：跑满轮数未自然收束才置位，emit_answer/无工具轮/错误终止不置位
  * （A2/TODO-160 BUDGET_TURNS 口径 seam）。
@@ -30,19 +31,19 @@ class ScenePolicyUnificationW1Test {
     // ------------------------------------------------------------------
 
     @Test
-    void 审计场景_默认轮次与输出上限等于旧常量() {
-        // 旧语义：max(3, min(maxInnerRounds + 2, 16))，maxInnerRounds=2 → 4
-        PiScenePolicy legacy = PiScenePolicy.forScene(NativeAgentRequest.Scene.AUDIT, 2);
-        assertEquals(4, legacy.getMaxTurns());
+    void 审计场景_轮次直传_下限与上限钳制() {
+        // 解耦整改：turns 直传（不再 maxInnerRounds+2 推导），公式 max(3, min(turns, ceiling))
+        assertEquals(10, PiScenePolicy.forScene(NativeAgentRequest.Scene.AUDIT, 10).getMaxTurns());
         assertEquals(PiScenePolicy.AUDIT_TOOL_OUTPUT_MAX_CHARS, 24000);
-        // 全参工厂默认参等价旧两参工厂
-        PiScenePolicy withDefaults = PiScenePolicy.forScene(NativeAgentRequest.Scene.AUDIT, 2,
+        // 全参工厂默认参等价两参工厂
+        PiScenePolicy withDefaults = PiScenePolicy.forScene(NativeAgentRequest.Scene.AUDIT, 10,
                 16, 24000);
-        assertEquals(legacy.getMaxTurns(), withDefaults.getMaxTurns());
+        assertEquals(10, withDefaults.getMaxTurns());
         assertEquals(24000, withDefaults.getMaxToolOutputChars());
-        // 上限可配：ceiling=8 时 maxInnerRounds=6 → min(8,8)=8
-        assertEquals(8, PiScenePolicy.forScene(NativeAgentRequest.Scene.AUDIT, 6, 8, 24000).getMaxTurns());
-        // 下限保护：maxInnerRounds=0 → max(3, 2)=3
+        // 上限钳制：ceiling=8 时 turns=12 → 8
+        assertEquals(8, PiScenePolicy.forScene(NativeAgentRequest.Scene.AUDIT, 12, 8, 24000).getMaxTurns());
+        // 下限保护：turns=2/0 → 3（首轮+补码+收束最小结构）
+        assertEquals(3, PiScenePolicy.forScene(NativeAgentRequest.Scene.AUDIT, 2, 16, 24000).getMaxTurns());
         assertEquals(3, PiScenePolicy.forScene(NativeAgentRequest.Scene.AUDIT, 0, 16, 24000).getMaxTurns());
     }
 
@@ -85,7 +86,7 @@ class ScenePolicyUnificationW1Test {
         AgentGraphRunner runner = new AgentGraphRunner(toolLoopRunner(), new AgentToolbox()
                 .register(echoTool("supplement_methods")));
         NativeAgentOutcome outcome = runner.run("sys", "user",
-                PiScenePolicy.forScene(NativeAgentRequest.Scene.AUDIT, 2), null, null, null);
+                PiScenePolicy.forScene(NativeAgentRequest.Scene.AUDIT, 4), null, null, null);
         assertTrue(outcome.isTurnBudgetExhausted());
         assertEquals(4, outcome.getLlmCalls());
     }

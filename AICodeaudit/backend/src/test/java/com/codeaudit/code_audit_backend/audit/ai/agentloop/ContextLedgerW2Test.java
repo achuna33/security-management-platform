@@ -201,6 +201,61 @@ class ContextLedgerW2Test {
     }
 
     @Test
+    void 载体压缩_工具骨架_签名与收据锚点保留() {
+        List<AuditLlmMessage> messages = new ArrayList<AuditLlmMessage>();
+        messages.add(AuditLlmMessage.system("system prompt"));
+        messages.add(AuditLlmMessage.user("审计载体"));
+        // 中段：supplement_methods（含 ### 头 + 签名行 + 【】标记）与 read（含 receiptId）
+        String supplement = "### Frame 2 [caller] com.foo.Bar.baz — Bar.java:88\n"
+                + "签名: com.foo.Bar.baz(Ljava/lang/String;)\n"
+                + "（完整代码见上方『审计代码』，此处从略）\n"
+                + repeat('x', 2000) + "\n"
+                + "【未在项目代码包中找到: com.qux.Nope.f()】\n";
+        AuditLlmToolCall supplementCall = new AuditLlmToolCall();
+        supplementCall.setId("call-s");
+        supplementCall.setName("supplement_methods");
+        supplementCall.setArguments("{}");
+        messages.add(AuditLlmMessage.assistantTools("补码",
+                new ArrayList<>(java.util.Arrays.asList(supplementCall))));
+        AuditLlmMessage supplementMsg = AuditLlmMessage.tool("call-s", supplement);
+        supplementMsg.setName("supplement_methods");
+        messages.add(supplementMsg);
+        AuditLlmToolCall readCall = new AuditLlmToolCall();
+        readCall.setId("call-r");
+        readCall.setName("read");
+        readCall.setArguments("{\"path\":\"/target/Foo.java\"}");
+        messages.add(AuditLlmMessage.assistantTools("读文件",
+                new ArrayList<>(java.util.Arrays.asList(readCall))));
+        AuditLlmMessage readMsg = AuditLlmMessage.tool("call-r",
+                "package com.foo; receiptId=read-3\n" + repeat('y', 2000));
+        readMsg.setName("read");
+        messages.add(readMsg);
+        for (int i = 0; i < 6; i++) {
+            messages.add(AuditLlmMessage.user("继续" + i));
+            messages.add(AuditLlmMessage.assistant("答" + i));
+        }
+
+        ContextBudgetLedger ledger = new ContextBudgetLedger(400, 50);
+        ContextCompactor compactor = new ContextCompactor(3);
+        assertTrue(compactor.compactIfNeeded(messages, ledger));
+
+        String digest = null;
+        for (AuditLlmMessage message : messages) {
+            if (message.getContent() != null && message.getContent().contains("【上下文压缩】")) {
+                digest = message.getContent();
+            }
+        }
+        assertNotNull(digest, "应存在压缩摘要消息");
+        // 骨架锚点保留：签名行 + ### 头 + 【】标记 + receiptId（代码正文与纯元数据行不搬运）
+        assertTrue(digest.contains("签名: com.foo.Bar.baz(Ljava/lang/String;)"), "签名行是骨架锚点");
+        assertTrue(digest.contains("### Frame 2"), "### 头行是骨架锚点");
+        assertTrue(digest.contains("【未在项目代码包中找到: com.qux.Nope.f()】"), "【】标记是骨架锚点");
+        assertTrue(digest.contains("receiptId=read-3"), "收据引用必须保留（audit_pass 依赖）");
+        assertFalse(digest.contains(repeat('x', 2000)), "代码正文不进摘要");
+        assertFalse(digest.contains(repeat('y', 2000)), "无锚点正文不搬运（read 走骨架分支仅保首行）");
+    }
+
+    @Test
     void 载体压缩_窗口内不压缩_近窗贴载体不压缩() {
         ContextBudgetLedger ledger = new ContextBudgetLedger(100000, 1000);
         ContextCompactor compactor = new ContextCompactor(3);

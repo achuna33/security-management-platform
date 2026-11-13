@@ -11,6 +11,25 @@
 
 来源：Java 引擎剩余缺口开发方案（S1–S7）及 Security Agent 阶段 5.3 收尾。
 
+### TODO-225 [x] 末轮收割 + run 墙钟随轮次联动——LLM 能力限制第三轮整改（2026-11-13 立题/收口）
+- 背景：前两刀清掉轮次/压缩/工具面/补码轮后，Agent 终局剩两个限制——①末轮强制空 tools（模型明知缺最后一块证据也必须裸答；巡检 PiAgentLoop 已有"末轮留工具+收束指令"先例，但其末轮工具结果无人消费）；②run 墙钟 1800s 静态不随轮次联动（turns=10×300s=3000s，深轮探索先撞墙钟）。随刀修复：影子路径 forScene 残留旧 maxInnerRounds 推导（TODO-223 replace_all 未命中缩进变体），影子被钳 3 轮与主路径失真。
+- 交付：①AgentGraphRunner 末轮收割——`finalTurnHarvest`（默认 false 零漂移）：开启后末轮保留工具+注入纯程序性收束指令（最后一块证据可取），末轮仍调工具时循环外追加一次无工具收割调用（有界 +1：尊重 runDeadline/ContextGovernor 溢出则放弃；成功等价末轮无工具收束不置位 BUDGET_TURNS；失败回落 OutcomeAdapter 通道 2 回看兜底）；②run 墙钟联动——`scaledAuditRunTimeoutMs = max(配置值, 有效轮数×agent-turn-timeout)`，配置 0 恒 0，仅审计图路径接线（chat/巡检维持静态默认）；③影子路径实参修复对齐主路径。新开关 `ai.audit.agent-final-turn-harvest-enabled`（代码默认 false/部署 true）。
+- 契约：feature-flags.md 新增 harvest 开关与 `agent-run-timeout-seconds`（联动公式）两条目；properties × 2 同步。
+- 验证：定向 8 测试类 79/79 绿（新建 FinalTurnHarvestContractTest 4 用例：末轮仍调工具→+1 收割、自然收束无收割、关闭零漂移、收割失败回落；NativeAgentRuntimeTest +墙钟联动用例）；backend 全量回归通过（realworld 语料 3 个存量环境失败与本改动无关，基线一致）。
+- 附记（2026-11-13 真机跑测收尾）：jshERP 单缺陷真机复测（5 轮/9 工具/read_source_file×4+grep_source×4，发现 TenantConfig 租户白名单链外证据并确认 IDOR）暴露前端两处缺陷并修复——①`ConversationLog`（对话日志组件）增量轮询双早退使无历史缺陷发现不了新 run、refreshSignal"丢弃旧会话"重置未落地、审计结束后无兜底刷新：补发现分支（含 discardedRun 锚防预热期误采纳旧 run）+ live→false 兜底 loadFull；②`useHitDefectsAudit` 的 complete/audit_done 门控依赖后端从不发送的 `start` 事件（遗留协议名）→ onComplete 永不触发、单漏洞审计抽屉永久卡"正在 AI 审计…100%"且后端互斥租约不释放：在 message 处理器放行门控。tsc/build 绿；打开抽屉全量显示、发现模式切新 run、增量增长均真机验证；"完成后翻转"两项待下次真机审计观察（第四次验证 run 因模型链路当晚异常排队未在观测窗口内完成，逻辑经类型检查与代码审读确认）。
+
+### TODO-224 [x] Agent 工具面常驻化 + 补码轮走图——LLM 能力限制第二轮整改（2026-11-13 立题/收口）
+- 背景：TODO-223 修掉轮次/压缩两瓶颈后，剩余两大矛盾——①常规 SAST 污点缺陷（占大头）没有"眼睛"：read_source_file/grep_source 已实现但仅控制范式（部署未开）/秘密范式（部署已开）条件挂载；②FULL_ONCE 补码轮（iteration>0）单发无工具（iteration==0 限制），模型只能隔空喊话等下一轮。随刀修正：TODO-223 turns 解耦使 SEGMENTED 段轮隐性 3→10 轮的成本漂移。
+- 交付：①通用归档读分支——ControlParadigmToolboxFactory.derive 新增 archiveReadToolsEnabled 前置分支，read_source_file+grep_source 对**所有范式**挂载（新开关 `ai.audit.archive-read-tools.enabled` 代码默认 false 零漂移/部署 true；范式分支叠加不回写共享 Bean）；②补码轮走图——FULL_ONCE 去掉 iteration==0 限制（对齐 SEGMENTED 每轮走图先例），新增 `NativeAgentAuditContext.turnsOverride` 每调用轮次覆盖 + `NativeAgentRuntime.effectiveAuditTurns`；③段轮漂移修正——`ai.audit.scene.audit.segment-round-turns=3` 恢复旧公式 maxInnerRounds(1)+2 语义；补码轮预算 `ai.audit.scene.audit.supplement-round-turns=4`；④ToolSkeletonExtractor 认识 read_source_file（【path】头锚点）/grep_source（path#L行号 命中行前 6 条+截断标记）。
+- 契约：feature-flags.md 新增 3 条（archive-read-tools 开关 + 两个轮次参数），turns 条目补 turnsOverride 机制说明；application.properties/application-docker.properties 同步。
+- 验证：定向 7 测试类 74/74 绿（FactoryTest +6、RuntimeTest +1 轮次覆盖、SkeletonTest +2）；backend 全量回归通过。FULL_ONCE 走图条件改动无直接单测（巨型方法），靠 SEGMENTED 同构先例 + 回归保障；部署侧行为抽查待跑（确认常规污点缺陷对话日志出现 read_source_file/grep_source 且补码轮有工具事件）。
+
+### TODO-223 [x] Agent 轮次瓶颈整改——审计 turn 预算解耦 + 压缩骨架摘要（2026-11-12 立题/收口；编号修正：初记 TODO-222 与秘密存在性范式撞号，2026-11-13 改 223）
+- 背景：轮次机制分析定位两处叠加能力瓶颈——①审计 turn 预算公式 `maxInnerRounds+2` 与内循环补码轮隐性耦合（默认实际仅 4 轮，调 `scene.audit.max-turns` 无法生效，深链污点探索轮次不足）；②ContextCompactor 压缩摘要只有「工具名+字符数」元数据，模型此前读过的代码事实全部丢失（污点传播被迫从零重推），且巡检 receiptId 收据随压缩丢失。
+- 交付：①轮次解耦——`PiScenePolicy.forScene` AUDIT 分支改直传 `max(3, min(turns, ceiling))`，新配置 `ai.audit.scene.audit.turns`（默认 10，`NativeAgentRuntime` @Value 直传两处调用点；遗留单发内循环 runAuditGraph 仍用 maxInnerRounds，两层预算分离）；②骨架摘要——新建 `ToolSkeletonExtractor`（确定性结构锚点，零 LLM：supplement_methods 的 `### `头/`签名:`行/`【】`标记、图工具 JSON 调用对、verify_no_callers 结论+命中点、read/grep/find 的 receiptId 引用必须保留），`ContextCompactor.digest` 接入骨架 + 双预算（单条消息 600 字符行帽 300/整段 6000 截断标记），无锚点回落旧元数据行（「返回 N 字符」措辞保留）。
+- 契约同步：`contracts/feature-flags.md` 新增 `ai.audit.scene.audit.turns` 条目 + `max-turns` 公式描述改为纯上限钳制；`application.properties` 配置块注释同步。
+- 验证：定向 8 测试类 62/62 绿（ScenePolicyUnificationW1Test 公式断言重写、ContextLedgerW2Test 新增骨架集成用例、新建 ToolSkeletonExtractorTest 6 用例）；backend 全量回归通过。行为抽查待跑真实审计（确认 turn 数可达 >4 且压缩摘要含签名骨架行）。
+
 ### TODO-212 [~] 非 SAST 漏洞（权限绕过/越权/逻辑）审计能力增强（伞项：P0 工具面接线 → P1 确定性控制矩阵与对抗 → P2 入口面与记忆，2026-11-09 立题）
 - 负责人：本轮开发（ZCode 会话）
 - 方案：`AICodeaudit/docs/非SAST漏洞审计能力增强设计方案.md`（2026-11-09 冻结，待评审）。背景：对照 deepseek-harness（通用 agent harness，非审计工具，借鉴其运行时形态：自由检索工具面/多 agent 对抗验证/Ralph 迭代 handoff/预注入——预注入已由 TODO-191 落地）确认 8 项缺口 G1~G8：主轨道决策树指令引用了工具箱中不存在的 search_security_config（G1）、安全配置检索 26 模式硬编码（G2，实测修正——早期探查误计 33）、拦截器覆盖/权限注解无确定性计算（G3/G7）、confirmed 无反驳者视角（G4）、深审单轮无迭代（G5）、BUSINESS_LOGIC 缺流程审计单元且非 HTTP 入口缺位（G6）、双轨道默认互不供电（G8）。三层增强全部挂既有双轨道，判定链「确定性候选→LLM 论证→证据护栏裁决」不变。

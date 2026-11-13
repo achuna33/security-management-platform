@@ -92,6 +92,19 @@ public class AgentGraphRunner {
     private ContextGovernor contextGovernor;
     /** W3/TODO-168：单轮失败就地恢复（默认 false=现状：错误即终止整 run，丢弃 N-1 轮）。 */
     private boolean errorRecoveryEnabled;
+    /**
+     * TODO-225：末轮收割（默认 false=现状：末轮强制空 tools 保证收束）。开启后末轮保留工具
+     * + 注入收束指令（最后一块证据可取）；末轮仍调工具时，工具结果入列后追加一次无工具
+     * 收割调用让模型基于结果收束（有界 +1）——PiAgentLoop「末轮留工具+收束指令」先例，
+     * 补齐其「末轮工具结果无人消费」缺口。
+     */
+    private boolean finalTurnHarvest;
+
+    /** 末轮收束指令（纯程序性描述——只约束收束行为，不含任何漏洞倾向性用语）。 */
+    static final String FINAL_TURN_CONVERGENCE_INSTRUCTION =
+            "这是本次审计的最后一轮。请基于以上已获取的代码证据直接给出最终 JSON 结论；"
+                    + "如仍缺最后一项关键证据可先调用工具获取——工具结果返回后系统会再给一次收束机会，"
+                    + "不会开启新的探索轮。请勿再请求非必要代码。";
     /** Provider 判定上下文超长时的强制压缩器（不依赖账本开关——Provider 已权威超窗）。 */
     private final ContextCompactor contextCompactor = new ContextCompactor(ContextCompactor.DEFAULT_KEEP_RECENT);
     /** 压缩后重试已用次数（上限 1——再失败按错误通道终止，不无限烧钱）。 */
@@ -154,6 +167,12 @@ public class AgentGraphRunner {
     /** W3/TODO-168：单轮失败就地恢复开关（默认 false=现状）。 */
     public AgentGraphRunner setErrorRecoveryEnabled(boolean errorRecoveryEnabled) {
         this.errorRecoveryEnabled = errorRecoveryEnabled;
+        return this;
+    }
+
+    /** TODO-225：末轮收割开关（默认 false=现状：末轮强制空 tools）。 */
+    public AgentGraphRunner setFinalTurnHarvest(boolean finalTurnHarvest) {
+        this.finalTurnHarvest = finalTurnHarvest;
         return this;
     }
 
@@ -245,7 +264,16 @@ public class AgentGraphRunner {
             }
             long turnStart = System.currentTimeMillis();
             boolean finalTurn = turn == policy.getMaxTurns();
-            JSONArray toolDefs = finalTurn ? new JSONArray() : toolDefsSupplier.get();
+            // TODO-225：末轮收割——开启后末轮保留工具 + 注入收束指令（最后一块证据可取）；
+            // 关闭时维持现状：末轮强制空 tools 保证收束（模型必须给最终答案）
+            boolean finalTurnWithTools = finalTurn && finalTurnHarvest
+                    && policy.toolsEnabled() && toolbox != null;
+            if (finalTurnWithTools) {
+                messages.add(AuditLlmMessage.user(FINAL_TURN_CONVERGENCE_INSTRUCTION));
+                emitMessage(turn, messages.get(messages.size() - 1), null);
+            }
+            JSONArray toolDefs = finalTurn && !finalTurnWithTools
+                    ? new JSONArray() : toolDefsSupplier.get();
             AuditLlmResult result = executeTurn(messages, toolDefs, listener, finalTurn);
             Long turnElapsed = Long.valueOf(System.currentTimeMillis() - turnStart);
             llmCalls++;
@@ -356,6 +384,35 @@ public class AgentGraphRunner {
             if (emitted) {
                 turnBudgetExhausted = false; // emit_answer 已收束
                 break;
+            }
+        }
+
+        // TODO-225：末轮收割调用——模型在末轮仍调了工具（结果已入列无人消费）：追加一次
+        // 无工具调用让模型基于结果收束（有界 +1，不重入循环）。失败/超时不覆盖既有
+        // lastResult（OutcomeAdapter 通道 2 回看最后一条 assistant 文本自然兜底），
+        // 轮预算耗尽语义保持；收割成功等价「末轮无工具收束」，不置位 exhausted。
+        if (finalTurnHarvest && policy.toolsEnabled() && toolbox != null
+                && emitAnswerArgs == null
+                && lastResult != null
+                && (lastResult.getError() == null || lastResult.getError().trim().isEmpty())
+                && lastResult.getToolCalls() != null && !lastResult.getToolCalls().isEmpty()
+                && (runDeadline <= 0 || System.currentTimeMillis() <= runDeadline)) {
+            if (contextGovernor != null) {
+                contextGovernor.beforeSend(messages);
+            }
+            if (contextGovernor == null || !contextGovernor.isOverflowAfterCompaction()) {
+                AuditLlmResult harvest = executeTurn(messages, new JSONArray(), listener, true);
+                llmCalls++;
+                boolean harvestOk = harvest != null && !harvest.isTimedOut()
+                        && (harvest.getError() == null || harvest.getError().trim().isEmpty());
+                if (harvestOk) {
+                    lastResult = harvest;
+                    turnBudgetExhausted = false;
+                    tokensInTotal += harvest.getPromptTokens() != null ? harvest.getPromptTokens().longValue() : 0;
+                    tokensOutTotal += harvest.getCompletionTokens() != null ? harvest.getCompletionTokens().longValue() : 0;
+                    messages.add(AuditLlmMessage.assistantTools(harvest.getFullAnswer(), harvest.getToolCalls()));
+                    emitMessage(policy.getMaxTurns(), messages.get(messages.size() - 1), harvest, null);
+                }
             }
         }
 

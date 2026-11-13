@@ -8,7 +8,8 @@ import java.util.Set;
 /**
  * S9/TODO-077 Phase B：场景策略——按 NativeAgentRequest.Scene 决定轮次预算与工具门控。
  * <ul>
- *   <li>AUDIT：多轮 + 工具（进程内补码/图工具/传感器），maxTurns 可配（对齐 maxIterations 语义 × 补码轮）</li>
+ *   <li>AUDIT：多轮 + 工具（进程内补码/图工具/传感器），maxTurns 直传（ai.audit.scene.audit.turns，
+ *       不再由 maxInnerRounds+2 推导——遗留单发内循环仍用 maxInnerRounds，两层预算彻底分离）</li>
  *   <li>CHAT/REPORT：单轮 + 零工具（防 agent 开销泄漏到非审计场景）</li>
  *   <li>CHAT Agent 循环（chat-agent-loop）：多轮 + chat 工具白名单，见 {@link #forChat}</li>
  *   <li>INSPECTION（W1/TODO-166）：AI_MEM 巡检循环（PiAgentLoop）——轮次钳制 2..64 收进本工厂，
@@ -64,21 +65,23 @@ public class PiScenePolicy {
         this.contextWindowTokens = contextWindowTokens;
     }
 
-    public static PiScenePolicy forScene(NativeAgentRequest.Scene scene, int auditMaxTurns) {
-        return forScene(scene, auditMaxTurns, AUDIT_TURN_CEILING, AUDIT_TOOL_OUTPUT_MAX_CHARS);
+    public static PiScenePolicy forScene(NativeAgentRequest.Scene scene, int auditTurns) {
+        return forScene(scene, auditTurns, AUDIT_TURN_CEILING, AUDIT_TOOL_OUTPUT_MAX_CHARS);
     }
 
     /**
-     * W1/TODO-166：全参工厂——审计 PI 轮次上限与单工具输出上限可配置
-     * （ai.audit.scene.audit.max-turns / ai.audit.scene.audit.tool-output-max-chars，
-     * 默认值=旧常量，行为零漂移）。
+     * W1/TODO-166：全参工厂——审计 PI 轮次预算与单工具输出上限可配置
+     * （ai.audit.scene.audit.turns / ai.audit.scene.audit.tool-output-max-chars）。
+     * 轮次预算直传（钳 3..ceiling）：解耦整改后不再由 maxInnerRounds+2 推导——
+     * 旧公式下 maxInnerRounds 默认 2 → 实际仅 4 轮，深链探索轮次不足且与
+     * 遗留单发内循环补码轮隐性耦合，调 scene.audit.max-turns 无法生效。
      */
-    public static PiScenePolicy forScene(NativeAgentRequest.Scene scene, int auditMaxTurns,
+    public static PiScenePolicy forScene(NativeAgentRequest.Scene scene, int auditTurns,
                                          int auditTurnCeiling, int maxToolOutputChars) {
         if (scene == NativeAgentRequest.Scene.AUDIT) {
-            // 审计轮次 = 补码轮预算（maxInnerRounds）+ 首轮 + 收束轮，上限可配（旧默认 16）
+            // 审计轮次 = 配置直传（默认 10），下限 3（首轮+补码+收束最小结构），上限钳 ceiling
             int ceiling = auditTurnCeiling > 0 ? auditTurnCeiling : AUDIT_TURN_CEILING;
-            int turns = Math.max(3, Math.min(auditMaxTurns + 2, ceiling));
+            int turns = Math.max(3, Math.min(auditTurns, ceiling));
             return new PiScenePolicy(TurnMode.MULTI_TURN_WITH_TOOLS, turns,
                     null, maxToolOutputChars, 0);
         }

@@ -205,4 +205,30 @@ class NativeAgentRuntimeTest {
         assertEquals(2, outcome.getLlmCalls());
         verify(skillEngineInvoker, times(2)).stream(eq(6L), any(), isNull(), isNull(), isNull(), any(), eq(true), eq(false));
     }
+
+    // ── TODO-224：每调用轮次预算覆盖（补码轮/段轮 turnsOverride） ──
+
+    @Test
+    void 轮次覆盖_override优先_零值回落全局配置() {
+        NativeAgentAuditContext override = new NativeAgentAuditContext();
+        override.setTurnsOverride(4);
+        assertEquals(4, NativeAgentRuntime.effectiveAuditTurns(10, override), "覆盖优先于全局配置");
+        assertEquals(10, NativeAgentRuntime.effectiveAuditTurns(10, new NativeAgentAuditContext()),
+                "0=未覆盖回落全局（scene.audit.turns）");
+        assertEquals(10, NativeAgentRuntime.effectiveAuditTurns(10, null), "无上下文回落全局");
+        override.setTurnsOverride(-1); // setter 钳 ≥0
+        assertEquals(10, NativeAgentRuntime.effectiveAuditTurns(10, override), "负值钳 0 后回落全局");
+    }
+
+    @Test
+    void 墙钟联动_随轮次放大_零值禁用恒零() {
+        // 深轮（10×300s=3000s）> 静态 1800s → 放大
+        assertEquals(3_000_000L, NativeAgentRuntime.scaledAuditRunTimeoutMs(1800, 300, 10));
+        // 浅轮（4×300s=1200s）< 1800s → 维持配置值（联动只放大不缩小）
+        assertEquals(1_800_000L, NativeAgentRuntime.scaledAuditRunTimeoutMs(1800, 300, 4));
+        // 显式禁用（0）恒 0——联动不得复活预算
+        assertEquals(0L, NativeAgentRuntime.scaledAuditRunTimeoutMs(0, 300, 10));
+        // 单轮帽 0/负 → 轮数项为 0，回落配置值
+        assertEquals(1_800_000L, NativeAgentRuntime.scaledAuditRunTimeoutMs(1800, 0, 10));
+    }
 }

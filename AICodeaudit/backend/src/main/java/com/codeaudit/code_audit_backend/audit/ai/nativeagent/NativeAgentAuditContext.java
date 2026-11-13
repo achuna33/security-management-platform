@@ -23,6 +23,8 @@ public final class NativeAgentAuditContext {
     private final Set<String> supplementedSignatures = new LinkedHashSet<String>();
     private int maxInnerRounds = 2;
     private int maxCharsPerRound = 24000;
+    /** TODO-224：每调用轮次预算覆盖（0=不覆盖——用全局 scene.audit.turns；补码轮/段轮由编排器注入）。 */
+    private int turnsOverride;
     private ChunkResolver chunkResolver;
     private boolean innerSupplementEnabled;
 
@@ -94,6 +96,14 @@ public final class NativeAgentAuditContext {
 
     public void setMaxCharsPerRound(int maxCharsPerRound) {
         this.maxCharsPerRound = maxCharsPerRound;
+    }
+
+    public int getTurnsOverride() {
+        return turnsOverride;
+    }
+
+    public void setTurnsOverride(int turnsOverride) {
+        this.turnsOverride = Math.max(0, turnsOverride);
     }
 
     public ChunkResolver getChunkResolver() {
