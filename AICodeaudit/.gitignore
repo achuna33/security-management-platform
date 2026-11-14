@@ -203,3 +203,5 @@ csharp-analysis-worker/publish-docker*/
 csharp-analysis-worker/bin/Release/net8.0/eval/
 csharp-analysis-worker/bin/Release/net8.0/publish-docker*/
 csharp-analysis-worker/bin/Release/net8.0/tests/
+csharp-analysis-worker/bin/Debug/net8.0/tests/
+csharp-analysis-worker/obj/**/PublishOutputs.*
