@@ -14,7 +14,9 @@ namespace AICodeaudit.CsharpAnalysisWorker.Taint;
 public sealed class CompilationTaintEngine
 {
     public const int DefaultMaxDepth = 8;
-    public const int MaxTrees = 1500;
+    /** 2026-11-14 sitecms 车次：SSCMS 全库 1756 个 .cs，旧上限 1500 静默截断 256 文件
+     *（DatabaseManager 等落库层被裁掉，跨帧链整体不可达）——提至 3000 容纳单仓单片。 */
+    public const int MaxTrees = 3000;
 
     private readonly AnalysisSpec _spec;
     private CSharpCompilation? _compilation;
@@ -161,9 +163,9 @@ public sealed class CompilationTaintEngine
         });
         try
         {
-            var tainted = incoming ?? new HashSet<ISymbol>(SymbolEqualityComparer.Default);
-            var seeds = SeedSourceParameters(symbol, tainted);
-            MarkSeededParameters(collector, method, symbol, seeds);
+        var tainted = incoming ?? new HashSet<ISymbol>(SymbolEqualityComparer.Default);
+        var seeds = SeedSourceParameters(symbol, tainted);
+        MarkSeededParameters(collector, method, symbol, seeds);
             new TaintWalker(_spec, facts, model, relative, remainingDepth, analyzed, state, tainted, this, collector,
                     CollectRejectingPathGuards(method))
                 .Visit(operation);
@@ -258,18 +260,131 @@ public sealed class CompilationTaintEngine
         TaintPathCollector path,
         SyntaxNode callSite)
     {
-        if (_compilation is null || remainingDepth <= 0 || callee.DeclaringSyntaxReferences.Length == 0)
+        if (_compilation is null || remainingDepth <= 0)
         {
             return;
         }
-        var syntax = callee.DeclaringSyntaxReferences[0].GetSyntax() as MethodDeclarationSyntax;
-        if (syntax is null)
+        var syntax = callee.DeclaringSyntaxReferences.Length > 0
+            ? callee.DeclaringSyntaxReferences[0].GetSyntax() as MethodDeclarationSyntax
+            : null;
+        var hasBody = syntax is { Body: not null } or { ExpressionBody: not null };
+        if (!hasBody)
         {
+            // 接口派发（2026-11-14 sitecms 车次）：调用点静态类型为接口（DI 注入的常见形态，
+            // 如 _databaseManager.GetCount(tableName) 声明类型 IDatabaseManager），声明处无
+            // 方法体——此前直接断链，实现类帧内的真实 sink（ExecuteScalar 拼接）全部漏报。
+            // 此处解析编译内实现类逐个入帧；非接口（外部程序集/无声明）维持原静默返回。
+            if (callee.ContainingType?.TypeKind == TypeKind.Interface)
+            {
+                foreach (var impl in ResolveImplementations(callee))
+                {
+                    // 接口形参与实现类形参是不同符号——incoming 污点集按位序（回退按名）
+                    // 重映射到实现类形参后入帧，否则实现帧内的参数引用全部对不上号。
+                    AnalyzeCallee(impl, facts, remainingDepth, analyzed, state,
+                        MapIncomingParameters(callee, impl, incoming), path, callSite);
+                }
+            }
             return;
         }
-        var model = _compilation.GetSemanticModel(syntax.SyntaxTree, ignoreAccessibility: true);
+        var model = _compilation.GetSemanticModel(syntax!.SyntaxTree, ignoreAccessibility: true);
         AnalyzeMethod(syntax, callee, model, facts, Rel(syntax.SyntaxTree.FilePath), remainingDepth - 1,
             analyzed, state, incoming, path, callSite);
+    }
+
+    /** 单接口方法最多派发的实现数（防御巨型接口的多实现爆炸；常规 DI 单实现）。 */
+    private const int MaxImplDispatch = 8;
+
+    /** 接口→实现类形参污点重映射（按位序，回退按名；对不上的丢弃保守漏报优于串号）。 */
+    private static HashSet<ISymbol> MapIncomingParameters(IMethodSymbol interfaceMethod,
+        IMethodSymbol implMethod, HashSet<ISymbol> incoming)
+    {
+        var mapped = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
+        for (var i = 0; i < interfaceMethod.Parameters.Length && i < implMethod.Parameters.Length; i++)
+        {
+            if (!incoming.Contains(interfaceMethod.Parameters[i]))
+            {
+                continue;
+            }
+            mapped.Add(implMethod.Parameters[i]);
+        }
+        if (mapped.Count == 0)
+        {
+            // 位序对不上时按名兜底（显式接口实现/可选参数改名场景）
+            foreach (var param in implMethod.Parameters)
+            {
+                if (interfaceMethod.Parameters.Any(p =>
+                        string.Equals(p.Name, param.Name, StringComparison.Ordinal)
+                        && incoming.Contains(p)))
+                {
+                    mapped.Add(param);
+                }
+            }
+        }
+        return mapped;
+    }
+
+    private List<INamedTypeSymbol>? _allTypes;
+    private readonly Dictionary<IMethodSymbol, List<IMethodSymbol>> _implCache =
+        new(SymbolEqualityComparer.Default);
+
+    /** 编译内实现类解析（FindImplementationForInterfaceMember；全类型清单惰性枚举一次并缓存）。 */
+    private IEnumerable<IMethodSymbol> ResolveImplementations(IMethodSymbol interfaceMethod)
+    {
+        if (_implCache.TryGetValue(interfaceMethod, out var cached))
+        {
+            return cached;
+        }
+        var impls = new List<IMethodSymbol>();
+        if (_allTypes == null)
+        {
+            var types = new List<INamedTypeSymbol>();
+            CollectTypes(_compilation!.Assembly.GlobalNamespace, types);
+            _allTypes = types;
+        }
+        foreach (var type in _allTypes)
+        {
+            if (type.TypeKind != TypeKind.Class || type.IsAbstract)
+            {
+                continue;
+            }
+            if (type.FindImplementationForInterfaceMember(interfaceMethod)
+                    is IMethodSymbol impl
+                && !SymbolEqualityComparer.Default.Equals(impl, interfaceMethod))
+            {
+                impls.Add(impl);
+                if (impls.Count >= MaxImplDispatch)
+                {
+                    break;
+                }
+            }
+        }
+        _implCache[interfaceMethod] = impls;
+        return impls;
+    }
+
+    private static void CollectTypes(INamespaceSymbol ns, List<INamedTypeSymbol> sink)
+    {
+        foreach (var type in ns.GetTypeMembers())
+        {
+            sink.Add(type);
+            foreach (var nested in type.GetTypeMembers())
+            {
+                CollectNested(nested, sink);
+            }
+        }
+        foreach (var child in ns.GetNamespaceMembers())
+        {
+            CollectTypes(child, sink);
+        }
+    }
+
+    private static void CollectNested(INamedTypeSymbol type, List<INamedTypeSymbol> sink)
+    {
+        sink.Add(type);
+        foreach (var nested in type.GetTypeMembers())
+        {
+            CollectNested(nested, sink);
+        }
     }
 
     /** 帧身份与 TaintWalker.LogicalId 同口径：csharp:{relative}#{Type}.{Method}。 */
@@ -482,14 +597,19 @@ public sealed class CompilationTaintEngine
             if (IsTainted(operation.Value))
             {
                 TaintTarget(operation.Target);
-                // 属性赋值形态 sink（cmd.CommandText = $"...{taint}..."）——赋值目标
-                // 文本命中 sink 目录（含对象初始化器经 VisitSimpleAssignment 的路径）
-                var sink = MatchSink(operation.Syntax, null, null);
+                // 属性赋值形态 sink（cmd.CommandText = $"...{taint}..." / searcher.Filter = …）——
+                // 2026-11-14：赋值目标短名 + 属性归属类型一并传入 MatchSink（此前仅整段文本
+                // contains，裸子串模式误命中同缀成员；类型可用时 "=Token"/类型模式精确命中）
+                var targetName = AssignmentTargetName(operation.Target);
+                var targetType = operation.Target is IPropertyReferenceOperation propertyRef
+                    ? propertyRef.Property?.ContainingType?.Name
+                    : null;
+                var sink = MatchSink(operation.Syntax, targetType, targetName);
                 if (sink != null)
                 {
                     var sanitized = (sink.Type == "SQL_INJECTION" && MethodHasSqlParameter(operation.Syntax))
                                     || GuardSuppressed(operation.Syntax);
-                    Emit(sink, operation.Syntax, AssignmentTargetName(operation.Target), sanitized,
+                    Emit(sink, operation.Syntax, targetName, sanitized,
                         operation.Value);
                 }
             }
@@ -875,6 +995,19 @@ public sealed class CompilationTaintEngine
             {
                 foreach (var pattern in sink.Patterns)
                 {
+                    // "=Token" 精确名约定（2026-11-14 sitecms 车次）：方法/属性/类型名
+                    // 精确等于 Token 才命中，不参与文本 contains——裸子串会命中
+                    // FilterXxx/IsCreateFilterGray 等同缀成员制造误报洪水。
+                    if (pattern.StartsWith("=", StringComparison.Ordinal))
+                    {
+                        var token = pattern.Substring(1);
+                        if ((name.Length > 0 && string.Equals(name, token, StringComparison.Ordinal))
+                            || (type.Length > 0 && string.Equals(type, token, StringComparison.Ordinal)))
+                        {
+                            return sink;
+                        }
+                        continue;
+                    }
                     if (name.Contains(pattern, StringComparison.Ordinal)
                         || display.Contains(pattern, StringComparison.Ordinal)
                         || type.Contains(pattern, StringComparison.Ordinal)
@@ -887,10 +1020,24 @@ public sealed class CompilationTaintEngine
             return null;
         }
 
-        private bool Matches(IEnumerable<string> patterns, IInvocationOperation op)
+        /// <summary>
+        /// 2026-11-14 sitecms 车次定位修复：此处原实现误调 MatchSink（sink 匹配器）——
+        /// 任何命中 sink 模式的调用都被误判为「净化器」并清空实参污点，随后同函数内的
+        /// sink 判定必然 argTainted=false。后果：resolved 类型 + 直接参数/局部变量污点的
+        /// 真阳性被系统性吞掉（仅接收者链污点形态免疫，如 request.Xxx 透传）。
+        /// 改为与 sink 同口径的符号维度模式匹配（方法名/类型名/全名/文本 contains）。
+        /// </summary>
+        private static bool Matches(IEnumerable<string> patterns, IInvocationOperation op)
         {
-            return MatchSink(op.Syntax, op.TargetMethod?.ContainingType?.Name, op.TargetMethod?.Name) != null
-                   && patterns.Any();
+            var name = op.TargetMethod?.Name ?? "";
+            var type = op.TargetMethod?.ContainingType?.Name ?? "";
+            var display = type.Length == 0 ? name : type + "." + name;
+            var text = op.Syntax.ToString();
+            return patterns.Any(p =>
+                (!string.IsNullOrEmpty(name) && name.Contains(p, StringComparison.Ordinal))
+                || (!string.IsNullOrEmpty(display) && display.Contains(p, StringComparison.Ordinal))
+                || (!string.IsNullOrEmpty(type) && type.Contains(p, StringComparison.Ordinal))
+                || (!string.IsNullOrEmpty(text) && text.Contains(p, StringComparison.Ordinal)));
         }
 
         private static bool MethodHasSqlParameter(SyntaxNode syntax)

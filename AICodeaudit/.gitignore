@@ -195,3 +195,11 @@ config/llm-benchmark.key
 # eval 语料运行时缓存——gold-diff 下载解压的真实仓库副本（ofbiz/linkis/fineract 等，
 # 26 万+文件 3.1G），按 README 指引可重建；语料标注(labels/cases)与种子正常入库
 eval/realworld-corpus/gold-diff/.cache/
+
+# C# worker 病态构建产物——tests 输出目录递归嵌套（构建路径 bug 产生的 tests/bin/.../tests/bin 树）、
+# publish 暂存目录、Release bin 内误拷的 eval 数据集/嵌套 tests 输出；均可重建
+csharp-analysis-worker/tests/bin/Debug/net8.0/tests/
+csharp-analysis-worker/publish-docker*/
+csharp-analysis-worker/bin/Release/net8.0/eval/
+csharp-analysis-worker/bin/Release/net8.0/publish-docker*/
+csharp-analysis-worker/bin/Release/net8.0/tests/

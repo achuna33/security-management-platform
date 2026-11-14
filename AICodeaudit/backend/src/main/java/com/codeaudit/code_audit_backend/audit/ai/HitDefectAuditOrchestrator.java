@@ -1477,7 +1477,7 @@ public class HitDefectAuditOrchestrator {
                 ctx.planCoordinator.onDefectDispatch(memberDefectId);
                 ctx.planCoordinator.onDefectDone(memberDefectId, !failed, failed, 0, 0L, 0L, 0L);
             } catch (Exception e) {
-                log.warn("组成员 plan 记账失败 defectId={}: {}", memberDefectId, e.getMessage());
+                log.warn("组成员 plan 记账失败 defectId={}：{}", memberDefectId, e.getMessage(), e);
             }
             if (failed) {
                 ctx.reporter.onFailed(HitDefectAuditIssuePayload.builder()
@@ -1532,7 +1532,7 @@ public class HitDefectAuditOrchestrator {
             ctx.planCoordinator.onDefectDispatch(vuln.getId());
             ctx.planCoordinator.onDefectDone(vuln.getId(), true, false, 0, 0L);
         } catch (Exception e) {
-            log.warn("熔断目标计划记账失败 defectId={}: {}", vuln.getId(), e.getMessage());
+            log.warn("熔断目标计划记账失败 defectId={}：{}", vuln.getId(), e.getMessage(), e);
         }
         ctx.skipped.incrementAndGet();
         ctx.completed.incrementAndGet();
@@ -1566,7 +1566,7 @@ public class HitDefectAuditOrchestrator {
             ctx.planCoordinator.onDefectDispatch(vuln.getId());
             ctx.planCoordinator.onDefectDone(vuln.getId(), true, false, 0, 0L);
         } catch (Exception e) {
-            log.warn("豁免目标计划记账失败 defectId={}: {}", vuln.getId(), e.getMessage());
+            log.warn("豁免目标计划记账失败 defectId={}：{}", vuln.getId(), e.getMessage(), e);
         }
         ctx.skipped.incrementAndGet();
         ctx.completed.incrementAndGet();

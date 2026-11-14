@@ -280,9 +280,18 @@ public class SupplementSourceRouter {
     }
 
     private List<CodeStoreMethodBlock> queryRows(Long projectId, String fileUuid, String signature) {
-        List<String> candidates = signature.startsWith("go:")
-                ? SignatureKeys.goLookupKeys(signature)
-                : CallChainSignatureUtils.allLookupKeys(signature);
+        List<String> candidates;
+        if (signature.startsWith("go:")) {
+            candidates = SignatureKeys.goLookupKeys(signature);
+        } else if (signature.startsWith("csharp:")) {
+            // 2026-11-14 sitecms 车次：C# 帧签名（csharp:<路径>#<Type>.<Method>）键族派发
+            candidates = SignatureKeys.csharpLookupKeys(signature);
+        } else {
+            candidates = new ArrayList<>(CallChainSignatureUtils.allLookupKeys(signature));
+            // C# 裸形态（Type.Method / 裸 Method）与 Java 无前缀可辨——追加 csharp 裸键候选
+            //（哈希查表廉价；同名歧义由 @L 行号/owner 消歧链路兜住）
+            candidates.addAll(SignatureKeys.csharpLookupKeys(signature));
+        }
         if (candidates.isEmpty()) {
             return new ArrayList<>();
         }

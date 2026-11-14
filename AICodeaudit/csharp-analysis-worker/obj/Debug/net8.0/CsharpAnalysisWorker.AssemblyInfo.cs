@@ -13,7 +13,7 @@ using System.Reflection;
 [assembly: System.Reflection.AssemblyCompanyAttribute("CsharpAnalysisWorker")]
 [assembly: System.Reflection.AssemblyConfigurationAttribute("Debug")]
 [assembly: System.Reflection.AssemblyFileVersionAttribute("1.0.0.0")]
-[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+d68e3965d69932e1fd1a3e62cc56b8b00091ce8d")]
+[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+c4a07d7f0321ccec785dbb0c44d21493f3f4f7d5")]
 [assembly: System.Reflection.AssemblyProductAttribute("CsharpAnalysisWorker")]
 [assembly: System.Reflection.AssemblyTitleAttribute("CsharpAnalysisWorker")]
 [assembly: System.Reflection.AssemblyVersionAttribute("1.0.0.0")]

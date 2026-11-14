@@ -330,6 +330,68 @@ class CallChainCodeExtractorTest {
         }
     }
 
+    /**
+     * 2026-11-14 其他语言覆盖分析：js: 逻辑签名（js:相对路径#导出符号[#行]）此前
+     * isJsSignature 全库零消费方——帧方法体恒空。镜像 PHP/Python 的脚本块切片行为。
+     */
+    @Test
+    void loadFullMethodBlock_jsSignatureSlicesAroundFunctionDeclaration() throws Exception {
+        StringBuilder js = new StringBuilder();
+        for (int i = 0; i < 60; i++) {
+            js.append("// padding line ").append(i).append('\n');
+        }
+        js.append("function getUser(id) {\n")
+                .append("  return db.query('SELECT * FROM users WHERE id = ' + id);\n")
+                .append("}\n");
+        for (int i = 0; i < 60; i++) {
+            js.append("// tail padding line ").append(i).append('\n');
+        }
+        js.append("const deleteUser = async (id) => {\n")
+                .append("  return db.execute('DELETE FROM users WHERE id = ' + id);\n")
+                .append("};\n");
+        Path artifact = tempDir.resolve("js-project.zip");
+        try (ZipOutputStream output = new ZipOutputStream(Files.newOutputStream(artifact))) {
+            output.putNextEntry(new ZipEntry("app/service/user.js"));
+            output.write(js.toString().getBytes(StandardCharsets.UTF_8));
+            output.closeEntry();
+        }
+        try (ProjectArchiveSession session = ProjectArchiveSession.open(
+                tempDir.toString(), artifact.getFileName().toString(), null)) {
+            assertTrue(session.isZipReady());
+
+            // 函数声明形态：定位 getUser，±40 行窗口（不漏函数体，非整文件起点）
+            String block = extractor.loadFullMethodBlock(session, "js:app/service/user.js#getUser");
+            assertNotNull(block, "js: 签名应经脚本通道取到方法块");
+            assertTrue(block.contains("function getUser(id)"));
+            assertTrue(block.contains("db.query"));
+            assertFalse(block.contains("// padding line 0\n"), "应为窗口切片而非整文件");
+
+            // 箭头函数形态：const deleteUser = async (id) => {...}
+            String arrow = extractor.loadFullMethodBlock(session, "js:app/service/user.js#deleteUser");
+            assertNotNull(arrow);
+            assertTrue(arrow.contains("deleteUser"), "箭头函数形态应可定位: " + arrow.substring(0, Math.min(80, arrow.length())));
+
+            // 对象限定形态 obj.method → 末段定位
+            String qualified = extractor.loadFullMethodBlock(session, "js:app/service/user.js#UserService.getUser");
+            assertNotNull(qualified);
+            assertTrue(qualified.contains("function getUser(id)"));
+
+            // 未知符号：退整文件（不返回 null）
+            String whole = extractor.loadFullMethodBlock(session, "js:app/service/user.js#nope");
+            assertNotNull(whole);
+            assertTrue(whole.contains("padding line 0"));
+        }
+    }
+
+    /** 2026-11-14：Python 上下文围栏此前回落 java——语言标签修正。 */
+    @Test
+    void supplementFence_pythonContextUsesPythonFence() {
+        assertEquals("python", CallChainAuditContext.builder()
+                .language("python").build().supplementFence());
+        assertEquals("javascript", CallChainAuditContext.builder()
+                .language("javascript").build().supplementFence());
+    }
+
     private static final String PHP_AFTER_GRAPH = "{"
             + "\"schemaVersion\":\"php-call-graph/v1\","
             + "\"language\":\"php\","

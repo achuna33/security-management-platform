@@ -11,6 +11,8 @@ sources:
       - "[FromBody]"
       - "[FromRoute]"
       - "[FromHeader]"
+      - "[FromForm]"
+      - "IFormFile"
     frameworks: [aspnet-core, aspnet-mvc, webforms]
   - id: classic_asp_request
     patterns:
@@ -98,8 +100,10 @@ sinks:
     type: SSRF
     severity: high
     patterns:
+      # 2026-11-14 sitecms 车次：裸子串 "GetAsync" 命中一切仓储方法（_repo.GetAsync）
+      # 造成 577 条 SSRF 洪水（精确率 3.6%）——删除；HttpClient 实例调用的接收者类型
+    # （ContainingType=HttpClient/HttpClientUtils）由 "HttpClient" 类型模式覆盖。
       - "HttpClient"
-      - "GetAsync"
       - "WebRequest.Create"
       - "WebClient"
     artifactKinds: [cs]
@@ -119,6 +123,12 @@ sinks:
     patterns:
       - "DirectorySearcher"
       - "DirectoryEntry"
+      # 属性赋值形态（searcher.Filter = "(uid=" + taint）——赋值行文本只含 Filter 不含类型名
+      # （基准 ldap 四例漏报根因，2026-10-23 基准驱动补充；SQL 的 CommandText 同款机制）。
+      # 2026-11-14 sitecms 车次：裸 contains "Filter" 误命中 FilterXxx/IsCreateFilterGray 等
+      # （3 条 LDAP 误报）——改为 "=Filter" 精确名约定（MatchSink = 前缀），赋值目标短名
+      # /属性名/方法名精确等于 Filter 才命中；符号可解析时 DirectorySearcher 类型模式兜底。
+      - "=Filter"
     artifactKinds: [cs]
   - id: asp_xss
     ruleCode: asp-xss

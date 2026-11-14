@@ -90,6 +90,36 @@ class SupplementBasenameFuzzyTest {
     }
 
     /**
+     * 2026-11-14 其他语言覆盖分析：.php/.cs 此前不进 basename 索引——PHP/Laravel 族
+     * 「类名=文件名」惯例下类名模糊回退空手；C# 同族（sitecms 车次）。
+     */
+    @Test
+    void archiveFuzzyFind_hitsPhpAndCsEntries(@TempDir Path dir) throws Exception {
+        String uuid = "fuzzy-php-cs.zip";
+        Path zip = dir.resolve(uuid);
+        try (ZipOutputStream zos = new ZipOutputStream(Files.newOutputStream(zip))) {
+            zos.putNextEntry(new ZipEntry("app/Services/UserService.php"));
+            zos.write("<?php\nclass UserService { public function find($id) { return $id; } }".getBytes("UTF-8"));
+            zos.closeEntry();
+            zos.putNextEntry(new ZipEntry("src/Controllers/HomeController.cs"));
+            zos.write("public partial class HomeController { }".getBytes("UTF-8"));
+            zos.closeEntry();
+        }
+        try (ProjectArchiveSession session = ProjectArchiveSession.open(dir.toString(), uuid, null)) {
+            assertTrue(session.isZipReady());
+            assertEquals(Collections.singletonList("app/Services/UserService.php"),
+                    session.fuzzyFindClassSourceEntries("UserService", 5));
+            assertEquals(Collections.singletonList("src/Controllers/HomeController.cs"),
+                    session.fuzzyFindClassSourceEntries("HomeController", 5));
+            // PHP 类源码回传走 loadClassSourceByEntry（含 fence 修正后由 chunk 格式化层处理）
+            ProjectArchiveSession.TextResourceResult php =
+                    session.loadClassSourceByEntry("app/Services/UserService.php");
+            assertNotNull(php);
+            assertTrue(php.getContent().contains("class UserService"));
+        }
+    }
+
+    /**
      * TODO-121 S8：配置类文本资源（yml/properties）认领 + 行位置锚（path##N）剥离。
      * 复现 AVUL-SAST-00015638：模型请求 application-druid.yml##11 曾因扩展名与锚双双落空。
      */

@@ -2,13 +2,20 @@ package com.codeaudit.code_audit_backend.analysis.plan;
 
 import lombok.Data;
 
-import java.util.ArrayList;
 import java.util.List;
+
 
 /**
  * S7/TODO-075：覆盖台账（INV-6）——「LLM 审计过」从不可证伪宣称变成可查询事实。
  * 三时点记账（派发/终态/跳过）；跳过必须带原因（响亮失败）；
  * mandatory 单元不受预算降档（预算触顶只能 SKIPPED 非 mandatory 或显式暴露批失败）。
+ * <p>
+ * 线程安全（2026-11 修复）：批量派发是多 worker 并发记账（dispatchOneTarget、组成员
+ * 回收、费用熔断短路同刻互踩），entries 原为裸 ArrayList，find() 遍历与 findOrCreate()
+ * 的 add 并发互踩抛 CME（message=null），曾在 budgetTripOneTarget 打断 markUnit 推进，
+ * 计划单元滞留 PENDING 致 INV-1 批末守门误杀整批。改 ConcurrentHashMap：computeIfAbsent
+ * 原子建账，顺带消灭并发下同 unitKey 重复条目；Entry 字段更新仍非原子（与原语义一致，
+ * 仅用于批末汇总，可容忍瞬时不一致）。
  */
 @Data
 public class CoverageLedger {
@@ -40,7 +47,9 @@ public class CoverageLedger {
         private long durationMs;
     }
 
-    private final List<Entry> entries = new ArrayList<Entry>();
+    /** unitKey → 台账条目；ConcurrentHashMap 见类注释（并发记账线程安全）。 */
+    private final java.util.concurrent.ConcurrentHashMap<String, Entry> entries =
+            new java.util.concurrent.ConcurrentHashMap<String, Entry>();
     private long batchTokenBudget;
 
     public Entry recordDispatch(String unitKey, boolean mandatory, AuditPlanUnit.DepthSuggestion depth) {
@@ -101,14 +110,14 @@ public class CoverageLedger {
         long llmCalls = 0;
         long toolCalls = 0;
         long durationMs = 0;
-        for (Entry entry : entries) {
+        for (Entry entry : entries.values()) {
             llmCalls += entry.getLlmCalls();
             toolCalls += entry.getToolCalls();
             durationMs += entry.getDurationMs();
         }
         long tokensIn = 0;
         long tokensOut = 0;
-        for (Entry entry : entries) {
+        for (Entry entry : entries.values()) {
             tokensIn += entry.getTokensIn();
             tokensOut += entry.getTokensOut();
         }
@@ -127,7 +136,7 @@ public class CoverageLedger {
             return false;
         }
         long used = 0;
-        for (Entry entry : entries) {
+        for (Entry entry : entries.values()) {
             used += entry.getTokensIn() + entry.getTokensOut();
         }
         return batchTokenBudget > 0 && used >= batchTokenBudget;
@@ -150,7 +159,7 @@ public class CoverageLedger {
             return 0;
         }
         int done = 0;
-        for (Entry entry : entries) {
+        for (Entry entry : entries.values()) {
             if (entry.getStatus() == EntryStatus.AUDITED || entry.getStatus() == EntryStatus.SKIPPED) {
                 done++;
             }
@@ -160,7 +169,7 @@ public class CoverageLedger {
 
     public int countBySkipReason(SkipReason reason) {
         int count = 0;
-        for (Entry entry : entries) {
+        for (Entry entry : entries.values()) {
             if (entry.getStatus() == EntryStatus.SKIPPED && entry.getSkipReason() == reason) {
                 count++;
             }
@@ -169,12 +178,11 @@ public class CoverageLedger {
     }
 
     private Entry findOrCreate(String unitKey, boolean mandatory) {
-        Entry entry = find(unitKey);
-        if (entry == null) {
-            entry = new Entry();
-            entry.setUnitKey(unitKey);
-            entries.add(entry);
-        }
+        Entry entry = entries.computeIfAbsent(unitKey, key -> {
+            Entry created = new Entry();
+            created.setUnitKey(key);
+            return created;
+        });
         if (mandatory) {
             entry.setMandatory(true);
         }
@@ -182,11 +190,6 @@ public class CoverageLedger {
     }
 
     private Entry find(String unitKey) {
-        for (Entry entry : entries) {
-            if (entry.getUnitKey().equals(unitKey)) {
-                return entry;
-            }
-        }
-        return null;
+        return entries.get(unitKey);
     }
 }

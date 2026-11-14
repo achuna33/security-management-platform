@@ -489,6 +489,9 @@ public class SupplementMethodService {
             n = n.substring(0, n.length() - ".java".length());
         } else if (n.endsWith(".class")) {
             n = n.substring(0, n.length() - ".class".length());
+        } else if (n.endsWith(".cs")) {
+            // 2026-11-14：C# 类源码标签剥离 .cs 后缀（sitecms 车次补码失败根因修复配套）
+            n = n.substring(0, n.length() - ".cs".length());
         }
         return n.isEmpty() ? null : n;
     }

@@ -167,6 +167,60 @@ class ArtifactContentImporterTest {
     }
 
     @Test
+    void importProject_csharpEntryProducesMethodBlocksAlignedWithWorkerLogicalId() throws Exception {
+        // 2026-11-14 sitecms 车次：.cs 此前走 other 文件级（block_count=0，补码全线 0 命中）
+        Path artifact = tempDir.resolve("csharp.zip");
+        try (ZipOutputStream zos = new ZipOutputStream(Files.newOutputStream(artifact))) {
+            put(zos, "src/SSCMS.Web/Controllers/Admin/SitesTablesController.RemoveCache.cs", (
+                    "using System.Threading.Tasks;\n"
+                            + "namespace SSCMS.Web.Controllers.Admin\n{\n"
+                            + "    public partial class SitesTablesController\n    {\n"
+                            + "        [HttpPost, Route(\"settings/sitesTables/{tableName}/actions/removeCache\")]\n"
+                            + "        public async Task<ActionResult<GetColumnsResult>> RemoveCache(string tableName)\n"
+                            + "        {\n"
+                            + "            return await _databaseManager.GetCount(tableName);\n"
+                            + "        }\n"
+                            + "    }\n}\n").getBytes(StandardCharsets.UTF_8));
+        }
+
+        ArtifactContentImporter.ImportResult result = importer.importProject(7L, "csharp.zip");
+        assertEquals(CodeStoreImportState.STATUS_READY, result.getStatus());
+        assertTrue(result.getBlockCount() > 0, "C# 条目应产出方法块");
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<CodeStoreMethodBlock>> blocksCaptor =
+                ArgumentCaptor.forClass((Class) List.class);
+        verify(methodBlockRepository, org.mockito.Mockito.atLeastOnce()).saveAll(blocksCaptor.capture());
+        List<CodeStoreMethodBlock> allBlocks = new ArrayList<>();
+        blocksCaptor.getAllValues().forEach(allBlocks::addAll);
+
+        List<CodeStoreMethodBlock> removeCache = new ArrayList<>();
+        for (CodeStoreMethodBlock b : allBlocks) {
+            if ("csharp".equals(b.getLanguage()) && "SitesTablesController".equals(b.getOwnerName())) {
+                removeCache.add(b);
+            }
+        }
+        assertTrue(removeCache.size() >= 2, "RemoveCache 应产出 canonical+variant 多行: " + removeCache.size());
+        assertTrue(removeCache.stream().anyMatch(b -> b.getSignature().equals(
+                        "csharp:src/SSCMS.Web/Controllers/Admin/SitesTablesController.RemoveCache.cs"
+                                + "#SitesTablesController.RemoveCache")),
+                "canonical 键应与 worker logicalId 权威形态一致: "
+                        + removeCache.stream().map(CodeStoreMethodBlock::getSignature).collect(java.util.stream.Collectors.toList()));
+        assertTrue(removeCache.stream().anyMatch(b -> "SitesTablesController.RemoveCache".equals(b.getSignature())),
+                "裸 Type.Method variant 应存在");
+        for (CodeStoreMethodBlock b : removeCache) {
+            assertNotNull(b.getStartLine());
+            assertNotNull(b.getEndLine());
+            assertTrue(b.getEndLine() >= b.getStartLine());
+        }
+        // 源文件行以 csharp 语言码落库
+        verify(sourceFileRepository, org.mockito.Mockito.atLeastOnce())
+                .save(org.mockito.ArgumentMatchers.argThat(f ->
+                        "csharp".equals(f.getLanguage())
+                                && f.getPath().endsWith("SitesTablesController.RemoveCache.cs")));
+    }
+
+    @Test
     void importProject_skipsWhenSameArtifactReady() throws Exception {
         writeZip("artifact.zip");
         CodeStoreImportState ready = new CodeStoreImportState();

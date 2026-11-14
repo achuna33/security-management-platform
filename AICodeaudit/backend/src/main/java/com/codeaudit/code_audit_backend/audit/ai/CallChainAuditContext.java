@@ -105,6 +105,10 @@ public class CallChainAuditContext {
         if (AuditLanguageResolver.PHP.equals(language)) {
             return "php";
         }
+        if (AuditLanguageResolver.PYTHON.equals(language)) {
+            // 2026-11-14 其他语言覆盖分析：此前回落 java（高亮错语言）
+            return "python";
+        }
         if (AuditLanguageResolver.CSHARP.equals(language)) {
             return "csharp";
         }

@@ -148,4 +148,54 @@ class AuditPlanAndCoverageTest {
                 () -> ledger.recordSkipped("u1", true, CoverageLedger.SkipReason.BUDGET_SAMPLE_UNSELECTED));
         ledger.recordSkipped("u2", false, CoverageLedger.SkipReason.BUDGET_SAMPLE_UNSELECTED);
     }
+
+    /**
+     * 2026-11 回归：批量派发多 worker 并发记账（8 线程同刻互踩 dispatch/audited/skipped
+     * + 费用熔断短路路径），裸 ArrayList 曾抛 CME（message=null）打断 markUnit 推进、
+     * INV-1 守门误杀整批。并发记账后：零异常、条目数恰等于单元数（无重复建账）。
+     */
+    @Test
+    void 台账_多worker并发记账_零异常无重复条目() throws Exception {
+        CoverageLedger ledger = new CoverageLedger();
+        int threads = 8;
+        int units = 300;
+        java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(threads);
+        java.util.concurrent.CountDownLatch startGate = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch doneGate = new java.util.concurrent.CountDownLatch(threads);
+        java.util.Queue<Throwable> failures = new java.util.concurrent.ConcurrentLinkedQueue<Throwable>();
+        for (int t = 0; t < threads; t++) {
+            final int worker = t;
+            pool.execute(() -> {
+                try {
+                    startGate.await();
+                    for (int i = 0; i < units; i++) {
+                        String unitKey = "vuln:" + i;
+                        // 派发时点记账（熔断/正常派发两路都走 recordDispatch）
+                        ledger.recordDispatch(unitKey, true, AuditPlanUnit.DepthSuggestion.DEEP);
+                        // 终态记账交错：偶数单元审计完成，奇数单元非强制跳过
+                        if (i % 2 == 0) {
+                            ledger.recordAudited(unitKey, 100, 50, 1, 0, 200);
+                        } else {
+                            ledger.recordSkippedIfNonMandatory(unitKey, false,
+                                    CoverageLedger.SkipReason.SCOPE_BUDGET);
+                        }
+                        // 熔断短路场景同时有汇总读（budgetTrip 后并发读护栏）
+                        ledger.budgetExhausted(unitKey, false);
+                    }
+                } catch (Throwable failure) {
+                    failures.add(failure);
+                } finally {
+                    doneGate.countDown();
+                }
+            });
+        }
+        startGate.countDown();
+        assertTrue(doneGate.await(30, java.util.concurrent.TimeUnit.SECONDS));
+        pool.shutdownNow();
+        // 零异常：CME/NPE 任一出现即回归失败
+        assertTrue(failures.isEmpty(), () -> "并发记账出现异常: " + failures.peek());
+        // 无重复条目：并发 computeIfAbsent 恰好每 unitKey 一条（旧 find-then-add 可重复）
+        assertEquals(units, ledger.getEntries().size());
+        assertEquals(1.0, ledger.coverageRate(), 1e-9);
+    }
 }

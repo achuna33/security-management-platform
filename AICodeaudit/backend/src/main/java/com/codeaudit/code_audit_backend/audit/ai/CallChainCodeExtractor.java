@@ -648,6 +648,90 @@ public class CallChainCodeExtractor {
         return lower.endsWith(".php");
     }
 
+    /** 2026-11-14：JS/TS 条目提示（与 SCRIPT_SOURCE_EXTS 的 js/ts 家族对齐）。 */
+    private static boolean isJsEntry(String entryHint) {
+        if (entryHint == null) {
+            return false;
+        }
+        String lower = entryHint.trim().toLowerCase(java.util.Locale.ROOT);
+        return lower.endsWith(".js") || lower.endsWith(".mjs") || lower.endsWith(".cjs")
+                || lower.endsWith(".ts") || lower.endsWith(".jsx") || lower.endsWith(".tsx");
+    }
+
+    /**
+     * 2026-11-14 其他语言覆盖分析：JS 帧方法块（js:相对路径#导出符号[#行]）。
+     * 与 PHP/Python 同款：脚本源全文 → 函数声明行定位 → ±40 行窗口，找不到退整文件。
+     */
+    private String resolveJsScriptBlock(ProjectArchiveSession session,
+                                        String logicalSignature,
+                                        String entryHint,
+                                        String lineHint) {
+        String file = jsFilePath(logicalSignature, entryHint);
+        if (!StringUtils.hasText(file) || session == null) {
+            return null;
+        }
+        ProjectArchiveSession.TextResourceResult text = session.loadScriptSourceResource(file);
+        if (text == null || !StringUtils.hasText(text.getContent())) {
+            return null;
+        }
+        String method = jsMethodName(logicalSignature);
+        if (!StringUtils.hasText(method)) {
+            return text.getContent();
+        }
+        Integer center = parsePositiveLine(lineHint);
+        if (center == null) {
+            center = findJsFunctionLine(text.getContent(), method);
+        }
+        if (center == null) {
+            return text.getContent();
+        }
+        return sliceAroundLine(text.getContent(), center.intValue(), 40);
+    }
+
+    private static String jsFilePath(String logicalSignature, String entryHint) {
+        if (StringUtils.hasText(entryHint) && isJsEntry(entryHint) && entryHint.indexOf('#') < 0) {
+            return entryHint.trim();
+        }
+        if (!AuditLanguageResolver.isJsSignature(logicalSignature)) {
+            return entryHint;
+        }
+        String rest = logicalSignature.substring(AuditLanguageResolver.JS_SIGNATURE_PREFIX.length());
+        int hash = rest.indexOf('#');
+        return hash >= 0 ? rest.substring(0, hash) : rest;
+    }
+
+    private static String jsMethodName(String logicalSignature) {
+        String raw = phpMethodName(logicalSignature);
+        if (!StringUtils.hasText(raw)) {
+            return "";
+        }
+        // obj.method / Class.method → 末段（声明处只出现方法名）
+        int dot = raw.lastIndexOf('.');
+        return dot >= 0 ? raw.substring(dot + 1) : raw;
+    }
+
+    /** JS/TS 函数声明形态：function / async function / 对象字面量 name: function / 箭头 const|let|var name =。 */
+    private static Integer findJsFunctionLine(String content, String method) {
+        String[] lines = content.split("\n", -1);
+        String quoted = java.util.regex.Pattern.quote(method);
+        java.util.regex.Pattern[] patterns = {
+                java.util.regex.Pattern.compile(
+                        "(async\\s+)?function\\s+" + quoted + "\\b"),
+                java.util.regex.Pattern.compile(
+                        "\\b" + quoted + "\\s*:\\s*(async\\s*)?function\\b"),
+                java.util.regex.Pattern.compile(
+                        "(const|let|var)\\s+" + quoted + "\\s*=\\s*(async\\s*)?(\\(|function\\b)"),
+        };
+        for (java.util.regex.Pattern pattern : patterns) {
+            for (int i = 0; i < lines.length; i++) {
+                if (pattern.matcher(lines[i]).find()) {
+                    return Integer.valueOf(i + 1);
+                }
+            }
+        }
+        return null;
+    }
+
     /**
      * PHP 帧：按 {@code loadScriptSourceResource} 读 UTF-8 全文。
      * file-scope 用整文件；有函数名时以行号为中心 ±40 行，找不到则整文件。均为 PROJECT。
@@ -843,6 +927,12 @@ public class CallChainCodeExtractor {
             // 此前无人分发，落到 Java 语义必然取空 → 帧方法体永远缺失。与 PHP 同款脚本块解析。
             if (AuditLanguageResolver.isPythonSignature(logicalSignature)) {
                 return resolvePythonScriptBlock(session, logicalSignature, entryHint, lineHint);
+            }
+            // 2026-11-14 其他语言覆盖分析：NODE_SAST 逻辑签名（js:相对路径#导出符号[#行]）
+            // isJsSignature 此前全库零消费方——帧方法体恒空，仅路径形态点名可走脚本通道。
+            // 与 PHP/Python 同款脚本块解析（函数声明行定位 + ±40 行窗口，找不到退整文件）。
+            if (AuditLanguageResolver.isJsSignature(logicalSignature) || isJsEntry(entryHint)) {
+                return resolveJsScriptBlock(session, logicalSignature, entryHint, lineHint);
             }
             return session.resolveMethodBlock(logicalSignature, entryHint).getMethodBlock();
         }

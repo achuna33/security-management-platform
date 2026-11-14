@@ -3,6 +3,7 @@ package com.codeaudit.code_audit_backend.audit.ai.codestore;
 import com.codeaudit.code_audit_backend.audit.ai.CallChainSignatureUtils;
 import com.codeaudit.code_audit_backend.audit.ai.ProjectArchiveSession;
 import com.codeaudit.code_audit_backend.audit.parser.CodeParser;
+import com.codeaudit.code_audit_backend.utils.archive.ArchiveEntryUtils;
 import com.codeaudit.code_audit_backend.entity.CodeStoreImportState;
 import com.codeaudit.code_audit_backend.entity.CodeStoreMethodBlock;
 import com.codeaudit.code_audit_backend.entity.CodeStoreSourceFile;
@@ -187,6 +188,10 @@ public class ArtifactContentImporter {
                     stat = importJavaEntry(blobs, session, projectId, fileUuid, name);
                 } else if ("go".equals(language)) {
                     stat = importGoEntry(blobs, session, projectId, fileUuid, name, goModule);
+                } else if ("csharp".equals(language)) {
+                    // 2026-11-14 sitecms 车次：C# 方法块入库（此前走 other 文件级，
+                    // sitecms block_count=0，supplement_methods 全线 0 命中）
+                    stat = importCsharpEntry(blobs, session, projectId, fileUuid, name);
                 } else {
                     importOtherEntry(blobs, session, projectId, fileUuid, name, language);
                     stat = new long[] {0, 0};
@@ -288,9 +293,57 @@ public class ArtifactContentImporter {
     }
 
     /**
-     * 其余条目(XML/properties/配置/前端源码等文本资源):文件级正文入库(§6.2.1 能力矩阵
-     * "XML/properties 等资源 ✅ 文件表");非文本扩展名仅记行,正文为空走归档兜底。
+     * C# 条目方法块入库（2026-11-14 sitecms 车次补码失败根因修复）。
+     * 切片源 {@link CsharpMethodScanner}（行驱动状态机）；索引键
+     * {@link SignatureKeys#csharpIndexKeys}——canonical 与 C# worker logicalId
+     * （csharp:&lt;相对路径&gt;#&lt;Type&gt;.&lt;Method&gt;）权威形态对齐。
+     * 返回 {新增方法块行数, blob 新写字节}。
      */
+    private long[] importCsharpEntry(ContentBlobStore blobs, ProjectArchiveSession session,
+                                     long projectId, String fileUuid, String entryName) {
+        String content = session.readEntryText(entryName, fileSizeCap);
+        List<CsharpMethodScanner.MethodView> decls = CsharpMethodScanner.scan(content);
+        CodeStoreSourceFile fileRow = upsertSourceFile(blobs, projectId, fileUuid, entryName, "csharp", content);
+        if (decls.isEmpty() || fileRow == null || unchangedSkipBlocks(projectId, fileUuid, entryName,
+                content != null ? SignatureKeys.sha256Hex(content) : null, fileRow)) {
+            return new long[] {0, 0};
+        }
+        String normalizedEntry = ArchiveEntryUtils.normalizeEntryPath(entryName);
+        String[] lines = (content != null ? content : "")
+                .replace("\r\n", "\n").replace('\r', '\n').split("\n", -1);
+        List<CodeStoreMethodBlock> rows = new ArrayList<>();
+        long newBytes = 0;
+        for (CsharpMethodScanner.MethodView decl : decls) {
+            if (rows.size() >= maxBlocksPerFile) {
+                log.warn("单文件方法块超过护栏,截断 entry={} projectId={}", entryName, projectId);
+                break;
+            }
+            if (decl.startLine < 1 || decl.endLine > lines.length || decl.startLine > decl.endLine) {
+                continue;
+            }
+            StringBuilder block = new StringBuilder();
+            for (int ln = decl.startLine; ln <= decl.endLine; ln++) {
+                block.append(lines[ln - 1]).append('\n');
+            }
+            String blockText = block.toString();
+            String contentKey;
+            if (blobs.containsText(projectId, SignatureKeys.sha256Hex(blockText))) {
+                contentKey = SignatureKeys.sha256Hex(blockText);
+            } else {
+                contentKey = blobs.putText(projectId, blockText);
+                newBytes += blockText.getBytes(StandardCharsets.UTF_8).length;
+            }
+            List<String> keys = SignatureKeys.csharpIndexKeys(normalizedEntry, decl.className, decl.methodName);
+            for (int i = 0; i < keys.size(); i++) {
+                rows.add(blockRow(projectId, fileUuid, fileRow.getId(), entryName, "csharp",
+                        keys.get(i), i == 0 ? CodeStoreMethodBlock.KIND_CANONICAL : CodeStoreMethodBlock.KIND_VARIANT,
+                        decl.className, decl.startLine, decl.endLine, contentKey,
+                        blockText.getBytes(StandardCharsets.UTF_8).length));
+            }
+        }
+        replaceBlocks(projectId, fileUuid, entryName, rows);
+        return new long[] {rows.size(), newBytes};
+    }
     private void importOtherEntry(ContentBlobStore blobs, ProjectArchiveSession session,
                                   long projectId, String fileUuid, String entryName, String language) {
         String content = isTextResourceEntry(entryName)

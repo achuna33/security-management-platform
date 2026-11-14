@@ -276,7 +276,10 @@ public class ProjectArchiveSession implements AutoCloseable {
                 if (entry == null || entry.isDirectory()) {
                     return null;
                 }
-                if (normalized.endsWith(".java")) {
+                if (normalized.endsWith(".java")
+                        // 2026-11-14 其他语言覆盖分析：.cs/.php 类名模糊命中后的整类读取
+                        //（basename 索引已收录，读取面此前只认 .java → fuzzy 命中仍取不到码）
+                        || normalized.endsWith(".cs") || normalized.endsWith(".php")) {
                     try (InputStream in = zipFile.getInputStream(entry)) {
                         byte[] bytes = readEntryBytes(in, MAX_TEXT_RESOURCE_BYTES);
                         String content = new String(bytes, StandardCharsets.UTF_8);
@@ -655,7 +658,12 @@ public class ProjectArchiveSession implements AutoCloseable {
         }
     }
 
-    /** 提取归档条目的类 basename（仅 .java/.class 条目；内部类保留 {@code Outer$Inner} 形态）。 */
+    /**
+     * 提取归档条目的类 basename（.java/.class/.cs 条目；内部类保留 {@code Outer$Inner} 形态）。
+     * 2026-11-14 sitecms 车次补码失败根因修复：.cs 此前不进 basename 索引——C# 项目
+     * 类名模糊回退（补码最后一条整文件救线）永远空手，闭包外点名全部 OUT_OF_CLOSURE。
+     * C# 一文件可含多类型，索引按文件名 stem 归并（partial 分文件与类同名的惯例形态）。
+     */
     private static String classEntryBaseName(String entryName) {
         String n = entryName;
         int slash = Math.max(n.lastIndexOf('/'), n.lastIndexOf('\\'));
@@ -664,6 +672,12 @@ public class ProjectArchiveSession implements AutoCloseable {
             base = base.substring(0, base.length() - ".class".length());
         } else if (base.endsWith(".java")) {
             base = base.substring(0, base.length() - ".java".length());
+        } else if (base.endsWith(".cs")) {
+            base = base.substring(0, base.length() - ".cs".length());
+        } else if (base.endsWith(".php")) {
+            // 2026-11-14 其他语言覆盖分析：PHP 类名→文件名同惯例强（Laravel/ThinkPHP 族），
+            // 类名模糊回退此前对 .php 空手
+            base = base.substring(0, base.length() - ".php".length());
         } else {
             return null;
         }
@@ -674,9 +688,41 @@ public class ProjectArchiveSession implements AutoCloseable {
      * 格式化为补码短消息中的类源码段落。
      */
     public static String formatClassSourceSupplementChunk(String classFqn, String entryPath, String content) {
+        return formatClassSourceSupplementChunk(classFqn, entryPath, content, null);
+    }
+
+    /** 围栏语言按条目扩展名自适应（.cs/.php/.py；缺省沿用 java 兼容旧行为）。 */
+    public static String formatClassSourceSupplementChunk(String classFqn, String entryPath, String content,
+                                                          String fenceOverride) {
         String label = classFqn != null ? classFqn : (entryPath != null ? entryPath : "unknown");
         String body = content != null ? content : "";
-        return "### 补充类源码: " + label + "\n```java\n" + body + "\n```";
+        String fence = fenceOverride != null && !fenceOverride.trim().isEmpty()
+                ? fenceOverride.trim()
+                : fenceForEntry(entryPath);
+        return "### 补充类源码: " + label + "\n```" + fence + "\n" + body + "\n```";
+    }
+
+    /** 2026-11-14：整类源码围栏按扩展名（.cs→csharp/.php→php/.py→python，缺省 java）。 */
+    static String fenceForEntry(String entryPath) {
+        if (entryPath == null) {
+            return "java";
+        }
+        String lower = entryPath.toLowerCase(Locale.ROOT);
+        if (lower.endsWith(".cs")) {
+            return "csharp";
+        }
+        if (lower.endsWith(".php")) {
+            return "php";
+        }
+        if (lower.endsWith(".py")) {
+            return "python";
+        }
+        if (lower.endsWith(".js") || lower.endsWith(".mjs") || lower.endsWith(".cjs")
+                || lower.endsWith(".ts") || lower.endsWith(".jsx") || lower.endsWith(".tsx")
+                || lower.endsWith(".vue")) {
+            return "javascript";
+        }
+        return "java";
     }
 
     /**
@@ -875,7 +921,9 @@ public class ProjectArchiveSession implements AutoCloseable {
      * G2（2026-11-04 复核批量排查）：补 .py——PYTHON_SAST 逻辑签名的方法块取码
      * 走脚本源通道，缺失导致帧内方法体永远为空（P115 全部复核的根因之一）。 */
     private static final String[] SCRIPT_SOURCE_EXTS = {
-            ".php", ".js", ".ts", ".jsx", ".tsx", ".mjs", ".cjs", ".py"
+            ".php", ".js", ".ts", ".jsx", ".tsx", ".mjs", ".cjs", ".py",
+            // 2026-11-14 其他语言覆盖分析：vue 单文件组件（script 块补码面可达）
+            ".vue"
     };
 
     /**

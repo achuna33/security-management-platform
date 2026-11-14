@@ -212,10 +212,7 @@ public class AuditBatchPlanCoordinator {
 
     private java.util.Set<String> ledgerUnitKeys() {
         java.util.Set<String> keys = new java.util.LinkedHashSet<String>();
-        for (com.codeaudit.code_audit_backend.analysis.plan.CoverageLedger.Entry entry
-                : ledger.getEntries()) {
-            keys.add(entry.getUnitKey());
-        }
+        keys.addAll(ledger.getEntries().keySet());
         return keys;
     }
 

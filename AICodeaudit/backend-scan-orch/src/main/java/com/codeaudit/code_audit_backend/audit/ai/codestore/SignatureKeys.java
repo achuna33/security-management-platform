@@ -155,6 +155,10 @@ public final class SignatureKeys {
         if (lower.endsWith(".go")) {
             return "go";
         }
+        if (lower.endsWith(".cs")) {
+            // 2026-11-14 sitecms 车次：C# 方法块入库（此前走 other 文件级，补码 0 命中）
+            return "csharp";
+        }
         if (lower.endsWith(".php")) {
             return "php";
         }
@@ -165,5 +169,82 @@ public final class SignatureKeys {
             return "python";
         }
         return "other";
+    }
+
+    /**
+     * 导入侧：为一个 C# 方法声明生成 canonical + variant 键（首元素为 canonical）。
+     * 2026-11-14 sitecms 车次补码失败根因修复（方法块层）：与 C# worker
+     * logicalId（{@code csharp:<相对路径>#<Type>.<Method>}，见
+     * CsharpCallGraphPersistenceService 的帧签名权威形态）及 Go 键族先例对齐。
+     * <ul>
+     *   <li>canonical: {@code csharp:<relativePath>#<Type>.<Method>}</li>
+     *   <li>variant: {@code csharp:<Type>.<Method>}、{@code <Type>.<Method>}、裸名 {@code <Method>}</li>
+     * </ul>
+     */
+    public static List<String> csharpIndexKeys(String relativePath, String typeName, String methodName) {
+        Set<String> keys = new LinkedHashSet<>();
+        if (typeName == null || typeName.trim().isEmpty()
+                || methodName == null || methodName.trim().isEmpty()) {
+            return new ArrayList<>(keys);
+        }
+        String type = typeName.trim();
+        String method = methodName.trim();
+        String member = type + "." + method;
+        String rel = relativePath == null ? "" : relativePath.trim();
+        if (!rel.isEmpty()) {
+            keys.add("csharp:" + rel + "#" + member);
+        }
+        keys.add("csharp:" + member);
+        keys.add(member);
+        keys.add(method);
+        return new ArrayList<>(keys);
+    }
+
+    /** 查询侧：把模型给的 C# hint 归一为候选键（与 csharpIndexKeys 形态镜像，最具体在前）。 */
+    public static List<String> csharpLookupKeys(String hint) {
+        Set<String> keys = new LinkedHashSet<>();
+        if (hint == null || hint.trim().isEmpty()) {
+            return new ArrayList<>(keys);
+        }
+        // 剥 @L 行号后缀与 "(...)" 参数段（模型常带签名参数或行号复制）
+        String h = hint.trim();
+        h = h.replaceAll("@L\\d+$", "");
+        int paren = h.indexOf('(');
+        if (paren > 0) {
+            h = h.substring(0, paren).trim();
+        }
+        if (h.isEmpty()) {
+            return new ArrayList<>(keys);
+        }
+        if (h.startsWith("csharp:")) {
+            String body = h.substring("csharp:".length());
+            int hash = body.indexOf('#');
+            if (hash > 0) {
+                keys.add("csharp:" + body);
+                keys.add("csharp:" + body.substring(hash + 1).trim());
+                addMemberForms(keys, body.substring(hash + 1).trim());
+            } else {
+                keys.add("csharp:" + body);
+                addMemberForms(keys, body);
+            }
+        } else if (h.indexOf('#') > 0) {
+            // 缺 csharp: 前缀的完整形态 path#Type.Method
+            String member = h.substring(h.indexOf('#') + 1).trim();
+            keys.add("csharp:" + h);
+            keys.add("csharp:" + member);
+            addMemberForms(keys, member);
+        } else {
+            // Type.Method / Ns.Type.Method / 裸 Method
+            keys.add(h);
+            int dot = h.lastIndexOf('.');
+            if (dot > 0) {
+                keys.add(h.substring(dot + 1));
+                int prevDot = h.lastIndexOf('.', dot - 1);
+                if (prevDot >= 0) {
+                    keys.add(h.substring(prevDot + 1));
+                }
+            }
+        }
+        return new ArrayList<>(keys);
     }
 }

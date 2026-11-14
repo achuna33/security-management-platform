@@ -105,9 +105,69 @@ class SignatureKeysTest {
         assertEquals("java", SignatureKeys.languageOfEntry("src/A.java"));
         assertEquals("java", SignatureKeys.languageOfEntry("lib/Boot.class"));
         assertEquals("go", SignatureKeys.languageOfEntry("svc/handler.go"));
+        assertEquals("csharp", SignatureKeys.languageOfEntry("src/SSCMS.Web/Controllers/HomeController.cs"));
         assertEquals("php", SignatureKeys.languageOfEntry("app/index.php"));
         assertEquals("javascript", SignatureKeys.languageOfEntry("app/main.mjs"));
         assertEquals("other", SignatureKeys.languageOfEntry("config/app.xml"));
         assertFalse("other".equals(SignatureKeys.languageOfEntry("a.JAVA")));
+    }
+
+    // ───────────── 2026-11-14 sitecms 车次：C# 键族（index/lookup 形态镜像） ─────────────
+
+    @Test
+    void csharpIndexKeys_canonicalAlignsWithWorkerLogicalId() {
+        List<String> keys = SignatureKeys.csharpIndexKeys(
+                "src/SSCMS.Web/Controllers/Admin/Cms/Channels/ChannelsController.Update.cs",
+                "ChannelsController", "Update");
+        // canonical 与 C# worker logicalId（csharp:<路径>#<Type>.<Method>）权威形态一致
+        assertEquals("csharp:src/SSCMS.Web/Controllers/Admin/Cms/Channels/ChannelsController.Update.cs"
+                + "#ChannelsController.Update", keys.get(0));
+        assertEquals("csharp:ChannelsController.Update", keys.get(1));
+        assertEquals("ChannelsController.Update", keys.get(2));
+        assertEquals("Update", keys.get(3));
+        assertEquals(4, keys.size());
+    }
+
+    @Test
+    void csharpLookupKeys_fullFrameSignatureHitsCanonical() {
+        List<String> keys = SignatureKeys.csharpLookupKeys(
+                "csharp:src/A/B.cs#SitesTablesController.RemoveCache");
+        assertEquals("csharp:src/A/B.cs#SitesTablesController.RemoveCache", keys.get(0));
+        assertTrue(keys.contains("csharp:SitesTablesController.RemoveCache"));
+        assertTrue(keys.contains("SitesTablesController.RemoveCache"));
+        assertTrue(keys.contains("RemoveCache"));
+    }
+
+    @Test
+    void csharpLookupKeys_stripsParamsAndLineSuffix() {
+        List<String> keys = SignatureKeys.csharpLookupKeys(
+                "csharp:src/A/B.cs#ChannelsController.Update(string, UpdateRequest)@L23");
+        assertEquals("csharp:src/A/B.cs#ChannelsController.Update", keys.get(0),
+                "参数段与 @L 行号后缀应剥离");
+        assertTrue(keys.contains("ChannelsController.Update"));
+    }
+
+    @Test
+    void csharpLookupKeys_bareTypeMethodForm() {
+        List<String> keys = SignatureKeys.csharpLookupKeys("ChannelsController.Update");
+        assertTrue(keys.contains("ChannelsController.Update"));
+        assertTrue(keys.contains("Update"));
+        // 命名空间形态 Ns.Type.Method → Type.Method 兜底
+        List<String> nsForm = SignatureKeys.csharpLookupKeys("SSCMS.Web.ChannelsController.Update");
+        assertTrue(nsForm.contains("ChannelsController.Update"));
+    }
+
+    @Test
+    void csharpIndexLookupMirror_anyWorkerFormHitsIndex() {
+        // 镜像断言：worker 帧签名原样、参数+行号形态、裸 Type.Method 形态
+        // 三种 hint 至少命中 import 键集的一条
+        List<String> index = SignatureKeys.csharpIndexKeys("src/X/Y.cs", "FooController", "Bar");
+        assertTrue(overlap(index, SignatureKeys.csharpLookupKeys("csharp:src/X/Y.cs#FooController.Bar")));
+        assertTrue(overlap(index, SignatureKeys.csharpLookupKeys("csharp:src/X/Y.cs#FooController.Bar(int)@L7")));
+        assertTrue(overlap(index, SignatureKeys.csharpLookupKeys("FooController.Bar")));
+    }
+
+    private static boolean overlap(List<String> a, List<String> b) {
+        return a.stream().anyMatch(b::contains);
     }
 }

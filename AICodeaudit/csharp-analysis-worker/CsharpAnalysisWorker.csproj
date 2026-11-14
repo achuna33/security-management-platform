@@ -14,7 +14,9 @@
   </ItemGroup>
   <ItemGroup>
     <Compile Remove="tests/**" />
-    <None Include="tests/**" />
+    <!-- 2026-11-14：tests/bin 递归内容拷贝修复——根目录跑过 dotnet test 后 tests/bin
+         嵌套输出被 None 通配吞入，逐层复制至路径超长（MSB3021）。排除 build 产物目录。 -->
+    <None Include="tests/**" Exclude="tests/bin/**;tests/obj/**" />
     <None Update="Specs\**\*">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
