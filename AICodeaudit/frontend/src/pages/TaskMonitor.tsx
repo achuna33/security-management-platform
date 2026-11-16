@@ -1,5 +1,5 @@
 import { summarizeChainDispositions, type ChainDispositionView } from '../utils/chainDispositions';
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Button,
   Progress,
@@ -23,6 +23,15 @@ import {
   type StageEvent,
   type TaskProgressWithEvents,
 } from '../utils/scanTaskProgress';
+
+/** 服务端分页响应（/api/audit-tasks?page=N）：与 CodeRepositoryController 分页壳同构。 */
+interface PagedTasks {
+  items: TaskItem[];
+  total: number;
+  page: number;
+  size: number;
+  totalPages: number;
+}
 
 interface TaskItem {
   id: number;
@@ -98,6 +107,9 @@ const TaskMonitor: React.FC<Props> = ({ embedded = false }) => {
   const [metrics, setMetrics] = useState<TaskMetrics | null>(null);
   const [patrolMetrics, setPatrolMetrics] = useState<PatrolMetrics | null>(null);
   const [statusFilter, setStatusFilter] = useState<string>('all');
+  // 服务端分页（避免全量清单 5s 轮询对后端的线性压力）：当前页 + 总数
+  const [page, setPage] = useState<number>(1);
+  const [total, setTotal] = useState<number>(0);
   const [loading, setLoading] = useState<boolean>(true);
   const [errorText, setErrorText] = useState<string>('');
   const [workerLogTaskId, setWorkerLogTaskId] = useState<number | null>(null);
@@ -130,13 +142,16 @@ const TaskMonitor: React.FC<Props> = ({ embedded = false }) => {
         setLoading(true);
       }
       setErrorText('');
-      const [taskList, metricsResp, patrolResp] = await Promise.all([
-        get<TaskItem[]>('/api/audit-tasks'),
+      // 服务端分页：只拉当前页（page 从 0 起），状态过滤下推到 SQL；最新在前由后端 order by 保证
+      const query = `/api/audit-tasks?page=${page - 1}&size=10`
+        + (statusFilter !== 'all' ? `&status=${encodeURIComponent(statusFilter)}` : '');
+      const [pagedResp, metricsResp, patrolResp] = await Promise.all([
+        get<PagedTasks>(query),
         get<TaskMetrics>('/api/audit-tasks/metrics').catch(() => null),
         get<PatrolMetrics>('/api/ai-audit/entry-patrol/queue-metrics').catch(() => null),
       ]);
-      // 最新任务优先展示（运行中任务通常 id 最新，避免被分页挤到末页不可见）
-      setTasks([...(taskList || [])].sort((a, b) => b.id - a.id));
+      setTasks(pagedResp?.items || []);
+      setTotal(pagedResp?.total || 0);
       setMetrics(metricsResp);
       setPatrolMetrics(patrolResp);
       // 已展开行：随轮询联动刷新真实阶段时间线（运行中阶段耗时/明细持续推进）
@@ -146,7 +161,7 @@ const TaskMonitor: React.FC<Props> = ({ embedded = false }) => {
     } finally {
       setLoading(false);
     }
-  }, [fetchProgress]);
+  }, [fetchProgress, page, statusFilter]);
 
   useEffect(() => {
     loadData(true);
@@ -156,18 +171,8 @@ const TaskMonitor: React.FC<Props> = ({ embedded = false }) => {
     return () => window.clearInterval(timer);
   }, [loadData]);
 
-  const filteredTasks = useMemo(() => {
-    if (statusFilter === 'all') {
-      return tasks;
-    }
-    return tasks.filter((task) => normalizeStatus(task.status) === statusFilter);
-  }, [tasks, statusFilter]);
-
-  const fallbackRunning = tasks.filter((task) => normalizeStatus(task.status) === 'running').length;
-  const fallbackPending = tasks.filter((task) => normalizeStatus(task.status) === 'pending').length;
-  const fallbackFailed = tasks.filter((task) => normalizeStatus(task.status) === 'failed').length;
-  const fallbackTimeout = tasks.filter((task) => normalizeStatus(task.status) === 'timeout').length;
-
+  // 服务端分页后状态过滤已下推 SQL，列表即当前筛选页；KPI 计数只信 metrics 端点
+  //（页内数据计数无全局意义）
   const patrolRunning = patrolMetrics?.runningCount ?? 0;
   const patrolPending = patrolMetrics?.pendingCount ?? 0;
   const patrolDeep = patrolMetrics?.deepAuditActiveProjects ?? 0;
@@ -177,19 +182,19 @@ const TaskMonitor: React.FC<Props> = ({ embedded = false }) => {
     {
       key: 'running',
       label: '执行中',
-      value: metrics?.runningCount ?? fallbackRunning,
+      value: metrics?.runningCount ?? 0,
       color: tokens.color.primary,
     },
     {
       key: 'pending',
       label: '排队中',
-      value: metrics?.pendingCount ?? fallbackPending,
+      value: metrics?.pendingCount ?? 0,
       color: tokens.color.text.primary,
     },
     {
       key: 'failed',
       label: '失败 / 超时',
-      value: (metrics?.failedCount ?? fallbackFailed) + (metrics?.timeoutCount ?? fallbackTimeout),
+      value: (metrics?.failedCount ?? 0) + (metrics?.timeoutCount ?? 0),
       color: tokens.color.status.error,
     },
     {
@@ -256,7 +261,11 @@ const TaskMonitor: React.FC<Props> = ({ embedded = false }) => {
         <Space size={8}>
           <Select
             value={statusFilter}
-            onChange={setStatusFilter}
+            onChange={(next) => {
+              // 状态筛选下推服务端：切筛选回第一页
+              setStatusFilter(next);
+              setPage(1);
+            }}
             style={{ width: 148 }}
             options={statusOptions}
           />
@@ -283,8 +292,14 @@ const TaskMonitor: React.FC<Props> = ({ embedded = false }) => {
         <Table<TaskItem>
           rowKey="id"
           size="middle"
-          dataSource={filteredTasks}
-          pagination={{ pageSize: 10, showSizeChanger: false }}
+          dataSource={tasks}
+          pagination={{
+            pageSize: 10,
+            current: page,
+            total,
+            showSizeChanger: false,
+            onChange: (nextPage) => setPage(nextPage),
+          }}
           locale={{ emptyText: '暂无任务。发起扫描后会显示在这里。' }}
           expandable={{
             expandedRowKeys: expandedKeys,

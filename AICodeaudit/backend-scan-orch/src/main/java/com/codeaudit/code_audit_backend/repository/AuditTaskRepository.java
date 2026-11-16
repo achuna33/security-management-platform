@@ -39,6 +39,16 @@ public interface AuditTaskRepository extends JpaRepository<AuditTask, Long> {
     @Query(LIST_SELECT + " where t.project.id = :projectId order by t.id desc")
     List<AuditTaskListProjection> findListRowsByProjectId(@Param("projectId") Long projectId);
 
+    // 分页变体（监控页 5s 轮询只拉当前页，避免全量清单对后端的线性压力）
+    @Query(LIST_SELECT + " order by t.id desc")
+    org.springframework.data.domain.Page<AuditTaskListProjection> findAllListRowsPaged(
+            org.springframework.data.domain.Pageable pageable);
+
+    @Query(LIST_SELECT + " where t.status = :status order by t.id desc")
+    org.springframework.data.domain.Page<AuditTaskListProjection> findListRowsByStatusPaged(
+            @Param("status") AuditTask.TaskStatus status,
+            org.springframework.data.domain.Pageable pageable);
+
     @Query(LIST_SELECT + " where t.project.id = :projectId and t.revision = :revision order by t.id desc")
     List<AuditTaskListProjection> findListRowsByProjectIdAndRevision(
             @Param("projectId") Long projectId, @Param("revision") String revision);

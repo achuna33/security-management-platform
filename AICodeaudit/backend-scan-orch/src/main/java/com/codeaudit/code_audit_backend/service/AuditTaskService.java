@@ -7,6 +7,11 @@ import java.util.Map;
 
 public interface AuditTaskService {
     List<AuditTaskDTO> getAllAuditTasks();
+    /**
+     * 分页列表（监控页轮询专用，最新在前）：statusFilter 为 null/空/"all" 时不过滤；
+     * "completed" 别名映射 success；不支持的值抛 IllegalArgumentException。
+     */
+    Map<String, Object> getAuditTasksPage(int page, int size, String statusFilter);
     List<AuditTaskDTO> getAuditTasksByProjectId(Long projectId);
     List<AuditTaskDTO> getAuditTasksByProjectIdAndRevision(Long projectId, String revision);
     AuditTaskDTO getAuditTaskById(Long id);

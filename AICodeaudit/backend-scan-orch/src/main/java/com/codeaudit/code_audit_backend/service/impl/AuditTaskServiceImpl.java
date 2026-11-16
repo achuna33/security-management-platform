@@ -29,6 +29,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.util.HashMap;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
 
@@ -59,6 +60,40 @@ public class AuditTaskServiceImpl implements AuditTaskService {
         return auditTaskRepository.findAllListRows().stream()
                 .map(this::convertListRowToDTO)
                 .collect(Collectors.toList());
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Map<String, Object> getAuditTasksPage(int page, int size, String statusFilter) {
+        // size 钳 1..100：监控页轮询只拉当前页，防误传大值退化成全量
+        org.springframework.data.domain.Pageable pageable = org.springframework.data.domain.PageRequest.of(
+                Math.max(0, page), Math.min(Math.max(1, size), 100));
+        AuditTask.TaskStatus status = resolveStatusFilter(statusFilter);
+        org.springframework.data.domain.Page<AuditTaskListProjection> result = status == null
+                ? auditTaskRepository.findAllListRowsPaged(pageable)
+                : auditTaskRepository.findListRowsByStatusPaged(status, pageable);
+        List<AuditTaskDTO> items = result.getContent().stream()
+                .map(this::convertListRowToDTO)
+                .collect(Collectors.toList());
+        Map<String, Object> response = new LinkedHashMap<String, Object>();
+        response.put("items", items);
+        response.put("total", result.getTotalElements());
+        response.put("page", result.getNumber());
+        response.put("size", result.getSize());
+        response.put("totalPages", result.getTotalPages());
+        return response;
+    }
+
+    /** 状态筛选归一：null/空/"all" → 不过滤；"completed" 别名 → success；非法值抛 400 语义异常。 */
+    private static AuditTask.TaskStatus resolveStatusFilter(String statusFilter) {
+        if (statusFilter == null || statusFilter.trim().isEmpty() || "all".equalsIgnoreCase(statusFilter.trim())) {
+            return null;
+        }
+        String normalized = statusFilter.trim().toLowerCase();
+        if ("completed".equals(normalized)) {
+            normalized = "success";
+        }
+        return AuditTask.TaskStatus.valueOf(normalized);
     }
 
     @Override

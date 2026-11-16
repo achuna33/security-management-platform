@@ -37,9 +37,22 @@ public class AuditTaskController {
     private final ScanTaskEventPublisher scanTaskEventPublisher;
 
     @GetMapping
-    public ResponseEntity<List<AuditTaskDTO>> getAllAuditTasks(
+    public ResponseEntity<?> getAllAuditTasks(
             @RequestParam(required = false) Long projectId,
-            @RequestParam(required = false) String revision) {
+            @RequestParam(required = false) String revision,
+            // 分页模式（监控页 5s 轮询专用）：带 page 即走服务端分页，只回当前页；不带则旧全量口径
+            @RequestParam(required = false) Integer page,
+            @RequestParam(required = false, defaultValue = "10") Integer size,
+            @RequestParam(required = false) String status) {
+        if (page != null && projectId == null) {
+            try {
+                return ResponseEntity.ok(auditTaskService.getAuditTasksPage(page, size, status));
+            } catch (IllegalArgumentException e) {
+                Map<String, String> errorResponse = new HashMap<>();
+                errorResponse.put("message", "不支持的状态筛选: " + e.getMessage());
+                return ResponseEntity.badRequest().body(errorResponse);
+            }
+        }
         List<AuditTaskDTO> tasks;
         if (projectId != null && revision != null && !revision.trim().isEmpty()) {
             tasks = auditTaskService.getAuditTasksByProjectIdAndRevision(projectId, revision.trim());
