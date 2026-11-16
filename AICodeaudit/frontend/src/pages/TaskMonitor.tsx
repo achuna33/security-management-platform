@@ -2,6 +2,8 @@ import { summarizeChainDispositions, type ChainDispositionView } from '../utils/
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Button,
+  message,
+  Modal,
   Progress,
   Select,
   Space,
@@ -12,8 +14,9 @@ import {
   Typography,
   Tag,
 } from 'antd';
-import { ReloadOutlined, FileTextOutlined } from '@ant-design/icons';
-import { get } from '../utils/api';
+import { ReloadOutlined, FileTextOutlined, DeleteOutlined } from '@ant-design/icons';
+import { get, post } from '../utils/api';
+import { canClearSystemData } from '../utils/authz';
 import WorkerLogDrawer from '../components/WorkerLogDrawer';
 import HoverExpandAlert from '../components/HoverExpandAlert';
 import { useThemeTokens } from '../hooks/useThemeTokens';
@@ -163,6 +166,33 @@ const TaskMonitor: React.FC<Props> = ({ embedded = false }) => {
     }
   }, [fetchProgress, page, statusFilter]);
 
+  /** 清空任务数据（复用 /api/clear/audit-tasks，与设置页危险区同一后端通道）：
+   *  二次确认 + 成功后重置分页/展开态并强制刷新。 */
+  const confirmClearData = useCallback(() => {
+    Modal.confirm({
+      title: '清空任务数据',
+      content: '将删除全部扫描任务、阶段事件与关联漏洞数据，操作不可恢复。确定继续吗？',
+      okText: '清空',
+      okButtonProps: { danger: true },
+      cancelText: '取消',
+      onOk: async () => {
+        try {
+          await post<void>('/api/clear/audit-tasks', undefined);
+          message.success('任务数据已清空');
+          expandedKeysRef.current.clear();
+          setExpandedKeys([]);
+          setChainSummary(null);
+          setProgressByTask({});
+          setPage(1);
+          await loadData(true);
+        } catch (error) {
+          message.error(error instanceof Error ? error.message : '清空失败，请稍后重试');
+          throw error;
+        }
+      },
+    });
+  }, [loadData]);
+
   useEffect(() => {
     loadData(true);
     const timer = window.setInterval(() => {
@@ -272,6 +302,11 @@ const TaskMonitor: React.FC<Props> = ({ embedded = false }) => {
           <Button icon={<ReloadOutlined />} onClick={() => loadData(true)}>
             刷新
           </Button>
+          {canClearSystemData() && (
+            <Button danger icon={<DeleteOutlined />} onClick={confirmClearData}>
+              清空数据
+            </Button>
+          )}
         </Space>
       </div>
 

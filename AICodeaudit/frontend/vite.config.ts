@@ -1,3 +1,4 @@
+/// <reference types="vitest" />
 import { defineConfig, loadEnv } from 'vite'
 import react from '@vitejs/plugin-react'
 
@@ -84,6 +85,14 @@ export default defineConfig(({ mode }) => {
         rewrite: (path) => path.replace(/^\/vuln-ops-api/, '/api'),
       },
     },
-  }
+  },
+  // vitest：jsdom 环境 + jest-dom 匹配器（npm run test）。
+  // 只收 *.test.ts/tsx——src/utils 下存量 *.test.mjs 是 node:test 风格（node --test 跑），不归 vitest。
+  test: {
+    environment: 'jsdom',
+    globals: false,
+    setupFiles: './src/test/setup.ts',
+    include: ['src/**/*.test.{ts,tsx}'],
+  },
   }
 })

@@ -82,3 +82,7 @@ export const canViewAgentRecords = (): boolean => hasMenu('agent_records') && ca
 
 /** 模型供应商密钥明文查看通道仅 SUPER_ADMIN（与后端 /ai-providers/{id}/key 的 @PreAuthorize 对齐）。 */
 export const canRevealAiProviderKey = (): boolean => isSuperAdmin();
+
+/** 清空系统数据（任务/阶段事件/漏洞等）通道（与后端 ClearDataController 类级 @PreAuthorize 对齐）。 */
+export const canClearSystemData = (): boolean =>
+  isSuperAdmin() || hasPermission('perm:system:data:clear');
