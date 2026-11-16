@@ -11,8 +11,10 @@ import com.codeaudit.code_audit_backend.scan.inventory.EntryRecord;
 import com.codeaudit.code_audit_backend.utils.LogUtils;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
+import javax.annotation.PreDestroy;
 import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.HashMap;
@@ -48,11 +50,52 @@ public class EntryPatrolJobService {
 
     private final ConcurrentHashMap<Long, AtomicBoolean> activeCancels = new ConcurrentHashMap<Long, AtomicBoolean>();
 
-    private final ExecutorService jobExecutor = new ThreadPoolExecutor(
-            1, 2, 60L, TimeUnit.SECONDS,
-            // 容量 16→64：自动巡检（扫描成功即派发）峰值 + 启动恢复重入队会叠加排队
-            new LinkedBlockingQueue<Runnable>(64),
-            new ThreadPoolExecutor.CallerRunsPolicy());
+    /**
+     * 批次级并发（2026-11-16 整改）：原 ThreadPoolExecutor(1, 2, queue 64, CallerRuns) 的
+     * max=2 从未生效——JDK 语义「队列满才开 core 外线程」，64 容量队列锁死第二根线程，
+     * 批次永远串行；且 CallerRuns 会在队列满时把 Spring 事件监听线程焊死在整批巡检上。
+     * 现 core=max=jobConcurrency 诚实并发；重叠批次的 LLM 压力由全局 AIMD 调速器
+     * （AiAuditConcurrencyGovernor，重叠批次共享并发预算）压制。队列满改 AbortPolicy，
+     * 由 submitJobRun 落库 failed（可见可重发），不再连坐提交线程。
+     */
+    @Value("${ai.audit.entry-patrol.job-concurrency:2}")
+    private int jobConcurrency;
+
+    private volatile ExecutorService jobExecutor;
+
+    private static final int JOB_QUEUE_CAPACITY = 64;
+
+    private final java.util.concurrent.atomic.AtomicInteger jobThreadSeq = new java.util.concurrent.atomic.AtomicInteger();
+
+    private ExecutorService jobExecutor() {
+        ExecutorService ex = jobExecutor;
+        if (ex == null) {
+            synchronized (this) {
+                if (jobExecutor == null) {
+                    int threads = Math.max(1, jobConcurrency);
+                    jobExecutor = new ThreadPoolExecutor(threads, threads, 60L, TimeUnit.SECONDS,
+                            // 容量 64：自动巡检（扫描成功即派发）峰值 + 启动恢复重入队叠加的缓冲带
+                            new LinkedBlockingQueue<Runnable>(JOB_QUEUE_CAPACITY),
+                            r -> {
+                                Thread t = new Thread(r, "entry-patrol-job-" + jobThreadSeq.incrementAndGet());
+                                t.setDaemon(true);
+                                return t;
+                            },
+                            new ThreadPoolExecutor.AbortPolicy());
+                }
+                ex = jobExecutor;
+            }
+        }
+        return ex;
+    }
+
+    @PreDestroy
+    public void shutdownJobExecutor() {
+        ExecutorService ex = jobExecutor;
+        if (ex != null) {
+            ex.shutdownNow();
+        }
+    }
 
     public static final class PatrolJobStartResult {
         private final Long jobId;
@@ -125,54 +168,67 @@ public class EntryPatrolJobService {
                 .cancelFlag(cancelFlag)
                 .build();
 
-        jobExecutor.submit(() -> {
-            try {
-                entryPatrolOrchestrator.patrolBatch(options, reporter);
-            } catch (Exception e) {
-                log.error("[EntryPatrol] 批次执行失败 jobId={}: {}", jobId, e.getMessage(), e);
-                reporter.onError(e.getMessage());
-            } finally {
-                activeCancels.remove(jobId);
-                // TODO-191 PR-D：巡检发现（LLM）与 SAST 命中同 sink 收敛 HYBRID（合并开关尊重全局配置）
+        try {
+            jobExecutor().submit(() -> {
                 try {
-                    if (crossStreamMergeService.isEnabled()) {
-                        crossStreamMergeService.mergeProject(projectId);
-                        log.info("[EntryPatrol] 巡检后跨流合并完成 projectId={}", projectId);
+                    entryPatrolOrchestrator.patrolBatch(options, reporter);
+                } catch (Exception e) {
+                    log.error("[EntryPatrol] 批次执行失败 jobId={}: {}", jobId, e.getMessage(), e);
+                    reporter.onError(e.getMessage());
+                } finally {
+                    activeCancels.remove(jobId);
+                    // TODO-191 PR-D：巡检发现（LLM）与 SAST 命中同 sink 收敛 HYBRID（合并开关尊重全局配置）
+                    try {
+                        if (crossStreamMergeService.isEnabled()) {
+                            crossStreamMergeService.mergeProject(projectId);
+                            log.info("[EntryPatrol] 巡检后跨流合并完成 projectId={}", projectId);
+                        }
+                    } catch (Exception mergeEx) {
+                        log.warn("[EntryPatrol] 巡检后跨流合并失败（不阻断批次）projectId={} reason={}",
+                                projectId, mergeEx.getMessage());
                     }
-                } catch (Exception mergeEx) {
-                    log.warn("[EntryPatrol] 巡检后跨流合并失败（不阻断批次）projectId={} reason={}",
-                            projectId, mergeEx.getMessage());
-                }
-                // TODO-192：巡检行合入 kind='llm' 台账（覆盖视图/看板可见，vuln_no 分配）
-                try {
-                    com.codeaudit.code_audit_backend.finding.FindingMergeResult merged =
-                            findingMergeService.mergePatrolFindings(projectId);
-                    log.info("[EntryPatrol] 巡检后台账合并完成 projectId={} created={} linked={}",
-                            projectId, merged.getCreated(), merged.getLinked());
-                } catch (Exception mergeEx) {
-                    log.warn("[EntryPatrol] 巡检后台账合并失败（不阻断批次）projectId={} reason={}",
-                            projectId, mergeEx.getMessage());
-                }
-                // 两段式深审：confirmed/review 权限类行 → 根因级定向复核。
-                // 异步派发到深审专用线程（triggerAsync）：钩子曾同步跑深审，单项目深审可达
-                // 数小时，会把本执行器唯一线程焊死——后续巡检批次整体排队停摆（2026-11-16
-                // 实证：5 批次 pending 10h+，worker 卡在前批深审的逐行 f.get 上）。
-                try {
-                    Map<String, Object> deepAccepted = entryPatrolDeepAuditService.triggerAsync(projectId);
-                    Integer accepted = deepAccepted != null ? (Integer) deepAccepted.get("accepted") : null;
-                    if (accepted != null && accepted > 0) {
-                        log.info("[EntryPatrol] 批次后深审异步受理 projectId={} candidates={}", projectId, accepted);
-                    } else {
-                        // 未受理决策可观测（开关关闭/无候选/已在跑），对齐原 runQuietly 关闭分支 WARN 契约
-                        log.warn("[EntryPatrol] 批次后深审未受理 projectId={} message={}",
-                                projectId, deepAccepted != null ? deepAccepted.get("message") : "无返回");
+                    // TODO-192：巡检行合入 kind='llm' 台账（覆盖视图/看板可见，vuln_no 分配）
+                    try {
+                        com.codeaudit.code_audit_backend.finding.FindingMergeResult merged =
+                                findingMergeService.mergePatrolFindings(projectId);
+                        log.info("[EntryPatrol] 巡检后台账合并完成 projectId={} created={} linked={}",
+                                projectId, merged.getCreated(), merged.getLinked());
+                    } catch (Exception mergeEx) {
+                        log.warn("[EntryPatrol] 巡检后台账合并失败（不阻断批次）projectId={} reason={}",
+                                projectId, mergeEx.getMessage());
                     }
-                } catch (Exception deepEx) {
-                    log.warn("[EntryPatrol] 批次后深审派发失败（不阻断）projectId={} reason={}",
-                            projectId, deepEx.getMessage());
+                    // 两段式深审：confirmed/review 权限类行 → 根因级定向复核。
+                    // 异步派发到深审专用线程（triggerAsync）：钩子曾同步跑深审，单项目深审可达
+                    // 数小时，会把本执行器线程焊死——后续巡检批次整体排队停摆（2026-11-16
+                    // 实证：5 批次 pending 10h+，worker 卡在前批深审的逐行 f.get 上）。
+                    try {
+                        Map<String, Object> deepAccepted = entryPatrolDeepAuditService.triggerAsync(projectId);
+                        Integer accepted = deepAccepted != null ? (Integer) deepAccepted.get("accepted") : null;
+                        if (accepted != null && accepted > 0) {
+                            log.info("[EntryPatrol] 批次后深审异步受理 projectId={} candidates={}", projectId, accepted);
+                        } else {
+                            // 未受理决策可观测（开关关闭/无候选/已在跑），对齐原关闭分支 WARN 契约
+                            log.warn("[EntryPatrol] 批次后深审未受理 projectId={} message={}",
+                                    projectId, deepAccepted != null ? deepAccepted.get("message") : "无返回");
+                        }
+                    } catch (Exception deepEx) {
+                        log.warn("[EntryPatrol] 批次后深审派发失败（不阻断）projectId={} reason={}",
+                                projectId, deepEx.getMessage());
+                    }
                 }
-            }
-        });
+            });
+        } catch (java.util.concurrent.RejectedExecutionException rejected) {
+            // 队列满（64）：AbortPolicy 拒绝——批次落库 failed（可见可重发），
+            // 绝不 CallerRuns：那会让 Spring 事件监听线程同步跑完整批巡检（数小时）
+            activeCancels.remove(jobId);
+            log.error("[EntryPatrol] 巡检执行队列已满（{}），批次落为 failed 可重发 jobId={} projectId={}",
+                    JOB_QUEUE_CAPACITY, jobId, projectId);
+            jobRepository.findById(jobId).ifPresent(j -> {
+                j.setStatus(EntryPatrolJob.JobStatus.failed);
+                j.setErrorMessage("巡检执行队列已满（" + JOB_QUEUE_CAPACITY + " 并发积压），请稍后重新发起");
+                jobRepository.save(j);
+            });
+        }
     }
 
     /**
