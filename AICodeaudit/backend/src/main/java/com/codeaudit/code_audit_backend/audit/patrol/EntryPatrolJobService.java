@@ -394,6 +394,18 @@ public class EntryPatrolJobService {
         return entryInventoryService.loadEntries(projectId);
     }
 
+    /**
+     * 巡检队列活性（运维监控可见性，2026-11-16 整改）：巡检/深审轨道此前对
+     * system-monitor 完全不可见——扫描全终态、平台烧 LLM 干深审时监控页显示"一切空闲"。
+     */
+    public Map<String, Object> queueMetrics() {
+        Map<String, Object> m = new LinkedHashMap<String, Object>();
+        m.put("pendingCount", jobRepository.countByStatus(EntryPatrolJob.JobStatus.pending));
+        m.put("runningCount", jobRepository.countByStatus(EntryPatrolJob.JobStatus.running));
+        m.put("deepAuditActiveProjects", entryPatrolDeepAuditService.activeDeepAuditProjects());
+        return m;
+    }
+
     // ── PR-H1：逐入口结果查询（呈现设计 §7.4） ──────────────────────────────────
 
     /** 批次结果全集：逐入口行 + 同形态跨入口聚类（覆盖视图数据源）。 */

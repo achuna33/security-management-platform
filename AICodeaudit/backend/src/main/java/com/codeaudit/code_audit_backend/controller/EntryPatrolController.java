@@ -155,6 +155,12 @@ public class EntryPatrolController {
         return ResponseEntity.ok(entryPatrolJobService.recentJobs(projectId, limit));
     }
 
+    /** 巡检队列活性（全局口径，无 projectId）：运维监控任务页 KPI 消费。 */
+    @GetMapping("/queue-metrics")
+    public ResponseEntity<Map<String, Object>> queueMetrics() {
+        return ResponseEntity.ok(entryPatrolJobService.queueMetrics());
+    }
+
     @PostMapping("/jobs/{jobId}/cancel")
     public ResponseEntity<?> cancel(@PathVariable Long jobId) {
         boolean ok = entryPatrolJobService.requestCancel(jobId);

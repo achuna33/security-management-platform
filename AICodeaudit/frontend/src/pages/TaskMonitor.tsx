@@ -45,6 +45,13 @@ interface TaskMetrics {
   };
 }
 
+/** 巡检/深审轨道活性（全局口径）：扫描任务之外平台可能在跑的 LLM 工作。 */
+interface PatrolMetrics {
+  pendingCount?: number;
+  runningCount?: number;
+  deepAuditActiveProjects?: number;
+}
+
 const statusOptions = [
   { label: '全部状态', value: 'all' },
   { label: '排队中', value: 'pending' },
@@ -83,6 +90,7 @@ const TaskMonitor: React.FC<Props> = ({ embedded = false }) => {
   // Should-1：展开行的链契约计数（拉取 /defects/{id}/chains 的 summary）
   const [chainSummary, setChainSummary] = useState<Record<number, string> | null>(null);
   const [metrics, setMetrics] = useState<TaskMetrics | null>(null);
+  const [patrolMetrics, setPatrolMetrics] = useState<PatrolMetrics | null>(null);
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [loading, setLoading] = useState<boolean>(true);
   const [errorText, setErrorText] = useState<string>('');
@@ -94,13 +102,15 @@ const TaskMonitor: React.FC<Props> = ({ embedded = false }) => {
         setLoading(true);
       }
       setErrorText('');
-      const [taskList, metricsResp] = await Promise.all([
+      const [taskList, metricsResp, patrolResp] = await Promise.all([
         get<TaskItem[]>('/api/audit-tasks'),
         get<TaskMetrics>('/api/audit-tasks/metrics').catch(() => null),
+        get<PatrolMetrics>('/api/ai-audit/entry-patrol/queue-metrics').catch(() => null),
       ]);
       // 最新任务优先展示（运行中任务通常 id 最新，避免被分页挤到末页不可见）
       setTasks([...(taskList || [])].sort((a, b) => b.id - a.id));
       setMetrics(metricsResp);
+      setPatrolMetrics(patrolResp);
     } catch (error) {
       setErrorText(error instanceof Error ? error.message : '加载任务监控数据失败');
     } finally {
@@ -128,6 +138,11 @@ const TaskMonitor: React.FC<Props> = ({ embedded = false }) => {
   const fallbackFailed = tasks.filter((task) => normalizeStatus(task.status) === 'failed').length;
   const fallbackTimeout = tasks.filter((task) => normalizeStatus(task.status) === 'timeout').length;
 
+  const patrolRunning = patrolMetrics?.runningCount ?? 0;
+  const patrolPending = patrolMetrics?.pendingCount ?? 0;
+  const patrolDeep = patrolMetrics?.deepAuditActiveProjects ?? 0;
+  const patrolActive = patrolRunning + patrolPending + patrolDeep;
+
   const kpis = [
     {
       key: 'running',
@@ -152,6 +167,18 @@ const TaskMonitor: React.FC<Props> = ({ embedded = false }) => {
       label: '队列深度',
       value: metrics?.runtime?.queueDepth ?? 0,
       color: tokens.color.text.primary,
+    },
+    {
+      // 巡检/深审轨道活性（2026-11-16 监控盲区整改）：扫描任务之外平台可能在跑的 LLM 工作
+      key: 'patrol',
+      label: '巡检 / 深审',
+      value: `${patrolRunning}/${patrolPending}${patrolDeep > 0 ? ` · 深${patrolDeep}` : ''}`,
+      color: patrolRunning + patrolDeep > 0
+        ? tokens.color.primary
+        : patrolPending > 0
+          ? tokens.color.status.warning
+          : tokens.color.text.tertiary,
+      title: '巡检执行中/排队中批次 · 深审进行中项目数（扫描任务之外的 LLM 工作负载）',
     },
   ];
 
@@ -188,7 +215,7 @@ const TaskMonitor: React.FC<Props> = ({ embedded = false }) => {
       <div className="ops-toolbar">
         <div className="ops-kpi-strip">
           {kpis.map((kpi) => (
-            <div key={kpi.key} className="ops-kpi">
+            <div key={kpi.key} className="ops-kpi" title={kpi.title}>
               <div className="ops-kpi__label">{kpi.label}</div>
               <div className="ops-kpi__value data-mono" style={{ color: kpi.color }}>
                 {kpi.value}

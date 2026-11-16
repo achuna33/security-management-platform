@@ -20,6 +20,9 @@ public interface EntryPatrolJobRepository extends JpaRepository<EntryPatrolJob, 
     /** 启动恢复器消费：重启前未终态（pending/running）批次，按提交顺序重放。 */
     List<EntryPatrolJob> findByStatusInOrderByIdAsc(Collection<EntryPatrolJob.JobStatus> statuses);
 
+    /** 监控可见性：按状态计数（运维监控巡检队列活性）。 */
+    long countByStatus(EntryPatrolJob.JobStatus status);
+
     @Modifying
     @Transactional
     void deleteByProjectId(Long projectId);

@@ -143,6 +143,11 @@ public class EntryPatrolDeepAuditService {
         return enabled;
     }
 
+    /** 监控可见性：当前深审进行中的项目数（全局，运维监控巡检队列活性用）。 */
+    public int activeDeepAuditProjects() {
+        return runningProjects.size();
+    }
+
     public List<String> configuredCategories() {
         return splitConfig(categoriesConfig);
     }
