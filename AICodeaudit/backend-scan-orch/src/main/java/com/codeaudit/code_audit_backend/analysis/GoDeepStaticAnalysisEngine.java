@@ -103,23 +103,30 @@ public class GoDeepStaticAnalysisEngine implements StaticAnalysisEngine {
                 throw new IllegalStateException("GO_DEEP Worker 返回的 analysisRunId 与请求不一致: "
                         + remoteHandle.getAnalysisRunId());
             }
-            AnalysisResult result = normalizeRemoteResult(
-                    workerClient.collectBlocking(remoteHandle.getAnalysisRunId(), request), request);
-            callGraphPersistenceService.persist(
-                    request.getProjectId(), request.getAnalysisRunId(), result.getCallGraph());
-            int persistedCount = findingPersistenceService.persist(request, result);
-            result.getMetrics().setPersistedFindingCount(persistedCount);
-            // PR-6 观测面：运行级链证据摘要（有链率/物化链数/信封体积）
-            findingPersistenceService.logChainEvidenceRunSummary(request.getAnalysisRunId());
-            completedResults.put(request.getAnalysisRunId(), result);
-            analysisRunService.complete(result);
-            return AnalysisHandle.of(
-                    request.getAnalysisRunId(),
-                    defaultText(result.getEffectiveEngine(), engineCode()),
-                    AnalysisState.COMPLETED,
-                    defaultText(result.getRequestedEngine(), request.getEngine()),
-                    defaultText(result.getEffectiveEngine(), result.getEngine()),
-                    result.getDegradedReason());
+            // 进度细化：轮询等待期间按 worker state 桥接渐近估算进度（46→78 段此前零上报）
+            com.codeaudit.code_audit_backend.scan.ScanProgressReporter deepReporter =
+                    request.getScanExecutionContext() != null
+                            ? request.getScanExecutionContext().getProgressReporter() : null;
+            try (com.codeaudit.code_audit_backend.scan.WorkerPhaseProgressBridge bridge =
+                         com.codeaudit.code_audit_backend.scan.WorkerPhaseProgressBridge.start(deepReporter, "GO_DEEP")) {
+                AnalysisResult result = normalizeRemoteResult(
+                        workerClient.collectBlocking(remoteHandle.getAnalysisRunId(), request, bridge::tick), request);
+                callGraphPersistenceService.persist(
+                        request.getProjectId(), request.getAnalysisRunId(), result.getCallGraph());
+                int persistedCount = findingPersistenceService.persist(request, result);
+                result.getMetrics().setPersistedFindingCount(persistedCount);
+                // PR-6 观测面：运行级链证据摘要（有链率/物化链数/信封体积）
+                findingPersistenceService.logChainEvidenceRunSummary(request.getAnalysisRunId());
+                completedResults.put(request.getAnalysisRunId(), result);
+                analysisRunService.complete(result);
+                return AnalysisHandle.of(
+                        request.getAnalysisRunId(),
+                        defaultText(result.getEffectiveEngine(), engineCode()),
+                        AnalysisState.COMPLETED,
+                        defaultText(result.getRequestedEngine(), request.getEngine()),
+                        defaultText(result.getEffectiveEngine(), result.getEngine()),
+                        result.getDegradedReason());
+            }
         } catch (Exception remoteError) {
             analysisRunService.fail(request, engineCode(), asException(remoteError));
             if (workerProperties.isFallbackToDetector()) {

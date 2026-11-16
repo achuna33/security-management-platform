@@ -91,21 +91,27 @@ public class CsharpStaticAnalysisEngine implements StaticAnalysisEngine {
                 request.setRuleCodes(enabledRules);
             }
             Map<String, Object> envelope;
-            if (workerClient.remoteAvailable()) {
-                try {
-                    envelope = workerClient.analyzeRemote(request, artifact);
-                } catch (Exception remoteError) {
-                    log.warn("[CSHARP_SAST] HTTP failed, try CLI analysisRunId={} reason={}",
-                            request.getAnalysisRunId(), remoteError.getMessage());
-                    if (!workerClient.localAvailable()) {
-                        return failClosed(request, remoteError);
+            // 进度细化：worker 阻塞分析期间 ticker 桥接渐近估算进度（46→78 段此前零上报）
+            ScanExecutionContext csharpCtx = request.getScanExecutionContext();
+            try (com.codeaudit.code_audit_backend.scan.WorkerPhaseProgressBridge bridge =
+                         com.codeaudit.code_audit_backend.scan.WorkerPhaseProgressBridge.startWithTicker(
+                                 csharpCtx != null ? csharpCtx.getProgressReporter() : null, "CSHARP")) {
+                if (workerClient.remoteAvailable()) {
+                    try {
+                        envelope = workerClient.analyzeRemote(request, artifact);
+                    } catch (Exception remoteError) {
+                        log.warn("[CSHARP_SAST] HTTP failed, try CLI analysisRunId={} reason={}",
+                                request.getAnalysisRunId(), remoteError.getMessage());
+                        if (!workerClient.localAvailable()) {
+                            return failClosed(request, remoteError);
+                        }
+                        envelope = workerClient.analyze(artifact, request);
                     }
+                } else if (workerClient.localAvailable()) {
                     envelope = workerClient.analyze(artifact, request);
+                } else {
+                    return failClosed(request, new IllegalStateException("C# Worker 未启用"));
                 }
-            } else if (workerClient.localAvailable()) {
-                envelope = workerClient.analyze(artifact, request);
-            } else {
-                return failClosed(request, new IllegalStateException("C# Worker 未启用"));
             }
             Map<String, Object> facts = CsharpFactMapper.extractFacts(envelope);
             AnalysisResult result = CsharpFactMapper.toResult(request.getAnalysisRunId(), facts);

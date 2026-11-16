@@ -84,6 +84,15 @@ public class GoDeepWorkerClient {
 
     /** 带任务上下文的重载：终态/超时尽力拉取 worker 日志（ADR-5）。 */
     public AnalysisResult collectBlocking(String analysisRunId, AnalysisRequest request) {
+        return collectBlocking(analysisRunId, request, null);
+    }
+
+    /**
+     * 带轮询回调的重载（进度细化 2026-11-16）：每轮 poll 拿到非终态 worker state 后回调
+     * （引擎层桥接 WorkerPhaseProgressBridge 用）；回调异常不阻断轮询。
+     */
+    public AnalysisResult collectBlocking(String analysisRunId, AnalysisRequest request,
+                                          java.util.function.Consumer<String> onPollState) {
         long deadline = System.currentTimeMillis()
                 + Math.max(1, properties.getPollTimeoutSeconds()) * 1000L;
         while (System.currentTimeMillis() <= deadline) {
@@ -112,6 +121,13 @@ public class GoDeepWorkerClient {
                 String message = status != null && StringUtils.hasText(status.getMessage())
                         ? status.getMessage() : "GO_DEEP Worker 分析失败: " + state;
                 throw new IllegalStateException(message);
+            }
+            if (onPollState != null) {
+                try {
+                    onPollState.accept(state != null ? state.name() : "UNKNOWN");
+                } catch (Exception ignored) {
+                    // 回调仅用于进度观测，失败不阻断轮询
+                }
             }
             sleepQuietly(Math.max(100, properties.getPollIntervalMillis()));
         }
