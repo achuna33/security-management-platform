@@ -32,10 +32,11 @@ public interface AuditTaskRepository extends JpaRepository<AuditTask, Long> {
             + "t.progressPercent as progressPercent, t.name as name, t.scanType as scanType, "
             + "t.engine as engine, t.revision as revision from AuditTask t";
 
-    @Query(LIST_SELECT)
+    // 列表统一最新在前（id 倒序）：任务监控/任务页首屏应看到最新与运行中任务，而非最老任务
+    @Query(LIST_SELECT + " order by t.id desc")
     List<AuditTaskListProjection> findAllListRows();
 
-    @Query(LIST_SELECT + " where t.project.id = :projectId")
+    @Query(LIST_SELECT + " where t.project.id = :projectId order by t.id desc")
     List<AuditTaskListProjection> findListRowsByProjectId(@Param("projectId") Long projectId);
 
     @Query(LIST_SELECT + " where t.project.id = :projectId and t.revision = :revision order by t.id desc")

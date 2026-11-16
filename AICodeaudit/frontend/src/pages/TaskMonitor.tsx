@@ -98,7 +98,8 @@ const TaskMonitor: React.FC<Props> = ({ embedded = false }) => {
         get<TaskItem[]>('/api/audit-tasks'),
         get<TaskMetrics>('/api/audit-tasks/metrics').catch(() => null),
       ]);
-      setTasks(taskList || []);
+      // 最新任务优先展示（运行中任务通常 id 最新，避免被分页挤到末页不可见）
+      setTasks([...(taskList || [])].sort((a, b) => b.id - a.id));
       setMetrics(metricsResp);
     } catch (error) {
       setErrorText(error instanceof Error ? error.message : '加载任务监控数据失败');
