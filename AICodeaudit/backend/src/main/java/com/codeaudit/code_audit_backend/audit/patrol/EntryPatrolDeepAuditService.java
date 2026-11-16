@@ -174,28 +174,9 @@ public class EntryPatrolDeepAuditService {
         return summaryOf(pending, "已受理");
     }
 
-    /** 巡逻批次结束钩子的同步入口（调用方已在后台线程，直接执行并吞异常）。 */
-    public void runQuietly(Long projectId) {
-        if (!enabled) {
-            // 跳过决策必须可观测（容器控制台默认 WARN 起）
-            log.warn("[EntryPatrolDeep] 深审开关未开启（ai.audit.entry-patrol.deep-audit-enabled），"
-                    + "跳过批次后深审 projectId={}", projectId);
-            return;
-        }
-        try {
-            if (!runningProjects.add(projectId)) {
-                log.info("[EntryPatrolDeep] 项目深审已在进行中，跳过本次触发 projectId={}", projectId);
-                return;
-            }
-            try {
-                runForProject(projectId);
-            } finally {
-                runningProjects.remove(projectId);
-            }
-        } catch (Exception e) {
-            log.warn("[EntryPatrolDeep] 批次后深审失败（不阻断）projectId={} reason={}", projectId, e.getMessage());
-        }
-    }
+    // 说明：批次结束钩子原走本类的同步 runQuietly——深审单项目可达数小时，同步执行会把
+    // EntryPatrolJobService 唯一巡检线程焊死、后续批次整体停摆（2026-11-16 实证）。钩子已改为
+    // triggerAsync（deepExecutor 专用线程异步），runQuietly 已删除——勿再为批处理钩子引入同步入口。
 
     /** 深审执行主流程：候选装配 → 有界并发逐行深审 → 回写。返回汇总。 */
     public Map<String, Object> runForProject(Long projectId) {

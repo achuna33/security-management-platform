@@ -153,8 +153,24 @@ public class EntryPatrolJobService {
                     log.warn("[EntryPatrol] 巡检后台账合并失败（不阻断批次）projectId={} reason={}",
                             projectId, mergeEx.getMessage());
                 }
-                // 两段式深审：confirmed/review 权限类行 → 根因级定向复核（开关默认关）
-                entryPatrolDeepAuditService.runQuietly(projectId);
+                // 两段式深审：confirmed/review 权限类行 → 根因级定向复核。
+                // 异步派发到深审专用线程（triggerAsync）：钩子曾同步跑深审，单项目深审可达
+                // 数小时，会把本执行器唯一线程焊死——后续巡检批次整体排队停摆（2026-11-16
+                // 实证：5 批次 pending 10h+，worker 卡在前批深审的逐行 f.get 上）。
+                try {
+                    Map<String, Object> deepAccepted = entryPatrolDeepAuditService.triggerAsync(projectId);
+                    Integer accepted = deepAccepted != null ? (Integer) deepAccepted.get("accepted") : null;
+                    if (accepted != null && accepted > 0) {
+                        log.info("[EntryPatrol] 批次后深审异步受理 projectId={} candidates={}", projectId, accepted);
+                    } else {
+                        // 未受理决策可观测（开关关闭/无候选/已在跑），对齐原 runQuietly 关闭分支 WARN 契约
+                        log.warn("[EntryPatrol] 批次后深审未受理 projectId={} message={}",
+                                projectId, deepAccepted != null ? deepAccepted.get("message") : "无返回");
+                    }
+                } catch (Exception deepEx) {
+                    log.warn("[EntryPatrol] 批次后深审派发失败（不阻断）projectId={} reason={}",
+                            projectId, deepEx.getMessage());
+                }
             }
         });
     }
