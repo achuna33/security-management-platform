@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Alert, Button, Drawer, Space, Spin, Tag, Timeline, Typography, message } from 'antd';
 import { CopyOutlined, ReloadOutlined } from '@ant-design/icons';
 import { get } from '../utils/api';
-import { formatStageForTaskList } from '../utils/scanTaskProgress';
+import { formatStageForTaskList, formatStageEventDuration, type StageEvent, type TaskProgressWithEvents } from '../utils/scanTaskProgress';
 
 const { Text } = Typography;
 
@@ -15,44 +15,7 @@ export interface WorkerLogView {
   missingReason?: string | null;
 }
 
-interface StageEvent {
-  stage: string;
-  ordinal: number;
-  percent?: number | null;
-  detail?: string | null;
-  startedAt?: string | null;
-  endedAt?: string | null;
-  terminal: boolean;
-}
-
-interface TaskProgressWithEvents {
-  status?: string;
-  progressPercent?: number | null;
-  stage?: string | null;
-  stageEvents?: StageEvent[];
-}
-
 const TAIL_LINES = 1000;
-
-function formatDuration(event: StageEvent): string {
-  if (!event.startedAt || !event.endedAt) {
-    return '';
-  }
-  const start = new Date(event.startedAt).getTime();
-  const end = new Date(event.endedAt).getTime();
-  if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) {
-    return '';
-  }
-  const seconds = Math.round((end - start) / 1000);
-  if (seconds < 60) {
-    return `${seconds}s`;
-  }
-  const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) {
-    return `${minutes}m${seconds % 60}s`;
-  }
-  return `${Math.floor(minutes / 60)}h${minutes % 60}m`;
-}
 
 function stageEventLabel(event: StageEvent): string {
   return formatStageForTaskList(event.stage) || event.stage;
@@ -159,7 +122,7 @@ export default function WorkerLogDrawer({ taskId, open, onClose }: WorkerLogDraw
                     <div>
                       <Text type="secondary">
                         {event.startedAt ? new Date(event.startedAt).toLocaleString() : ''}
-                        {formatDuration(event) ? ` · 耗时 ${formatDuration(event)}` : ''}
+                        {formatStageEventDuration(event) ? ` · 耗时 ${formatStageEventDuration(event)}` : ''}
                       </Text>
                     </div>
                     {event.detail && (

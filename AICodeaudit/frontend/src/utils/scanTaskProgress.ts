@@ -9,6 +9,58 @@ export interface ScanTaskProgress {
   engine?: string | null;
   message?: string | null;
   errorMessage?: string | null;
+  /** 阶段时间线（/progress 端点透出；旧任务可能缺席）。 */
+  stageEvents?: StageEvent[];
+}
+
+/** audit_task_stage_events 行：每阶段一行，started/ended/percent/detail（真实耗时口径）。 */
+export interface StageEvent {
+  stage: string;
+  ordinal: number;
+  percent?: number | null;
+  detail?: string | null;
+  startedAt?: string | null;
+  endedAt?: string | null;
+  terminal: boolean;
+}
+
+export interface TaskProgressWithEvents {
+  status?: string;
+  progressPercent?: number | null;
+  stage?: string | null;
+  message?: string | null;
+  stageEvents?: StageEvent[];
+}
+
+/** 阶段事件耗时：已结束显示耗时；进行中（传 nowMs）显示"已 XmYs"；缺时间返回空串。 */
+export function formatStageEventDuration(event: StageEvent, nowMs?: number): string {
+  if (!event.startedAt) {
+    return '';
+  }
+  const start = new Date(event.startedAt).getTime();
+  if (!Number.isFinite(start)) {
+    return '';
+  }
+  let end: number;
+  if (event.endedAt) {
+    end = new Date(event.endedAt).getTime();
+  } else if (nowMs != null) {
+    end = nowMs;
+  } else {
+    return '';
+  }
+  if (!Number.isFinite(end) || end < start) {
+    return '';
+  }
+  const seconds = Math.round((end - start) / 1000);
+  if (seconds < 60) {
+    return `${seconds}s`;
+  }
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) {
+    return `${minutes}m${seconds % 60}s`;
+  }
+  return `${Math.floor(minutes / 60)}h${minutes % 60}m`;
 }
 
 export interface ScanTaskCreateResponse {

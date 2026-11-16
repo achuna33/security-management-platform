@@ -1,7 +1,5 @@
 import { summarizeChainDispositions, type ChainDispositionView } from '../utils/chainDispositions';
-import ExecutionBlackboard from '../components/ExecutionBlackboard';
-import { buildPipeline, normalizeScanStage, type ExecutionStep } from '../utils/executionSteps';
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Button,
   Progress,
@@ -9,6 +7,8 @@ import {
   Space,
   Spin,
   Table,
+  Timeline,
+  Tooltip,
   Typography,
   Tag,
 } from 'antd';
@@ -17,7 +17,12 @@ import { get } from '../utils/api';
 import WorkerLogDrawer from '../components/WorkerLogDrawer';
 import HoverExpandAlert from '../components/HoverExpandAlert';
 import { useThemeTokens } from '../hooks/useThemeTokens';
-import { formatStageForTaskList } from '../utils/scanTaskProgress';
+import {
+  formatStageEventDuration,
+  formatStageForTaskList,
+  type StageEvent,
+  type TaskProgressWithEvents,
+} from '../utils/scanTaskProgress';
 
 interface TaskItem {
   id: number;
@@ -26,6 +31,7 @@ interface TaskItem {
   status: string;
   progressPercent?: number;
   progressStage?: string;
+  progressDetail?: string | null;
   engine?: string;
   retryCount?: number;
   errorMessage?: string;
@@ -95,6 +101,28 @@ const TaskMonitor: React.FC<Props> = ({ embedded = false }) => {
   const [loading, setLoading] = useState<boolean>(true);
   const [errorText, setErrorText] = useState<string>('');
   const [workerLogTaskId, setWorkerLogTaskId] = useState<number | null>(null);
+  // 展开行真实阶段时间线（/progress 的 stageEvents）+ 已展开行集合（随 5s 轮询联动刷新）
+  const [progressByTask, setProgressByTask] = useState<Record<number, TaskProgressWithEvents | null>>({});
+  const [expandedKeys, setExpandedKeys] = useState<number[]>([]);
+  const expandedKeysRef = useRef<Set<number>>(new Set());
+
+  const setRowExpanded = useCallback((taskId: number, expanded: boolean) => {
+    if (expanded) {
+      expandedKeysRef.current.add(taskId);
+    } else {
+      expandedKeysRef.current.delete(taskId);
+    }
+    setExpandedKeys([...expandedKeysRef.current]);
+  }, []);
+
+  const fetchProgress = useCallback(async (taskId: number) => {
+    try {
+      const progress = await get<TaskProgressWithEvents>(`/api/audit-tasks/${taskId}/progress`);
+      setProgressByTask((prev) => ({ ...prev, [taskId]: progress }));
+    } catch {
+      setProgressByTask((prev) => ({ ...prev, [taskId]: prev[taskId] ?? null }));
+    }
+  }, []);
 
   const loadData = useCallback(async (showLoading: boolean = false) => {
     try {
@@ -111,12 +139,14 @@ const TaskMonitor: React.FC<Props> = ({ embedded = false }) => {
       setTasks([...(taskList || [])].sort((a, b) => b.id - a.id));
       setMetrics(metricsResp);
       setPatrolMetrics(patrolResp);
+      // 已展开行：随轮询联动刷新真实阶段时间线（运行中阶段耗时/明细持续推进）
+      expandedKeysRef.current.forEach((id) => fetchProgress(id));
     } catch (error) {
       setErrorText(error instanceof Error ? error.message : '加载任务监控数据失败');
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [fetchProgress]);
 
   useEffect(() => {
     loadData(true);
@@ -257,20 +287,55 @@ const TaskMonitor: React.FC<Props> = ({ embedded = false }) => {
           pagination={{ pageSize: 10, showSizeChanger: false }}
           locale={{ emptyText: '暂无任务。发起扫描后会显示在这里。' }}
           expandable={{
+            expandedRowKeys: expandedKeys,
             expandedRowRender: (record: TaskItem) => {
               const summary = chainSummary?.[record.id];
+              const stageEvents: StageEvent[] = progressByTask[record.id]?.stageEvents ?? [];
+              const nowMs = Date.now();
               return (
                 <div style={{ padding: '8px 16px', background: '#fafafa', borderRadius: 6 }}>
-                  <ExecutionBlackboard
-                    steps={buildPipeline(normalizeScanStage(record.progressStage))}
-                    horizontal
-                    stats={{
-                      durationMs:
-                        record.startTime && record.endTime
-                          ? new Date(record.endTime).getTime() - new Date(record.startTime).getTime()
-                          : undefined,
-                    }}
-                  />
+                  {stageEvents.length === 0 ? (
+                    <Text type="secondary" style={{ fontSize: 12 }}>
+                      暂无阶段事件（任务尚未开始或为旧数据）
+                    </Text>
+                  ) : (
+                    <Timeline
+                      items={stageEvents.map((event) => {
+                        const running =
+                          !event.terminal && !!event.startedAt && !event.endedAt;
+                        return {
+                          color: event.terminal
+                            ? event.stage === 'COMPLETED' ? 'green' : 'red'
+                            : running ? 'blue' : 'gray',
+                          children: (
+                            <div>
+                              <Text strong style={{ fontSize: 13 }}>
+                                {formatStageForTaskList(event.stage) || event.stage}
+                              </Text>
+                              {event.percent != null && (
+                                <Tag style={{ marginLeft: 8 }}>{event.percent}%</Tag>
+                              )}
+                              <div>
+                                <Text type="secondary" style={{ fontSize: 12 }}>
+                                  {event.startedAt ? new Date(event.startedAt).toLocaleString() : ''}
+                                  {running
+                                    ? ` · 进行中 已 ${formatStageEventDuration(event, nowMs)}`
+                                    : formatStageEventDuration(event)
+                                      ? ` · 耗时 ${formatStageEventDuration(event)}`
+                                      : ''}
+                                </Text>
+                              </div>
+                              {event.detail && (
+                                <Text type="secondary" style={{ fontSize: 12 }}>
+                                  {event.detail}
+                                </Text>
+                              )}
+                            </div>
+                          ),
+                        };
+                      })}
+                    />
+                  )}
                   {summary && (
                     <div style={{ marginTop: 6, fontSize: 12, color: '#8c8c8c' }}>
                       🔗 链级处置：{summary}
@@ -280,7 +345,12 @@ const TaskMonitor: React.FC<Props> = ({ embedded = false }) => {
               );
             },
             onExpand: (expanded: boolean, record: TaskItem) => {
-              if (expanded && record.id) {
+              if (!record.id) return;
+              setRowExpanded(record.id, expanded);
+              if (expanded) {
+                fetchProgress(record.id);
+              }
+              if (expanded && (record.status === 'running' || record.status === 'completed')) {
                 get<{ chains?: ChainDispositionView[] }>(`/api/ai-audit/defects/${record.id}/chains`)
                   .then((data) => {
                     if (data?.chains?.length) {
@@ -294,7 +364,7 @@ const TaskMonitor: React.FC<Props> = ({ embedded = false }) => {
                   .catch(() => {});
               }
             },
-            rowExpandable: (record: TaskItem) => record.status === 'running' || record.status === 'completed',
+            rowExpandable: () => true,
           }}
           columns={[
             {
@@ -320,15 +390,34 @@ const TaskMonitor: React.FC<Props> = ({ embedded = false }) => {
             {
               title: '进度',
               key: 'progress',
-              width: 160,
+              width: 180,
               render: (_, record) => {
                 const progress = record.progressPercent || 0;
+                const isRunning = normalizeStatus(record.status) === 'running';
+                const detail = record.progressDetail;
                 return (
-                  <Progress
-                    percent={progress}
-                    size="small"
-                    status={normalizeStatus(record.status) === 'failed' ? 'exception' : undefined}
-                  />
+                  <div>
+                    <Progress
+                      percent={progress}
+                      size="small"
+                      status={normalizeStatus(record.status) === 'failed' ? 'exception' : undefined}
+                    />
+                    {isRunning && detail && (
+                      <Tooltip title={detail}>
+                        <div
+                          style={{
+                            fontSize: 12,
+                            color: tokens.color.text.secondary,
+                            whiteSpace: 'nowrap',
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                          }}
+                        >
+                          {detail}
+                        </div>
+                      </Tooltip>
+                    )}
+                  </div>
                 );
               },
             },
