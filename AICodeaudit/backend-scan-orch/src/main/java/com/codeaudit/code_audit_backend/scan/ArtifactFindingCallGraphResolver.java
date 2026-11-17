@@ -74,8 +74,18 @@ public class ArtifactFindingCallGraphResolver {
         if (projectId == null || dto == null || !StringUtils.hasText(dto.getMethodName())) {
             return null;
         }
-        String xmlNamespace = resolveXmlNamespace(dto, artifactFilename);
-        List<Method> sinks = resolveSinkMethods(projectId, dto, xmlNamespace);
+        // XML 文本只读一次：namespace 与 mbg-template 的 statement id 集合共用同一份文本
+        String xmlText = isXmlFinding(dto.getFile()) && StringUtils.hasText(artifactFilename)
+                ? readArtifactEntryText(artifactFilename, dto.getFile()) : "";
+        String xmlNamespace = extractXmlNamespace(xmlText);
+        List<Method> sinks;
+        if (isMbgTemplateFinding(dto)) {
+            // L2 锚脱节修复：模板聚合 finding 的 methodName="mbg-template" 在接口上必 0 命中，
+            // 改为 namespace 下全部 statement 对应的接口方法作多锚（下游 queryMapperCallerGraphByMethodIds 原生支持多锚合并）
+            sinks = resolveMbgTemplateSinkMethods(projectId, xmlNamespace, xmlText);
+        } else {
+            sinks = resolveSinkMethods(projectId, dto, xmlNamespace);
+        }
         if (sinks.isEmpty()) {
             return null;
         }
@@ -93,6 +103,70 @@ public class ArtifactFindingCallGraphResolver {
             return null;
         }
         return buildCallGraph(dto, callerGraph);
+    }
+
+    private static boolean isMbgTemplateFinding(VulnerabilityDTO dto) {
+        return com.codeaudit.code_audit_backend.audit.detector.MyBatisSqlInjectionDetector.MBG_TEMPLATE_METHOD
+                .equals(dto.getMethodName() == null ? "" : dto.getMethodName().trim());
+    }
+
+    /**
+     * mbg-template 聚合 finding 的 sink 锚定（L2 修复）：XML namespace 即 mapper 接口 FQN，
+     * statement id 与接口方法名一一对应（MyBatis 约定）。取接口方法集后按 XML 实际
+     * 出现的 statement id 过滤；statement 解析失败时退化为接口全方法（上限保护）。
+     * className 精确匹配（含内部类前缀），无同名歧义，不走打分/消歧。
+     */
+    private List<Method> resolveMbgTemplateSinkMethods(Long projectId, String xmlNamespace, String xmlText) {
+        if (!StringUtils.hasText(xmlNamespace)) {
+            return java.util.Collections.emptyList();
+        }
+        List<Method> interfaceMethods = methodRepository.findByProjectIdAndClassName(
+                projectId, xmlNamespace.trim());
+        if (interfaceMethods.isEmpty()) {
+            return interfaceMethods;
+        }
+        Set<String> statementIds = extractStatementIds(xmlText);
+        if (statementIds.isEmpty()) {
+            log.info("[ArtifactFindingCallGraphResolver] mbg-template statement 解析为空，"
+                            + "退化为接口全方法锚定 projectId={} namespace={} methodCount={}",
+                    projectId, xmlNamespace, interfaceMethods.size());
+            return capMethods(interfaceMethods);
+        }
+        List<Method> matched = new ArrayList<Method>();
+        for (Method method : interfaceMethods) {
+            if (method != null && method.getName() != null && statementIds.contains(method.getName())) {
+                matched.add(method);
+            }
+        }
+        if (matched.isEmpty()) {
+            // 接口方法名与 statement id 不对齐（自定义实现/多参数 @Param 等）：仍退全方法，不放弃锚定
+            log.info("[ArtifactFindingCallGraphResolver] mbg-template statement id 与接口方法零交集，"
+                            + "退化为接口全方法锚定 projectId={} namespace={}", projectId, xmlNamespace);
+            return capMethods(interfaceMethods);
+        }
+        return capMethods(matched);
+    }
+
+    /** 多锚保护：反枚举成本随锚数线性增长，超过上限只保留前 N 个（确定性顺序）。 */
+    private static List<Method> capMethods(List<Method> methods) {
+        int cap = 40;
+        return methods.size() <= cap ? methods : new ArrayList<Method>(methods.subList(0, cap));
+    }
+
+    private static Set<String> extractStatementIds(String xmlText) {
+        Set<String> ids = new LinkedHashSet<String>();
+        if (!StringUtils.hasText(xmlText)) {
+            return ids;
+        }
+        Matcher matcher = com.codeaudit.code_audit_backend.audit.detector.MyBatisSqlInjectionDetector
+                .XML_STATEMENT_START_PATTERN.matcher(xmlText);
+        while (matcher.find()) {
+            String id = matcher.group(2);
+            if (StringUtils.hasText(id)) {
+                ids.add(id.trim());
+            }
+        }
+        return ids;
     }
 
     private MapperCallerGraphQueryResult queryMapperCallerGraph(Long projectId, List<String> sinkIds) {
@@ -242,7 +316,10 @@ public class ArtifactFindingCallGraphResolver {
         if (dto == null || !isXmlFinding(dto.getFile()) || !StringUtils.hasText(artifactFilename)) {
             return "";
         }
-        String xml = readArtifactEntryText(artifactFilename, dto.getFile());
+        return extractXmlNamespace(readArtifactEntryText(artifactFilename, dto.getFile()));
+    }
+
+    private static String extractXmlNamespace(String xml) {
         if (!StringUtils.hasText(xml)) {
             return "";
         }

@@ -14,6 +14,8 @@ import com.codeaudit.code_audit_backend.service.ClassDecompileCacheService;
 import com.codeaudit.code_audit_backend.service.ComponentIgnoreRuleService;
 import com.codeaudit.code_audit_backend.service.EnvVariableService;
 import com.codeaudit.code_audit_backend.utils.MdcUtils;
+import com.codeaudit.code_audit_backend.utils.SourceTextDecoder;
+import com.codeaudit.code_audit_backend.utils.SourceTextDecoder.DecodedText;
 import com.codeaudit.code_audit_backend.utils.XmlSqlScanDecider;
 import com.codeaudit.code_audit_backend.utils.archive.ArchiveBlacklistMatcher;
 import com.codeaudit.code_audit_backend.utils.archive.ComponentIgnoreMatcher;
@@ -33,12 +35,6 @@ import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
-import java.nio.ByteBuffer;
-import java.nio.CharBuffer;
-import java.nio.charset.CharacterCodingException;
-import java.nio.charset.Charset;
-import java.nio.charset.CharsetDecoder;
-import java.nio.charset.CodingErrorAction;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.LocalDateTime;
@@ -65,6 +61,8 @@ public class ArtifactSimpleDetectorScanService {
 
     private static final long DEFAULT_MAX_TEXT_CHARS = 4L * 1024L * 1024L;
     private static final double DEFAULT_MEMORY_PRESSURE_THRESHOLD = 0.85D;
+    /** 跨文件污点摘要的条目大小上限（超大文件跳过摘要，防预扫成本失控）。 */
+    private static final int CROSS_FILE_SUMMARY_MAX_BYTES = 2 * 1024 * 1024;
     static final long MAX_ENTRY_BYTES = 100L * 1024L * 1024L;
     // 依赖入包后制品常态 300MB+，总量闸放宽到 2GB（工作量闸，内存由单 entry 上限约束）
     static final long MAX_TOTAL_BYTES = 2L * 1024L * 1024L * 1024L;
@@ -377,6 +375,10 @@ public class ArtifactSimpleDetectorScanService {
         // ── 第一遍（流式）：只收集 .java 的类名，用于判定 .class 是否被源码遮蔽。
         // 只保留字符串，不保留任何字节；ScanStats 在第二遍统计，此处传入丢弃用的实例避免重复计数。
         final Set<String> sourceClassNames = new HashSet<String>();
+        // L4 深化（2026-11 链横评）：同遍聚合跨文件污点方法摘要——Controller 文件里
+        // "污点实参调用的方法名"（如 alipayService.query(tainted) → query）供第二遍
+        // Service 文件按名注入形参污点（调用点与实现分文件形态）。
+        final Set<String> crossFileTaintedMethods = ConcurrentHashMap.newKeySet();
         ScanStats discardedStats = new ScanStats();
         EntrySink classNameCollector = new EntrySink() {
             @Override
@@ -391,6 +393,17 @@ public class ArtifactSimpleDetectorScanService {
                 String className = CallGraphClassNameResolver.entryToClassName(normalizedKey);
                 if (StringUtils.hasText(className)) {
                     sourceClassNames.add(className);
+                }
+                if (bytes != null && bytes.length > 0 && bytes.length <= CROSS_FILE_SUMMARY_MAX_BYTES) {
+                    try {
+                        String text = new String(bytes, java.nio.charset.StandardCharsets.UTF_8);
+                        crossFileTaintedMethods.addAll(
+                                simpleAuditEngine.collectTaintedMethodNames(text, "java", path));
+                    } catch (RuntimeException summaryError) {
+                        // 摘要失败不影响扫描主流程
+                        log.debug("[ArtifactSimpleDetector] 跨文件摘要收集失败 file={} msg={}",
+                                path, summaryError.getMessage());
+                    }
                 }
             }
         };
@@ -435,7 +448,8 @@ public class ArtifactSimpleDetectorScanService {
                             return;
                         }
                         try {
-                            scanCandidate(ctx, candidate, incrementalPlan, sink, fingerprints, count, stats);
+                            scanCandidate(ctx, candidate, incrementalPlan, sink, fingerprints, count, stats,
+                                    crossFileTaintedMethods);
                         } catch (RuntimeException runtime) {
                             log.warn("[ArtifactSimpleDetector] 候选扫描失败 projectId={} taskId={} file={} msg={}",
                                     ctx.getProjectId(), ctx.getTaskId(), candidate.entryPath,
@@ -524,7 +538,8 @@ public class ArtifactSimpleDetectorScanService {
                                List<VulnerabilityDTO> sink,
                                Set<String> fingerprints,
                                AtomicInteger count,
-                               ScanStats stats) {
+                               ScanStats stats,
+                               Set<String> crossFileTaintedMethods) {
         String code = candidate.code;
         if (candidate.classEntry) {
             code = buildClassCode(ctx, candidate.entryPath, candidate.bytes);
@@ -545,7 +560,7 @@ public class ArtifactSimpleDetectorScanService {
             stats.dependencyEntries.incrementAndGet();
         }
         List<VulnerabilityDTO> results = simpleAuditEngine.auditArtifactSecurityRules(
-                code, candidate.language, candidate.entryPath);
+                code, candidate.language, candidate.entryPath, crossFileTaintedMethods);
         for (VulnerabilityDTO dto : results) {
             normalizeVulnerability(dto, ctx.getProjectId(), candidate.entryPath);
             if (!incrementalSastFilter.vulnerabilityInImpactZone(dto.getFile(), incrementalPlan)) {
@@ -884,10 +899,10 @@ public class ArtifactSimpleDetectorScanService {
         long normalizedLimit = Math.max(1L, maxTextChars);
         int offset = 0;
         int bytesPerChar = 1;
-        if (startsWith(bytes, new byte[] {(byte) 0xEF, (byte) 0xBB, (byte) 0xBF})) {
+        if (SourceTextDecoder.startsWith(bytes, new byte[] {(byte) 0xEF, (byte) 0xBB, (byte) 0xBF})) {
             offset = 3;
-        } else if (startsWith(bytes, new byte[] {(byte) 0xFF, (byte) 0xFE})
-                || startsWith(bytes, new byte[] {(byte) 0xFE, (byte) 0xFF})) {
+        } else if (SourceTextDecoder.startsWith(bytes, new byte[] {(byte) 0xFF, (byte) 0xFE})
+                || SourceTextDecoder.startsWith(bytes, new byte[] {(byte) 0xFE, (byte) 0xFF})) {
             offset = 2;
             bytesPerChar = 2;
         }
@@ -910,53 +925,7 @@ public class ArtifactSimpleDetectorScanService {
      */
 
     static DecodedText decodeText(byte[] bytes) {
-        if (bytes == null) {
-            return null;
-        }
-        if (bytes.length == 0) {
-            return new DecodedText("", "UTF-8");
-        }
-        if (startsWith(bytes, new byte[] {(byte) 0xEF, (byte) 0xBB, (byte) 0xBF})) {
-            return decodeStrict(bytes, 3, StandardCharsets.UTF_8, "UTF-8-BOM");
-        }
-        if (startsWith(bytes, new byte[] {(byte) 0xFF, (byte) 0xFE})) {
-            return decodeStrict(bytes, 2, StandardCharsets.UTF_16LE, "UTF-16LE-BOM");
-        }
-        if (startsWith(bytes, new byte[] {(byte) 0xFE, (byte) 0xFF})) {
-            return decodeStrict(bytes, 2, StandardCharsets.UTF_16BE, "UTF-16BE-BOM");
-        }
-        DecodedText utf8 = decodeStrict(bytes, 0, StandardCharsets.UTF_8, "UTF-8");
-        if (utf8 != null) {
-            return utf8;
-        }
-        return decodeStrict(bytes, 0, Charset.forName("GB18030"), "GB18030");
-    }
-
-    private static DecodedText decodeStrict(byte[] bytes, int offset, Charset charset, String charsetName) {
-        if (offset >= bytes.length) {
-            return new DecodedText("", charsetName);
-        }
-        CharsetDecoder decoder = charset.newDecoder()
-                .onMalformedInput(CodingErrorAction.REPORT)
-                .onUnmappableCharacter(CodingErrorAction.REPORT);
-        try {
-            CharBuffer decoded = decoder.decode(ByteBuffer.wrap(bytes, offset, bytes.length - offset));
-            return new DecodedText(decoded.toString(), charsetName);
-        } catch (CharacterCodingException ignored) {
-            return null;
-        }
-    }
-
-    private static boolean startsWith(byte[] bytes, byte[] prefix) {
-        if (bytes == null || prefix == null || bytes.length < prefix.length) {
-            return false;
-        }
-        for (int i = 0; i < prefix.length; i++) {
-            if (bytes[i] != prefix[i]) {
-                return false;
-            }
-        }
-        return true;
+        return SourceTextDecoder.decode(bytes);
     }
 
     private void normalizeVulnerability(VulnerabilityDTO dto, Long projectId, String fallbackFile) {
@@ -1439,23 +1408,6 @@ public class ArtifactSimpleDetectorScanService {
         return false;
     }
 
-    static final class DecodedText {
-        private final String text;
-        private final String charsetName;
-
-        private DecodedText(String text, String charsetName) {
-            this.text = text;
-            this.charsetName = charsetName;
-        }
-
-        String getText() {
-            return text;
-        }
-
-        String getCharsetName() {
-            return charsetName;
-        }
-    }
 
     private enum SkipReason {
         BLACKLISTED("blacklisted"),

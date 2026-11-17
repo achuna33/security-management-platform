@@ -29,6 +29,11 @@ type RagLocalStatus = {
   buildStage?: string;
   buildMessage?: string;
   buildPercentage?: number;
+  /** B6：索引可观测字段 */
+  indexVersion?: number;
+  excludedFileCount?: number;
+  coverageByKind?: Record<string, number>;
+  vectorCoverageRatio?: number;
 };
 
 export interface RagKnowledgeBaseSectionProps {
@@ -135,6 +140,23 @@ const RagKnowledgeBaseSection: React.FC<RagKnowledgeBaseSectionProps> = ({ proje
             <Tag>分块 {status.chunkCount ?? '—'}</Tag>
             {status.updatedAt && <Tag>更新 {String(status.updatedAt).slice(0, 10)}</Tag>}
             {status.embeddingModel && <Tag color="blue">向量 {status.embeddingModel}</Tag>}
+            {status.indexVersion != null && status.indexVersion < 2 && (
+              <Tag color="orange">旧版索引（重建可获得行号定位）</Tag>
+            )}
+            {status.indexVersion === 2 && <Tag color="green">v2 结构索引</Tag>}
+            {status.vectorCoverageRatio != null && (
+              <Tag>向量覆盖 {Math.round(status.vectorCoverageRatio * 100)}%</Tag>
+            )}
+            {!!status.excludedFileCount && status.excludedFileCount > 0 && (
+              <Tag>排除文件 {status.excludedFileCount}</Tag>
+            )}
+            {status.coverageByKind && (
+              <Tag>
+                {Object.entries(status.coverageByKind)
+                  .map(([kind, count]) => `${kind} ${count}`)
+                  .join(' · ')}
+              </Tag>
+            )}
           </>
         )}
         {!status?.exists && !building && status?.previewFileCount != null && (

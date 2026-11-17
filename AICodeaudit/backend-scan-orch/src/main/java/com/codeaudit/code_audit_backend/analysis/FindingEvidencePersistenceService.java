@@ -36,6 +36,8 @@ public class FindingEvidencePersistenceService {
     private final AuditChainStoreService auditChainStoreService;
     private final FindingFingerprintService fingerprintService;
     private final com.codeaudit.code_audit_backend.finding.VulnerabilityAiConclusionBackupService aiConclusionBackupService;
+    /** L3：worker 单帧链图枚举回填（失败只告警；开关见 WorkerGraphChainBackfillService）。 */
+    private final WorkerGraphChainBackfillService workerGraphChainBackfillService;
 
     /** S3/TODO-071：∪ 图物化写入器（Neo4j 缺席时为 null，跳过——零影响）。 */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
@@ -261,7 +263,10 @@ public class FindingEvidencePersistenceService {
             } else if (chainPersistenceStats != null) {
                 chainPersistenceStats.incrementSkippedNoInput();
             }
-            return 0;
+            // L3（2026-11 链横评修复）：PHP worker 的零链信封（php-call-graph/v1 单节点/
+            // call_graph 空）落在这里——图与 sink 锚已在 Neo4j，尝试图枚举回填真实链
+            return backfillFrameOnlyChains(finding, vulnerabilityId, findingEvidenceId, callGraphJson,
+                    java.util.Collections.<com.codeaudit.code_audit_backend.analysis.chain.model.AuditChain>emptyList());
         }
         try {
             MethodRef sink = MethodRef.builder()
@@ -297,7 +302,11 @@ public class FindingEvidencePersistenceService {
             }
             // S3/TODO-071：finding 污点链以 origin=SAST_SEEDED 物化入 ∪ 图（节点键 S1 canonical 对齐）
             materializeIntoUnionGraph(materialized, finding);
-            return materialized.size();
+            // L3：worker findings 全单帧（零边占位）时用 Neo4j 图反向枚举补真实入口→sink 链。
+            // 幂等：回填链与单帧链 terminalKey 相同 → chainId 相同 → 证据更全者胜自然升级。
+            int backfilled = backfillFrameOnlyChains(finding, vulnerabilityId, findingEvidenceId,
+                    callGraphJson, materialized);
+            return materialized.size() + backfilled;
         } catch (Exception chainError) {
             if (chainPersistenceStats != null) {
                 chainPersistenceStats.incrementFailures();
@@ -306,6 +315,30 @@ public class FindingEvidencePersistenceService {
                     finding.getRuleCode(), finding.getMethodName(), chainError.getMessage(), chainError);
             return 0;
         }
+    }
+
+    /**
+     * L3 图枚举回填：materialized 全单帧（或零链）时按引擎白名单尝试 Neo4j 反向枚举。
+     * 回填链单独 storeChains（chainId 幂等）+ 物化 ∪ 图；失败回 0 不影响已落库链。
+     */
+    private int backfillFrameOnlyChains(UnifiedFinding finding, Long vulnerabilityId,
+                                        Long findingEvidenceId, String callGraphJson,
+                                        java.util.List<com.codeaudit.code_audit_backend.analysis.chain.model.AuditChain> materialized) {
+        java.util.List<com.codeaudit.code_audit_backend.analysis.chain.model.AuditChain> backfilled =
+                workerGraphChainBackfillService.backfillIfFrameOnly(finding, callGraphJson, materialized);
+        if (backfilled.isEmpty()) {
+            return 0;
+        }
+        try {
+            auditChainStoreService.storeChains(finding.getProjectId(), vulnerabilityId, findingEvidenceId, backfilled);
+            materializeIntoUnionGraph(backfilled, finding);
+            log.debug("图枚举回填链落库 ruleCode={} chains={}", finding.getRuleCode(), backfilled.size());
+        } catch (Exception backfillError) {
+            log.warn("图枚举回填链落库失败（不影响已物化链）ruleCode={}: {}",
+                    finding.getRuleCode(), backfillError.getMessage());
+            return 0;
+        }
+        return backfilled.size();
     }
 
     /**

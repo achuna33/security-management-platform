@@ -67,6 +67,7 @@ import com.codeaudit.code_audit_backend.service.UploadPathHealingService;
 import com.codeaudit.code_audit_backend.utils.JarClassEntryMatcher;
 import com.codeaudit.code_audit_backend.utils.JarSubclassEntryFinder;
 import com.codeaudit.code_audit_backend.utils.FileContentHashUtil;
+import com.codeaudit.code_audit_backend.utils.SourceTextDecoder;
 import com.codeaudit.code_audit_backend.utils.UploadPathSecurity;
 import com.codeaudit.code_audit_backend.utils.archive.ArchiveClassContext;
 import com.codeaudit.code_audit_backend.utils.archive.ArchiveEntryUtils;
@@ -888,6 +889,9 @@ public class FileUploadController {
                         try (InputStream is = nestedJar.getInputStream(classEntry)) {
                             byte[] bytes = readFully(is, (int) classEntry.getSize());
                             boolean decompiled = classEntryInNested.endsWith(".class");
+                            // GBK 等非 UTF-8 源码需经严格解码链还原，硬编码 UTF-8 会固化乱码
+                            SourceTextDecoder.DecodedText decoded = decompiled
+                                    ? null : SourceTextDecoder.decodeLenient(bytes);
                             String content;
                             try (ArchiveClassContext archiveCtx = new ArchiveClassContext(
                                     effectivePath, indexClassLookupOf(jarPath))) {
@@ -898,12 +902,12 @@ public class FileUploadController {
                                                 bytes,
                                                 loadCompanionClassBytes(nestedJar, classEntryInNested),
                                                 archiveCtx::classBytes)
-                                        : new String(bytes);
+                                        : decoded.text;
                             }
                             return ResponseEntity.ok(buildJarFileContentResponse(
                                     content, classEntryInNested, classEntry.getSize(),
                                     "nested:" + nestedJarEntry, methodName, calleeLogicalId, primaryLine,
-                                    decompiled));
+                                    decompiled, decoded == null ? null : decoded.charsetName));
                         }
                     } finally {
                         Files.deleteIfExists(tempJar);
@@ -920,6 +924,9 @@ public class FileUploadController {
                 try (InputStream is = jarFile.getInputStream(entry)) {
                     byte[] bytes = readFully(is, (int) entry.getSize());
                     boolean decompiled = resolvedEntry.endsWith(".class");
+                    // 同上：非 UTF-8 源码（GBK 版老工程）走严格解码链，避免查看器乱码
+                    SourceTextDecoder.DecodedText decoded = decompiled
+                            ? null : SourceTextDecoder.decodeLenient(bytes);
                     String content;
                     try (ArchiveClassContext archiveCtx = new ArchiveClassContext(
                             effectivePath, indexClassLookupOf(jarPath))) {
@@ -930,11 +937,12 @@ public class FileUploadController {
                                         bytes,
                                         loadCompanionClassBytes(jarFile, resolvedEntry),
                                         archiveCtx::classBytes)
-                                : new String(bytes);
+                                : decoded.text;
                     }
                     return ResponseEntity.ok(buildJarFileContentResponse(
                             content, resolvedEntry, entry.getSize(),
-                            null, methodName, calleeLogicalId, primaryLine, decompiled));
+                            null, methodName, calleeLogicalId, primaryLine,
+                            decompiled, decoded == null ? null : decoded.charsetName));
                 }
             }
             }
@@ -947,11 +955,15 @@ public class FileUploadController {
 
     private Map<String, Object> buildJarFileContentResponse(String content, String filename, long size,
             String source, String callerMethodName, String calleeLogicalId, int primaryLine,
-            boolean decompiled) {
+            boolean decompiled, String charsetName) {
         Map<String, Object> response = new HashMap<>();
         response.put("content", content);
         response.put("filename", filename);
         response.put("size", size);
+        if (charsetName != null && !charsetName.isEmpty()) {
+            // 实际命中的字符集（UTF-8 / GB18030 / UTF-8-BOM…），供前端按需提示源码编码
+            response.put("charset", charsetName);
+        }
         if (source != null) {
             response.put("source", source);
         }
@@ -1067,7 +1079,7 @@ public class FileUploadController {
                                                 bytes,
                                                 loadCompanionClassBytes(nestedJar, classEntryInNested),
                                                 archiveCtx::classBytes)
-                                        : new String(bytes, java.nio.charset.StandardCharsets.UTF_8);
+                                        : SourceTextDecoder.decodeLenient(bytes).text;
                             }
                             return new ArchiveEntryContent(content, classEntryInNested, classEntry.getSize());
                         }
@@ -1093,7 +1105,7 @@ public class FileUploadController {
                                         bytes,
                                         loadCompanionClassBytes(jarFile, resolvedEntry),
                                         archiveCtx::classBytes)
-                                : new String(bytes, java.nio.charset.StandardCharsets.UTF_8);
+                                : SourceTextDecoder.decodeLenient(bytes).text;
                     }
                     return new ArchiveEntryContent(content, resolvedEntry, entry.getSize());
                 }

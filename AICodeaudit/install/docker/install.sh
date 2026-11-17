@@ -24,7 +24,7 @@ usage() {
   -h, --help      显示帮助
 
 可选能力叠加写入 .env：
-  COMPOSE_OVERLAYS=redis,php-deep,node-deep,csharp-deep,python-deep,java-deep,codeql
+  COMPOSE_OVERLAYS=redis,php-deep,node-deep,csharp-deep,python-deep,cpp-deep,java-deep,codeql
 
 一条命令（仓库根目录）:
   chmod +x install.sh && ./install.sh

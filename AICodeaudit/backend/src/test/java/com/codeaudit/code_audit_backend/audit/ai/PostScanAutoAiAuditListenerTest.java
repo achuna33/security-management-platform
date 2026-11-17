@@ -16,6 +16,7 @@ import com.codeaudit.code_audit_backend.dto.ProjectConfigDTO;
 import com.codeaudit.code_audit_backend.dto.VulnerabilityDTO;
 import com.codeaudit.code_audit_backend.model.AiAuditBatchJob;
 import com.codeaudit.code_audit_backend.repository.AiAuditBatchJobRepository;
+import com.codeaudit.code_audit_backend.service.AuditTaskService;
 import com.codeaudit.code_audit_backend.service.ProjectConfigService;
 import com.codeaudit.code_audit_backend.service.VulnerabilityService;
 
@@ -43,6 +44,8 @@ class PostScanAutoAiAuditListenerTest {
     private ProjectConfigService projectConfigService;
     @Mock
     private VulnerabilityService vulnerabilityService;
+    @Mock
+    private AuditTaskService auditTaskService;
 
     private PostScanAutoAiAuditListener listener;
 
@@ -50,7 +53,7 @@ class PostScanAutoAiAuditListenerTest {
     void setUp() {
         listener = new PostScanAutoAiAuditListener(
                 aiAuditBatchJobService, aiAuditBatchJobRepository,
-                projectConfigService, vulnerabilityService);
+                projectConfigService, vulnerabilityService, auditTaskService);
         ReflectionTestUtils.setField(listener, "autoStartAfterScan", true);
     }
 
@@ -216,5 +219,33 @@ class PostScanAutoAiAuditListenerTest {
         dto.setSeverity(severity);
         dto.setConfidenceScore(confidence);
         return dto;
+    }
+
+    // ── round2 修复（2026-11-17）：落库尾流防护 ────────────────────────────────
+
+    private com.codeaudit.code_audit_backend.model.AuditTask taskWithSummary(int persisted) {
+        com.codeaudit.code_audit_backend.model.AuditTask task =
+                new com.codeaudit.code_audit_backend.model.AuditTask();
+        task.setId(323L);
+        task.setResultSummary("{\"persistedVulnerabilities\":" + persisted + "}");
+        return task;
+    }
+
+    /** 事件瞬间行数 < result_summary 持久化数（dedecms 0/160 竞态形态）：不得同步派发空批。 */
+    @org.junit.jupiter.api.Test
+    void persistNotReadyDefersDispatchInsteadOfEmptyBatch() {
+        when(projectConfigService.getProjectConfigByProjectId(68L)).thenReturn(config(Boolean.TRUE));
+        when(aiAuditBatchJobRepository.findTopByProjectIdAndStatusOrderByCreatedAtDesc(anyLong(), any()))
+                .thenReturn(Optional.empty());
+        // 事件瞬间只读到 0 行（dedecms 实测形态），任务摘要声称已持久化 160
+        when(vulnerabilityService.getVulnerabilitiesByProjectId(68L))
+                .thenReturn(Collections.emptyList());
+        when(auditTaskService.getAuditTaskEntityById(323L)).thenReturn(taskWithSummary(160));
+        ReflectionTestUtils.setField(listener, "persistWaitSeconds", 0);
+
+        assertDoesNotThrow(() -> listener.onScanTaskSucceeded(event()));
+        // 同步路径绝不创建批次（修复前：立即建 0/0 空转批）
+        verify(aiAuditBatchJobService, never()).createAndStart(anyLong(), org.mockito.ArgumentMatchers.anyBoolean(),
+                org.mockito.ArgumentMatchers.anyBoolean(), anyInt());
     }
 }

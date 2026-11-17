@@ -32,10 +32,11 @@ public class LocalRagIndexService {
 
     private static final int CHUNK_SIZE = 800;
     private static final int CHUNK_OVERLAP = 80;
-    // 12000：后端源码全量入索引的余量配额。Nacos 基准实测 5000 会把 core 等
-    // 字母序靠后的后端模块截掉（console 前端静态资源先耗尽配额）——排序后
-    // 后端源码优先，剩余配额才轮到配置/文档/前端。
-    private static final int MAX_CHUNKS = 12000;
+    // B3：配额从全局 12000 提到 50000（覆盖 Nacos 级后端仓库不再整模块截断）；
+    // 前端资源默认整体排除（rag.index.include-frontend=false），排除清单写入
+    // LocalRagIndex.excludedFiles 对 status 可见——消除静默截断。
+    private static final int MAX_CHUNKS = 50000;
+    private static final int MAX_EXCLUDED_LISTED = 1000;
     private static final int MAX_FILE_BYTES = 200 * 1024;
     private static final Set<String> TEXT_EXT = new HashSet<String>(Arrays.asList(
             "java", "xml", "yml", "yaml", "md", "txt", "properties", "json",
@@ -55,6 +56,10 @@ public class LocalRagIndexService {
 
     @Value("${uploadFilePath:${user.dir}/uploads/}")
     private String uploadFilePath;
+
+    /** B3：前端资源默认不入索引（体积大、检索价值低；开启后按优先级参与配额竞争）。 */
+    @Value("${rag.index.include-frontend:false}")
+    private boolean includeFrontend;
 
     public LocalRagIndexService(LocalRagIndexStore indexStore, ProjectConfigService projectConfigService,
                                 LocalRagEmbeddingService embeddingService) {
@@ -95,14 +100,26 @@ public class LocalRagIndexService {
                 collectZip(archive, files);
             }
         }
-        Path existingMd = Paths.get(uploadFilePath, "kb", "kb-" + projectId + ".md");
-        if (Files.isRegularFile(existingMd)) {
-            files.add(new NamedText("kb/kb-" + projectId + ".md", readLimited(existingMd)));
-        }
+        // 工作流 C5：kb-<projectId>.md 遗留读取已移除——该文件无写入方（历史遗留只读），
+        // 项目知识统一走 project_knowledge 表的确定性注入，不再混入 embedding 索引
         emit(progress, "chunking", "已读取 " + files.size() + " 个文本文件，开始分块", 35);
+        // B3：前端资源默认排除，排除清单可见（配额截断的文件也记入清单）
+        List<String> excludedFiles = new ArrayList<String>();
+        if (!includeFrontend) {
+            java.util.Iterator<NamedText> it = files.iterator();
+            while (it.hasNext()) {
+                NamedText file = it.next();
+                if ("frontend".equals(RagStructureAwareChunker.kindOf(file.path))) {
+                    it.remove();
+                    if (excludedFiles.size() < MAX_EXCLUDED_LISTED) {
+                        excludedFiles.add(file.path);
+                    }
+                }
+            }
+        }
         // 配额截断前的稳定排序：后端源码优先入索引（同优先级保持遍历原序）。
-        // 否则字母序靠前的前端目录（如 console 静态资源）会先耗尽 MAX_CHUNKS
-        // 配额，把鉴权/核心后端模块挤出索引，导致对话审计 rag_search 检索不到。
+        // 否则字母序靠前的目录会先耗尽 MAX_CHUNKS 配额，把鉴权/核心后端模块
+        // 挤出索引，导致对话审计 rag_search 检索不到。
         java.util.Collections.sort(files, new java.util.Comparator<NamedText>() {
             @Override
             public int compare(NamedText a, NamedText b) {
@@ -111,17 +128,32 @@ public class LocalRagIndexService {
         });
         List<LocalRagChunk> chunks = new ArrayList<LocalRagChunk>();
         int fileCount = 0;
+        boolean quotaExhausted = false;
         for (NamedText file : files) {
+            if (quotaExhausted) {
+                if (excludedFiles.size() < MAX_EXCLUDED_LISTED) {
+                    excludedFiles.add(file.path);
+                }
+                continue;
+            }
             fileCount++;
-            List<String> pieces = RagTextTokenizer.chunk(file.text, CHUNK_SIZE, CHUNK_OVERLAP);
+            // B1：结构感知切块（行窗口 + 边界吸附），块携带起止行号/符号/类别/语言
+            String lang = RagStructureAwareChunker.langOf(file.path);
+            String kind = RagStructureAwareChunker.kindOf(file.path);
+            List<RagStructureAwareChunker.Piece> pieces = RagStructureAwareChunker.chunk(file.text, lang);
             for (int i = 0; i < pieces.size(); i++) {
                 if (chunks.size() >= MAX_CHUNKS) {
+                    quotaExhausted = true;
                     break;
                 }
-                chunks.add(new LocalRagChunk(file.path + "#" + i, file.path, pieces.get(i)));
-            }
-            if (chunks.size() >= MAX_CHUNKS) {
-                break;
+                RagStructureAwareChunker.Piece piece = pieces.get(i);
+                LocalRagChunk chunk = new LocalRagChunk(file.path + "#" + i, file.path, piece.text);
+                chunk.setStartLine(Integer.valueOf(piece.startLine));
+                chunk.setEndLine(Integer.valueOf(piece.endLine));
+                chunk.setSymbols(RagStructureAwareChunker.extractSymbols(piece.text));
+                chunk.setKind(kind);
+                chunk.setLang(lang);
+                chunks.add(chunk);
             }
         }
         LocalRagIndex index = new LocalRagIndex();
@@ -129,6 +161,8 @@ public class LocalRagIndexService {
         index.setUpdatedAt(Instant.now().toString());
         index.setFileCount(fileCount);
         index.setChunkCount(chunks.size());
+        index.setIndexVersion(Integer.valueOf(2));
+        index.setExcludedFiles(excludedFiles);
         applyProviderEmbeddings(chunks, progress, projectId);
         index.setEmbeddingSource(embeddingService != null ? embeddingService.preferredSource() : LocalRagEmbeddingService.SOURCE_HASH);
         index.setEmbeddingModel(embeddingService != null ? embeddingService.embeddingModelName(projectId) : "hash");
@@ -143,7 +177,7 @@ public class LocalRagIndexService {
         try {
             Path archive = resolveArchive(projectId);
             if (archive == null || !Files.exists(archive)) {
-                return Files.isRegularFile(Paths.get(uploadFilePath, "kb", "kb-" + projectId + ".md")) ? 1 : 0;
+                return 0;
             }
             List<NamedText> files = new ArrayList<NamedText>();
             if (Files.isDirectory(archive)) {

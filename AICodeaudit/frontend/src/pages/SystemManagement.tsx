@@ -1104,6 +1104,11 @@ const SystemManagement: React.FC = () => {
             { label: 'AI 巡检引擎', value: 'AI技能引擎' },
             { label: 'CodeQL（兜底）', value: 'CodeQL' },
           ]
+      : batchTemplate.language === 'cpp'
+        ? [
+            { label: 'C/C++ 内置引擎', value: 'C/C++内置引擎' },
+            { label: 'AI 巡检引擎', value: 'AI技能引擎' },
+          ]
       : [
           { label: '默认引擎', value: '内置引擎' },
           { label: 'AI 巡检引擎', value: 'AI技能引擎' },
@@ -2395,11 +2400,13 @@ const SystemManagement: React.FC = () => {
                       ? 'PHP内置引擎'
                       : value === 'javascript'
                         ? 'Node内置引擎'
-                      : value === 'csharp'
-                        ? 'C#内置引擎'
-                      : value === 'python'
-                        ? 'Python内置引擎'
-                      : (batchTemplate.engine || '内置引擎'),
+                        : value === 'csharp'
+                          ? 'C#内置引擎'
+                          : value === 'python'
+                            ? 'Python内置引擎'
+                            : value === 'cpp'
+                              ? 'C/C++内置引擎'
+                              : (batchTemplate.engine || '内置引擎'),
                 })}
                 options={[
                   { label: 'Java 源码', value: 'java源码' },
@@ -2409,6 +2416,7 @@ const SystemManagement: React.FC = () => {
                   { label: 'JavaScript', value: 'javascript' },
                   { label: 'C#', value: 'csharp' },
                   { label: 'Python', value: 'python' },
+                  { label: 'C/C++', value: 'cpp' },
                 ]}
               />
             </Form.Item>

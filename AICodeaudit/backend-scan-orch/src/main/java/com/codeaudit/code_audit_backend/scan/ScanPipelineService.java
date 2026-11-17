@@ -596,7 +596,8 @@ public class ScanPipelineService {
                 || AnalysisEngineCodes.isAiMem(engine)
                 || AnalysisEngineCodes.isNodeSast(engine)
                 || AnalysisEngineCodes.isCsharpSast(engine)
-                || AnalysisEngineCodes.isPythonSast(engine)) {
+                || AnalysisEngineCodes.isPythonSast(engine)
+                || AnalysisEngineCodes.isCppSast(engine)) {
             return true;
         }
         if (requested != null) {

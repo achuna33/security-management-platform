@@ -26,7 +26,7 @@ public class JavaDangerousApiDetector implements SecurityIssueDetector {
                     + "|\\.\\s*getFormAttribute\\s*\\("
     );
     private static final Pattern FRAMEWORK_SOURCE_PARAMETER_PATTERN = Pattern.compile(
-            "(?i)@(?:[A-Za-z_$][A-Za-z0-9_$]*\\.)*(?:RequestParam|PathVariable|RequestHeader|CookieValue|RequestBody|ModelAttribute|MatrixVariable"
+            "(?i)@(?:[A-Za-z_$][A-Za-z0-9_$]*\\.)*(?:RequestParam|PathVariable|RequestHeader|CookieValue|RequestBody|ModelAttribute|MatrixVariable|RequestPart"
                     + "|QueryParam|FormParam|HeaderParam|CookieParam|PathParam|BeanParam)\\b"
     );
     /** Solon @Param（org.noear.solon.annotation.Param；与 MyBatis @Param 同名，文件级 FQN 防护）。 */
@@ -42,6 +42,26 @@ public class JavaDangerousApiDetector implements SecurityIssueDetector {
     );
     private static final Pattern COLLECTION_ADD_PATTERN = Pattern.compile(
             "\\b([A-Za-z_$][A-Za-z0-9_$]*)\\s*\\.\\s*add\\s*\\((.*)\\)"
+    );
+
+    // ---- L4 深化（2026-11 链横评）：跨行对象污点（builder 链 / Map.put / setter 注入）----
+
+    /** Map.put 污点值 → 容器对象污点（bizContent.put(k, tainted) 后 bizContent.toString() 携带污点）。 */
+    private static final Pattern MAP_PUT_PATTERN = Pattern.compile(
+            "\\b([A-Za-z_$][A-Za-z0-9_$]*)\\s*\\.\\s*put\\s*\\((.*)\\)"
+    );
+
+    /**
+     * setter/with 族独立语句注入污点 → receiver 污点（request.setBizContent(tainted)、
+     * builder.withQuery(tainted)）。仅行首 receiver 形态（无赋值），链式点开头行由 builder 状态机处理。
+     */
+    private static final Pattern SETTER_STATEMENT_PATTERN = Pattern.compile(
+            "^\\s*\\b([A-Za-z_$][A-Za-z0-9_$]*)\\s*\\.\\s*(?:set|with|add|put|object|bucket|stream|query)\\w*\\s*\\((.*)\\)\\s*;?\\s*$"
+    );
+
+    /** builder 构造起点：{@code X = A.builder()} / {@code X = new ABuilder(...)}。 */
+    private static final Pattern BUILDER_START_PATTERN = Pattern.compile(
+            "\\b([A-Za-z_$][A-Za-z0-9_$]*)\\s*=\\s*(?:[\\w.$]+\\s*\\.\\s*builder\\s*\\(\\s*\\)|new\\s+[\\w.$]*Builder\\b)"
     );
     private static final Pattern COMMAND_SINK_PATTERN = Pattern.compile(
             "(?:Runtime\\s*\\.\\s*getRuntime\\s*\\(\\s*\\)\\s*\\.\\s*exec"
@@ -75,15 +95,70 @@ public class JavaDangerousApiDetector implements SecurityIssueDetector {
             "(?:MessageDigest|Cipher|Mac)\\s*\\.\\s*getInstance\\s*\\(\\s*\"(MD5|SHA-1|SHA1|MD2|MD4|DES|DESede|3DES|RC4|ARCFOUR|Blowfish|HmacMD5|HmacSHA1)\""
     );
 
+    // ---- L4 非 SQL sink（2026-11 链横评补充：mall 真实 miss 中的 ES/SSRF/上传面）----
+
+    /** 出站 HTTP：RestTemplate/WebClient/OkHttp/Hutool/第三方 SDK client（alipayClient.execute 等）。 */
+    private static final Pattern HTTP_OUTBOUND_SINK_PATTERN = Pattern.compile(
+            "\\.(?:getForEntity|postForEntity|getForObject|postForObject|exchange|newCall|execute)\\s*\\("
+                    + "|\\bHttpUtil\\s*\\.\\s*(?:get|post)\\s*\\("
+                    + "|\\bWebClient\\s*\\.");
+
+    /** 对象存储/本地落盘上传：MultipartFile.transferTo / minioClient.putObject / ossClient.putObject。 */
+    private static final Pattern FILE_UPLOAD_SINK_PATTERN = Pattern.compile(
+            "\\.(?:transferTo|putObject|uploadFile|upload)\\s*\\(");
+
+    /** Elasticsearch 查询构造：elasticsearchTemplate.search / QueryBuilders.* / NativeSearchQueryBuilder。 */
+    private static final Pattern ES_QUERY_SINK_PATTERN = Pattern.compile(
+            "\\belasticsearchTemplate\\s*\\.\\s*(?:search|save)\\s*\\("
+                    + "|\\bQueryBuilders\\s*\\.\\s*\\w+\\s*\\("
+                    + "|\\bNativeSearchQueryBuilder\\b");
+
+    /** 检测产物：findings + 本文件内"被污点实参调用的方法名"（跨文件摘要聚合用）。 */
+    private static final class DetectionOutcome {
+        final List<VulnerabilityDTO> findings;
+        final Set<String> taintedMethodNames;
+
+        DetectionOutcome(List<VulnerabilityDTO> findings, Set<String> taintedMethodNames) {
+            this.findings = findings;
+            this.taintedMethodNames = taintedMethodNames;
+        }
+    }
+
     @Override
     public List<VulnerabilityDTO> detect(String code, String language, String filePath) {
+        return detectInternal(code, language, filePath, java.util.Collections.<String>emptySet()).findings;
+    }
+
+    /**
+     * L4 深化：跨文件污点摘要入口——{@code externallyTaintedMethods}（其它文件的
+     * 污点实参调用名聚合）并入本文件的 pendingTaintedMethods 初值，使分文件实现的
+     * Service 方法（Controller 调用点在另一文件）形参获得污点。
+     */
+    @Override
+    public List<VulnerabilityDTO> detect(String code, String language, String filePath,
+                                         Set<String> externallyTaintedMethods) {
+        return detectInternal(code, language, filePath,
+                externallyTaintedMethods == null
+                        ? java.util.Collections.<String>emptySet() : externallyTaintedMethods).findings;
+    }
+
+    /** 摘要收集：本文件内被污点实参调用的方法名（供调用方跨文件聚合）。 */
+    @Override
+    public Set<String> collectTaintedMethodNames(String code, String language, String filePath) {
+        return detectInternal(code, language, filePath, java.util.Collections.<String>emptySet())
+                .taintedMethodNames;
+    }
+
+    private DetectionOutcome detectInternal(String code, String language, String filePath,
+                                            Set<String> externallyTaintedMethods) {
         List<VulnerabilityDTO> findings = new ArrayList<VulnerabilityDTO>();
+        Set<String> allTaintedMethods = new HashSet<String>();
         if (!isJava(language, filePath) || code == null || code.trim().isEmpty()) {
-            return findings;
+            return new DetectionOutcome(findings, allTaintedMethods);
         }
 
         String[] lines = code.split("\\r?\\n", -1);
-        Set<String> pendingTaintedMethods = new HashSet<String>();
+        Set<String> pendingTaintedMethods = new HashSet<String>(externallyTaintedMethods);
         Set<String> fingerprints = new HashSet<String>();
         // J04-1：文件级 Solon 探测——@Param 与 MyBatis 同名，仅在 Solon 文件内按绑定注解处理
         boolean solonFile = code.contains("org.noear.solon");
@@ -95,7 +170,13 @@ public class JavaDangerousApiDetector implements SecurityIssueDetector {
                 break;
             }
         }
-        return findings;
+        // 摘要口径：本文件"新增"的污点调用名（外部传入的不回传，避免自增放大）
+        for (String name : pendingTaintedMethods) {
+            if (!externallyTaintedMethods.contains(name)) {
+                allTaintedMethods.add(name);
+            }
+        }
+        return new DetectionOutcome(findings, allTaintedMethods);
     }
 
     private void scanPass(String[] lines,
@@ -110,6 +191,7 @@ public class JavaDangerousApiDetector implements SecurityIssueDetector {
         String currentMethod = "";
         String methodDeclarationBuffer = "";
         String pendingDeserializerAssignmentVariable = null;
+        String pendingBuilderVar = null;
         boolean frameworkActionClass = false;
 
         for (int i = 0; i < lines.length; i++) {
@@ -143,10 +225,38 @@ public class JavaDangerousApiDetector implements SecurityIssueDetector {
                 currentMethod = method.name;
                 taintedVariables.clear();
                 deserializerVariables.clear();
+                pendingBuilderVar = null;
                 taintedVariables.addAll(method.taintedParameters);
                 if (pendingTaintedMethods.contains(method.name)) {
                     taintedVariables.addAll(method.parameters);
                 }
+            }
+
+            // L4 深化：builder 链跨行污点——X = A.builder()/new XBuilder() 起，链式续行
+            // （点开头）行内含污点变量 → X 污点（PutObjectArgs.builder().object(tainted)...build() 形态）；
+            // .build() 或语句终结（分号）后结束跟踪。
+            Matcher builderStart = BUILDER_START_PATTERN.matcher(line);
+            if (builderStart.find()) {
+                pendingBuilderVar = builderStart.group(1);
+            } else if (pendingBuilderVar != null) {
+                String trimmed = line.trim();
+                if (trimmed.startsWith(".")) {
+                    if (!isSanitizedExpression(line)
+                            && isTaintedExpression(line, taintedVariables, taintedFields)) {
+                        taintedVariables.add(pendingBuilderVar);
+                    }
+                }
+                if (line.contains(".build(") || trimmed.endsWith(";")) {
+                    pendingBuilderVar = null;
+                }
+            }
+
+            // L4 深化：setter/with 独立语句注入污点 → receiver 污点
+            Matcher setterStatement = SETTER_STATEMENT_PATTERN.matcher(line);
+            if (setterStatement.matches()
+                    && isTaintedExpression(setterStatement.group(2), taintedVariables, taintedFields)) {
+                taintedVariables.add(setterStatement.group(1));
+                taintedFields.add(setterStatement.group(1));
             }
 
             clearTaintAfterRejectionGuard(lines, i, taintedVariables, taintedFields);
@@ -237,6 +347,28 @@ public class JavaDangerousApiDetector implements SecurityIssueDetector {
                         "java-unsafe-deserialization", filePath, lineNumber, methodName);
             }
         }
+
+        // L4 非 SQL sink：出站 HTTP（SSRF 面）
+        if (isTaintedSink(line, HTTP_OUTBOUND_SINK_PATTERN, taintedVariables, taintedFields)) {
+            addFinding(findings, fingerprints, "SSRF", "high",
+                    "可能的服务端请求伪造（SSRF）漏洞：用户可控数据进入出站 HTTP 请求。",
+                    "不要直接请求用户输入的 URL/参数；使用域名白名单，禁止内网、环回、云元数据地址。",
+                    "java-ssrf", filePath, lineNumber, methodName);
+        }
+        // L4 非 SQL sink：对象存储上传（原始文件名/路径污点）
+        if (isTaintedSink(line, FILE_UPLOAD_SINK_PATTERN, taintedVariables, taintedFields)) {
+            addFinding(findings, fingerprints, "ARBITRARY_FILE_UPLOAD", "high",
+                    "可能的任意文件上传漏洞：用户可控文件名/路径进入对象存储或本地落盘。",
+                    "服务端重命名（UUID/哈希）落盘；校验扩展名与内容类型白名单，禁止保留原始文件名。",
+                    "java-arbitrary-file-upload", filePath, lineNumber, methodName);
+        }
+        // L4 非 SQL sink：Elasticsearch 查询构造（DSL 注入面）
+        if (isTaintedSink(line, ES_QUERY_SINK_PATTERN, taintedVariables, taintedFields)) {
+            addFinding(findings, fingerprints, "NOSQL_INJECTION", "medium",
+                    "可能的 Elasticsearch 查询注入：用户可控输入进入 ES 查询 DSL 构造。",
+                    "对搜索词仅做 term/match 参数化传递，禁止拼接 query DSL；对聚合字段名做白名单。",
+                    "java-es-injection", filePath, lineNumber, methodName);
+        }
     }
 
     private void updateTaintState(String line,
@@ -247,6 +379,15 @@ public class JavaDangerousApiDetector implements SecurityIssueDetector {
         while (collectionAdd.find()) {
             if (isTaintedExpression(collectionAdd.group(2), taintedVariables, taintedFields)) {
                 taintedVariables.add(collectionAdd.group(1));
+            }
+        }
+
+        // L4 深化：Map.put 污点值 → 容器对象污点（与 collection.add 同口径）
+        Matcher mapPut = MAP_PUT_PATTERN.matcher(line);
+        while (mapPut.find()) {
+            if (isTaintedExpression(mapPut.group(2), taintedVariables, taintedFields)) {
+                taintedVariables.add(mapPut.group(1));
+                taintedFields.add(mapPut.group(1));
             }
         }
 
@@ -451,8 +592,69 @@ public class JavaDangerousApiDetector implements SecurityIssueDetector {
         if (frameworkActionClass && SPRING_FORM_LIFECYCLE_METHODS.contains(name)) {
             taintedParameters.addAll(formObjectParameterNames(parametersText));
         }
+        // L4 深化（2026-11 链横评）：Controller/Action 方法形参的框架默认绑定语义——
+        // 裸 String/原始类型形参（无注解即默认请求绑定，AlipayController.query(String,String) 形态）
+        // 与非 JDK POJO 形参（MultipartFile 等绑定载体）均为远端输入。注入类框架形参
+        // （HttpServletRequest/Response 等）为 JDK 前缀或白名单，不在此列。
+        if (frameworkActionClass) {
+            taintedParameters.addAll(boundValueParameterNames(parametersText));
+            taintedParameters.addAll(formObjectParameterNames(parametersText));
+        }
         return new MethodDeclaration(name, parameters, taintedParameters);
     }
+
+    /**
+     * L4 深化：Controller/Action 裸 String/原始类型（含包装类）形参——框架默认绑定即输入。
+     * 排除注入型参数（HttpServletRequest/Response、Model/ModelMap、BindingResult、Principal、
+     * Locale/TimeZone、MultipartFile 已由 POJO 路径覆盖）。
+     */
+    private List<String> boundValueParameterNames(String parameters) {
+        List<String> names = new ArrayList<String>();
+        if (parameters == null || parameters.trim().isEmpty()) {
+            return names;
+        }
+        for (String part : parameters.split(",")) {
+            String trimmed = part.trim();
+            String name = lastIdentifier(trimmed);
+            if (name == null || name.isEmpty()) {
+                continue;
+            }
+            String type = trimmed.substring(0, trimmed.length() - name.length()).trim();
+            if (type.isEmpty()) {
+                continue;
+            }
+            String baseType = type.replaceAll("\\[\\]$", "").split("<")[0].trim();
+            if (isBoundValueType(baseType) && !INJECTED_PARAM_TYPES.contains(baseType)) {
+                names.add(name);
+            }
+        }
+        return names;
+    }
+
+    private static boolean isBoundValueType(String baseType) {
+        if (baseType.startsWith("java.") || baseType.startsWith("javax.") || baseType.startsWith("jakarta.")) {
+            // 仅认 String/原始/包装；其余 JDK 类型（Locale/BigInteger 等）不标
+            return "String".equals(baseType) || "java.lang.String".equals(baseType)
+                    || PRIMITIVE_WRAPPERS.contains(baseType);
+        }
+        return PRIMITIVES.contains(baseType);
+    }
+
+    private static final Set<String> PRIMITIVES = new HashSet<String>(Arrays.asList(
+            "int", "long", "short", "byte", "float", "double", "boolean", "char"));
+
+    private static final Set<String> PRIMITIVE_WRAPPERS = new HashSet<String>(Arrays.asList(
+            "Integer", "Long", "Short", "Byte", "Float", "Double", "Boolean", "Character",
+            "java.lang.Integer", "java.lang.Long", "java.lang.Short", "java.lang.Byte",
+            "java.lang.Float", "java.lang.Double", "java.lang.Boolean", "java.lang.Character"));
+
+    /** 框架注入型形参（非用户输入），boundValue 判定时排除。 */
+    private static final Set<String> INJECTED_PARAM_TYPES = new HashSet<String>(Arrays.asList(
+            "HttpServletRequest", "HttpServletResponse", "javax.servlet.http.HttpServletRequest",
+            "javax.servlet.http.HttpServletResponse", "jakarta.servlet.http.HttpServletRequest",
+            "jakarta.servlet.http.HttpServletResponse", "Model", "ModelMap", "BindingResult",
+            "Errors", "Principal", "java.security.Principal", "Locale", "java.util.Locale",
+            "SessionStatus", "RedirectAttributes"));
 
     private int matchingCloseParen(String text, int open) {
         if (text == null || open < 0 || open >= text.length() || text.charAt(open) != '(') {

@@ -36,7 +36,8 @@ public class HighRiskHeuristicSource {
     private static final int LARGE_FILE_LINES = 500;
 
     /** 关键词扫描的文件扩展名 */
-    private static final String[] SCANNABLE_EXTS = {".java", ".php", ".cs", ".js", ".ts", ".go", ".py"};
+    private static final String[] SCANNABLE_EXTS = {".java", ".php", ".cs", ".js", ".ts", ".go", ".py",
+            ".c", ".cc", ".cpp", ".cxx", ".h", ".hpp", ".hh", ".hxx"};
 
     /**
      * @param projectDir 项目解压根目录（制品上传后解压路径；null 返回空）

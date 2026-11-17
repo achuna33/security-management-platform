@@ -21,6 +21,8 @@ public final class LanguageCodes {
     public static final String JAVASCRIPT = "javascript";
     public static final String CSHARP = "csharp";
     public static final String PYTHON = "python";
+    /** C/C++ 归一短码（单引擎 CPP_SAST 同时覆盖两种方言）。 */
+    public static final String CPP = "cpp";
 
     private static final List<String> JAVA_RULE_LANGUAGES = Collections.unmodifiableList(Arrays.asList(
             JAVA,
@@ -47,6 +49,9 @@ public final class LanguageCodes {
     ));
     private static final List<String> PYTHON_RULE_LANGUAGES = Collections.unmodifiableList(Arrays.asList(
             PYTHON, "py", "python语言", "all"
+    ));
+    private static final List<String> CPP_RULE_LANGUAGES = Collections.unmodifiableList(Arrays.asList(
+            CPP, "c", "c++", "cxx", "cc", "cplusplus", "c语言", "c++语言", "c/c++", "c/c++语言", "all"
     ));
 
     private LanguageCodes() {
@@ -77,6 +82,12 @@ public final class LanguageCodes {
         }
         if ("python".equals(lower) || "py".equals(lower) || "python语言".equals(lower)) {
             return PYTHON;
+        }
+        if ("cpp".equals(lower) || "c".equals(lower) || "c++".equals(lower) || "cxx".equals(lower)
+                || "cc".equals(lower) || "cplusplus".equals(lower) || "c语言".equals(lower)
+                || "c++语言".equals(lower) || "c/c++".equals(lower) || "c/c++语言".equals(lower)
+                || "c/c++源码".equals(lower)) {
+            return CPP;
         }
         if ("java源码".equals(raw) || "java source".equals(lower) || "java-source".equals(lower)) {
             return JAVA_SOURCE;
@@ -110,6 +121,10 @@ public final class LanguageCodes {
         return PYTHON.equals(normalize(language));
     }
 
+    public static boolean isCpp(String language) {
+        return CPP.equals(normalize(language));
+    }
+
     public static boolean isJavaFamily(String language) {
         String normalized = normalize(language);
         return JAVA.equals(normalized)
@@ -140,6 +155,9 @@ public final class LanguageCodes {
         if (PYTHON.equals(normalized)) {
             return PYTHON_RULE_LANGUAGES;
         }
+        if (CPP.equals(normalized)) {
+            return CPP_RULE_LANGUAGES;
+        }
         return Collections.unmodifiableList(Arrays.asList(normalized, "all"));
     }
 
@@ -159,6 +177,9 @@ public final class LanguageCodes {
         }
         if (PYTHON.equals(normalized)) {
             return "Python";
+        }
+        if (CPP.equals(normalized)) {
+            return "C/C++";
         }
         if (JAVA_SOURCE.equals(normalized)) {
             return "Java源码";

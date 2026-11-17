@@ -47,6 +47,9 @@ public class EntryPatrolJobService {
     private final com.codeaudit.code_audit_backend.finding.CrossStreamMergeService crossStreamMergeService;
     private final com.codeaudit.code_audit_backend.finding.FindingMergeService findingMergeService;
     private final EntryPatrolDeepAuditService entryPatrolDeepAuditService;
+    /** 工作流 D：批末知识蒸馏（可选装配——缺席/开关关=零行为）。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.codeaudit.code_audit_backend.audit.knowledge.ProjectKnowledgeDistillService projectKnowledgeDistillService;
 
     private final ConcurrentHashMap<Long, AtomicBoolean> activeCancels = new ConcurrentHashMap<Long, AtomicBoolean>();
 
@@ -145,6 +148,28 @@ public class EntryPatrolJobService {
         return new PatrolJobStartResult(jobId, batchSession != null ? batchSession.getId() : null);
     }
 
+    /** 断点续跑跳过集（round2 修复，miss-analysis 杠杆 7）：跨批次按 logicalId 最新行中
+     * 语义终态（confirmed/rejected/review）者；failed/skipped 可重试不入集。 */
+    private java.util.Set<String> resumeSkipLogicalIds(Long projectId) {
+        try {
+            java.util.Set<String> skip = new java.util.HashSet<String>();
+            for (EntryPatrolResult row : resultRepository.findLatestRowsPerLogicalId(projectId)) {
+                String verdict = row.getVerdict() == null ? "" : row.getVerdict().trim().toLowerCase();
+                if ("confirmed".equals(verdict) || "rejected".equals(verdict) || "review".equals(verdict)) {
+                    skip.add(row.getLogicalId());
+                }
+            }
+            if (!skip.isEmpty()) {
+                log.info("[EntryPatrol] 断点续跑：跳过已审入口 {} 个 projectId={}", skip.size(), projectId);
+            }
+            return skip;
+        } catch (Exception e) {
+            log.warn("[EntryPatrol] 续跑跳过集计算失败（按全量执行）projectId={} reason={}",
+                    projectId, e.getMessage());
+            return java.util.Collections.emptySet();
+        }
+    }
+
     /**
      * 提交批次执行（新建与启动恢复共用）：注册取消 flag → 组装 reporter/options → 入内存执行队列。
      * 会话可为 null（恢复路径不重建会话，工作台仅记录恢复后的新生事件）。
@@ -166,6 +191,9 @@ public class EntryPatrolJobService {
                 .maxEntries(maxEntries)
                 .tokenBudget(tokenBudget)
                 .cancelFlag(cancelFlag)
+                // round2 修复（miss-analysis 杠杆 7）：断点续跑——跳过跨批次已有语义终态
+                // （confirmed/rejected/review）的入口；failed/skipped 可重试不入集。
+                .skipLogicalIds(resumeSkipLogicalIds(projectId))
                 .build();
 
         try {
@@ -214,6 +242,16 @@ public class EntryPatrolJobService {
                     } catch (Exception deepEx) {
                         log.warn("[EntryPatrol] 批次后深审派发失败（不阻断）projectId={} reason={}",
                                 projectId, deepEx.getMessage());
+                    }
+                    // 工作流 D：批末知识蒸馏（巡检产出最结构化——鉴权层级/属主校验形态；
+                    // 异步静默，同深审纪律——同步跑会焊死执行器线程）
+                    try {
+                        if (projectKnowledgeDistillService != null) {
+                            projectKnowledgeDistillService.triggerAsync(projectId);
+                        }
+                    } catch (Exception distillEx) {
+                        log.warn("[EntryPatrol] 批次后知识蒸馏派发失败（不阻断）projectId={} reason={}",
+                                projectId, distillEx.getMessage());
                     }
                 }
             });

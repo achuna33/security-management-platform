@@ -1,6 +1,6 @@
 /**
- * 引擎种子规则轻量维护弹窗：PHP / JavaScript / C# 规则由种子初始化，前端仅支持
- * 严重级别（小写，复扫时覆盖引擎默认）与描述调整，不支持改写正则。
+ * 引擎种子规则轻量维护弹窗：PHP / JavaScript / C# / Python / C/C++ 规则由种子初始化，
+ * 前端仅支持严重级别（小写，复扫时覆盖引擎默认）与描述调整，不支持改写正则。
  */
 import React, { useEffect, useState } from 'react';
 import { Form, Input, Modal, Select } from 'antd';
@@ -14,7 +14,7 @@ const { TextArea } = Input;
 interface PhpRuleEditModalProps {
   open: boolean;
   rule: SastRule | null;
-  language?: 'php' | 'javascript' | 'csharp';
+  language?: 'php' | 'javascript' | 'csharp' | 'python' | 'cpp';
   messageApi: RuleMessageApi;
   onCancel: () => void;
   onSaved: () => void;

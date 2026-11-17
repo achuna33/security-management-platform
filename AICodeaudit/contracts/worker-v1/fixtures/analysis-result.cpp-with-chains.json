@@ -1,0 +1,108 @@
+{
+  "analysisRunId" : "42:CPP_SAST:main",
+  "state" : "COMPLETED",
+  "completeness" : "COMPLETE",
+  "engine" : "CPP_SAST",
+  "analyzerVersion" : null,
+  "analysisLevel" : null,
+  "modelPackVersion" : null,
+  "profile" : null,
+  "requestedEngine" : null,
+  "effectiveEngine" : null,
+  "degradedReason" : null,
+  "findings" : [ {
+    "findingKey" : "fk-chains-1",
+    "projectId" : null,
+    "auditTaskId" : null,
+    "vulnerabilityId" : null,
+    "engine" : "CPP_SAST",
+    "engineVersion" : null,
+    "algorithmVersion" : null,
+    "ruleCode" : "js-command-injection",
+    "ruleVersion" : "v1",
+    "title" : null,
+    "description" : null,
+    "recommendation" : null,
+    "rulePattern" : null,
+    "type" : "COMMAND_INJECTION",
+    "severity" : "HIGH",
+    "file" : "lib/sink.js",
+    "line" : 5,
+    "methodName" : "cpp:interproc.c#static:run_cmd",
+    "proofStatus" : "PROVEN",
+    "confidenceScore" : 0.95,
+    "degradationReason" : null,
+    "evidence" : [ {
+      "sequence" : 0,
+      "kind" : "source",
+      "role" : "SOURCE",
+      "file" : "main.c",
+      "line" : 12,
+      "methodName" : null,
+      "methodSignature" : null,
+      "logicalId" : "cpp:main.c#main",
+      "variable" : null,
+      "taintState" : null,
+      "description" : null,
+      "attributes" : null
+    }, {
+      "sequence" : 1,
+      "kind" : "sink",
+      "role" : "SINK",
+      "file" : null,
+      "line" : 5,
+      "methodName" : null,
+      "methodSignature" : null,
+      "logicalId" : "cpp:interproc.c#static:run_cmd",
+      "variable" : null,
+      "taintState" : null,
+      "description" : null,
+      "attributes" : null
+    } ],
+    "scoreBreakdown" : null,
+    "chains" : [ {
+      "entry" : {
+        "type" : "HTTP_ROUTE",
+        "ref" : "GET /run",
+        "logicalId" : "cpp:main.c#main"
+      },
+      "nodes" : [ {
+        "logicalId" : "cpp:main.c#main",
+        "file" : "main.c",
+        "line" : 12
+      }, {
+        "logicalId" : "cpp:interproc.c#static:run_cmd",
+        "line" : 5
+      } ],
+      "edges" : [ {
+        "from" : "cpp:main.c#main",
+        "to" : "cpp:interproc.c#static:run_cmd",
+        "kind" : "STATIC_CALL",
+        "callSiteLine" : 8
+      } ],
+      "verdict" : "PROVEN",
+      "coverage" : {
+        "status" : "COMPLETE"
+      }
+    } ],
+    "sanitizers" : [ "SqlParameter" ]
+  } ],
+  "metrics" : {
+    "elapsedMs" : 1500,
+    "ruleGroupCount" : 0,
+    "candidateFindingCount" : 0,
+    "persistedFindingCount" : 0,
+    "evidenceRowPersistedCount" : 0,
+    "vulnerabilityRowPersistedCount" : 0,
+    "failedFileCount" : 0,
+    "failedRuleCount" : 0,
+    "timedOutStageCount" : 0,
+    "truncatedResultCount" : 0,
+    "persistenceFailureCount" : 0,
+    "stageMetrics" : null
+  },
+  "artifacts" : null,
+  "callGraph" : null,
+  "warnings" : null,
+  "legacyRuleResults" : { }
+}

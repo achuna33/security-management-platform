@@ -1766,6 +1766,100 @@ public class ProjectArchiveSession implements AutoCloseable {
         }
     }
 
+    /**
+     * round2 修复（2026-11-17，miss-analysis 杠杆 3）：入口源码超限的窗口化读取。
+     * 大文件（实测 Umbraco ContentController.cs 139KB &gt; 巡检 24KB 上限）此前整读 fail-hard
+     * 返回 null，巡检整条 skipped（「入口源码不可得」）。改为按入口锚点行窗口读取：
+     * 锚点前 120 行上下文起向后累计至 {@code maxChars}；文件本体超硬顶（512KB/8×max 取大）
+     * 仍可提取窗口（流式截断，不弃读）。硬顶内全量小于上限时等价于 {@link #readEntryText}。
+     */
+    public String readEntryTextWindowed(String entryName, int maxChars, int anchorLine) {
+        if (!isZipReady() || entryName == null || entryName.trim().isEmpty()) {
+            return null;
+        }
+        synchronized (zipLock) {
+            try {
+                ZipEntry entry = ArchiveEntryUtils.findZipEntry(zipFile, entryName);
+                if (entry == null || entry.isDirectory()) {
+                    return null;
+                }
+                long hardCap = Math.max(512L * 1024L, 8L * maxChars);
+                byte[] bytes;
+                try (InputStream in = zipFile.getInputStream(entry)) {
+                    bytes = readEntryBytesCapped(in, (int) Math.min(hardCap, Integer.MAX_VALUE));
+                }
+                String full = new String(bytes, StandardCharsets.UTF_8);
+                if (full.length() <= maxChars) {
+                    return full;
+                }
+                return windowByAnchor(full, anchorLine, maxChars);
+            } catch (Exception e) {
+                log.warn("窗口化读取文本条目失败 entry={} fileUuid={}: {}", entryName, fileUuid, e.getMessage());
+                return null;
+            }
+        }
+    }
+
+    /** 流式读到 cap 即止（不抛超限——窗口提取只需局部内容，与 readEntryBytes 的 fail-hard 语义相反）。 */
+    private static byte[] readEntryBytesCapped(InputStream inputStream, int cap) throws IOException {
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        byte[] buffer = new byte[8192];
+        int total = 0;
+        int read;
+        while ((read = inputStream.read(buffer)) != -1 && total < cap) {
+            int take = Math.min(read, cap - total);
+            output.write(buffer, 0, take);
+            total += take;
+        }
+        return output.toByteArray();
+    }
+
+    /**
+     * 纯函数：按锚点行窗口切分（包内可见供单测）。锚点前上下文至多 120 行且不超 maxChars/2 预算，
+     * 锚点起向后补满 maxChars；锚点无效退化为头部窗口。总窗口体量 ≤ maxChars（标注头另计）。
+     */
+    static String windowByAnchor(String full, int anchorLine, int maxChars) {
+        String[] lines = full.split("\n", -1);
+        int total = lines.length;
+        int anchor = (anchorLine >= 1 && anchorLine <= total) ? anchorLine : 1;
+        int half = Math.max(1, maxChars / 2);
+        int start = anchor;
+        int used = 0;
+        int before = Math.min(120, anchor - 1);
+        for (int b = 0; b < before; b++) {
+            int i = anchor - 1 - b;
+            int cost = lines[i - 1].length() + 1;
+            if (used + cost > half) {
+                break;
+            }
+            used += cost;
+            start = i;
+        }
+        int end = anchor;
+        for (int i = anchor; i <= total; i++) {
+            int cost = lines[i - 1].length() + 1;
+            if (i > anchor && used + cost > maxChars) {
+                break;
+            }
+            used += cost;
+            end = i;
+        }
+        StringBuilder window = new StringBuilder();
+        for (int i = start; i <= end; i++) {
+            window.append(lines[i - 1]).append('\n');
+        }
+        StringBuilder headNote = new StringBuilder("〔源码超限已窗口化：全文件约 ").append(total)
+                .append(" 行，展示第 ").append(start).append("–").append(end)
+                .append(" 行（入口锚点 L").append(anchor).append(" 附近）〕\n");
+        if (start > 1) {
+            headNote.append("…（前略 ").append(start - 1).append(" 行）…\n");
+        }
+        if (end < total) {
+            window.append("…（后略 ").append(total - end).append(" 行）…\n");
+        }
+        return headNote.append(window).toString();
+    }
+
     /** Java 编译单元解析结果(导入用):类名 + 方法清单。 */
     public static final class JavaMethodEntry {
         @Getter private final String className;

@@ -473,4 +473,59 @@ class ProjectArchiveSessionTest {
             assertTrue(pkg.getContent().length() < 30000);
         }
     }
+
+    // ── round2 修复（2026-11-17，miss-analysis 杠杆 3）：入口源码超限窗口化 ──────
+
+    @Test
+    void windowByAnchor_anchorsMiddleAndCapsSize() {
+        StringBuilder big = new StringBuilder();
+        for (int i = 1; i <= 2000; i++) {
+            big.append("line-").append(i).append("-padding-padding-padding\n");
+        }
+        String out = ProjectArchiveSession.windowByAnchor(big.toString(), 1500, 1024);
+        org.junit.jupiter.api.Assertions.assertTrue(out.contains("源码超限已窗口化"), "带窗口化标注头");
+        org.junit.jupiter.api.Assertions.assertTrue(out.contains("入口锚点 L1500"), "标注锚点行");
+        org.junit.jupiter.api.Assertions.assertTrue(out.contains("line-1500"), "窗口含锚点行");
+        org.junit.jupiter.api.Assertions.assertFalse(out.contains("line-1\n"), "锚点远在前部不应出现（头部窗口除外）");
+        org.junit.jupiter.api.Assertions.assertTrue(out.length() <= 1024 + 400, "窗口体量受 maxChars 约束+标注开销: " + out.length());
+    }
+
+    @Test
+    void windowByAnchor_invalidAnchorFallsBackToHeadWindow() {
+        StringBuilder big = new StringBuilder();
+        for (int i = 1; i <= 3000; i++) {
+            big.append("head-line-").append(i).append("\n");
+        }
+        String out = ProjectArchiveSession.windowByAnchor(big.toString(), 0, 512);
+        org.junit.jupiter.api.Assertions.assertTrue(out.contains("head-line-1"), "锚点无效→头部窗口");
+        org.junit.jupiter.api.Assertions.assertTrue(out.contains("L1 附近"), "头部窗口标注锚点 L1");
+    }
+
+    @Test
+    void readEntryTextWindowed_rescuesOversizedEntryThatWholeReadDrops() throws Exception {
+        // Umbraco ContentController.cs 实测形态：139KB 大入口，整读(24KB 上限)返回 null
+        Path artifact = tempDir.resolve("big-entry.zip");
+        StringBuilder big = new StringBuilder();
+        for (int i = 1; i <= 4000; i++) {
+            big.append("// line ").append(i).append(" —— 目标方法在 L3000 附近\n");
+        }
+        big.insert(big.indexOf("// line 3000"), "public IActionResult CreateBlueprintFromContent()\n");
+        try (java.util.zip.ZipOutputStream zos = new java.util.zip.ZipOutputStream(
+                Files.newOutputStream(artifact))) {
+            putEntry(zos, "src/Umbraco.Web.BackOffice/Controllers/ContentController.cs",
+                    big.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        }
+        try (ProjectArchiveSession session = ProjectArchiveSession.open(
+                tempDir.toString(), artifact.getFileName().toString(), new DefaultCodeParser())) {
+            org.junit.jupiter.api.Assertions.assertNull(
+                    session.readEntryText("src/Umbraco.Web.BackOffice/Controllers/ContentController.cs", 24 * 1024),
+                    "整读超限返回 null（修复前即此形态导致 skipped）");
+            String windowed = session.readEntryTextWindowed(
+                    "src/Umbraco.Web.BackOffice/Controllers/ContentController.cs", 24 * 1024, 3000);
+            org.junit.jupiter.api.Assertions.assertNotNull(windowed, "窗口化读取应成功");
+            org.junit.jupiter.api.Assertions.assertTrue(windowed.contains("CreateBlueprintFromContent"),
+                    "锚点方法应落在窗口内");
+            org.junit.jupiter.api.Assertions.assertTrue(windowed.contains("源码超限已窗口化"));
+        }
+    }
 }

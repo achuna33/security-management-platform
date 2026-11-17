@@ -52,6 +52,7 @@ public class ArtifactLanguageDetectionService {
         LANGUAGE_MANIFESTS.put("java", setOf("pom.xml", "build.gradle", "build.gradle.kts"));
         LANGUAGE_MANIFESTS.put("csharp", setOf());
         LANGUAGE_MANIFESTS.put("python", setOf("requirements.txt", "pyproject.toml", "setup.py", "Pipfile"));
+        LANGUAGE_MANIFESTS.put("cpp", setOf("CMakeLists.txt", "Makefile", "meson.build", "conanfile.txt", "conanfile.py", "Makefile.am", "configure.ac"));
 
         LANGUAGE_EXTENSIONS = new LinkedHashMap<String, Set<String>>();
         LANGUAGE_EXTENSIONS.put("php", setOf(".php"));
@@ -60,6 +61,7 @@ public class ArtifactLanguageDetectionService {
         LANGUAGE_EXTENSIONS.put("java", setOf(".java"));
         LANGUAGE_EXTENSIONS.put("csharp", setOf(".cs"));
         LANGUAGE_EXTENSIONS.put("python", setOf(".py"));
+        LANGUAGE_EXTENSIONS.put("cpp", setOf(".c", ".h", ".cc", ".cpp", ".cxx", ".hpp", ".hh", ".hxx"));
     }
 
     private static Set<String> setOf(String... values) {

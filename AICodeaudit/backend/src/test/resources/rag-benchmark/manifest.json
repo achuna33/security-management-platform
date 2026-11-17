@@ -1,0 +1,27 @@
+{
+  "note": "检索金标：query → 期望 top5 命中的语料文件。含中文查英文代码（同义扩展）、camelCase 拆分、英文直查三类硬用例。",
+  "files": [
+    "corpus/SecurityConfig.java",
+    "corpus/AuthInterceptor.java",
+    "corpus/OrderController.java",
+    "corpus/OrderService.java",
+    "corpus/UserRepository.java",
+    "corpus/LoginController.java",
+    "corpus/PaymentService.java",
+    "corpus/application.yml",
+    "corpus/web.xml",
+    "corpus/readme.md"
+  ],
+  "queries": [
+    { "q": "鉴权在哪里做的", "expect": ["corpus/SecurityConfig.java", "corpus/AuthInterceptor.java"] },
+    { "q": "拦截器注册了哪些路径", "expect": ["corpus/SecurityConfig.java", "corpus/AuthInterceptor.java"] },
+    { "q": "getUserById 属主校验", "expect": ["corpus/UserRepository.java"] },
+    { "q": "订单金额怎么算 pricing", "expect": ["corpus/OrderService.java"] },
+    { "q": "登录后身份放在哪里", "expect": ["corpus/LoginController.java"] },
+    { "q": "数据库账号密码连接配置", "expect": ["corpus/application.yml"] },
+    { "q": "支付回调验签金额", "expect": ["corpus/PaymentService.java"] },
+    { "q": "filter-mapping url-pattern", "expect": ["corpus/web.xml"] },
+    { "q": "项目说明文档", "expect": ["corpus/readme.md"] },
+    { "q": "OrderController 下单接口", "expect": ["corpus/OrderController.java"] }
+  ]
+}

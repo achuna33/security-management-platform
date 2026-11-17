@@ -18,6 +18,7 @@ public class AuditDialect {
     public static final String SIGNATURE_JS_LOGICAL_V1 = "js-logical-v1";
     public static final String SIGNATURE_CSHARP_LOGICAL_V1 = "csharp-logical-v1";
     public static final String SIGNATURE_PYTHON_LOGICAL_V1 = "python-logical-v1";
+    public static final String SIGNATURE_CPP_LOGICAL_V1 = "cpp-logical-v1";
     public static final String SIGNATURE_DEFAULT_V1 = "default-v1";
 
     /** 语言短码：go / java / php / … */

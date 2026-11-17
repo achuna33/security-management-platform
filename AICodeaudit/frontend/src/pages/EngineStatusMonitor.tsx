@@ -68,6 +68,42 @@ function statusBadge(instance: EngineInstanceView) {
   return <Badge color="red" text="OFFLINE" />;
 }
 
+interface OfflineBreakdown {
+  totalOffline: number;
+  keptGraceful: number;
+  tooRecent: number;
+}
+
+/**
+ * 与后端 cleanupOfflineInstances 同口径的本地拆解：解释「为什么没匹配到」。
+ * 心跳年龄为空按后端语义视为可匹配（后端对 lastHeartbeatAt=null 不做天数过滤）。
+ */
+function analyzeOffline(
+  groups: EngineGroup[],
+  engineCode: string | undefined,
+  days: number,
+  keepGraceful: boolean,
+): OfflineBreakdown {
+  let totalOffline = 0;
+  let keptGraceful = 0;
+  let tooRecent = 0;
+  for (const group of groups) {
+    if (engineCode && (group.engineCode || '') !== engineCode) continue;
+    for (const instance of group.instances || []) {
+      if (instance.status === 'ONLINE') continue;
+      totalOffline += 1;
+      if (keepGraceful && instance.offlineReason === 'GRACEFUL_SHUTDOWN') {
+        keptGraceful += 1;
+        continue;
+      }
+      if (days > 0 && instance.heartbeatAgeSeconds != null && instance.heartbeatAgeSeconds < days * 86400) {
+        tooRecent += 1;
+      }
+    }
+  }
+  return { totalOffline, keptGraceful, tooRecent };
+}
+
 const EngineStatusMonitor: React.FC<Props> = ({ embedded = false }) => {
   const tokens = useThemeTokens();
   const [data, setData] = useState<EngineMonitorResponse | null>(null);
@@ -80,8 +116,11 @@ const EngineStatusMonitor: React.FC<Props> = ({ embedded = false }) => {
 
   const [cleanupOpen, setCleanupOpen] = useState(false);
   const [cleanupEngine, setCleanupEngine] = useState<string | undefined>(undefined);
-  const [cleanupDays, setCleanupDays] = useState<number>(7);
-  const [cleanupKeepGraceful, setCleanupKeepGraceful] = useState(true);
+  // 默认对齐页面 KPI 所见：0 天 + 不保留优雅停机，打开即覆盖全部离线记录；
+  // 安全性由预览计数 + 危险操作二次确认兜底（容器重建堆积多为 GRACEFUL_SHUTDOWN，
+  // 旧默认「7 天 + 保留」会把全部离线挡在外面，弹窗永远匹配 0 条）。
+  const [cleanupDays, setCleanupDays] = useState<number>(0);
+  const [cleanupKeepGraceful, setCleanupKeepGraceful] = useState(false);
   const [cleanupPreview, setCleanupPreview] = useState<InstanceCleanupResult | null>(null);
   const [cleanupRunning, setCleanupRunning] = useState(false);
 
@@ -155,6 +194,7 @@ const EngineStatusMonitor: React.FC<Props> = ({ embedded = false }) => {
   const { Title, Text } = Typography;
   const summary = data?.summary || { total: 0, online: 0, offline: 0 };
   const groups = data?.groups || [];
+  const cleanupBreakdown = analyzeOffline(groups, cleanupEngine, cleanupDays, cleanupKeepGraceful);
   const total = summary.total || 0;
   const online = summary.online || 0;
   const offline = summary.offline || 0;
@@ -316,7 +356,7 @@ const EngineStatusMonitor: React.FC<Props> = ({ embedded = false }) => {
           <Alert
             type="warning"
             showIcon
-            message="仅删除 OFFLINE 实例记录（连同其事件）；ONLINE 实例不受影响。容器重建导致的堆积记录可通过本操作或配置 ENGINE_REGISTRY_INSTANCE_RETENTION_DAYS 自动清理。"
+            message="仅删除 OFFLINE 实例记录（连同其事件）；ONLINE 实例不受影响。容器重建堆积的记录多为 GRACEFUL_SHUTDOWN：勾选下方保留项会跳过它们，需清理堆积请取消勾选，或配置 ENGINE_REGISTRY_INSTANCE_RETENTION_DAYS 自动清理。"
           />
           <Space size={16} wrap>
             <div>
@@ -353,9 +393,27 @@ const EngineStatusMonitor: React.FC<Props> = ({ embedded = false }) => {
               预览：将匹配 {cleanupPreview.matched} 条
               {Object.keys(cleanupPreview.byEngine || {}).length > 0 &&
                 `（${Object.entries(cleanupPreview.byEngine).map(([code, count]) => `${code}×${count}`).join('、')}）`}
+              {cleanupKeepGraceful && cleanupBreakdown.keptGraceful > 0 &&
+                `；另有 ${cleanupBreakdown.keptGraceful} 条 GRACEFUL_SHUTDOWN 记录被保留`}
             </Text>
           )}
-          {cleanupPreview && cleanupPreview.matched === 0 && <Text type="secondary">当前条件无匹配记录。</Text>}
+          {cleanupPreview && cleanupPreview.matched === 0 && (
+            <Text type="secondary">
+              {cleanupBreakdown.totalOffline === 0
+                ? '当前范围内无离线记录。'
+                : `当前条件无匹配记录：离线 ${cleanupBreakdown.totalOffline} 条中` +
+                  (cleanupBreakdown.keptGraceful > 0
+                    ? `，${cleanupBreakdown.keptGraceful} 条为 GRACEFUL_SHUTDOWN（勾选了保留）`
+                    : '') +
+                  (cleanupBreakdown.tooRecent > 0
+                    ? `${cleanupBreakdown.keptGraceful > 0 ? '、' : '，'}${cleanupBreakdown.tooRecent} 条离线不足 ${cleanupDays} 天`
+                    : '') +
+                  '。' +
+                  (cleanupBreakdown.keptGraceful > 0
+                    ? '取消勾选「保留 GRACEFUL_SHUTDOWN 记录」可将其纳入清理。'
+                    : '')}
+            </Text>
+          )}
         </Space>
       </Modal>
     </div>

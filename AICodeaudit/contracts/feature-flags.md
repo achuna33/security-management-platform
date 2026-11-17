@@ -43,6 +43,9 @@
 | `analysis.csharp.worker.enabled` | 路由（C# CLI 子进程） | `false`（属性类）；**application 出厂 `true`** | 全局 | properties / `CSHARP_ANALYSIS_WORKER_ENABLED` | CSHARP_SAST M0 | ZCode | CLI smoke 后保持出厂 true | M0 |
 | `analysis.csharp.worker.http-enabled` | 路由（C# HTTP worker :18088） | `false` | 全局 | properties/ENV；`docker-compose.csharp-deep.yml` | CSHARP_SAST M0 | ZCode | overlay 网关 timeout ≥600s 后评估翻 true | M0.5 |
 | `analysis.csharp.worker.fallback-to-compat` | 降级链（M0 出厂 fail-closed，禁止回落 Java INTERNAL） | `false` | 全局 | properties / `ANALYSIS_CSHARP_WORKER_FALLBACK_TO_COMPAT` | CSHARP_SAST M0 | ZCode | 能力长期保留；默认保持 false | 长期 |
+| `analysis.cpp.worker.enabled` | 路由（C/C++ CLI 子进程；CLI 需 pip install tree-sitter 依赖） | `false`（属性类） | 全局 | properties / `ANALYSIS_CPP_WORKER_ENABLED` | CPP_SAST M0 | ZCode | CLI smoke 后评估翻 true | M0.5 |
+| `analysis.cpp.worker.http-enabled` | 路由（C/C++ HTTP worker :18091） | `false` | 全局 | properties/ENV；`docker-compose.cpp-deep.yml` | CPP_SAST M0 | ZCode | overlay 网关 timeout ≥600s 后评估翻 true | M0.5 |
+| `analysis.cpp.worker.fallback-to-compat` | 降级链（M0 无 compat 正则实现，恒 fail-closed，禁止回落 Java INTERNAL） | `false` | 全局 | properties / `ANALYSIS_CPP_WORKER_FALLBACK_TO_COMPAT` | CPP_SAST M0 | ZCode | 出现 compat 实现前保持 false | 长期 |
 
 ## 3. AI 审计编排（M2，`ai.audit.*`）
 

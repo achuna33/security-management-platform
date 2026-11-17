@@ -1,0 +1,36 @@
+# CPP_SAST worker overlay. HTTP :18091 (18083-18090 已被 java/verifier/go/ai/php/csharp/node/python 占用).
+#
+# 用法（叠加即开启、撤掉即回退 CLI）：
+#   docker compose -f docker-compose.yml -f docker-compose.cpp-deep.yml up -d
+# 行为：ANALYSIS_CPP_WORKER_HTTPENABLED=true，base-url=http://cpp-analysis-worker:18091
+# 出厂 application.properties 中 http-enabled=false（O-01）。
+# 网关 read timeout ≥600s（对齐 http-read-timeout-millis=600000）后才可放量。
+#
+services:
+  cpp-analysis-worker:
+    build:
+      context: ./cpp-analysis-worker
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    expose:
+      - "18091"
+    environment:
+      CPP_WORKER_TOKEN: ${CPP_ANALYSIS_WORKER_TOKEN:-change-me-cpp-worker}
+      ENGINE_HEARTBEAT_SERVER_URL: ${ENGINE_HEARTBEAT_SERVER_URL:-http://backend:8082}
+      ENGINE_HEARTBEAT_TOKEN: ${ENGINE_HEARTBEAT_TOKEN:-}
+      ENGINE_HEARTBEAT_INTERVAL_SECONDS: ${ENGINE_HEARTBEAT_INTERVAL_SECONDS:-15}
+    volumes:
+      - uploads_data:/app/uploads:ro
+    deploy:
+      resources:
+        limits:
+          memory: 1536m
+          cpus: '1'
+
+  backend:
+    environment:
+      ANALYSIS_CPP_WORKER_HTTPENABLED: "true"
+      ANALYSIS_CPP_WORKER_HTTPBASEURL: http://cpp-analysis-worker:18091
+      # 日志/提交通道鉴权（宽松绑定 analysis.cpp.worker.http-token）
+      ANALYSIS_CPP_WORKER_HTTPTOKEN: ${CPP_ANALYSIS_WORKER_TOKEN:-change-me-cpp-worker}
+      ANALYSIS_CPP_WORKER_FALLBACK_TO_COMPAT: "false"

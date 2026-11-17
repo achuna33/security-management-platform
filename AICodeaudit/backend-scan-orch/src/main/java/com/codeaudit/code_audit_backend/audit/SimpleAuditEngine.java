@@ -102,10 +102,39 @@ public class SimpleAuditEngine implements AuditEngine {
 
     /** 运行制品附加安全检测器，供制品扫描使用（跳过 XSS/凭证等逐行规则）。 */
     public List<VulnerabilityDTO> auditArtifactSecurityRules(String code, String language, String filePath) {
+        return auditArtifactSecurityRules(code, language, filePath, java.util.Collections.<String>emptySet());
+    }
+
+    /**
+     * L4 深化（2026-11 链横评）：带跨文件污点摘要的制品检测——externallyTaintedMethods
+     * 为第一遍条目流聚合的"污点实参调用名"，透传给支持摘要的检测器
+     * （JavaDangerousApiDetector：分文件 Service 实现的同名方法形参获得污点）。
+     */
+    public List<VulnerabilityDTO> auditArtifactSecurityRules(String code, String language, String filePath,
+                                                             java.util.Set<String> externallyTaintedMethods) {
         if (!supportsArtifactSecurityRules(language, filePath)) {
             return Collections.emptyList();
         }
-        return auditSqlInjectionOnly(code, language, filePath);
+        if (code == null || code.trim().isEmpty()) {
+            return Collections.emptyList();
+        }
+        List<VulnerabilityDTO> vulnerabilities = new ArrayList<>();
+        for (SecurityIssueDetector detector : detectors) {
+            vulnerabilities.addAll(detector.detect(code, language, filePath, externallyTaintedMethods));
+        }
+        return applyLanguageRuleStatus(vulnerabilities, language);
+    }
+
+    /** 摘要收集透传（第一遍条目流聚合用）。 */
+    public java.util.Set<String> collectTaintedMethodNames(String code, String language, String filePath) {
+        if (!supportsArtifactSecurityRules(language, filePath) || code == null || code.trim().isEmpty()) {
+            return java.util.Collections.emptySet();
+        }
+        java.util.Set<String> merged = new java.util.HashSet<String>();
+        for (SecurityIssueDetector detector : detectors) {
+            merged.addAll(detector.collectTaintedMethodNames(code, language, filePath));
+        }
+        return merged;
     }
 
     /**

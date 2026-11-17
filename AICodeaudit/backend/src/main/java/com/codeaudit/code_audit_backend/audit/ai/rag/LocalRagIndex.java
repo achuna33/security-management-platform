@@ -12,6 +12,10 @@ public final class LocalRagIndex {
     private String embeddingSource;
     private String embeddingModel;
     private List<LocalRagChunk> chunks = new ArrayList<LocalRagChunk>();
+    /** B2：索引格式版本（null/1=旧内嵌向量格式；2=向量外存 index.vec + 结构元数据）。 */
+    private Integer indexVersion;
+    /** B3：被配额/排除策略挡在索引外的文件清单（可见性——消除静默截断；上限 1000 条）。 */
+    private List<String> excludedFiles = new ArrayList<String>();
 
     public Long getProjectId() {
         return projectId;
@@ -67,5 +71,22 @@ public final class LocalRagIndex {
 
     public void setEmbeddingModel(String embeddingModel) {
         this.embeddingModel = embeddingModel;
+    }
+
+    public Integer getIndexVersion() {
+        return indexVersion;
+    }
+
+    public void setIndexVersion(Integer indexVersion) {
+        this.indexVersion = indexVersion;
+    }
+
+    public List<String> getExcludedFiles() {
+        return excludedFiles;
+    }
+
+    public void setExcludedFiles(List<String> excludedFiles) {
+        this.excludedFiles = excludedFiles == null
+                ? new ArrayList<String>() : excludedFiles;
     }
 }

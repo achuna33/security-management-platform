@@ -31,6 +31,7 @@ import { useParams, useNavigate, useLocation } from 'react-router-dom';
 import { get, post } from '../utils/api';
 import { sha256HexFromFile } from '../utils/fileContentHash';
 import RagKnowledgeBaseSection from '../components/RagKnowledgeBaseSection';
+import ProjectKnowledgeSection from '../components/ProjectKnowledgeSection';
 import {
   ENGINE_AI_MEM,
   ENGINE_INTERNAL,
@@ -41,6 +42,7 @@ import {
   LANGUAGE_JAVASCRIPT,
   LANGUAGE_CSHARP,
   LANGUAGE_PYTHON,
+  LANGUAGE_CPP,
   analysisEngineLabel,
   getDefaultEngineForLanguage,
   normalizeEngineLabel,
@@ -283,7 +285,7 @@ const ProjectConfig: React.FC = () => {
     }
     setVulnTypesLoading(true);
     try {
-      const languages: SastRuleLanguage[] = ['java', 'go', 'php', 'javascript', 'csharp', 'python'];
+      const languages: SastRuleLanguage[] = ['java', 'go', 'php', 'javascript', 'csharp', 'python', 'cpp'];
       const [sastLists, codeQlRules] = await Promise.all([
         Promise.all(languages.map((language) =>
           fetchSastRules(language).catch(() => [] as SastRule[]))),
@@ -370,6 +372,7 @@ const ProjectConfig: React.FC = () => {
     { value: LANGUAGE_JAVASCRIPT, label: 'JavaScript' },
     { value: LANGUAGE_CSHARP, label: 'C#' },
     { value: LANGUAGE_PYTHON, label: 'Python' },
+    { value: LANGUAGE_CPP, label: 'C/C++' },
   ];
 
   const labelStyle: React.CSSProperties = {
@@ -1471,6 +1474,19 @@ const ProjectConfig: React.FC = () => {
               </Text>
             ) : (
               <RagKnowledgeBaseSection projectId={String(projectId)} projectName={project?.name} />
+            )}
+          </div>
+
+          {/* 工作流 C6：项目知识库只读展示——扫描提取与批次蒸馏沉淀的架构事实 */}
+          <div style={sectionCardStyle}>
+            <SectionTitle>项目知识（自动沉淀）</SectionTitle>
+            <Divider style={{ margin: '0 0 12px' }} />
+            {isNewProject ? (
+              <Text type="secondary" style={{ fontSize: 12 }}>
+                保存项目并完成一次扫描或批量审计后，此处展示自动沉淀的项目架构事实。
+              </Text>
+            ) : (
+              <ProjectKnowledgeSection projectId={String(projectId)} />
             )}
           </div>
 

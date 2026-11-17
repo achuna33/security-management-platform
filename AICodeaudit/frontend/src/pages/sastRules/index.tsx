@@ -94,6 +94,7 @@ const SastRuleCenter: React.FC = () => {
   const [javascriptRules, setJavascriptRules] = useState<SastRule[]>([]);
   const [csharpRules, setCsharpRules] = useState<SastRule[]>([]);
   const [pythonRules, setPythonRules] = useState<SastRule[]>([]);
+  const [cppRules, setCppRules] = useState<SastRule[]>([]);
   const [codeQlRules, setCodeQlRules] = useState<CodeQlRule[]>([]);
   const [vulnerabilityTypes, setVulnerabilityTypes] = useState<VulnerabilityType[]>([]);
   const [loading, setLoading] = useState(false);
@@ -102,7 +103,7 @@ const SastRuleCenter: React.FC = () => {
   const [detailOpen, setDetailOpen] = useState(false);
   const [detailRow, setDetailRow] = useState<UnifiedRuleRow | null>(null);
   const [editState, setEditState] = useState<EditModalState>(INITIAL_EDIT_STATE);
-  const [phpEdit, setPhpEdit] = useState<{ open: boolean; rule: SastRule | null; language: 'php' | 'javascript' | 'csharp' }>({
+  const [phpEdit, setPhpEdit] = useState<{ open: boolean; rule: SastRule | null; language: 'php' | 'javascript' | 'csharp' | 'python' | 'cpp' }>({
     open: false,
     rule: null,
     language: 'php',
@@ -112,13 +113,14 @@ const SastRuleCenter: React.FC = () => {
   const loadRules = async () => {
     setLoading(true);
     try {
-      const [javaResult, goResult, phpResult, jsResult, csharpResult, pythonResult, codeQlResult] = await Promise.allSettled([
+      const [javaResult, goResult, phpResult, jsResult, csharpResult, pythonResult, cppResult, codeQlResult] = await Promise.allSettled([
         fetchSastRules('java'),
         fetchSastRules('go'),
         fetchSastRules('php'),
         fetchSastRules('javascript'),
         fetchSastRules('csharp'),
         fetchSastRules('python'),
+        fetchSastRules('cpp'),
         fetchCodeQlRules(),
       ]);
       if (javaResult.status === 'fulfilled' && Array.isArray(javaResult.value)) {
@@ -139,6 +141,9 @@ const SastRuleCenter: React.FC = () => {
       if (pythonResult.status === 'fulfilled' && Array.isArray(pythonResult.value)) {
         setPythonRules(pythonResult.value);
       }
+      if (cppResult.status === 'fulfilled' && Array.isArray(cppResult.value)) {
+        setCppRules(cppResult.value);
+      }
       if (codeQlResult.status === 'fulfilled' && Array.isArray(codeQlResult.value)) {
         setCodeQlRules(codeQlResult.value);
       }
@@ -148,6 +153,7 @@ const SastRuleCenter: React.FC = () => {
         phpResult.status === 'rejected' ||
         jsResult.status === 'rejected' ||
         csharpResult.status === 'rejected' ||
+        cppResult.status === 'rejected' ||
         codeQlResult.status === 'rejected'
       ) {
         messageApi.error('部分规则列表加载失败');
@@ -182,7 +188,7 @@ const SastRuleCenter: React.FC = () => {
       rules.map((rule) => {
         const raw = String(rule.language || '').toLowerCase();
         const language: RuleLanguageCode =
-          raw === 'go' || raw === 'php' || raw === 'javascript' || raw === 'csharp' ? raw : fallback;
+          raw === 'go' || raw === 'php' || raw === 'javascript' || raw === 'csharp' || raw === 'python' || raw === 'cpp' ? raw : fallback;
         // PHP 台账 rule_type 存引擎种类（TAINT/PATTERN），映射为漏洞类型码与其它语言对齐；
         // 原始种类保留在 rule.ruleType（详情抽屉展示），编辑保存回传原始对象不受影响。
         const ruleType = seedRuleVulnType(language, rule.ruleName) ?? rule.ruleType;
@@ -220,9 +226,10 @@ const SastRuleCenter: React.FC = () => {
       ...mapSast(javascriptRules, 'javascript'),
       ...mapSast(csharpRules, 'csharp'),
       ...mapSast(pythonRules, 'python'),
+      ...mapSast(cppRules, 'cpp'),
       ...codeQlRows,
     ];
-  }, [javaRules, goRules, phpRules, javascriptRules, csharpRules, pythonRules, codeQlRules]);
+  }, [javaRules, goRules, phpRules, javascriptRules, csharpRules, pythonRules, cppRules, codeQlRules]);
 
   const filteredRows = useMemo<UnifiedRuleRow[]>(() => {
     const keyword = filters.keyword.trim().toLowerCase();
@@ -402,7 +409,7 @@ const SastRuleCenter: React.FC = () => {
       setPhpEdit({
         open: true,
         rule: row.rule as SastRule,
-        language: row.language as 'php' | 'javascript' | 'csharp',
+        language: row.language as 'php' | 'javascript' | 'csharp' | 'python' | 'cpp',
       });
       return;
     }

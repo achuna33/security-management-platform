@@ -12,7 +12,9 @@ import com.codeaudit.code_audit_backend.audit.ScanTaskSucceededEvent;
 import com.codeaudit.code_audit_backend.dto.ProjectConfigDTO;
 import com.codeaudit.code_audit_backend.dto.VulnerabilityDTO;
 import com.codeaudit.code_audit_backend.model.AiAuditBatchJob;
+import com.codeaudit.code_audit_backend.model.AuditTask;
 import com.codeaudit.code_audit_backend.repository.AiAuditBatchJobRepository;
+import com.codeaudit.code_audit_backend.service.AuditTaskService;
 import com.codeaudit.code_audit_backend.service.ProjectConfigService;
 import com.codeaudit.code_audit_backend.service.VulnerabilityService;
 import com.codeaudit.code_audit_backend.service.impl.ProjectConfigServiceImpl;
@@ -50,6 +52,7 @@ public class PostScanAutoAiAuditListener {
     private final AiAuditBatchJobRepository aiAuditBatchJobRepository;
     private final ProjectConfigService projectConfigService;
     private final VulnerabilityService vulnerabilityService;
+    private final AuditTaskService auditTaskService;
 
     @Value("${ai.audit.auto-start-after-scan:true}")
     private boolean autoStartAfterScan;
@@ -57,6 +60,27 @@ public class PostScanAutoAiAuditListener {
     /** 候选饥饿兜底批次的点名上限：0 或负数视为关闭兜底 */
     @Value("${ai.audit.auto-start-fallback-topn:20}")
     private int fallbackTopN;
+
+    /** 落库尾流重试延迟秒数（round2 修复；0=立即重试，仅测试用） */
+    @Value("${ai.audit.auto-start-persist-wait-seconds:90}")
+    private int persistWaitSeconds;
+
+    /**
+     * 落库尾流重试状态（round2 修复 2026-11-17）：taskId → 已重试标记。
+     * 大项目（PHP SAST 千级行）findings 批量落库在任务成功事件后仍在进行——实测
+     * dedecms 160 行在事件后 3 分钟才落完，监听器事件瞬间只读到 0/部分行（zentaopms 2、
+     * discuzx 1、dedecms 0），批次候选被部分提交视图截断（批审 2/2、1/1、0/0 事故，
+     * 见 eval/realworld-corpus/round2-miss-analysis-2026-11.md 杠杆 5）。
+     */
+    private final java.util.concurrent.ConcurrentHashMap<Long, Boolean> persistWaitRetried =
+            new java.util.concurrent.ConcurrentHashMap<Long, Boolean>();
+
+    private final java.util.concurrent.ScheduledExecutorService persistWaitScheduler =
+            java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r -> {
+                Thread t = new Thread(r, "ai-auto-start-persist-wait");
+                t.setDaemon(true);
+                return t;
+            });
 
     @EventListener
     public void onScanTaskSucceeded(ScanTaskSucceededEvent event) {
@@ -88,6 +112,24 @@ public class PostScanAutoAiAuditListener {
         // 与整批判定同口径：高级范围过滤（危害等级/漏洞类型/Web 输入源）未配置时全放行
         AiAuditScopeFilter scopeFilter = AiAuditScopeFilter.fromConfig(config);
         List<VulnerabilityDTO> all = vulnerabilityService.getVulnerabilitiesByProjectId(projectId);
+        // 落库尾流防护（round2 修复）：以任务 result_summary.persistedVulnerabilities 为完整性锚，
+        // 可见行数不足时延迟 90s 单次重试——候选选择必须在落库就绪后进行，防批次空转/截断。
+        int expected = expectedPersistedCount(taskId);
+        int visible = all == null ? 0 : all.size();
+        if (expected > 0 && visible < expected
+                && persistWaitRetried.putIfAbsent(taskId, Boolean.TRUE) == null) {
+            log.warn("扫描成功但漏洞落库未就绪（可见 {}/{}），延迟 90s 重试自动派发 projectId={} taskId={}",
+                    visible, expected, projectId, taskId);
+            persistWaitScheduler.schedule(() -> {
+                try {
+                    autoStart(taskId, projectId);
+                } catch (Exception ex) {
+                    log.warn("延迟重试自动派发失败 taskId={} projectId={}: {}",
+                            taskId, projectId, ex.getMessage());
+                }
+            }, Math.max(0, persistWaitSeconds), java.util.concurrent.TimeUnit.SECONDS);
+            return;
+        }
         // inputSourceMark 运行时从证据派生：Web 维度过滤启用时先富化（与 auditBatch 同口径）
         if (scopeFilter.needsInputSourceMark() && all != null && !all.isEmpty()) {
             vulnerabilityService.enrichEvidence(all);
@@ -134,6 +176,29 @@ public class PostScanAutoAiAuditListener {
         log.warn("待审候选为0但仍有 {} 条未审漏洞（均低于阈值 {}），自动兜底派发 topN={} jobId={} "
                         + "projectId={} taskId={}",
                 unaudited.size(), threshold, fallbackDefectIds.size(), started.getJobId(), projectId, taskId);
+    }
+
+    /** 任务 result_summary 的落库完整性锚：persistedVulnerabilities（兼容 totalVulnerabilities）。 */
+    private int expectedPersistedCount(Long taskId) {
+        if (taskId == null) {
+            return 0;
+        }
+        try {
+            AuditTask task = auditTaskService.getAuditTaskEntityById(taskId);
+            if (task == null || task.getResultSummary() == null) {
+                return 0;
+            }
+            com.alibaba.fastjson2.JSONObject summary =
+                    com.alibaba.fastjson2.JSON.parseObject(task.getResultSummary());
+            int persisted = summary.getIntValue("persistedVulnerabilities");
+            if (persisted <= 0) {
+                persisted = summary.getIntValue("totalVulnerabilities");
+            }
+            return Math.max(0, persisted);
+        } catch (Exception ex) {
+            log.warn("解析任务 result_summary 失败（按无锚处理）taskId={}: {}", taskId, ex.getMessage());
+            return 0;
+        }
     }
 
     /** 兜底批次排序：严重级升序（CRITICAL 优先）→ 置信度降序 → id 升序（稳定去随机） */

@@ -1,5 +1,6 @@
 package com.codeaudit.code_audit_backend.engine.install;
 
+import com.codeaudit.code_audit_backend.analysis.worker.CppWorkerProperties;
 import com.codeaudit.code_audit_backend.analysis.worker.CsharpWorkerProperties;
 import com.codeaudit.code_audit_backend.analysis.worker.GoDeepWorkerProperties;
 import com.codeaudit.code_audit_backend.analysis.worker.JavaDeepWorkerProperties;
@@ -57,7 +58,7 @@ class EngineInstallServiceTest {
         EngineInstallSupport support = new EngineInstallSupport(
                 new JavaDeepWorkerProperties(), new GoDeepWorkerProperties(), new PhpWorkerProperties(),
                 new NodeWorkerProperties(), new CsharpWorkerProperties(), new PythonWorkerProperties(),
-                "", false);
+                new CppWorkerProperties(), "", false);
         service = new EngineInstallService(repository, installProperties, support,
                 registryProperties, clock);
         writePackageIndex("PYTHON_SAST", "20261110-test");
@@ -82,6 +83,16 @@ class EngineInstallServiceTest {
         String command = String.valueOf(captured.view.get("command"));
         assertTrue(command.contains("/internal/engine-install/" + captured.command.getToken()));
         assertTrue(command.endsWith("/bootstrap.sh | bash"));
+    }
+
+    /** CPP_SAST M0 接入闭环：安装命令下拉/心跳注册表按 SPECS 动态渲染——CPP 必须在册（:18091）。 */
+    @Test
+    void specsContainCppSastOnPort18091() {
+        EngineInstallSupport.Spec cpp = EngineInstallSupport.spec("CPP_SAST");
+        assertNotNull(cpp, "CPP_SAST 必须在可安装引擎 SPECS（前端安装命令下拉动态消费本表）");
+        assertEquals("CPP_SAST", cpp.getEngineCode());
+        assertEquals(18091, cpp.getDefaultPort());
+        assertTrue(cpp.getRuntimeLabel().toLowerCase().contains("python"));
     }
 
     @Test

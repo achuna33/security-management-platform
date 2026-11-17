@@ -264,6 +264,8 @@ overlay_compose_file() {
     php-deep|php) printf '%s' "docker-compose.php-deep.yml" ;;
     node-deep|node) printf '%s' "docker-compose.node-deep.yml" ;;
     csharp-deep|csharp) printf '%s' "docker-compose.csharp-deep.yml" ;;
+    python-deep|python) printf '%s' "docker-compose.python-deep.yml" ;;
+    cpp-deep|cpp) printf '%s' "docker-compose.cpp-deep.yml" ;;
     java-deep|java) printf '%s' "docker-compose.java-deep.yml" ;;
     codeql|codeql-isolated) printf '%s' "docker-compose.codeql.yml" ;;
     *) return 1 ;;
@@ -280,7 +282,7 @@ append_compose_overlays() {
     [ -z "$item" ] && continue
     file="$(overlay_compose_file "$item" || true)"
     if [ -z "$file" ]; then
-      error "未知 COMPOSE_OVERLAYS 项: ${item}（允许 redis,php-deep,node-deep,csharp-deep,java-deep,codeql）"
+      error "未知 COMPOSE_OVERLAYS 项: ${item}（允许 redis,php-deep,node-deep,csharp-deep,python-deep,cpp-deep,java-deep,codeql）"
       exit 1
     fi
     if [ ! -f "${ROOT_DIR}/${file}" ]; then
@@ -364,6 +366,8 @@ ensure_worker_tokens() {
   ensure_named_secret GO_DEEP_WORKER_TOKEN "GO_DEEP worker 与 backend 共用"
   ensure_named_secret PHP_ANALYSIS_WORKER_TOKEN "PHP worker HTTP"
   ensure_named_secret NODE_ANALYSIS_WORKER_TOKEN "Node worker HTTP"
+  ensure_named_secret PYTHON_ANALYSIS_WORKER_TOKEN "Python worker HTTP"
+  ensure_named_secret CPP_ANALYSIS_WORKER_TOKEN "C/C++ worker HTTP"
   ensure_named_secret AI_MEM_WORKER_TOKEN "ai-audit-worker"
   ensure_named_secret SECURITY_AGENT_VERIFIER_TOKEN "security-agent-verifier"
 }
@@ -497,7 +501,7 @@ json_escape_value() {
 # 引擎/验证 worker 容器状态检查（方案 S3/S4-4a：worker 已收敛为仅 compose 内网暴露，
 # 宿主机无法 HTTP 探活，改为检查容器运行/健康状态；仅告警不阻断——引擎侧有降级链兜底）
 check_worker_containers() {
-  workers="security-agent-verifier ai-audit-worker go-analysis-worker java-analysis-worker php-analysis-worker node-analysis-worker csharp-analysis-worker"
+  workers="security-agent-verifier ai-audit-worker go-analysis-worker java-analysis-worker php-analysis-worker node-analysis-worker csharp-analysis-worker python-analysis-worker cpp-analysis-worker"
   problems=""
   for svc in $workers; do
     cid="$(compose ps -q "$svc" 2>/dev/null || true)"

@@ -83,6 +83,9 @@ public class AIAuditController {
     /** 12-批次审计报告（可选装配）。 */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.codeaudit.code_audit_backend.audit.ai.report.BatchAuditReportService batchAuditReportService;
+    /** 工作流 C：项目知识库只读（可选装配——分离部署未装配时返回 available=false）。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.codeaudit.code_audit_backend.audit.knowledge.ProjectKnowledgeService projectKnowledgeService;
     private final AiAuditRuntimeCacheService runtimeCache;
     private final AiAuditLogService aiAuditLogService;
     /** 对话链路可插拔技能解析（命中消息关键词 → 注入段 + SSE 命中展示）。 */
@@ -861,6 +864,28 @@ public class AIAuditController {
             body.put("updatedAt", index.getUpdatedAt());
             body.put("embeddingSource", index.getEmbeddingSource());
             body.put("embeddingModel", index.getEmbeddingModel());
+            // B6：索引可观测——版本（null=旧 v1 格式，建议重建获得行号/结构元数据）、
+            // 排除文件数（配额/前端排除，消除静默截断）、分类覆盖、真实向量覆盖率
+            body.put("indexVersion", index.getIndexVersion() != null
+                    ? index.getIndexVersion() : Integer.valueOf(1));
+            java.util.List<String> excluded = index.getExcludedFiles();
+            body.put("excludedFileCount", excluded != null ? excluded.size() : 0);
+            java.util.Map<String, Integer> coverageByKind = new LinkedHashMap<String, Integer>();
+            int withVector = 0;
+            if (index.getChunks() != null) {
+                for (com.codeaudit.code_audit_backend.audit.ai.rag.LocalRagChunk chunk : index.getChunks()) {
+                    String kind = chunk.getKind() != null ? chunk.getKind() : "unknown";
+                    Integer count = coverageByKind.get(kind);
+                    coverageByKind.put(kind, count == null ? 1 : count + 1);
+                    if (chunk.getEmbedding() != null && chunk.getEmbedding().length > 0) {
+                        withVector++;
+                    }
+                }
+            }
+            body.put("coverageByKind", coverageByKind);
+            int totalChunks = index.getChunks() == null ? 0 : index.getChunks().size();
+            body.put("vectorCoverageRatio", totalChunks == 0 ? 0d
+                    : Math.round(withVector * 100d / totalChunks) / 100d);
         }
         body.put("previewFileCount", localRagIndexService.previewFileCount(projectId));
         RagLocalBuildRun run = ragLocalBuilds.get(projectId);
@@ -872,6 +897,36 @@ public class AIAuditController {
         } else {
             body.put("building", false);
         }
+        return ResponseEntity.ok(body);
+    }
+
+    /** 工作流 C6：项目知识只读列表（确定性提取 + 批次蒸馏的架构事实）。 */
+    @GetMapping("/knowledge")
+    public ResponseEntity<Map<String, Object>> projectKnowledge(@RequestParam Long projectId) {
+        Map<String, Object> body = new LinkedHashMap<String, Object>();
+        if (projectId == null || projectId <= 0) {
+            body.put("message", "projectId 无效");
+            return ResponseEntity.badRequest().body(body);
+        }
+        java.util.List<Map<String, Object>> items = new java.util.ArrayList<Map<String, Object>>();
+        if (projectKnowledgeService != null) {
+            for (com.codeaudit.code_audit_backend.model.ProjectKnowledge knowledge
+                    : projectKnowledgeService.list(projectId)) {
+                Map<String, Object> item = new LinkedHashMap<String, Object>();
+                item.put("id", knowledge.getId());
+                item.put("kind", knowledge.getKind() != null ? knowledge.getKind().name() : null);
+                item.put("title", knowledge.getTitle());
+                item.put("content", knowledge.getContent());
+                item.put("origin", knowledge.getOrigin() != null ? knowledge.getOrigin().name() : null);
+                item.put("status", knowledge.getStatus() != null ? knowledge.getStatus().name() : null);
+                item.put("updatedAt", knowledge.getUpdatedAt() != null
+                        ? knowledge.getUpdatedAt().toString() : null);
+                items.add(item);
+            }
+        }
+        body.put("available", projectKnowledgeService != null);
+        body.put("items", items);
+        body.put("total", items.size());
         return ResponseEntity.ok(body);
     }
 

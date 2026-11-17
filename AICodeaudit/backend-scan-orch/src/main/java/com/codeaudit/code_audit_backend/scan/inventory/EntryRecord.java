@@ -34,7 +34,9 @@ public class EntryRecord {
         MQ_LISTENER,         // @RabbitListener/@KafkaListener/@JmsListener/@StreamListener 消费者
         SCHEDULED_JOB,       // @Scheduled / Quartz Job 定时任务
         RPC_SERVICE,         // Dubbo @Service / gRPC BindableService 服务端方法（import 门控）
-        GRAPHQL_RESOLVER     // GraphQLResolver / @QueryMapping/@MutationMapping/@SchemaMapping
+        GRAPHQL_RESOLVER,    // GraphQLResolver / @QueryMapping/@MutationMapping/@SchemaMapping
+        // ── round2 修复（2026-11-17，miss-analysis 杠杆 6 最小形态，开关默认关）──
+        DATA_DRIVEN_EXEC     // 数据驱动反射执行点：invokeTarget/glueSource 类字段的消费端（Method.invoke 包裹器）
     }
 
     private String framework;

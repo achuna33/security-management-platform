@@ -38,7 +38,8 @@ public class MyBatisSqlInjectionDetector implements SecurityIssueDetector {
                     "criterion.condition", "criterion.value", "criterion.secondValue", "orderByClause", "distinct")));
     private static final String MBG_TEMPLATE_SEVERITY = "low";
     private static final String MBG_TEMPLATE_SLINK = "mybatis-sql-injection-mbg-template";
-    private static final String MBG_TEMPLATE_METHOD = "mbg-template";
+    /** public：ArtifactFindingCallGraphResolver 以此识别模板聚合 finding 并改走 statement 全集锚定。 */
+    public static final String MBG_TEMPLATE_METHOD = "mbg-template";
     private static final String MBG_TEMPLATE_DESCRIPTION_PREFIX =
             "MBG 生成代码模板占位符（MyBatis Generator Example 模式）：`${}` 为生成器固定模板，"
                     + "参数值由 Java 端 Example/构造逻辑写入，非直接拼接用户输入。命中明细：";
@@ -92,7 +93,8 @@ public class MyBatisSqlInjectionDetector implements SecurityIssueDetector {
             "(?s)^.*\\?\\s*" + STRING_LITERAL_REGEX + "\\s*:\\s*"
                     + STRING_LITERAL_REGEX + "\\s*$"
     );
-    private static final Pattern XML_STATEMENT_START_PATTERN = Pattern.compile(
+    /** public：与 {@link #MBG_TEMPLATE_METHOD} 同理，statement id 解析供锚定映射复用（同款正则单一事实来源）。 */
+    public static final Pattern XML_STATEMENT_START_PATTERN = Pattern.compile(
             "<\\s*(select|insert|update|delete)\\b[^>]*\\bid\\s*=\\s*[\"']([^\"']+)[\"']",
             Pattern.CASE_INSENSITIVE
     );

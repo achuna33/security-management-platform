@@ -52,7 +52,8 @@ class JavaDeepEvidenceAiContractTest {
                 vulnerabilityService, evidenceRepository, new ObjectMapper(),
                 mock(com.codeaudit.code_audit_backend.analysis.chain.store.AuditChainStoreService.class),
                 mock(com.codeaudit.code_audit_backend.finding.FindingFingerprintService.class),
-                mock(com.codeaudit.code_audit_backend.finding.VulnerabilityAiConclusionBackupService.class));
+                mock(com.codeaudit.code_audit_backend.finding.VulnerabilityAiConclusionBackupService.class),
+                backfillStub());
         JavaDeepFindingPersistenceService persistence = new JavaDeepFindingPersistenceService(
                 sastRuleService, canonical);
 
@@ -145,5 +146,13 @@ class JavaDeepEvidenceAiContractTest {
         assertTrue(context.getFormattedEvidence().contains("phiMerges=1"));
         assertTrue(context.getFormattedEvidence().contains("filterStatus=TAINT_REACHABLE"));
         assertTrue(context.getFormattedEvidence().contains("dominanceStatus=NOT_APPLICABLE"));
+    }
+
+    /** L3 回填服务的空实现 stub（该测试不覆盖回填行为，仅需可注入）。 */
+    private static WorkerGraphChainBackfillService backfillStub() {
+        WorkerGraphChainBackfillService stub = mock(WorkerGraphChainBackfillService.class);
+        org.mockito.Mockito.lenient().when(stub.backfillIfFrameOnly(any(), any(),
+                org.mockito.ArgumentMatchers.anyList())).thenReturn(Collections.emptyList());
+        return stub;
     }
 }

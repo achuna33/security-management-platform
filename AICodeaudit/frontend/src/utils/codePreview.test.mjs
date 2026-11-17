@@ -41,6 +41,22 @@ test('existing source, configuration and decompiled class previews remain suppor
   }
 });
 
+test('C and C++ sources can be previewed with the matching grammar', () => {
+  for (const [path, language] of [
+    ['src/main.c', 'c'],
+    ['include/util.h', 'c'],
+    ['src/engine.cc', 'cpp'],
+    ['src/engine.cpp', 'cpp'],
+    ['src\\Widget.CXX', 'cpp'],
+    ['include/types.hpp', 'cpp'],
+    ['include/wrapper.hh', 'cpp'],
+    ['include/detail.hxx', 'cpp'],
+  ]) {
+    assert.equal(isTextPreviewFile(path), true, path);
+    assert.equal(detectCodeLanguage(path), language, path);
+  }
+});
+
 test('archives, binary files and extension-like directory names are not text previews', () => {
   for (const path of [
     'library.jar', 'image.png', 'program.dll', 'src/app.js.map',

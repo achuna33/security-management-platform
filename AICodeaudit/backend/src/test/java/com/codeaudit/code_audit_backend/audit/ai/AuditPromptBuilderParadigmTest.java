@@ -83,4 +83,19 @@ class AuditPromptBuilderParadigmTest {
         assertTrue(prompt.contains(AuditPromptDefaults.TAINT_TRIAD_MARKER)
                 || prompt.contains("严格污点逻辑"));
     }
+
+    @Test
+    void 控制范式命中_项目知识事实段注入_污点型不消费() {
+        CallChainAuditContext control = context("AUTH_BYPASS");
+        control.setProjectFacts("【项目架构事实（扫描提取与先前批次审计观察沉淀；与当前调用链证据冲突时，以调用链为准）】\n"
+                + "1. [鉴权控制|确定性提取] 鉴权控制注册汇总：INTERCEPTOR include=[/api/**]\n");
+        String prompt = builder().buildPrompt(control);
+        assertTrue(prompt.contains("【项目架构事实"), "控制范式应注入项目知识事实段");
+        assertTrue(prompt.contains("以调用链为准"), "事实不裁决声明应随段注入");
+
+        CallChainAuditContext taint = context("SQL_INJECTION");
+        taint.setProjectFacts("【项目架构事实（不应出现在污点型 prompt）】");
+        String taintPrompt = builder().buildPrompt(taint);
+        assertFalse(taintPrompt.contains("【项目架构事实"), "污点型不消费 projectFacts");
+    }
 }

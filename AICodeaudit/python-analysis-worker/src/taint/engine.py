@@ -718,6 +718,29 @@ class FunctionAnalyzer(object):
         callee_logical = None
         if resolved and '.' not in resolved and resolved in self.functions:
             callee_logical = self.functions[resolved].logical_id
+        elif resolved and '.' in resolved:
+            # 精确解析增量（2026-11 链横评 L1-calls worker 侧）：实例/类限定调用
+            # （self.m() / cls.m() / Foo.m()）。叶子名按本文件函数表解析——
+            # 名字唯一（无碰撞键）直接命中；碰撞限定键 Class::m 按 receiver 或
+            # caller 所属类匹配。无法唯一确定时保持 None，由 scan-orch 侧
+            # call-by-name 兜底（双保险，不冲突）。
+            leaf = resolved.rsplit('.', 1)[-1]
+            receiver = resolved.split('.', 1)[0]
+            if leaf and leaf != resolved:
+                info = None
+                if receiver in ('self', 'cls'):
+                    caller_qual = self.logical_id.rsplit('#', 1)[-1] if '#' in self.logical_id else ''
+                    caller_class = caller_qual.rsplit('.', 1)[0] if '.' in caller_qual else ''
+                    if caller_class:
+                        info = self.functions.get('%s::%s' % (caller_class, leaf))
+                    if info is None:
+                        info = self.functions.get(leaf)
+                else:
+                    info = self.functions.get('%s::%s' % (receiver, leaf))
+                    if info is None:
+                        info = self.functions.get(leaf)
+                if info is not None:
+                    callee_logical = info.logical_id
         self.local_calls.append({
             'callerLogicalId': self.logical_id,
             'calleeLogicalId': callee_logical,

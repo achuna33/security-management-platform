@@ -1,0 +1,255 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aicodeaudit.local/schema/cpp-facts-schema-v1.json",
+  "title": "AICodeaudit C/C++ Facts V1",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "project",
+    "symbols",
+    "routes",
+    "calls",
+    "findings",
+    "parseErrors"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": "cpp-facts-v1"
+    },
+    "project": {
+      "type": "object",
+      "required": [
+        "language",
+        "framework",
+        "parser",
+        "scannedFiles",
+        "filesTruncated"
+      ],
+      "properties": {
+        "language": {
+          "const": "cpp"
+        },
+        "dialectMix": {
+          "type": "array",
+          "description": "按扩展名统计的方言 presence（c/cpp）",
+          "items": {
+            "type": "string",
+            "enum": ["c", "cpp"]
+          }
+        },
+        "framework": {
+          "type": "string",
+          "enum": ["CGI", "UNKNOWN"]
+        },
+        "parser": {
+          "const": "tree-sitter"
+        },
+        "scannedFiles": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "filesTruncated": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": true
+    },
+    "symbols": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "kind",
+          "name",
+          "logicalId",
+          "file",
+          "startLine"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": ["function", "method"]
+          },
+          "name": {
+            "type": "string",
+            "description": "限定名（命名空间/类限定，如 web::Handler::handle；C file-static 为 static:helper）"
+          },
+          "logicalId": {
+            "type": "string",
+            "description": "cpp:<rel>#<qual>"
+          },
+          "file": {
+            "type": "string"
+          },
+          "startLine": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "signature": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": true
+      }
+    },
+    "routes": {
+      "type": "array",
+      "description": "M0 恒为空数组（CGI 无路由声明）；M1 预留 CGI 入口",
+      "items": {
+        "type": "object",
+        "required": ["method", "path", "handlerLogicalId"],
+        "properties": {
+          "method": { "type": "string" },
+          "path": { "type": "string" },
+          "handlerLogicalId": { "type": "string" }
+        },
+        "additionalProperties": true
+      }
+    },
+    "calls": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "callerLogicalId",
+          "kind",
+          "line",
+          "file"
+        ],
+        "properties": {
+          "callerLogicalId": { "type": "string" },
+          "calleeLogicalId": {
+            "type": ["string", "null"],
+            "description": "同文件解析成功时为 cpp:<rel>#<qual>；跨文件/函数指针为 null（主控 call-by-name 兜底）"
+          },
+          "kind": { "type": "string", "const": "call" },
+          "line": { "type": "integer", "minimum": 0 },
+          "file": { "type": "string" },
+          "calleeText": { "type": ["string", "null"] }
+        },
+        "additionalProperties": true
+      }
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/finding"
+      }
+    },
+    "parseErrors": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["file", "message"],
+        "properties": {
+          "file": { "type": "string" },
+          "message": { "type": "string" }
+        },
+        "additionalProperties": true
+      }
+    }
+  },
+  "$defs": {
+    "finding": {
+      "type": "object",
+      "required": [
+        "ruleCode",
+        "type",
+        "severity",
+        "file",
+        "line",
+        "verdict",
+        "confidence",
+        "trace"
+      ],
+      "properties": {
+        "ruleCode": { "type": "string" },
+        "type": { "type": "string" },
+        "severity": {
+          "type": "string",
+          "enum": ["critical", "high", "medium", "low"]
+        },
+        "file": { "type": "string" },
+        "line": { "type": "integer", "minimum": 0 },
+        "verdict": {
+          "type": "string",
+          "enum": ["PROVEN", "CANDIDATE", "SANITIZED", "NOT_REACHABLE", "INCONCLUSIVE"]
+        },
+        "confidence": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "description": "钉死 contracts/worker-v1/confidence-scale-v1.json：PROVEN traced=1.0 / static=0.95，CANDIDATE=0.45，SANITIZED=0.4，INCONCLUSIVE=0.3"
+        },
+        "methodName": { "type": "string", "description": "logicalId（与 python worker 口径一致）" },
+        "message": { "type": "string" },
+        "fix": { "type": "string" },
+        "trace": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["kind", "file", "line"],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": ["source", "propagation", "sink"]
+              },
+              "file": { "type": "string" },
+              "line": { "type": "integer", "minimum": 0 },
+              "logicalId": { "type": ["string", "null"] },
+              "expr": { "type": ["string", "null"] }
+            },
+            "additionalProperties": true
+          }
+        },
+        "chains": {
+          "type": "array",
+          "description": "链证据快照：{entry:{type,ref?,logicalId?},nodes[{logicalId,name,file,line}],edges[{from,to,kind,line}],verdict,coverage:{status}}",
+          "items": {
+            "type": "object",
+            "additionalProperties": true
+          }
+        },
+        "sanitizers": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "sourceKind": {
+          "type": "string",
+          "enum": ["WEB_REQUEST", "FILE_UPLOAD", "CLI_ARG", "UNKNOWN"],
+          "description": "粗档；CLI_ARG 按契约注释映射 UNKNOWN(20) 基分"
+        },
+        "sourceCategory": {
+          "type": ["string", "null"],
+          "enum": [
+            "HTTP_PARAMETER", "HTTP_BODY", "HTTP_HEADER", "COOKIE", "FILE_UPLOAD",
+            "PATH_VARIABLE", "SERVER_META", "CLI_ARG", null
+          ]
+        },
+        "scoreBreakdown": {
+          "type": "object",
+          "required": ["score", "basePercent", "formula"],
+          "properties": {
+            "score": { "type": "number" },
+            "basePercent": {
+              "type": "number",
+              "description": "钉死 contracts/source-taxonomy-v1：WEB_REQUEST=50 / FILE_UPLOAD=45 / UNKNOWN=20"
+            },
+            "propagationRatio": { "type": "number" },
+            "gapCreditRatio": { "type": "number" },
+            "sinkConfirmed": { "type": "boolean" },
+            "totalChains": { "type": "integer", "minimum": 0 },
+            "completedChains": { "type": "integer", "minimum": 0 },
+            "sinkConfirmedChains": { "type": "integer", "minimum": 0 },
+            "formula": { "type": "string", "const": "staticVerdict" },
+            "sourceKind": { "type": "string" },
+            "sourceCategory": { "type": ["string", "null"] }
+          },
+          "additionalProperties": true
+        }
+      },
+      "additionalProperties": true
+    }
+  },
+  "additionalProperties": false
+}

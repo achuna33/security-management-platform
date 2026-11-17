@@ -47,6 +47,8 @@ class FindingEvidencePersistenceServiceTest {
     private com.codeaudit.code_audit_backend.finding.FindingFingerprintService fingerprintService;
     @Mock
     private com.codeaudit.code_audit_backend.finding.VulnerabilityAiConclusionBackupService aiConclusionBackupService;
+    @Mock
+    private WorkerGraphChainBackfillService workerGraphChainBackfillService;
 
     private FindingEvidencePersistenceService service;
 
@@ -54,7 +56,10 @@ class FindingEvidencePersistenceServiceTest {
     void setUp() {
         service = new FindingEvidencePersistenceService(
                 vulnerabilityService, findingEvidenceRepository, new ObjectMapper(), auditChainStoreService,
-                fingerprintService, aiConclusionBackupService);
+                fingerprintService, aiConclusionBackupService, workerGraphChainBackfillService);
+        // L3 回填默认空（lenient：有边链分支不会触发调用，避免 strict stubs 报 unused）
+        org.mockito.Mockito.lenient().when(workerGraphChainBackfillService.backfillIfFrameOnly(
+                any(), any(), anyList())).thenReturn(Collections.emptyList());
     }
 
     @Test

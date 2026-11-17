@@ -114,6 +114,9 @@ public final class AiAuditLogEventType {
     /** 11-跨缺陷复盘 Agent 完成（details 记 defectCount/patternCount；失败必记） */
     public static final String DEBRIEF_COMPLETED = "DEBRIEF_COMPLETED";
 
+    /** 工作流 D：批末知识蒸馏完成（details 记 factCount/accepted/filtered/tokensIn/tokensOut；失败必记） */
+    public static final String KNOWLEDGE_DISTILL_COMPLETED = "KNOWLEDGE_DISTILL_COMPLETED";
+
     /** 环境自适应并发调整（details 记 from/to/reason/cpuLoad/heapUsedRatio/rateLimitSignals） */
     public static final String CONCURRENCY_ADJUSTED = "CONCURRENCY_ADJUSTED";
 

@@ -28,7 +28,7 @@ info() { printf '\033[1;34m[INFO]\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m[WARN]\033[0m %s\n' "$*"; }
 err()  { printf '\033[1;31m[ERR ]\033[0m %s\n' "$*" >&2; }
 
-ALL_ENGINES="JAVA_DEEP GO_DEEP PHP_SAST NODE_SAST CSHARP_SAST PYTHON_SAST AI_MEM"
+ALL_ENGINES="JAVA_DEEP GO_DEEP PHP_SAST NODE_SAST CSHARP_SAST PYTHON_SAST CPP_SAST AI_MEM"
 ENGINES="${*:-$ALL_ENGINES}"
 
 command -v tar >/dev/null 2>&1 || { err "缺少 tar"; exit 1; }
@@ -105,6 +105,15 @@ EOF
 exec python3 bin/python-analyze --serve --port "$PORT"
 EOF
       ;;
+    CPP_SAST)
+      cat >> "$dir/run.sh" <<'EOF'
+if ! python3 -c "import tree_sitter, tree_sitter_c, tree_sitter_cpp" 2>/dev/null; then
+  echo "[run.sh] tree-sitter 依赖缺失，执行 pip install -r requirements.txt ..."
+  pip3 install -r requirements.txt
+fi
+exec python3 bin/cpp-analyze --serve --port "$PORT"
+EOF
+      ;;
   esac
   chmod +x "$dir/run.sh"
 }
@@ -170,6 +179,13 @@ build_engine() {
       [ -d "$ROOT_DIR/python-analysis-worker/src" ] || return 1
       cp -R "$ROOT_DIR/python-analysis-worker/src" "$staging/src"
       cp -R "$ROOT_DIR/python-analysis-worker/bin" "$staging/bin"
+      find "$staging" -name __pycache__ -type d -prune -exec rm -rf {} + 2>/dev/null || true
+      return 0 ;;
+    CPP_SAST)
+      [ -d "$ROOT_DIR/cpp-analysis-worker/src" ] || return 1
+      cp -R "$ROOT_DIR/cpp-analysis-worker/src" "$staging/src"
+      cp -R "$ROOT_DIR/cpp-analysis-worker/bin" "$staging/bin"
+      cp "$ROOT_DIR/cpp-analysis-worker/requirements.txt" "$staging/requirements.txt"
       find "$staging" -name __pycache__ -type d -prune -exec rm -rf {} + 2>/dev/null || true
       return 0 ;;
     *)

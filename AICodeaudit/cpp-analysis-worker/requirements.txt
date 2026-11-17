@@ -1,0 +1,6 @@
+# CPP_SAST worker 依赖：tree-sitter 运行时 + C/C++ 文法（abi3 预编译 wheel，钉版本）。
+# 与 python worker 的零依赖先例不同：C/C++ 无标准库容错解析器，tree-sitter 是选型结论
+# （docs/cpp-sast-engine-design.md 技术选型节）。
+tree-sitter==0.26.1
+tree-sitter-c==0.24.2
+tree-sitter-cpp==0.23.4

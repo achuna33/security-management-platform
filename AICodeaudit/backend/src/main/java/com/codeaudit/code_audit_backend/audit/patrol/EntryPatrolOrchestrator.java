@@ -196,6 +196,12 @@ public class EntryPatrolOrchestrator {
         private final Long tokenBudget;
         @Builder.Default
         private final AtomicBoolean cancelFlag = new AtomicBoolean(false);
+        /**
+         * round2 修复（2026-11-17，miss-analysis 杠杆 7）：断点续跑——null/空=全量；
+         * 非空=跳过集合内的 logicalId（已有语义终态行 confirmed/rejected/review 的入口，
+         * failed/skipped 不入集合可重试）。批次中断后重发只补审未审入口。
+         */
+        private final java.util.Set<String> skipLogicalIds;
     }
 
     /**
@@ -311,8 +317,12 @@ public class EntryPatrolOrchestrator {
         int floor = options.getPriorityFloor() != null ? options.getPriorityFloor() : defaultPriorityFloor;
         int cap = options.getMaxEntries() != null ? options.getMaxEntries() : maxEntriesPerBatch;
         List<EntryRecord> entries = new ArrayList<EntryRecord>();
+        java.util.Set<String> skip = options.getSkipLogicalIds();
         for (EntryRecord record : entryInventoryService.loadEntries(projectId)) {
             if (record.getPriorityScore() < floor) {
+                continue;
+            }
+            if (skip != null && skip.contains(record.getLogicalId())) {
                 continue;
             }
             if (entries.size() >= cap) {
@@ -625,7 +635,7 @@ public class EntryPatrolOrchestrator {
             }
             return conclude(projectId, syntheticFlowEntry(flow), outcome,
                     System.currentTimeMillis() - startedAt, config,
-                    java.util.Collections.<String, String>emptyMap());
+                    java.util.Collections.<String, String>emptyMap(), null);
         } catch (Exception e) {
             return new PatrolEntryResult(flow.logicalId, "failed", e.getMessage(), 0);
         }
@@ -834,6 +844,12 @@ public class EntryPatrolOrchestrator {
                 uploadFilePath, config.getFileUuid(), parser)) {
             String source = session.readEntryText(entry.getFilePath(), MAX_ENTRY_SOURCE_CHARS);
             if (source == null) {
+                // round2 修复（miss-analysis 杠杆 3）：大文件超限→按入口锚点行窗口化读取，
+                // 不再整条 skipped（实测 Umbraco ContentController.cs 139KB > 24KB 形态）
+                source = session.readEntryTextWindowed(
+                        entry.getFilePath(), MAX_ENTRY_SOURCE_CHARS, entry.getLine());
+            }
+            if (source == null) {
                 return new PatrolEntryResult(entry.getLogicalId(), "skipped",
                         "入口源码不可得: " + entry.getFilePath(), 0);
             }
@@ -892,7 +908,7 @@ public class EntryPatrolOrchestrator {
                 }
             }
             return conclude(projectId, entry, outcome, System.currentTimeMillis() - startedAt,
-                    config, coverageFacts);
+                    config, coverageFacts, session);
         } catch (Exception e) {
             return new PatrolEntryResult(entry.getLogicalId(), "failed", e.getMessage(), 0);
         }
@@ -982,7 +998,8 @@ public class EntryPatrolOrchestrator {
 
     private PatrolEntryResult conclude(Long projectId, EntryRecord entry, NativeAgentOutcome outcome,
                                        long durationMs, ProjectConfigDTO config,
-                                       java.util.Map<String, String> coverageFacts) {
+                                       java.util.Map<String, String> coverageFacts,
+                                       ProjectArchiveSession session) {
         long tokens = outcome != null ? Math.max(0, outcome.getTokensIn()) + Math.max(0, outcome.getTokensOut()) : 0;
         if (outcome == null || !outcome.hasAnswer() || outcome.getFullAnswer() == null) {
             return new PatrolEntryResult(entry.getLogicalId(), "failed",
@@ -1029,7 +1046,7 @@ public class EntryPatrolOrchestrator {
                 adversarialNote = "[对抗复核通过] ";
             }
         }
-        Long vulnerabilityId = persistFinding(projectId, entry, parsed);
+        Long vulnerabilityId = persistFinding(session, projectId, entry, parsed);
         return new PatrolEntryResult(entry.getLogicalId(), "confirmed",
                 adversarialNote != null ? adversarialNote + parsed.getCategory()
                         + " " + firstLine(parsed.getRiskEvidence())
@@ -1214,7 +1231,8 @@ public class EntryPatrolOrchestrator {
     }
 
     /** 落库并回传 vulnerabilityId；结构化论证写入 finding.patrolEvidence（随 evidence envelope 持久化）。 */
-    private Long persistFinding(Long projectId, EntryRecord entry, EntryPatrolAnswerParser.Parsed parsed) {
+    private Long persistFinding(ProjectArchiveSession session, Long projectId, EntryRecord entry,
+                                 EntryPatrolAnswerParser.Parsed parsed) {
         UnifiedFinding finding = new UnifiedFinding();
         finding.setFindingKey("ai-patrol|" + entry.getLogicalId() + "|" + parsed.getCategory());
         finding.setProjectId(projectId);
@@ -1235,11 +1253,121 @@ public class EntryPatrolOrchestrator {
         try {
             Long vulnerabilityId = findingPersistenceService.persist("entry-patrol", finding, null, true);
             writeBackConclusion(vulnerabilityId);
+            // round2 修复（miss-analysis 杠杆 4）：论证点名的二级源码文件拆分关联行
+            persistSecondaryRefs(session, projectId, entry, parsed, vulnerabilityId);
             return vulnerabilityId;
         } catch (Exception e) {
             log.warn("[EntryPatrol] 巡检发现落库失败 entry={} reason={}", entry.getLogicalId(), e.getMessage());
             return null;
         }
+    }
+
+    /**
+     * round2 修复（2026-11-17，miss-analysis 杠杆 4）：巡检把一族问题锚在单入口行（实测
+     * xxljob：/jobinfo/update 的 confirmed 论证已覆盖 childJobId 服务层语义，但行锚在
+     * JobInfoController.java，台账按文件对账时服务层锚点错位判 FN）。对 riskEvidence 显式
+     * 点名的二级源码文件追加关联行（至多 3 个，存在性经归档会话校验防幻影行）；
+     * 主行语义/指纹不变，关联行仅作锚点富化（标题前缀「入口巡检(关联层)」可辨识）。
+     */
+    private void persistSecondaryRefs(ProjectArchiveSession session, Long projectId, EntryRecord entry,
+                                      EntryPatrolAnswerParser.Parsed parsed, Long primaryVulnerabilityId) {
+        if (session == null || parsed == null || parsed.getRiskEvidence() == null
+                || parsed.getRiskEvidence().trim().isEmpty()) {
+            return;
+        }
+        String evidence = parsed.getRiskEvidence();
+        String entryBasename = basenameOf(entry.getFilePath());
+        java.util.List<String> hints = secondaryFileHints(evidence, entry.getFilePath(), 8);
+        int emitted = 0;
+        for (String hint : hints) {
+            if (emitted >= 3) {
+                break;
+            }
+            if (basenameOf(hint).equalsIgnoreCase(entryBasename)) {
+                continue;
+            }
+            // 存在性校验：归档会话找不到该文件即丢弃（防 UI/台账幻影行）
+            if (session.readEntryText(hint, 256) == null) {
+                continue;
+            }
+            try {
+                UnifiedFinding ref = new UnifiedFinding();
+                ref.setFindingKey("ai-patrol|" + entry.getLogicalId() + "|" + parsed.getCategory()
+                        + "|ref:" + hint);
+                ref.setProjectId(projectId);
+                ref.setEngine(AnalysisEngineCodes.AI_PATROL);
+                ref.setAlgorithmVersion("entry-patrol/1");
+                ref.setRuleCode(patrolRuleCode(parsed.getCategory()));
+                ref.setType(parsed.getCategory());
+                ref.setSeverity(severityOf(parsed.getCategory()));
+                ref.setTitle("入口巡检(关联层): " + parsed.getCategory() + " @ "
+                        + entry.getMethodName() + " → " + basenameOf(hint));
+                ref.setDescription(parsed.getRiskEvidence());
+                ref.setRecommendation(parsed.getFixSuggestions());
+                ref.setFile(hint);
+                ref.setMethodName(entry.getMethodName());
+                ref.setProofStatus(FindingVerdict.CANDIDATE);
+                ref.setConfidenceScore(0.5d);
+                ref.setPatrolEvidence(patrolEvidenceOf(entry, parsed));
+                Long refVulnId = findingPersistenceService.persist("entry-patrol", ref, null, true);
+                writeBackConclusion(refVulnId);
+                emitted++;
+            } catch (Exception e) {
+                log.debug("[EntryPatrol] 关联层行落库跳过 entry={} hint={} reason={}",
+                        entry.getLogicalId(), hint, e.getMessage());
+            }
+        }
+    }
+
+    /** 显式源码文件名（带扩展名）提示：riskEvidence 中的 Foo.java / app/Bar.php 等。 */
+    private static final java.util.regex.Pattern SECONDARY_FILE_HINT = java.util.regex.Pattern.compile(
+            "\\b([A-Za-z_][\\w./\\\\-]*\\.(?:java|php|cs|go|py|js|ts|kt))\\b");
+
+    /** 类.方法( 调用形态（无扩展名）：典型分层后缀类 → 按入口扩展名合成文件名。 */
+    private static final java.util.regex.Pattern SECONDARY_CLASS_METHOD_HINT = java.util.regex.Pattern.compile(
+            "\\b([A-Z]\\w*(?:Service|Controller|Mapper|Repository|Impl|Dao|Manager|Handler|Utils?))\\.[a-z]\\w*\\s*\\(");
+
+    /** 纯函数（单测锚点）：从论证文本提取二级源码文件提示——显式文件名优先，其次
+     * 类.方法( 调用形态按入口扩展名合成；去重保序，排除入口自身文件。 */
+    static java.util.List<String> secondaryFileHints(String evidence, String entryFilePath, int maxUnique) {
+        java.util.LinkedHashSet<String> hints = new java.util.LinkedHashSet<String>();
+        if (evidence == null || evidence.trim().isEmpty()) {
+            return new java.util.ArrayList<String>(hints);
+        }
+        java.util.regex.Matcher m = SECONDARY_FILE_HINT.matcher(evidence);
+        while (m.find() && hints.size() < maxUnique) {
+            hints.add(m.group(1));
+        }
+        String ext = extensionOf(entryFilePath);
+        if (ext != null && !ext.isEmpty()) {
+            java.util.regex.Matcher cm = SECONDARY_CLASS_METHOD_HINT.matcher(evidence);
+            while (cm.find() && hints.size() < maxUnique) {
+                hints.add(cm.group(1) + ext);
+            }
+        }
+        String entryBasename = basenameOf(entryFilePath);
+        java.util.List<String> out = new java.util.ArrayList<String>();
+        for (String hint : hints) {
+            if (!basenameOf(hint).equalsIgnoreCase(entryBasename)) {
+                out.add(hint);
+            }
+        }
+        return out;
+    }
+
+    private static String basenameOf(String path) {
+        if (path == null) {
+            return "";
+        }
+        String p = path.replace('\\', '/');
+        int slash = p.lastIndexOf('/');
+        return slash >= 0 ? p.substring(slash + 1) : p;
+    }
+
+    private static String extensionOf(String path) {
+        String base = basenameOf(path);
+        int dot = base.lastIndexOf('.');
+        return dot > 0 ? base.substring(dot) : "";
     }
 
     /**

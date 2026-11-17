@@ -416,6 +416,30 @@ public interface MethodRepository extends Neo4jRepository<Method, String> {
             @Param("projectId") Long projectId,
             @Param("className") String className);
 
+    /**
+     * L3 链回填（worker findings 图枚举）：按文件+方法名定位 sink 方法节点。
+     * PHP/Python 图的 :Method.file 为制品相对路径、name 为符号短名，与 finding 的
+     * file/methodName 同源（zip 布局一致时全等命中）。
+     */
+    @Query("MATCH (m:Method) WHERE m.projectId = $projectId " +
+           "AND coalesce(m.pendingGraphBuildNew, false) = false " +
+           "AND m.file = $file AND m.name = $name " +
+           "RETURN m")
+    List<Method> findByProjectIdAndFileAndName(
+            @Param("projectId") Long projectId,
+            @Param("file") String file,
+            @Param("name") String name);
+
+    /** 同 {@link #findByProjectIdAndFileAndName} 的尾段兜底：图与 finding 的文件前缀不对齐时（zip 顶层目录差异）按路径尾段匹配。 */
+    @Query("MATCH (m:Method) WHERE m.projectId = $projectId " +
+           "AND coalesce(m.pendingGraphBuildNew, false) = false " +
+           "AND m.file ENDS WITH $fileTail AND m.name = $name " +
+           "RETURN m LIMIT 20")
+    List<Method> findByProjectIdAndFileTailAndName(
+            @Param("projectId") Long projectId,
+            @Param("fileTail") String fileTail,
+            @Param("name") String name);
+
     @Query("MATCH (m:Method) WHERE m.projectId = $projectId " +
            "AND coalesce(m.pendingGraphBuildNew, false) = false " +
            "AND (m.className = $simpleClassName OR m.className ENDS WITH ('.' + $simpleClassName) " +

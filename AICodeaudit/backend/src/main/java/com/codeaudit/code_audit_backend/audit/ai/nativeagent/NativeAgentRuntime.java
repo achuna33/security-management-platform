@@ -8,6 +8,8 @@ import com.codeaudit.code_audit_backend.audit.ai.engine.SharedModelConfig;
 import com.codeaudit.code_audit_backend.audit.ai.engine.SharedModelConfigResolver;
 import com.codeaudit.code_audit_backend.audit.ai.engine.SkillEngineInvoker;
 import com.codeaudit.code_audit_backend.audit.ai.engine.SkillEngineInvoker.StreamDeltaListener;
+import com.codeaudit.code_audit_backend.audit.ai.rag.RagHit;
+import com.codeaudit.code_audit_backend.audit.ai.rag.RagQuery;
 import com.codeaudit.code_audit_backend.audit.ai.rag.RagRetriever;
 import com.codeaudit.code_audit_backend.audit.ai.agentloop.AgentGraphRunner;
 import com.codeaudit.code_audit_backend.audit.ai.agentloop.AgentToolbox;
@@ -24,9 +26,13 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * 自建 Agent 运行时。聊天/报告为单次 LLM；审计图可在进程内补码再审。
@@ -38,6 +44,8 @@ public class NativeAgentRuntime {
     private final SkillEngineInvoker skillEngineInvoker;
     private final SupplementMethodsTool supplementMethodsTool;
     private final RagSearchTool ragSearchTool;
+    /** A4：enrichWithRag 直连检索器（预取需要按调用链排除过滤，经工具串参数做不到）。 */
+    private final RagRetriever ragRetriever;
     private final AiChatSessionService aiChatSessionService;
 
     @Autowired(required = false)
@@ -270,6 +278,7 @@ public class NativeAgentRuntime {
         this.skillEngineInvoker = skillEngineInvoker;
         this.supplementMethodsTool = new SupplementMethodsTool(supplementMethodService);
         this.ragSearchTool = new RagSearchTool(ragRetriever);
+        this.ragRetriever = ragRetriever;
         this.aiChatSessionService = aiChatSessionService;
     }
 
@@ -944,7 +953,7 @@ public class NativeAgentRuntime {
 
     private String enrichWithRag(NativeAgentRequest request) {
         String prompt = request.getPrompt();
-        if (prompt == null || request.getProjectId() == null) {
+        if (prompt == null || request.getProjectId() == null || ragRetriever == null) {
             return prompt;
         }
         NativeAgentRequest.Scene scene = request.getScene();
@@ -954,19 +963,42 @@ public class NativeAgentRuntime {
         if (!chatOrReport && !audit) {
             return prompt;
         }
-        Map<String, Object> args = new HashMap<String, Object>();
-        args.put("projectId", request.getProjectId());
         String query = prompt;
-        if (audit && query.length() > 1200) {
-            // W2/TODO-167：审计 prompt 尾部是 Sink/规则/链契约段（最高价值检索锚点），
-            // 头部是任务指令——各取 600 字符，不再单侧保头导致 Sink 段永远不参与检索
-            query = query.substring(0, 600) + "\n…\n" + query.substring(query.length() - 600);
+        boolean planned = false;
+        Set<String> excludePaths = Collections.<String>emptySet();
+        int topK = 3;
+        if (audit) {
+            // A4：审计查询改用缺陷结构化锚点（类型/slink/链上类与方法）——原「prompt
+            // 头尾切片」把待审代码本身当查询词，top 命中大概率是正在审的文件
+            NativeAgentAuditContext ctx = request.getAuditContext();
+            if (ctx != null && ctx.getCallChain() != null) {
+                String plannedQuery = AuditRagQueryPlanner.buildQuery(ctx.getCallChain());
+                if (plannedQuery != null && !plannedQuery.trim().isEmpty()) {
+                    query = plannedQuery;
+                    planned = true;
+                    excludePaths = AuditRagQueryPlanner.excludePaths(ctx.getCallChain());
+                }
+            }
+            if (!planned && query.length() > 1200) {
+                // W2/TODO-167 回退：无审计上下文时保头尾切片（尾部 Sink/链契约段价值最高）
+                query = query.substring(0, 600) + "\n…\n" + query.substring(query.length() - 600);
+            }
         }
-        args.put("query", query);
-        args.put("topK", Integer.valueOf(audit ? 2 : 3));
-        args.put("minScore", Double.valueOf(audit ? 0.12d : 0.08d));
         try {
-            String excerpt = ragSearchTool.execute(args);
+            // 预取 2×topK 候选，排除调用链已含文件后截取——正在审的文件不占检索坑位
+            List<RagHit> hits = ragRetriever.retrieve(
+                    new RagQuery(request.getProjectId(), query, topK * 2, audit ? 0.12d : 0.08d));
+            List<RagHit> kept = new ArrayList<RagHit>(Math.min(topK, hits.size()));
+            for (RagHit hit : hits) {
+                if (kept.size() >= topK) {
+                    break;
+                }
+                if (audit && AuditRagQueryPlanner.isExcluded(hit.getPath(), excludePaths)) {
+                    continue;
+                }
+                kept.add(hit);
+            }
+            String excerpt = RagSearchTool.format(kept);
             if (excerpt == null || excerpt.trim().isEmpty()) {
                 return prompt;
             }

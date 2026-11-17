@@ -121,6 +121,9 @@ const resolveViewerLanguage = (path: string | null | undefined): string => {
   if (lower.endsWith('.ts') || lower.endsWith('.tsx')) return 'typescript';
   if (lower.endsWith('.js') || lower.endsWith('.jsx')) return 'javascript';
   if (lower.endsWith('.py')) return 'python';
+  if (lower.endsWith('.c') || lower.endsWith('.h')) return 'c';
+  if (lower.endsWith('.cc') || lower.endsWith('.cpp') || lower.endsWith('.cxx')
+    || lower.endsWith('.hpp') || lower.endsWith('.hh') || lower.endsWith('.hxx')) return 'cpp';
   return 'java';
 };
 

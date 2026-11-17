@@ -129,7 +129,7 @@ export interface RulePreviewResponse {
 }
 
 /** 统一规则中心的语言维度；codeql 为虚拟语言（走独立接口 /api/codeql-rules） */
-export type RuleLanguageCode = 'java' | 'go' | 'php' | 'javascript' | 'csharp' | 'python' | 'codeql';
+export type RuleLanguageCode = 'java' | 'go' | 'php' | 'javascript' | 'csharp' | 'python' | 'cpp' | 'codeql';
 
 /** 统一规则表格行视图模型：合并 SAST 规则与 CodeQL 规则 */
 export interface UnifiedRuleRow {

@@ -98,6 +98,16 @@ public final class AuditDialectResolver {
                     .logicalIdPrefix(AuditLanguageResolver.PYTHON_SIGNATURE_PREFIX)
                     .build();
         }
+        if (AuditLanguageResolver.CPP.equals(code)) {
+            return AuditDialect.builder()
+                    .language(AuditLanguageResolver.CPP)
+                    .engine(first(engine, "CPP_SAST"))
+                    .engineVersion(trimToNull(engineVersion))
+                    .signatureDialect(AuditDialect.SIGNATURE_CPP_LOGICAL_V1)
+                    .supplementFence("cpp")
+                    .logicalIdPrefix(AuditLanguageResolver.CPP_SIGNATURE_PREFIX)
+                    .build();
+        }
         if (AuditLanguageResolver.JAVA.equals(code)) {
             return AuditDialect.builder()
                     .language(AuditLanguageResolver.JAVA)
@@ -126,6 +136,9 @@ public final class AuditDialectResolver {
         String upper = engine.trim().toUpperCase();
         if (upper.contains("CSHARP")) {
             return AuditLanguageResolver.CSHARP;
+        }
+        if (upper.contains("CPP") || upper.contains("CXX") || upper.contains("C_SAST")) {
+            return AuditLanguageResolver.CPP;
         }
         if (upper.contains("PYTHON") || upper.contains("PY_SAST")) {
             return AuditLanguageResolver.PYTHON;

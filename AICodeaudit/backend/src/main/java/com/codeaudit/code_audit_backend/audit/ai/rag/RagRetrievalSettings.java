@@ -4,7 +4,13 @@ import com.alibaba.fastjson2.JSON;
 import com.alibaba.fastjson2.JSONObject;
 
 /**
- * 从前端 create-config.processRule.retrieval_model 解析检索权重。
+ * 检索权重/阈值设置。
+ *
+ * <p>两个来源：①简化直配 {@code fromDirect(keywordWeight, embedWeight, topK, minScore)}
+ * （由 {@code rag.retrieval.*} properties 驱动，B8 新增——配置面与属性文件同源）；
+ * ②历史遗留 {@link #fromProcessRuleJson}（Dify Dataset 时代的 processRule.retrieval_model
+ * 形态，Dify 已拆除，仅为存量 RagKbCreateConfig 行数据保留解析兼容一版，不再新增写入方）。
+ * 直配未设置（负值）时回落历史配置，再回落 {@link #defaults()}。</p>
  */
 public final class RagRetrievalSettings {
 
@@ -38,6 +44,28 @@ public final class RagRetrievalSettings {
         return new RagRetrievalSettings(METHOD_HYBRID, 0.3d, 0.7d, 5, 0.05d);
     }
 
+    /**
+     * B8 简化直配：{@code rag.retrieval.keyword-weight/embed-weight/top-k/min-score}。
+     * 包装类型 null=未设置该维度（维度间独立回退默认）；全部未设置返回 null
+     * （调用方回落历史配置/defaults）。minScore 语义：候选门槛混合分（0..1），非 RRF 名次分。
+     */
+    public static RagRetrievalSettings fromDirect(Double keywordWeight, Double embedWeight,
+                                                  Integer topK, Double minScore) {
+        if (keywordWeight == null && embedWeight == null && topK == null && minScore == null) {
+            return null;
+        }
+        return new RagRetrievalSettings(METHOD_HYBRID,
+                keywordWeight == null ? 0.3d : keywordWeight.doubleValue(),
+                embedWeight == null ? 0.7d : embedWeight.doubleValue(),
+                topK == null || topK.intValue() <= 0 ? 5 : topK.intValue(),
+                minScore == null ? 0.05d : minScore.doubleValue());
+    }
+
+    /**
+     * @deprecated Dify Dataset 配置形态（Dify 已拆除）——仅为存量 RagKbCreateConfig 行
+     * 保留解析兼容一版；新配置请走 {@code rag.retrieval.*} 直配（{@link #fromDirect}）。
+     */
+    @Deprecated
     public static RagRetrievalSettings fromProcessRuleJson(String json) {
         if (json == null || json.trim().isEmpty()) {
             return defaults();

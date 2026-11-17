@@ -99,4 +99,34 @@ class NonHttpEntryExtractorTest {
         }
         throw new AssertionError("未提取到方法 " + method + ": " + entries);
     }
+
+    // ── round2 修复（2026-11-17，miss-analysis 杠杆 6 最小形态）──────────────────
+
+    @org.junit.jupiter.api.Test
+    void dataDrivenExecReflectiveInvokerExtracted() {
+        // RuoYi JobInvokeUtil.invokeMethod 实测形态：值来自持久化配置、经反射执行
+        String source = "package com.ruoyi.quartz.util;\n"
+                + "public class JobInvokeUtil {\n"
+                + "    public static void invokeMethod(Object bean, String methodName, Object[] params)\n"
+                + "            throws Exception {\n"
+                + "        java.lang.reflect.Method method = bean.getClass().getDeclaredMethod(methodName);\n"
+                + "        method.setAccessible(true);\n"
+                + "        method.invoke(bean, params);\n"
+                + "    }\n"
+                + "}\n";
+        java.util.List<EntryRecord> records = NonHttpEntryExtractor.extract(source,
+                "ruoyi-quartz/src/main/java/com/ruoyi/quartz/util/JobInvokeUtil.java");
+        org.junit.jupiter.api.Assertions.assertTrue(
+                records.stream().anyMatch(r -> r.getEntryKind() == EntryRecord.EntryKind.DATA_DRIVEN_EXEC),
+                "反射执行点应提取为 DATA_DRIVEN_EXEC: " + records);
+    }
+
+    @org.junit.jupiter.api.Test
+    void plainMethodNotDataDrivenExec() {
+        String source = "package demo;\npublic class Plain {\n"
+                + "    public int add(int a, int b) { return a + b; }\n}\n";
+        org.junit.jupiter.api.Assertions.assertTrue(
+                NonHttpEntryExtractor.extract(source, "demo/Plain.java").isEmpty(),
+                "普通方法不应误报");
+    }
 }

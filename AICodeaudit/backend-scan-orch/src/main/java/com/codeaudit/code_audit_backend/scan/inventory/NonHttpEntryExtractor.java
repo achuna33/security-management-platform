@@ -108,6 +108,14 @@ public final class NonHttpEntryExtractor {
             } else if (graphqlClass || hasAnyAnnotation(method, GRAPHQL_METHOD_ANNOTATIONS)) {
                 kind = EntryRecord.EntryKind.GRAPHQL_RESOLVER;
                 framework = "graphql";
+            } else if (isDataDrivenExec(method)) {
+                // round2 修复（miss-analysis 杠杆 6 最小形态）：数据驱动反射执行点——
+                // invokeTarget/glueSource 类"值来自持久化配置/请求、经反射执行"的消费端
+                // （RuoYi JobInvokeUtil.invokeMethod 实测形态）。本提取器整体受
+                // nonHttpEntriesEnabled 开关约束（默认关，清单形态零变化）；单入口审计
+                // 模型对"上游写入→配置改写→二次入口"链式形态的完整覆盖由链融合（TODO-153）承载。
+                kind = EntryRecord.EntryKind.DATA_DRIVEN_EXEC;
+                framework = "data-driven-exec";
             }
             if (kind == null) {
                 continue;
@@ -117,6 +125,15 @@ public final class NonHttpEntryExtractor {
         if (scheduledClass) {
             log.debug("[NonHttpEntry] Quartz Job 类入口提取 file={} class={}", filePath, className);
         }
+    }
+
+    /** 反射执行点判据：方法体含 Method.invoke 调用（含 Method/Field 解析形态的粗近似）。 */
+    private static boolean isDataDrivenExec(MethodDeclaration method) {
+        if (!method.getBody().isPresent()) {
+            return false;
+        }
+        String body = method.getBody().get().toString();
+        return body.contains(".invoke(");
     }
 
     private static EntryRecord build(MethodDeclaration method, String className,

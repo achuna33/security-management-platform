@@ -21,6 +21,7 @@ public final class AuditLanguageResolver {
     public static final String JAVASCRIPT = "javascript";
     public static final String CSHARP = "csharp";
     public static final String PYTHON = "python";
+    public static final String CPP = "cpp";
     /** Go worker 投影的调用图 schema 标记(go-call-graph/v1)。 */
     public static final String GO_CALL_GRAPH_SCHEMA_MARKER = "go-call-graph/";
     /** PHP 引擎逻辑 ID 前缀(php:相对路径#符号#行号)。 */
@@ -30,6 +31,8 @@ public final class AuditLanguageResolver {
     public static final String CSHARP_SIGNATURE_PREFIX = "csharp:";
     /** PYTHON_SAST 引擎逻辑 ID 前缀(python:相对路径#函数或类.方法)。 */
     public static final String PYTHON_SIGNATURE_PREFIX = "python:";
+    /** CPP_SAST 引擎逻辑 ID 前缀(cpp:相对路径#限定函数名)。 */
+    public static final String CPP_SIGNATURE_PREFIX = "cpp:";
 
     private AuditLanguageResolver() {
     }
@@ -59,6 +62,11 @@ public final class AuditLanguageResolver {
     /** PYTHON_SAST 逻辑签名固定以 "python:" 开头(python:file#func 或 python:file#Class.method)。 */
     public static boolean isPythonSignature(String logicalSignature) {
         return logicalSignature != null && logicalSignature.startsWith(PYTHON_SIGNATURE_PREFIX);
+    }
+
+    /** CPP_SAST 逻辑签名固定以 "cpp:" 开头(cpp:file#qual)。 */
+    public static boolean isCppSignature(String logicalSignature) {
+        return logicalSignature != null && logicalSignature.startsWith(CPP_SIGNATURE_PREFIX);
     }
 
     /**
@@ -106,6 +114,13 @@ public final class AuditLanguageResolver {
                 }
             }
         }
+        if (chainFrames != null) {
+            for (CallChainFrame frame : chainFrames) {
+                if (frame != null && isCppSignature(frame.getLogicalSignature())) {
+                    return CPP;
+                }
+            }
+        }
         if (callGraphJson != null && callGraphJson.contains(GO_CALL_GRAPH_SCHEMA_MARKER)) {
             return GO;
         }
@@ -115,6 +130,9 @@ public final class AuditLanguageResolver {
         }
         if (LanguageCodes.isPython(normalized)) {
             return PYTHON;
+        }
+        if (LanguageCodes.isCpp(normalized)) {
+            return CPP;
         }
         if (LanguageCodes.isJavaScript(normalized)) {
             return JAVASCRIPT;

@@ -31,6 +31,8 @@ class WorkerHttpFactoryDefaultsTest {
         assertFalse(defaultTrue(orch.get("analysis.csharp.worker.http-enabled")));
         assertFalse(defaultTrue(backend.get("analysis.python.worker.http-enabled")));
         assertFalse(defaultTrue(orch.get("analysis.python.worker.http-enabled")));
+        assertFalse(defaultTrue(backend.get("analysis.cpp.worker.http-enabled")));
+        assertFalse(defaultTrue(orch.get("analysis.cpp.worker.http-enabled")));
         assertFalse(defaultTrue(backend.get("analysis.java-deep.worker.enabled")));
         assertFalse(defaultTrue(orch.get("analysis.java-deep.worker.enabled")));
         assertTrue(defaultTrue(backend.get("analysis.go-deep.worker.enabled")),

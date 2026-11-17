@@ -39,6 +39,12 @@ public class CallChainAuditContext {
      * 事实不裁决：REAL_LOOKING 仍须完成用途与暴露两问，PLACEHOLDER_OR_TEST 仍须与代码核对。
      */
     private String secretRealnessFacts;
+    /**
+     * 工作流 C：项目知识事实段（project_knowledge 表 ACTIVE 条目渲染——确定性提取的
+     * 鉴权控制汇总 + 批次蒸馏的架构事实；null=无知识/未装配——不注入，现行为）。
+     * 仅控制范式缺陷消费；事实不裁决：注入段自带「与当前调用链证据冲突时以调用链为准」。
+     */
+    private String projectFacts;
     /** Sink 点：类.方法 */
     private String slink;
     /** SAST 规则 pattern（原 slink 字段） */

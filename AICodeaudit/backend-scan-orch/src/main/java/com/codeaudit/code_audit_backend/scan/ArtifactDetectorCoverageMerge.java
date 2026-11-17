@@ -70,6 +70,10 @@ public final class ArtifactDetectorCoverageMerge {
         if (LanguageCodes.isPython(language)) {
             return !AnalysisEngineCodes.PYTHON_SAST.equals(normalizedEngine);
         }
+        // CPP_SAST 落地后 cpp 同口径：worker 污点覆盖，主引擎未执行时才补轻量检测器
+        if (LanguageCodes.isCpp(language)) {
+            return !AnalysisEngineCodes.CPP_SAST.equals(normalizedEngine);
+        }
         return false;
     }
 

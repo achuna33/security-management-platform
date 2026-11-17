@@ -16,6 +16,7 @@ public final class AnalysisEngineCodes {
     public static final String NODE_SAST = "NODE_SAST";
     public static final String CSHARP_SAST = "CSHARP_SAST";
     public static final String PYTHON_SAST = "PYTHON_SAST";
+    public static final String CPP_SAST = "CPP_SAST";
     public static final String AI_MEM = "AI_MEM";
     /** TODO-191：入口巡检通道——Agent 自主发现缺失型控制漏洞（不注册为扫描引擎，仅作 finding 引擎标识）。 */
     public static final String AI_PATROL = "AI_PATROL";
@@ -94,6 +95,19 @@ public final class AnalysisEngineCodes {
                 || "Python 内置引擎".equals(code)) {
             return PYTHON_SAST;
         }
+        if ("cpp-sast".equalsIgnoreCase(code)
+                || "cpp_sast".equalsIgnoreCase(code)
+                || "cxx-sast".equalsIgnoreCase(code)
+                || "cxx_sast".equalsIgnoreCase(code)
+                || "c-sast".equalsIgnoreCase(code)
+                || "c_sast".equalsIgnoreCase(code)
+                || "cpp".equalsIgnoreCase(code)
+                || "C/C++内置引擎".equals(code)
+                || "C/C++ 内置引擎".equals(code)
+                || "C++内置引擎".equals(code)
+                || "C++ 内置引擎".equals(code)) {
+            return CPP_SAST;
+        }
         if ("ai-mem".equalsIgnoreCase(code)
                 || "ai_mem".equalsIgnoreCase(code)
                 || "ai-audit".equalsIgnoreCase(code)
@@ -146,6 +160,10 @@ public final class AnalysisEngineCodes {
         return PYTHON_SAST.equals(normalize(engineCode));
     }
 
+    public static boolean isCppSast(String engineCode) {
+        return CPP_SAST.equals(normalize(engineCode));
+    }
+
     public static boolean isAiMem(String engineCode) {
         return AI_MEM.equals(normalize(engineCode));
     }
@@ -166,6 +184,7 @@ public final class AnalysisEngineCodes {
                 || NODE_SAST.equals(normalized)
                 || CSHARP_SAST.equals(normalized)
                 || PYTHON_SAST.equals(normalized)
+                || CPP_SAST.equals(normalized)
                 || EXTERNAL_SARIF.equals(normalized);
     }
 }

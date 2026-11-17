@@ -502,16 +502,13 @@ public sealed class CompilationTaintEngine
     private static List<MetadataReference> LoadMetadataReferences()
     {
         var list = new List<MetadataReference>();
-        var tpa = AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") as string;
-        if (string.IsNullOrEmpty(tpa))
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        void AddFile(string path)
         {
-            return list;
-        }
-        foreach (var path in tpa.Split(Path.PathSeparator))
-        {
-            if (!File.Exists(path) || !path.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
+            if (string.IsNullOrEmpty(path) || !path.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)
+                || !File.Exists(path) || !seen.Add(Path.GetFullPath(path)))
             {
-                continue;
+                return;
             }
             try
             {
@@ -522,7 +519,55 @@ public sealed class CompilationTaintEngine
                 // skip bad ref
             }
         }
+
+        var tpa = AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") as string;
+        if (!string.IsNullOrEmpty(tpa))
+        {
+            foreach (var path in tpa.Split(Path.PathSeparator))
+            {
+                AddFile(path);
+            }
+        }
+        else
+        {
+            // L4 修复（2026-11 链横评）：framework-dependent 运行时 TPA 为空——此前引用列表
+            // 直接返回空，System.String 之内的全部类型都不解析，aspnet-core 项目语义层
+            // （IOperation）整体失效（eShop 547 文件 0 findings 的根因）。从 shared framework
+            // 目录兜底加载 NETCore.App + AspNetCore.App 全部程序集（aspnet 运行时镜像自带）。
+            var runtimeDir = System.Runtime.InteropServices.RuntimeEnvironment.GetRuntimeDirectory();
+            var sharedRoot = SharedFrameworkRoot(runtimeDir);
+            if (sharedRoot != null)
+            {
+                foreach (var frameworkDir in Directory.EnumerateDirectories(sharedRoot))
+                {
+                    foreach (var dll in Directory.EnumerateFiles(frameworkDir, "*.dll"))
+                    {
+                        AddFile(dll);
+                    }
+                }
+            }
+        }
         return list;
+    }
+
+    /** runtimeDir 形如 /usr/share/dotnet/shared/Microsoft.NETCore.App/<ver>/ → 回溯到 shared 根。 */
+    private static string? SharedFrameworkRoot(string runtimeDir)
+    {
+        if (string.IsNullOrEmpty(runtimeDir))
+        {
+            return null;
+        }
+        try
+        {
+            var info = new DirectoryInfo(runtimeDir);      // <ver>/
+            var framework = info.Parent;                   // Microsoft.NETCore.App/
+            var shared = framework?.Parent;                // shared/
+            return shared is { Exists: true } ? shared.FullName : null;
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     private sealed class TaintWalker : OperationWalker

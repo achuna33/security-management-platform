@@ -60,6 +60,13 @@ public interface EntryPatrolResultRepository extends JpaRepository<EntryPatrolRe
             + "ORDER BY r.id ASC")
     List<EntryPatrolResult> findLatestJobResultsByProject(@Param("projectId") Long projectId);
 
+    /** round2 修复（2026-11-17，miss-analysis 杠杆 7）：断点续跑——跨全部批次按 logicalId
+     * 去重取最新行（不只最新 job；批次中断重发时据此前跳过已审入口）。 */
+    @Query("SELECT r FROM EntryPatrolResult r WHERE r.projectId = :projectId "
+            + "AND r.id = (SELECT MAX(r3.id) FROM EntryPatrolResult r3 "
+            + "WHERE r3.projectId = :projectId AND r3.logicalId = r.logicalId)")
+    List<EntryPatrolResult> findLatestRowsPerLogicalId(@Param("projectId") Long projectId);
+
     /** 批次累计 token（job 状态 tokenUsed 字段数据源，TODO-163 成本记账同源）。 */
     @Query("SELECT COALESCE(SUM(r.tokens), 0) FROM EntryPatrolResult r WHERE r.jobId = :jobId")
     long sumTokensByJobId(@Param("jobId") Long jobId);

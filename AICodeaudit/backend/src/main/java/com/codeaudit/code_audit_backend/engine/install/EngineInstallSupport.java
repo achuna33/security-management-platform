@@ -1,5 +1,6 @@
 package com.codeaudit.code_audit_backend.engine.install;
 
+import com.codeaudit.code_audit_backend.analysis.worker.CppWorkerProperties;
 import com.codeaudit.code_audit_backend.analysis.worker.CsharpWorkerProperties;
 import com.codeaudit.code_audit_backend.analysis.worker.GoDeepWorkerProperties;
 import com.codeaudit.code_audit_backend.analysis.worker.JavaDeepWorkerProperties;
@@ -76,6 +77,8 @@ public class EngineInstallSupport {
                 ".NET 8 Runtime", "dotnet --info"));
         specs.put("PYTHON_SAST", new Spec("PYTHON_SAST", "Python 静态分析引擎", 18090,
                 "Python 3.9+", "python3 --version"));
+        specs.put("CPP_SAST", new Spec("CPP_SAST", "C/C++ 静态分析引擎", 18091,
+                "Python 3.12+（含 tree-sitter 依赖）", "python3 --version"));
         specs.put("AI_MEM", new Spec("AI_MEM", "AI 技能引擎", 18086,
                 "JDK 17+", "java -version"));
         SPECS = Collections.unmodifiableMap(specs);
@@ -87,6 +90,7 @@ public class EngineInstallSupport {
     private final NodeWorkerProperties nodeProperties;
     private final CsharpWorkerProperties csharpProperties;
     private final PythonWorkerProperties pythonProperties;
+    private final CppWorkerProperties cppProperties;
     private final String aiMemToken;
     private final boolean aiMemEnabled;
 
@@ -96,6 +100,7 @@ public class EngineInstallSupport {
                                 NodeWorkerProperties nodeProperties,
                                 CsharpWorkerProperties csharpProperties,
                                 PythonWorkerProperties pythonProperties,
+                                CppWorkerProperties cppProperties,
                                 @Value("${analysis.ai-mem.worker.token:}") String aiMemToken,
                                 @Value("${analysis.ai-mem.worker.enabled:false}") boolean aiMemEnabled) {
         this.javaDeepProperties = javaDeepProperties;
@@ -104,6 +109,7 @@ public class EngineInstallSupport {
         this.nodeProperties = nodeProperties;
         this.csharpProperties = csharpProperties;
         this.pythonProperties = pythonProperties;
+        this.cppProperties = cppProperties;
         this.aiMemToken = aiMemToken == null ? "" : aiMemToken;
         this.aiMemEnabled = aiMemEnabled;
     }
@@ -135,6 +141,8 @@ public class EngineInstallSupport {
                 return nullToEmpty(csharpProperties.getHttpToken());
             case "PYTHON_SAST":
                 return nullToEmpty(pythonProperties.getHttpToken());
+            case "CPP_SAST":
+                return nullToEmpty(cppProperties.getHttpToken());
             case "AI_MEM":
                 return aiMemToken;
             default:
@@ -165,6 +173,9 @@ public class EngineInstallSupport {
             case "PYTHON_SAST":
                 return pythonProperties.isEnabled() && pythonProperties.isHttpEnabled()
                         && StringUtils.hasText(pythonProperties.getHttpBaseUrl());
+            case "CPP_SAST":
+                return cppProperties.isEnabled() && cppProperties.isHttpEnabled()
+                        && StringUtils.hasText(cppProperties.getHttpBaseUrl());
             case "AI_MEM":
                 return aiMemEnabled;
             default:

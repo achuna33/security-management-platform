@@ -35,4 +35,20 @@ class RagRetrievalSettingsTest {
         assertEquals(1d, s.keywordWeight, 0.0001d);
         assertEquals(0d, s.embedWeight, 0.0001d);
     }
+
+    @Test
+    void directConfigOverridesWithPerDimensionFallback() {
+        // 全量直配
+        RagRetrievalSettings full = RagRetrievalSettings.fromDirect(0.5d, 0.5d, 8, 0.1d);
+        assertEquals(0.5d, full.keywordWeight, 0.0001d);
+        assertEquals(8, full.topK);
+        assertEquals(0.1d, full.minScore, 0.0001d);
+        // 部分直配：未设置维度回默认
+        RagRetrievalSettings partial = RagRetrievalSettings.fromDirect(null, null, 9, null);
+        assertEquals(0.3d, partial.keywordWeight, 0.0001d);
+        assertEquals(9, partial.topK);
+        // 全部未设置 → null（调用方回落历史配置/默认）
+        org.junit.jupiter.api.Assertions.assertNull(
+                RagRetrievalSettings.fromDirect(null, null, null, null));
+    }
 }

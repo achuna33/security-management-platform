@@ -179,6 +179,11 @@ public class AuditPromptBuilder {
             if (ctx.getAuthzCoverageFacts() != null && !ctx.getAuthzCoverageFacts().trim().isEmpty()) {
                 prompt.append('\n').append(ctx.getAuthzCoverageFacts()).append('\n');
             }
+            // 工作流 C：项目知识事实段（确定性提取的鉴权控制汇总 + 批次蒸馏的架构事实；
+            // 注入段自带「与当前调用链证据冲突时以调用链为准」——事实不裁决）
+            if (ctx.getProjectFacts() != null && !ctx.getProjectFacts().trim().isEmpty()) {
+                prompt.append('\n').append(ctx.getProjectFacts()).append('\n');
+            }
         }
         // ── 范式路由（TODO-222）：硬编码凭证族没有外部可控污点源──
         // 判定对象是代码/配置中的常量值本身，污点三段论结构性不适用。

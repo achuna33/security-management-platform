@@ -90,6 +90,10 @@ class WorkerContractConformanceTest {
                 "js:handler.js#file-scope#7",
                 "js:lib/runCmd.js#runCmd",
                 "handler.js", 7, 6, null));
+        golden("analysis-result.cpp-with-chains.json", buildChainsResult("CPP_SAST",
+                "cpp:main.c#main",
+                "cpp:interproc.c#static:run_cmd",
+                "main.c", 12, 5, null));
     }
 
     private static AnalysisResult buildChainsResult(String engine, String entryLogicalId,

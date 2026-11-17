@@ -19,6 +19,7 @@ import com.codeaudit.code_audit_backend.alert.AlertProperties;
 import com.codeaudit.code_audit_backend.analysis.worker.GoDeepWorkerProperties;
 import com.codeaudit.code_audit_backend.analysis.worker.JavaDeepWorkerProperties;
 import com.codeaudit.code_audit_backend.analysis.worker.CsharpWorkerProperties;
+import com.codeaudit.code_audit_backend.analysis.worker.CppWorkerProperties;
 import com.codeaudit.code_audit_backend.analysis.worker.NodeWorkerProperties;
 import com.codeaudit.code_audit_backend.analysis.worker.PhpWorkerProperties;
 import com.codeaudit.code_audit_backend.eventbus.EventBusProperties;
@@ -45,6 +46,7 @@ class FeatureFlagsRegistryTest {
             PhpWorkerProperties.class,
             NodeWorkerProperties.class,
             CsharpWorkerProperties.class,
+            CppWorkerProperties.class,
             AlertProperties.class
     };
 

@@ -19,9 +19,9 @@ const SAST_RULES_BASE = '/api/sast-rules';
 const CODEQL_RULES_BASE = '/api/codeql-rules';
 
 /** 后端 findForManagementByLanguage 一次只能查一种语言，统一视图按语言并行拉取 */
-export type SastRuleLanguage = 'java' | 'go' | 'php' | 'javascript' | 'csharp';
+export type SastRuleLanguage = 'java' | 'go' | 'php' | 'javascript' | 'csharp' | 'python' | 'cpp';
 
-// ---------------- SAST 规则（java / go / php / javascript / csharp） ----------------
+// ---------------- SAST 规则（java / go / php / javascript / csharp / python / cpp） ----------------
 
 export const fetchSastRules = (language: SastRuleLanguage): Promise<SastRule[]> =>
   get<SastRule[]>(`${SAST_RULES_BASE}?language=${language}`);

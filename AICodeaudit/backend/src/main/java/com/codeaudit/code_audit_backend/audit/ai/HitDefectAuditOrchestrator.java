@@ -103,6 +103,12 @@ public class HitDefectAuditOrchestrator {
     /** TODO-222：秘密真实度事实供给（可选注入——缺席/开关关=恒 null，现行为）。仅秘密范式（硬编码凭证族）消费。 */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private SecretRealnessFactsService secretRealnessFactsService;
+    /** 工作流 C：项目知识事实供给（可选注入——缺席/无知识=恒 null，现行为）。仅控制范式缺陷消费。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.codeaudit.code_audit_backend.audit.knowledge.ProjectKnowledgeService projectKnowledgeService;
+    /** 工作流 D：批末知识蒸馏（可选注入——缺席/开关关=零行为；异步静默不阻塞批次）。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.codeaudit.code_audit_backend.audit.knowledge.ProjectKnowledgeDistillService projectKnowledgeDistillService;
 
     /** TODO-217 主轨道侧（TODO-212/PR-E）：对抗复核——控制范式 confirmed 的反驳者会话（默认关）。 */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
@@ -935,6 +941,10 @@ public class HitDefectAuditOrchestrator {
                     .build());
             // 批次收尾异步预生成复盘缓存：用户打开批次报告时大概率直接命中（12 号方案两段式加载配套）
             warmDebriefCacheAsync(projectId);
+            // 工作流 D：批末知识蒸馏（异步静默——把本批审计理解沉淀为项目事实，供后续批次注入）
+            if (projectKnowledgeDistillService != null) {
+                projectKnowledgeDistillService.triggerAsync(projectId);
+            }
         } catch (Exception e) {
             log.error("批量审计归档会话异常 projectId={}: {}", projectId, e.getMessage(), e);
             aiAuditLogService.record(AiAuditLogRecord.of(
@@ -1680,6 +1690,11 @@ public class HitDefectAuditOrchestrator {
         if (AuditParadigmRouting.isSecretParadigm(ctx.getType()) && secretRealnessFactsService != null) {
             ctx.setSecretRealnessFacts(
                     secretRealnessFactsService.factsForFinding(projectId, auditVuln));
+        }
+        // 工作流 C：控制范式缺陷注入项目知识事实段（确定性提取的鉴权控制汇总 + 批次蒸馏的
+        // 架构事实——「理解一次、处处复用」；服务缺席/无知识=不注入，事实不裁决）
+        if (AuditParadigmRouting.isControlParadigm(ctx.getType()) && projectKnowledgeService != null) {
+            ctx.setProjectFacts(projectKnowledgeService.activeFactsSegment(projectId));
         }
 
         // P1：重审参考种子优先级——target 快照（force 重置前捕获）> 路径行自身旧结论 >

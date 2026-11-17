@@ -25,11 +25,11 @@
 可选 overlay（写入 `.env`，install/start 自动叠加）：
 
 ```bash
-# COMPOSE_OVERLAYS=redis,php-deep,node-deep,csharp-deep,java-deep,codeql
+# COMPOSE_OVERLAYS=redis,php-deep,node-deep,csharp-deep,python-deep,cpp-deep,java-deep,codeql
 ```
 
 - `redis`：事件总线（默认关闭；不叠则行为与改造前一致）
-- `php-deep` / `node-deep` / `csharp-deep`：对应语言 HTTP worker
+- `php-deep` / `node-deep` / `csharp-deep` / `python-deep` / `cpp-deep`：对应语言 HTTP worker
 - `java-deep`：`JAVA_DEEP_WORKER_ENABLED=true`（容器默认已在核心栈）
 - `codeql`：去掉 backend 的 `docker.sock`，CodeQL 改 local（默认仍挂 socket）
 

@@ -26,6 +26,9 @@ public final class AnalysisEngineLanguageSupport {
         if (LanguageCodes.isPython(language)) {
             return AnalysisEngineCodes.PYTHON_SAST;
         }
+        if (LanguageCodes.isCpp(language)) {
+            return AnalysisEngineCodes.CPP_SAST;
+        }
         return AnalysisEngineCodes.INTERNAL;
     }
 
@@ -46,6 +49,9 @@ public final class AnalysisEngineLanguageSupport {
         }
         if (AnalysisEngineCodes.PYTHON_SAST.equals(normalizedEngine)) {
             return LanguageCodes.PYTHON;
+        }
+        if (AnalysisEngineCodes.CPP_SAST.equals(normalizedEngine)) {
+            return LanguageCodes.CPP;
         }
         if (AnalysisEngineCodes.GO_DEEP.equals(normalizedEngine)) {
             return LanguageCodes.GO;
@@ -68,6 +74,9 @@ public final class AnalysisEngineLanguageSupport {
         }
         if (LanguageCodes.isPython(language) && AnalysisEngineCodes.isInternalFast(normalizedEngine)) {
             return AnalysisEngineCodes.PYTHON_SAST;
+        }
+        if (LanguageCodes.isCpp(language) && AnalysisEngineCodes.isInternalFast(normalizedEngine)) {
+            return AnalysisEngineCodes.CPP_SAST;
         }
         assertSupported(normalizedEngine, language);
         return normalizedEngine;
@@ -104,6 +113,9 @@ public final class AnalysisEngineLanguageSupport {
             return AnalysisEngineCodes.PYTHON_SAST.equals(normalizedEngine)
                     || AnalysisEngineCodes.CODEQL.equals(normalizedEngine);
         }
+        if (LanguageCodes.isCpp(language)) {
+            return AnalysisEngineCodes.CPP_SAST.equals(normalizedEngine);
+        }
         if (LanguageCodes.isJavaFamily(language)) {
             return AnalysisEngineCodes.INTERNAL.equals(normalizedEngine)
                     || AnalysisEngineCodes.INTERNAL_FAST.equals(normalizedEngine)
@@ -135,6 +147,9 @@ public final class AnalysisEngineLanguageSupport {
         }
         if (AnalysisEngineCodes.PYTHON_SAST.equals(normalizedEngine)) {
             return "Python 内置引擎";
+        }
+        if (AnalysisEngineCodes.CPP_SAST.equals(normalizedEngine)) {
+            return "C/C++ 内置引擎";
         }
         if (AnalysisEngineCodes.AI_MEM.equals(normalizedEngine)) {
             return "AI 技能引擎";

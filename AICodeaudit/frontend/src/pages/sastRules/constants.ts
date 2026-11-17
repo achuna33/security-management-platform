@@ -351,9 +351,31 @@ export const PYTHON_RULE_VULN_TYPES: Record<string, string> = {
 export const pythonRuleVulnType = (ruleName?: string): string | undefined =>
   PYTHON_RULE_VULN_TYPES[String(ruleName || '')];
 
-/** PHP / Node / C# / Python 引擎种子：前端只维护启停、级别、描述 */
+/** CPP_SAST 规则台账 rule_code → 漏洞类型码（与 worker rules/rulepack.py 完全一致）。 */
+export const CPP_RULE_VULN_TYPES: Record<string, string> = {
+  'cpp-command-injection': 'COMMAND_INJECTION',
+  'cpp-format-string': 'FORMAT_STRING',
+  'cpp-buffer-overflow': 'BUFFER_OVERFLOW',
+  'cpp-memory-copy-tainted-size': 'BUFFER_OVERFLOW',
+  'cpp-scanf-unbounded': 'BUFFER_OVERFLOW',
+  'cpp-path-traversal': 'PATH_TRAVERSAL',
+  'cpp-sql-injection': 'SQL_INJECTION',
+  'cpp-use-after-free': 'USE_AFTER_FREE',
+  'cpp-integer-truncation-alloc': 'INTEGER_OVERFLOW',
+  'cpp-insecure-temp-file': 'INSECURE_TEMP_FILE',
+  'cpp-insecure-random': 'INSECURE_RANDOM',
+  'cpp-weak-crypto': 'WEAK_CRYPTO',
+  'cpp-hardcoded-secret': 'HARDCODED_CREDENTIALS',
+  'cpp-dangerous-api': 'SECURITY_ISSUE',
+};
+
+export const cppRuleVulnType = (ruleName?: string): string | undefined =>
+  CPP_RULE_VULN_TYPES[String(ruleName || '')];
+
+/** PHP / Node / C# / Python / C/C++ 引擎种子：前端只维护启停、级别、描述 */
 export const isEngineSeedLanguage = (language?: string): boolean =>
-  language === 'php' || language === 'javascript' || language === 'csharp' || language === 'python';
+  language === 'php' || language === 'javascript' || language === 'csharp'
+  || language === 'python' || language === 'cpp';
 
 export const seedRuleVulnType = (language: string, ruleName?: string): string | undefined => {
   if (language === 'php') {
@@ -368,6 +390,9 @@ export const seedRuleVulnType = (language: string, ruleName?: string): string | 
   if (language === 'python') {
     return pythonRuleVulnType(ruleName);
   }
+  if (language === 'cpp') {
+    return cppRuleVulnType(ruleName);
+  }
   return undefined;
 };
 
@@ -380,6 +405,9 @@ export const seedEngineSourceLabel = (language: string): string => {
   }
   if (language === 'python') {
     return 'PYTHON_SAST 引擎种子';
+  }
+  if (language === 'cpp') {
+    return 'CPP_SAST 引擎种子';
   }
   return 'PHP_SAST 引擎种子';
 };
@@ -415,10 +443,11 @@ export const RULE_LANGUAGE_META: Record<RuleLanguageCode, { label: string; tag: 
   javascript: { label: 'JavaScript', tag: 'green' },
   csharp: { label: 'C#', tag: 'orange' },
   python: { label: 'Python', tag: 'gold' },
+  cpp: { label: 'C/C++', tag: 'magenta' },
   codeql: { label: 'CodeQL', tag: 'geekblue' },
 };
 
-export const RULE_LANGUAGE_ORDER: RuleLanguageCode[] = ['java', 'go', 'php', 'javascript', 'csharp', 'python', 'codeql'];
+export const RULE_LANGUAGE_ORDER: RuleLanguageCode[] = ['java', 'go', 'php', 'javascript', 'csharp', 'python', 'cpp', 'codeql'];
 
 /** 判断统一规则行是否为 Go 内置检测器规则 */
 export const isBuiltinGoRow = (row: UnifiedRuleRow): boolean =>

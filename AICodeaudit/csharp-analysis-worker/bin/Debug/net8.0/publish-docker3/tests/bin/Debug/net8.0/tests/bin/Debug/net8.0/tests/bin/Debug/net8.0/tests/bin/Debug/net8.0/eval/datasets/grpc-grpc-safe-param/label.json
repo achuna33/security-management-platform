@@ -1,0 +1,8 @@
+{
+  "sampleId": "grpc-grpc-safe-param",
+  "countsTowardMetrics": false,
+  "category": "grpc",
+  "vulnerable": false,
+  "expectedFinding": "",
+  "generatedBy": "csharp-generate-datasets@v1"
+}

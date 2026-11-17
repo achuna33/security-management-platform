@@ -732,7 +732,8 @@ public class ScanPipelineWorker {
         if (LanguageCodes.isGo(ctx.getLanguage())
                 || LanguageCodes.isPhp(ctx.getLanguage())
                 || LanguageCodes.isJavaScript(ctx.getLanguage())
-                || LanguageCodes.isPython(ctx.getLanguage())) {
+                || LanguageCodes.isPython(ctx.getLanguage())
+                || LanguageCodes.isCpp(ctx.getLanguage())) {
             return false;
         }
         if (ctx.isCodeQlEngine() || ctx.isAiMemEngine() || ctx.isPhpSastEngine()) {

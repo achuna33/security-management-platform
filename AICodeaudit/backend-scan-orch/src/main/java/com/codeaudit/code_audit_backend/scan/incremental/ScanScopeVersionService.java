@@ -37,6 +37,9 @@ public class ScanScopeVersionService {
     @Value("${scan.analysis.csharp-sast-model-version:csharp-sast-contract-3}")
     private String csharpSastModelVersion;
 
+    @Value("${scan.analysis.cpp-sast-model-version:cpp-sast-contract-1}")
+    private String cppSastModelVersion;
+
     @Value("${scan.analysis.external-engine-model-version:external-engine-contract-1}")
     private String externalEngineModelVersion;
 
@@ -90,6 +93,10 @@ public class ScanScopeVersionService {
         }
         if (AnalysisEngineCodes.isCsharpSast(normalizedEngine)) {
             return normalized(csharpSastModelVersion, "csharp-sast-contract-3");
+        }
+        if (AnalysisEngineCodes.isCppSast(normalizedEngine)) {
+            // 独立 contract 键（C# 方案教训：勿抄 PHP 走 external 回退拼串）
+            return normalized(cppSastModelVersion, "cpp-sast-contract-1");
         }
         return normalized(externalEngineModelVersion, "external-engine-contract-1")
                 + ":" + normalizedEngine;
