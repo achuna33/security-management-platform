@@ -392,7 +392,7 @@ class HitDefectAuditOrchestratorCandidateTest {
                         CallChainFrame.builder().logicalSignature("com.foo.Bar.baz(I)V").build(),
                         CallChainFrame.builder().logicalSignature("com.foo.Web.handle(Ljakarta/servlet/http/HttpServletRequest;)V").build()))
                 .build();
-        assertEquals("TAINT_SOURCE_UNCONFIRMABLE",
+        assertEquals("TAINT_SOURCE_UNCONFIRMABLE,CODE_EXTENT_UNPROVEN,CODE_DELIVERY_UNPROVEN",
                 HitDefectAuditOrchestrator.forcedReviewReason(withCallerFrames, "不是漏洞！", true));
     }
 

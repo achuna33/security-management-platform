@@ -54,6 +54,11 @@ public class EntryRecord {
     private int line;
     private ParamProfile paramProfile = new ParamProfile();
     private int priorityScore;
+    private String language;
+    private java.util.Map<String, Object> transportBinding = new java.util.TreeMap<String, Object>();
+    private List<java.util.Map<String, Object>> mountChain = new ArrayList<java.util.Map<String, Object>>();
+    private List<java.util.Map<String, Object>> controlBindings = new ArrayList<java.util.Map<String, Object>>();
+    private List<String> provenance = new ArrayList<String>();
 
     /** 入口参数画像——巡检优先级排序信号（PR-B 消费），非结论。 */
     @Data

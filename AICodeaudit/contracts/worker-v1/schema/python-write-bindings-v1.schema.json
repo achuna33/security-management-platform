@@ -1,0 +1,116 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "worker-v1/python-write-bindings-v1.schema.json",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "resolution",
+    "calls",
+    "writes",
+    "reasonCodes",
+    "relationship"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": "python-write-bindings/1"
+    },
+    "resolution": {
+      "enum": [
+        "NOT_A_WRITE_API",
+        "SOURCE_BOUND_WRITE_CANDIDATES",
+        "PARTIAL"
+      ]
+    },
+    "relationship": {
+      "const": "WORKER_REPORTED_FIELD_WRITES_NOT_EFFECTIVE_SQL_TRANSACTION_OR_POLICY_PROOF"
+    },
+    "reasonCodes": {
+      "type": "array",
+      "maxItems": 16,
+      "uniqueItems": true,
+      "items": {
+        "enum": [
+          "VALUES_ON_NON_WRITE_API_UNRESOLVED",
+          "WRITE_VALUES_OR_EXECUTION_DEFAULTS_UNRESOLVED",
+          "WRITE_CALL_LIMIT",
+          "WRITE_ARGUMENT_LIMIT",
+          "WRITE_FIELD_LIMIT",
+          "WRITE_FIELD_KEY_UNRESOLVED",
+          "WRITE_VALUE_USE_LIMIT",
+          "POSITIONAL_BULK_OR_MIXED_WRITE_UNRESOLVED",
+          "WRITE_DICTIONARY_SPREAD_UNRESOLVED",
+          "WRITE_KEYWORD_SPREAD_UNRESOLVED"
+        ]
+      }
+    },
+    "calls": {
+      "type": "array",
+      "maxItems": 16,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "source",
+          "argumentSources"
+        ],
+        "properties": {
+          "source": {
+            "$ref": "python-fastapi-sqlalchemy-facts-v1.schema.json#/definitions/source"
+          },
+          "argumentSources": {
+            "type": "array",
+            "maxItems": 128,
+            "items": {
+              "$ref": "python-fastapi-sqlalchemy-facts-v1.schema.json#/definitions/source"
+            }
+          }
+        }
+      }
+    },
+    "writes": {
+      "type": "array",
+      "maxItems": 64,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "callIndex",
+          "fieldName",
+          "fieldSource",
+          "valueSource",
+          "valueUseIndex"
+        ],
+        "properties": {
+          "callIndex": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 15
+          },
+          "fieldName": {
+            "type": "string",
+            "pattern": "^[A-Za-z_][A-Za-z_0-9]{0,255}$"
+          },
+          "fieldSource": {
+            "$ref": "python-fastapi-sqlalchemy-facts-v1.schema.json#/definitions/source"
+          },
+          "valueSource": {
+            "$ref": "python-fastapi-sqlalchemy-facts-v1.schema.json#/definitions/source"
+          },
+          "valueUseIndex": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 255
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      }
+    }
+  }
+}

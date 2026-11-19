@@ -184,7 +184,9 @@ public class CallChainSendModeSelector {
                 .line(src.getLine())
                 .role(src.getRole())
                 .codeSource(src.getCodeSource())
-                .fullCode(hasCode)
+                .fullCode(hasCode && src.isFullCode())
+                .codeExtent(src.getCodeExtent())
+                .sourceEvidence(src.getSourceEvidence())
                 .methodBlock(src.getMethodBlock())
                 .index(src.getIndex())
                 .build();

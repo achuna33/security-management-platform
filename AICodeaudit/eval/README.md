@@ -1,14 +1,23 @@
 
+## 独立根因评测（2026-11-18）
+
+- 新入口为`score-benchmark-project.py --root-cause-truth ... --root-cause-runs ... --root-cause-artifacts ...`，可加`--root-cause-reviews`消费外部独立裁决；旧文件级/gold-diff模式不变，不比较不同口径历史成绩。
+- 契约、盲审流程、严格制品/回执校验、未知分母和完整命令见`root-cause-contract-v2.md`。评分工具不调用模型，不自动判定业务真值；没有独立裁决的发现和安全样本均保持未知。
+- `package-root-cause-corpus.py --out <目录>`生成六语言48对/96个受限合成case，标签在ZIP外；附带未执行模板，预期48 FN/48 U_safe，不能当作live或框架覆盖验收。
+
 ## 基准→上传制品打包器（2026-10-30）
 
 `package-benchmark-artifacts.py` 把 authz-logic 基准打包为可经平台「上传制品→全量扫描」消费的 zip：
 
 ```bash
-python3 eval/package-benchmark-artifacts.py          # 产出 eval/artifacts/ 下两个 zip + 标签 sidecar
+python3 eval/package-benchmark-artifacts.py --suite authz --out /tmp/authz-eval-artifacts
 ```
 
-- **authz-java-benchmark-\<date\>.zip**：33 例（`authz-logic-llm` 零泄漏语料原样平铺）；**authz-go-benchmark-\<date\>.zip**：8 例（stat 基准 Go 用例经确定性中性重命名，safe 侧 `_strict` 后缀惯例）+ go.mod。
-- **零泄漏纪律**：文件名与内容双检（Vuln/Safe/正例/反例/vulnerable 命中即中止）；**标签 sidecar（\*.labels.json）在 zip 外**——上传只传 zip，标签供事后对账，制品内不带答案。
+- **authz-java-benchmark-\<date\>.zip**：25 个 Java 案例（`authz-logic-llm` 按扩展名选择，原混入的 8 个 Go 条目在 sidecar `excludedCases` 显式列出）；**authz-go-benchmark-\<date\>.zip**：8 例，每例使用仅由源码内容决定的 `samples/<hash>/unit_<hash>.go` 路径，目录和文件名均唯一，隔离同名函数所属包，也避免旧 basename 匹配串例。2026-11-18 起不再使用与修复标签相关的 `_strict` 后缀。历史 Java 包的 33 例不等于本协议的 Java 分母，旧成绩不能直接比较。
+- **隔离协议 `source-artifact/2`（Java/Go authz 打包）**：文件名/内容标记检查、固定 ZIP 元数据与成员排序、sidecar 记录 artifactSha256；标签和原名映射仅存包外。上传只传 zip，评分使用同次 sidecar；旧制品不改写，不与新协议混用。标记扫描不是语义零污染证明，也不等于独立 finding oracle 或 Native live 召回评测；深链打包协议尚未据此升级。
+- **离线回归**：`PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s eval/tests`，包括翻转真值/调整 manifest 顺序后模型可见 ZIP 字节不变、旧语料打包及冲突/标记拒绝。无网络或 LLM 调用。
+- `--suite` 为加法选项；`authz` 只生成上述两种制品，`deep-chain` / 原默认 `all` 保留既有深链路径。回归包含真实 authz CLI；不代表深链全量命令或扫描建项已验收。
+- sidecar 新增 `name` / `files` 兼容旧单项目评分器，其算法未修改；该评分仍仅为文件级诊断，不是 v2 所需的独立根因 finding oracle，不能作为 v2 召回验收。
 - 建项注意：`POST /api/projects` 按 `(systemId, version)` 去重——同系统建多项目需错开 version；`project-configs` 需带全 NOT NULL 字段（projectName/securityLevel/language/sendEmail 等）。
 - 实测（2026-10-30，#100 Go / #101 Java）：Java SAST 23/23 命中 0 误报 0 漏检；Go 3/5 命中 + 1 safe 误报（tokenparse_strict）+ 2 已知盲区（echo 中间件 / SigningNone——入口巡检轨道目标）。
 

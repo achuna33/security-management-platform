@@ -15,6 +15,8 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -210,5 +212,59 @@ class ArchiveSearchToolsTest {
         String out = tool.execute(new HashMap<String, Object>());
         assertTrue(out.contains("参数 path 必填"), "缺参须返回引导语，实际: " + out);
         session.close();
+    }
+
+    @Test
+    void sourceRangeReturnsActualDeliveryReceiptsAndRejectsTraversal() throws Exception {
+        try (ProjectArchiveSession session = openSession()) {
+            Map<String, Object> args = new HashMap<String, Object>();
+            args.put("path", CONFIG_ENTRY);
+            args.put("startLine", 5);
+            args.put("endLine", 6);
+            args.put("maxChars", 20);
+            com.alibaba.fastjson2.JSONObject output = com.alibaba.fastjson2.JSONObject.parseObject(
+                    ArchiveSearchTools.readSourceFile(session).execute(args));
+            assertEquals("FOUND", output.getString("resolution"));
+            assertEquals("WINDOW", output.getString("extent"));
+            assertTrue(output.getBooleanValue("truncated"));
+            assertNotNull(output.getString("deliveryReceiptId"));
+            args.put("path", "../" + CONFIG_ENTRY);
+            output = com.alibaba.fastjson2.JSONObject.parseObject(ArchiveSearchTools.readSourceFile(session).execute(args));
+            assertEquals("INVALID_PATH", output.getString("reasonCode"));
+        }
+    }
+
+    @Test
+    void runtimeClippingPreservesValidJsonAndUpdatesDeliveredRanges() throws Exception {
+        try (ProjectArchiveSession session = openSession()) {
+            Map<String, Object> args = new HashMap<String, Object>();
+            args.put("path", CONFIG_ENTRY);
+            String original = ArchiveSearchTools.readSourceFile(session).execute(args);
+            com.alibaba.fastjson2.JSONObject before = com.alibaba.fastjson2.JSONObject.parseObject(original);
+            assertFalse(before.getBooleanValue("truncated"));
+            String clipped = AgentToolbox.capOutput(original, original.length() - 80);
+            com.alibaba.fastjson2.JSONObject after = com.alibaba.fastjson2.JSONObject.parseObject(clipped);
+            assertTrue(clipped.length() <= original.length() - 80);
+            assertTrue(after.getBooleanValue("truncated"));
+            assertEquals(before.getString("sourceSha256"), after.getString("sourceSha256"));
+            assertTrue(after.getString("content").length() < before.getString("content").length());
+        }
+    }
+
+    @Test
+    void discoveryFindsNonServiceNamesAndPaginates() throws Exception {
+        try (ProjectArchiveSession session = openSession()) {
+            Map<String, Object> args = new HashMap<String, Object>();
+            args.put("query", "SecurityConfig");
+            args.put("limit", 1);
+            com.alibaba.fastjson2.JSONObject result = com.alibaba.fastjson2.JSONObject.parseObject(
+                    ArchiveSearchTools.discoverSource(session).execute(args));
+            assertEquals(CONFIG_ENTRY, result.getJSONArray("paths").getString(0));
+            assertFalse(result.getBooleanValue("hasMore"));
+            assertFalse(result.getBooleanValue("inventoryLimited"));
+            args.put("offset", 1);
+            result = com.alibaba.fastjson2.JSONObject.parseObject(ArchiveSearchTools.discoverSource(session).execute(args));
+            assertEquals(0, result.getJSONArray("paths").size());
+        }
     }
 }

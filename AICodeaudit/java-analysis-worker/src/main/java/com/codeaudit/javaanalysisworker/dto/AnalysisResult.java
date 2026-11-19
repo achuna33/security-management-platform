@@ -22,7 +22,8 @@ public class AnalysisResult {
     private List<Object> findings;
     private AnalysisMetrics metrics;
     private Map<String, Object> artifacts;
-    private Map<String, Object> callGraph; // backend 契约字段，worker 仅容忍
+    private Map<String, Object> callGraph;
+    private Map<String, Object> businessRelationFacts;
     private List<Object> warnings;
     private Map<Long, List<Map<String, Object>>> legacyRuleResults;
 
@@ -60,6 +61,14 @@ public class AnalysisResult {
 
     public void setCallGraph(Map<String, Object> callGraph) {
         this.callGraph = callGraph;
+    }
+
+    public Map<String, Object> getBusinessRelationFacts() {
+        return businessRelationFacts;
+    }
+
+    public void setBusinessRelationFacts(Map<String, Object> businessRelationFacts) {
+        this.businessRelationFacts = businessRelationFacts;
     }
 
     public String getEngine() {
@@ -170,6 +179,16 @@ public class AnalysisResult {
 
         public Builder artifacts(Map<String, Object> artifacts) {
             value.artifacts = artifacts;
+            return this;
+        }
+
+        public Builder callGraph(Map<String, Object> callGraph) {
+            value.callGraph = callGraph;
+            return this;
+        }
+
+        public Builder businessRelationFacts(Map<String, Object> facts) {
+            value.businessRelationFacts = facts;
             return this;
         }
 

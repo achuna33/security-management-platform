@@ -12,6 +12,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.bind.annotation.RequestParam;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -34,9 +35,25 @@ public class AuditPlanViewController {
     @Autowired(required = false)
     private AuditPlanUnitRepository unitRepository;
 
+    @Autowired(required = false)
+    private com.codeaudit.code_audit_backend.audit.ai.evidence.AuditAssessmentViewService assessmentViews;
+
+    @Autowired
+    private com.codeaudit.code_audit_backend.audit.ai.evidence.AuditEvidenceSourceViewService evidenceSources;
+
+    @Autowired
+    private com.codeaudit.code_audit_backend.audit.ai.evidence.AssessmentPublicationDispatcher publicationDispatcher;
+
+    @Autowired
+    private com.codeaudit.code_audit_backend.security.SecurityAgentAuthorizationService authorization;
+
     /** 项目维度的计划列表（最新在前）。 */
     @GetMapping("/projects/{projectId}/plans")
     public ResponseEntity<Map<String, Object>> projectPlans(@PathVariable("projectId") Long projectId) {
+        if (!authorization.canViewExistingProject(projectId)) {
+            throw new org.springframework.web.server.ResponseStatusException(
+                    org.springframework.http.HttpStatus.FORBIDDEN, "PROJECT_ACCESS_DENIED");
+        }
         Map<String, Object> body = new LinkedHashMap<String, Object>();
         List<Map<String, Object>> plans = new ArrayList<Map<String, Object>>();
         try {
@@ -49,11 +66,25 @@ public class AuditPlanViewController {
                     view.put("scene", entity.getScene());
                     view.put("mode", entity.getMode());
                     view.put("status", entity.getStatus());
+                    view.put("contractVersion", entity.getContractVersion() == null ? 1 : entity.getContractVersion());
                     view.put("totalBeforeCap", entity.getTotalBeforeCap());
                     view.put("truncated", entity.getTruncated());
                     view.put("mandatoryCount", entity.getMandatoryCount());
                     view.put("createdAt", entity.getCreatedAt() != null
                             ? entity.getCreatedAt().toString() : null);
+                    if (Integer.valueOf(2).equals(entity.getContractVersion())) {
+                        Map<String, Object> coverage = v2Views().coverage(entity.getId());
+                        view.put("snapshotId", entity.getSnapshotId());
+                        view.put("runFingerprint", entity.getRunFingerprint());
+                        view.put("unitCount", coverage.get("totalUnits"));
+                        view.put("executionDispositionRate", coverage.get("executionDispositionRate"));
+                        view.put("semanticClosureRate", coverage.get("semanticClosureRate"));
+                        view.put("mandatoryDispositionRate", null);
+                        view.put("legacyProjectionLossy", true);
+                        view.put("compatibilityWarning", "v2 不按旧 AUDITED 状态推导全范围覆盖，请读取 view=v2。");
+                        plans.add(view);
+                        continue;
+                    }
                     if (unitRepository != null) {
                         List<AuditPlanUnitEntity> units =
                                 unitRepository.findByPlanIdOrderByIdAsc(entity.getId());
@@ -92,6 +123,8 @@ public class AuditPlanViewController {
             }
         } catch (Exception e) {
             log.warn("计划列表查询失败 projectId={}: {}", projectId, e.getMessage());
+            body.put("partial", true);
+            body.put("readState", "UNKNOWN");
         }
         body.put("plans", plans);
         return ResponseEntity.ok(body);
@@ -99,7 +132,15 @@ public class AuditPlanViewController {
 
     /** 计划单元明细。 */
     @GetMapping("/plans/{planId}/units")
-    public ResponseEntity<Map<String, Object>> planUnits(@PathVariable("planId") Long planId) {
+    public ResponseEntity<Map<String, Object>> planUnits(@PathVariable("planId") Long planId,
+            @RequestParam(value = "view", defaultValue = "v1") String requestedView,
+            @RequestParam(value = "page", defaultValue = "0") int page,
+            @RequestParam(value = "size", defaultValue = "100") int size) {
+        requireView(requestedView);
+        if ("v2".equals(requestedView)) {
+            return ResponseEntity.ok(v2Views().units(planId, page, size));
+        }
+        if (isV2Plan(planId)) return ResponseEntity.ok(v2Views().legacyUnits(planId, page, size));
         Map<String, Object> body = new LinkedHashMap<String, Object>();
         List<Map<String, Object>> units = new ArrayList<Map<String, Object>>();
         try {
@@ -130,7 +171,13 @@ public class AuditPlanViewController {
      * cost{llmCalls 从 evidenceJson 汇总}, uncoveredUnits[非终态单元]}。
      */
     @GetMapping("/plans/{planId}/coverage")
-    public ResponseEntity<Map<String, Object>> planCoverage(@PathVariable("planId") Long planId) {
+    public ResponseEntity<Map<String, Object>> planCoverage(@PathVariable("planId") Long planId,
+            @RequestParam(value = "view", defaultValue = "v1") String view) {
+        requireView(view);
+        if ("v2".equals(view)) {
+            return ResponseEntity.ok(v2Views().coverage(planId));
+        }
+        if (isV2Plan(planId)) return ResponseEntity.ok(v2Views().legacyCoverage(planId));
         Map<String, Object> body = new LinkedHashMap<String, Object>();
         try {
             if (unitRepository == null) {
@@ -249,6 +296,56 @@ public class AuditPlanViewController {
         } catch (Exception e) {
             return new long[] { 0, 0 };
         }
+    }
+
+    @GetMapping("/plans/{planId}/assessments/{assessmentId}")
+    public ResponseEntity<Map<String, Object>> assessment(@PathVariable("planId") Long planId,
+            @PathVariable("assessmentId") Long assessmentId,
+            @RequestParam(value = "view", defaultValue = "v2") String view) {
+        if (!"v2".equals(view)) {
+            throw new org.springframework.web.server.ResponseStatusException(
+                    org.springframework.http.HttpStatus.BAD_REQUEST, "UNSUPPORTED_VIEW");
+        }
+        return ResponseEntity.ok(v2Views().assessment(planId, assessmentId));
+    }
+
+    private com.codeaudit.code_audit_backend.audit.ai.evidence.AuditAssessmentViewService v2Views() {
+        if (assessmentViews == null) {
+            throw new org.springframework.web.server.ResponseStatusException(
+                    org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE, "V2_VIEW_UNAVAILABLE");
+        }
+        return assessmentViews;
+    }
+
+    @org.springframework.web.bind.annotation.PostMapping("/plans/{planId}/assessments/{assessmentId}/publication/retry")
+    public ResponseEntity<Map<String, Object>> retryPublication(@PathVariable Long planId, @PathVariable Long assessmentId)
+            throws java.io.IOException {
+        Map<String, Object> assessment = v2Views().assessment(planId, assessmentId);
+        Long projectId = ((Number) assessment.get("projectId")).longValue();
+        if (!authorization.canVerify(projectId, org.springframework.security.core.context.SecurityContextHolder
+                .getContext().getAuthentication())) {
+            throw new org.springframework.web.server.ResponseStatusException(
+                    org.springframework.http.HttpStatus.FORBIDDEN, "PROJECT_VERIFY_ACCESS_DENIED");
+        }
+        return ResponseEntity.ok(publicationDispatcher.publishOrDefer(projectId, planId, assessmentId));
+    }
+
+    private static void requireView(String view) {
+        if (!"v1".equals(view) && !"v2".equals(view)) {
+            throw new org.springframework.web.server.ResponseStatusException(
+                    org.springframework.http.HttpStatus.BAD_REQUEST, "UNSUPPORTED_VIEW");
+        }
+    }
+
+    private boolean isV2Plan(Long planId) {
+        return planRepository != null && planRepository.findById(planId)
+                .filter(plan -> Integer.valueOf(2).equals(plan.getContractVersion())).isPresent();
+    }
+
+    @GetMapping("/plans/{planId}/assessments/{assessmentId}/evidence/{receiptId}/source")
+    public ResponseEntity<Map<String, Object>> evidenceSource(@PathVariable("planId") Long planId,
+            @PathVariable("assessmentId") Long assessmentId, @PathVariable("receiptId") String receiptId) {
+        return ResponseEntity.ok(evidenceSources.source(planId, assessmentId, receiptId));
     }
 
     private static int countNonTerminal(List<AuditPlanUnitEntity> units) {

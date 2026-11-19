@@ -1,0 +1,45 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "worker-v1/business-relation-facts-v3.schema.json",
+  "title": "BusinessRelationFactsV3",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "adapterVersion", "completeness", "resources", "operations", "values", "keyBindings", "predicates", "controlBindings", "discoveryDebts"],
+  "properties": {
+    "schemaVersion": { "const": "business-relation-graph/3" },
+    "adapterVersion": { "const": "java-business-relations/3" },
+    "completeness": { "const": "PARTIAL" },
+    "resources": { "$ref": "business-relation-facts-v2.schema.json#/properties/resources" },
+    "operations": { "$ref": "business-relation-facts-v2.schema.json#/properties/operations" },
+    "values": { "$ref": "business-relation-facts-v2.schema.json#/properties/values" },
+    "keyBindings": { "$ref": "business-relation-facts-v2.schema.json#/properties/keyBindings" },
+    "discoveryDebts": { "$ref": "business-relation-facts-v2.schema.json#/properties/discoveryDebts" },
+    "predicates": { "type": "array", "maxItems": 4096, "items": { "$ref": "#/definitions/predicate" } },
+    "controlBindings": { "type": "array", "maxItems": 10000, "items": { "$ref": "#/definitions/control" } }
+  },
+  "definitions": {
+    "id": { "$ref": "business-relation-facts-v2.schema.json#/definitions/id" },
+    "source": { "$ref": "business-relation-facts-v1.schema.json#/definitions/source" },
+    "predicate": {
+      "type": "object", "additionalProperties": false,
+      "required": ["predicateId", "methodRef", "methodName", "methodLine", "source", "statementSource", "operator", "inputResolution"],
+      "properties": {
+        "predicateId": { "$ref": "#/definitions/id" }, "methodRef": { "$ref": "#/definitions/id" },
+        "methodName": { "$ref": "#/definitions/id" }, "methodLine": { "type": "integer", "minimum": 1 },
+        "source": { "$ref": "#/definitions/source" }, "statementSource": { "$ref": "#/definitions/source" },
+        "operator": { "$ref": "#/definitions/id" }, "inputResolution": { "const": "UNRESOLVED" }
+      }
+    },
+    "control": {
+      "type": "object", "additionalProperties": false,
+      "required": ["bindingId", "operationId", "predicateId", "kind", "requiredOutcome", "resolution", "source"],
+      "properties": {
+        "bindingId": { "$ref": "#/definitions/id" }, "operationId": { "$ref": "#/definitions/id" },
+        "predicateId": { "$ref": "#/definitions/id" },
+        "kind": { "enum": ["BRANCH_CONTAINMENT", "GUARD_FALLTHROUGH"] },
+        "requiredOutcome": { "enum": ["TRUE", "FALSE"] },
+        "resolution": { "const": "WORKER_REPORTED_STRUCTURAL" }, "source": { "$ref": "#/definitions/source" }
+      }
+    }
+  }
+}

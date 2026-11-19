@@ -1,0 +1,434 @@
+{
+  "analysisRunId": "csharp-authz-single",
+  "state": "COMPLETED",
+  "engine": "CSHARP_SAST",
+  "businessRelationFacts": {
+    "schemaVersion": "csharp-aspnet-ef-facts/1",
+    "adapterVersion": "csharp-aspnet-ef/1",
+    "completeness": "PARTIAL",
+    "resources": [
+      {
+        "contextFqcn": "App.Data.AppDb",
+        "entityFqcn": "App.Models.Order",
+        "dbSetName": "Orders",
+        "declarationSource": {
+          "file": "Data/AppDb.cs",
+          "sourceSha256": "fa654b620805913a5ca5bc90dd65793f8aefe27bc89ce4580c9c5c5321bd6d6f",
+          "byteStart": 75,
+          "byteEndExclusive": 150,
+          "line": 4,
+          "column": 1,
+          "endLine": 4,
+          "endColumnExclusive": 76,
+          "nodeKind": "ClassDeclaration"
+        },
+        "dbSetSource": {
+          "file": "Data/AppDb.cs",
+          "sourceSha256": "fa654b620805913a5ca5bc90dd65793f8aefe27bc89ce4580c9c5c5321bd6d6f",
+          "byteStart": 108,
+          "byteEndExclusive": 148,
+          "line": 4,
+          "column": 34,
+          "endLine": 4,
+          "endColumnExclusive": 74,
+          "nodeKind": "PropertyDeclaration"
+        },
+        "entitySource": {
+          "file": "Models/Order.cs",
+          "sourceSha256": "f86f616caeab615ec9976f59e2e976f150eb91dcbdec0eb3028fcd18d3ef2598",
+          "byteStart": 22,
+          "byteEndExclusive": 142,
+          "line": 2,
+          "column": 1,
+          "endLine": 2,
+          "endColumnExclusive": 121,
+          "nodeKind": "ClassDeclaration"
+        },
+        "frameworkImportSource": {
+          "file": "Data/AppDb.cs",
+          "sourceSha256": "fa654b620805913a5ca5bc90dd65793f8aefe27bc89ce4580c9c5c5321bd6d6f",
+          "byteStart": 0,
+          "byteEndExclusive": 36,
+          "line": 1,
+          "column": 1,
+          "endLine": 1,
+          "endColumnExclusive": 37,
+          "nodeKind": "UsingDirective"
+        },
+        "contextImportSources": [
+          {
+            "file": "Data/AppDb.cs",
+            "sourceSha256": "fa654b620805913a5ca5bc90dd65793f8aefe27bc89ce4580c9c5c5321bd6d6f",
+            "byteStart": 0,
+            "byteEndExclusive": 36,
+            "line": 1,
+            "column": 1,
+            "endLine": 1,
+            "endColumnExclusive": 37,
+            "nodeKind": "UsingDirective"
+          },
+          {
+            "file": "Data/AppDb.cs",
+            "sourceSha256": "fa654b620805913a5ca5bc90dd65793f8aefe27bc89ce4580c9c5c5321bd6d6f",
+            "byteStart": 37,
+            "byteEndExclusive": 54,
+            "line": 2,
+            "column": 1,
+            "endLine": 2,
+            "endColumnExclusive": 18,
+            "nodeKind": "UsingDirective"
+          }
+        ],
+        "relationship": "WORKER_REPORTED_DECLARED_DBSET_NOT_RUNTIME_ENTITY_OR_TABLE_PROOF",
+        "resourceId": "csharp-dbset:42759bc790a406a6d5643177509d6f7adfe8f34cabf5f38e9c038722a7c7979e"
+      }
+    ],
+    "operations": [
+      {
+        "handlerRef": "csharp:Controllers/Orders.cs#App.Controllers.OrdersController.Read",
+        "handlerName": "Read",
+        "handlerLine": 12,
+        "handlerSource": {
+          "file": "Controllers/Orders.cs",
+          "sourceSha256": "8999284e80c557d632e2e2dafcb3063bd1441b86122e6e14ab67f1a10cead02b",
+          "byteStart": 349,
+          "byteEndExclusive": 491,
+          "line": 12,
+          "column": 5,
+          "endLine": 15,
+          "endColumnExclusive": 6,
+          "nodeKind": "MethodDeclaration"
+        },
+        "resourceId": "csharp-dbset:42759bc790a406a6d5643177509d6f7adfe8f34cabf5f38e9c038722a7c7979e",
+        "api": "ToListAsync",
+        "source": {
+          "file": "Controllers/Orders.cs",
+          "sourceSha256": "8999284e80c557d632e2e2dafcb3063bd1441b86122e6e14ab67f1a10cead02b",
+          "byteStart": 429,
+          "byteEndExclusive": 484,
+          "line": 14,
+          "column": 16,
+          "endLine": 14,
+          "endColumnExclusive": 71,
+          "nodeKind": "InvocationExpression"
+        },
+        "receiverSource": {
+          "file": "Controllers/Orders.cs",
+          "sourceSha256": "8999284e80c557d632e2e2dafcb3063bd1441b86122e6e14ab67f1a10cead02b",
+          "byteStart": 265,
+          "byteEndExclusive": 292,
+          "line": 10,
+          "column": 5,
+          "endLine": 10,
+          "endColumnExclusive": 32,
+          "nodeKind": "FieldDeclaration"
+        },
+        "handlerImportSources": [
+          {
+            "file": "Controllers/Orders.cs",
+            "sourceSha256": "8999284e80c557d632e2e2dafcb3063bd1441b86122e6e14ab67f1a10cead02b",
+            "byteStart": 0,
+            "byteEndExclusive": 15,
+            "line": 1,
+            "column": 1,
+            "endLine": 1,
+            "endColumnExclusive": 16,
+            "nodeKind": "UsingDirective"
+          },
+          {
+            "file": "Controllers/Orders.cs",
+            "sourceSha256": "8999284e80c557d632e2e2dafcb3063bd1441b86122e6e14ab67f1a10cead02b",
+            "byteStart": 16,
+            "byteEndExclusive": 33,
+            "line": 2,
+            "column": 1,
+            "endLine": 2,
+            "endColumnExclusive": 18,
+            "nodeKind": "UsingDirective"
+          },
+          {
+            "file": "Controllers/Orders.cs",
+            "sourceSha256": "8999284e80c557d632e2e2dafcb3063bd1441b86122e6e14ab67f1a10cead02b",
+            "byteStart": 34,
+            "byteEndExclusive": 70,
+            "line": 3,
+            "column": 1,
+            "endLine": 3,
+            "endColumnExclusive": 37,
+            "nodeKind": "UsingDirective"
+          },
+          {
+            "file": "Controllers/Orders.cs",
+            "sourceSha256": "8999284e80c557d632e2e2dafcb3063bd1441b86122e6e14ab67f1a10cead02b",
+            "byteStart": 71,
+            "byteEndExclusive": 102,
+            "line": 4,
+            "column": 1,
+            "endLine": 4,
+            "endColumnExclusive": 32,
+            "nodeKind": "UsingDirective"
+          },
+          {
+            "file": "Controllers/Orders.cs",
+            "sourceSha256": "8999284e80c557d632e2e2dafcb3063bd1441b86122e6e14ab67f1a10cead02b",
+            "byteStart": 103,
+            "byteEndExclusive": 144,
+            "line": 5,
+            "column": 1,
+            "endLine": 5,
+            "endColumnExclusive": 42,
+            "nodeKind": "UsingDirective"
+          }
+        ],
+        "argumentSources": [],
+        "predicates": [
+          {
+            "operator": "Where",
+            "source": {
+              "file": "Controllers/Orders.cs",
+              "sourceSha256": "8999284e80c557d632e2e2dafcb3063bd1441b86122e6e14ab67f1a10cead02b",
+              "byteStart": 429,
+              "byteEndExclusive": 470,
+              "line": 14,
+              "column": 16,
+              "endLine": 14,
+              "endColumnExclusive": 57,
+              "nodeKind": "InvocationExpression"
+            },
+            "arguments": [
+              {
+                "file": "Controllers/Orders.cs",
+                "sourceSha256": "8999284e80c557d632e2e2dafcb3063bd1441b86122e6e14ab67f1a10cead02b",
+                "byteStart": 446,
+                "byteEndExclusive": 469,
+                "line": 14,
+                "column": 33,
+                "endLine": 14,
+                "endColumnExclusive": 56,
+                "nodeKind": "SimpleLambdaExpression"
+              }
+            ]
+          }
+        ],
+        "scopeSources": [],
+        "saveSources": [],
+        "relationship": "WORKER_REPORTED_EF_CHAIN_NOT_OBJECT_POLICY_OR_EXECUTION_PROOF",
+        "operationId": "csharp-ef-op:a059857779c521de4081e61618f46f503695faf5a7e6c14ff9c218d0c504366a"
+      },
+      {
+        "handlerRef": "csharp:Controllers/Orders.cs#App.Controllers.OrdersController.Write",
+        "handlerName": "Write",
+        "handlerLine": 16,
+        "handlerSource": {
+          "file": "Controllers/Orders.cs",
+          "sourceSha256": "8999284e80c557d632e2e2dafcb3063bd1441b86122e6e14ab67f1a10cead02b",
+          "byteStart": 500,
+          "byteEndExclusive": 610,
+          "line": 16,
+          "column": 9,
+          "endLine": 19,
+          "endColumnExclusive": 6,
+          "nodeKind": "MethodDeclaration"
+        },
+        "resourceId": "csharp-dbset:42759bc790a406a6d5643177509d6f7adfe8f34cabf5f38e9c038722a7c7979e",
+        "api": "Add",
+        "source": {
+          "file": "Controllers/Orders.cs",
+          "sourceSha256": "8999284e80c557d632e2e2dafcb3063bd1441b86122e6e14ab67f1a10cead02b",
+          "byteStart": 543,
+          "byteEndExclusive": 564,
+          "line": 17,
+          "column": 9,
+          "endLine": 17,
+          "endColumnExclusive": 30,
+          "nodeKind": "InvocationExpression"
+        },
+        "receiverSource": {
+          "file": "Controllers/Orders.cs",
+          "sourceSha256": "8999284e80c557d632e2e2dafcb3063bd1441b86122e6e14ab67f1a10cead02b",
+          "byteStart": 265,
+          "byteEndExclusive": 292,
+          "line": 10,
+          "column": 5,
+          "endLine": 10,
+          "endColumnExclusive": 32,
+          "nodeKind": "FieldDeclaration"
+        },
+        "handlerImportSources": [
+          {
+            "file": "Controllers/Orders.cs",
+            "sourceSha256": "8999284e80c557d632e2e2dafcb3063bd1441b86122e6e14ab67f1a10cead02b",
+            "byteStart": 0,
+            "byteEndExclusive": 15,
+            "line": 1,
+            "column": 1,
+            "endLine": 1,
+            "endColumnExclusive": 16,
+            "nodeKind": "UsingDirective"
+          },
+          {
+            "file": "Controllers/Orders.cs",
+            "sourceSha256": "8999284e80c557d632e2e2dafcb3063bd1441b86122e6e14ab67f1a10cead02b",
+            "byteStart": 16,
+            "byteEndExclusive": 33,
+            "line": 2,
+            "column": 1,
+            "endLine": 2,
+            "endColumnExclusive": 18,
+            "nodeKind": "UsingDirective"
+          },
+          {
+            "file": "Controllers/Orders.cs",
+            "sourceSha256": "8999284e80c557d632e2e2dafcb3063bd1441b86122e6e14ab67f1a10cead02b",
+            "byteStart": 34,
+            "byteEndExclusive": 70,
+            "line": 3,
+            "column": 1,
+            "endLine": 3,
+            "endColumnExclusive": 37,
+            "nodeKind": "UsingDirective"
+          },
+          {
+            "file": "Controllers/Orders.cs",
+            "sourceSha256": "8999284e80c557d632e2e2dafcb3063bd1441b86122e6e14ab67f1a10cead02b",
+            "byteStart": 71,
+            "byteEndExclusive": 102,
+            "line": 4,
+            "column": 1,
+            "endLine": 4,
+            "endColumnExclusive": 32,
+            "nodeKind": "UsingDirective"
+          },
+          {
+            "file": "Controllers/Orders.cs",
+            "sourceSha256": "8999284e80c557d632e2e2dafcb3063bd1441b86122e6e14ab67f1a10cead02b",
+            "byteStart": 103,
+            "byteEndExclusive": 144,
+            "line": 5,
+            "column": 1,
+            "endLine": 5,
+            "endColumnExclusive": 42,
+            "nodeKind": "UsingDirective"
+          }
+        ],
+        "argumentSources": [
+          {
+            "file": "Controllers/Orders.cs",
+            "sourceSha256": "8999284e80c557d632e2e2dafcb3063bd1441b86122e6e14ab67f1a10cead02b",
+            "byteStart": 558,
+            "byteEndExclusive": 563,
+            "line": 17,
+            "column": 24,
+            "endLine": 17,
+            "endColumnExclusive": 29,
+            "nodeKind": "IdentifierName"
+          }
+        ],
+        "predicates": [],
+        "scopeSources": [],
+        "saveSources": [
+          {
+            "file": "Controllers/Orders.cs",
+            "sourceSha256": "8999284e80c557d632e2e2dafcb3063bd1441b86122e6e14ab67f1a10cead02b",
+            "byteStart": 581,
+            "byteEndExclusive": 603,
+            "line": 18,
+            "column": 16,
+            "endLine": 18,
+            "endColumnExclusive": 38,
+            "nodeKind": "InvocationExpression"
+          }
+        ],
+        "relationship": "WORKER_REPORTED_EF_CHAIN_NOT_OBJECT_POLICY_OR_EXECUTION_PROOF",
+        "operationId": "csharp-ef-op:cec9604fea588c342c1faf31acc8376e1ab5ff57e1c5d7b052be84992577e6f2"
+      }
+    ],
+    "routes": [
+      {
+        "handlerRef": "csharp:Controllers/Orders.cs#App.Controllers.OrdersController.Read",
+        "handlerName": "Read",
+        "handlerLine": 12,
+        "handlerSource": {
+          "file": "Controllers/Orders.cs",
+          "sourceSha256": "8999284e80c557d632e2e2dafcb3063bd1441b86122e6e14ab67f1a10cead02b",
+          "byteStart": 349,
+          "byteEndExclusive": 491,
+          "line": 12,
+          "column": 5,
+          "endLine": 15,
+          "endColumnExclusive": 6,
+          "nodeKind": "MethodDeclaration"
+        },
+        "file": "Controllers/Orders.cs",
+        "method": "GET",
+        "path": "/api/Orders/{id}",
+        "source": {
+          "file": "Controllers/Orders.cs",
+          "sourceSha256": "8999284e80c557d632e2e2dafcb3063bd1441b86122e6e14ab67f1a10cead02b",
+          "byteStart": 350,
+          "byteEndExclusive": 365,
+          "line": 12,
+          "column": 6,
+          "endLine": 12,
+          "endColumnExclusive": 21,
+          "nodeKind": "Attribute"
+        },
+        "controllerSource": {
+          "file": "Controllers/Orders.cs",
+          "sourceSha256": "8999284e80c557d632e2e2dafcb3063bd1441b86122e6e14ab67f1a10cead02b",
+          "byteStart": 172,
+          "byteEndExclusive": 612,
+          "line": 7,
+          "column": 1,
+          "endLine": 20,
+          "endColumnExclusive": 2,
+          "nodeKind": "ClassDeclaration"
+        },
+        "mvcImportSource": {
+          "file": "Controllers/Orders.cs",
+          "sourceSha256": "8999284e80c557d632e2e2dafcb3063bd1441b86122e6e14ab67f1a10cead02b",
+          "byteStart": 71,
+          "byteEndExclusive": 102,
+          "line": 4,
+          "column": 1,
+          "endLine": 4,
+          "endColumnExclusive": 32,
+          "nodeKind": "UsingDirective"
+        },
+        "prefixSources": [
+          {
+            "file": "Controllers/Orders.cs",
+            "sourceSha256": "8999284e80c557d632e2e2dafcb3063bd1441b86122e6e14ab67f1a10cead02b",
+            "byteStart": 173,
+            "byteEndExclusive": 198,
+            "line": 7,
+            "column": 2,
+            "endLine": 7,
+            "endColumnExclusive": 27,
+            "nodeKind": "Attribute"
+          }
+        ],
+        "authorizationSources": [
+          {
+            "file": "Controllers/Orders.cs",
+            "sourceSha256": "8999284e80c557d632e2e2dafcb3063bd1441b86122e6e14ab67f1a10cead02b",
+            "byteStart": 201,
+            "byteEndExclusive": 210,
+            "line": 8,
+            "column": 2,
+            "endLine": 8,
+            "endColumnExclusive": 11,
+            "nodeKind": "Attribute"
+          }
+        ],
+        "resolution": "WORKER_REPORTED_ATTRIBUTE_ROUTE_NOT_AUTHORIZATION_PIPELINE_PROOF",
+        "routeId": "csharp-route:38ec83cc91f0fa576814401da40a71f7d2ac7ff891289f248b6c36e4029e6ae5"
+      }
+    ],
+    "discoveryDebts": [
+      "FRAMEWORK_BINDING_VERSION_AND_BOOTSTRAP_UNRESOLVED",
+      "GLOBAL_FILTERS_TRACKING_SAVECHANGES_AND_MODEL_CONFIGURATION_UNRESOLVED",
+      "RUNTIME_INSTANCE_PRINCIPAL_TENANT_OBJECT_POLICY_AND_CONTROL_EFFECT_UNRESOLVED"
+    ]
+  }
+}

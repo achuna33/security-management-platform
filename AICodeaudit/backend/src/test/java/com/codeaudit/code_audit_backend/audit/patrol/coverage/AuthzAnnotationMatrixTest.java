@@ -132,10 +132,47 @@ class AuthzAnnotationMatrixTest {
         assertTrue(facts.containsKey("lid-get") && facts.containsKey("lid-del") && facts.containsKey("lid-create"));
         assertFalse(facts.containsKey("lid-a"));
         String fact = facts.get("lid-del");
-        assertTrue(fact.contains("对照即证据"), "对照纪律文案应存在: " + fact);
+        assertTrue(fact.contains("不证明运行时适用性或业务许可"), "对照仅作文本观察: " + fact);
         assertTrue(fact.contains("hasRole('USER')") && fact.contains("无") && fact.contains("@PermitAll"),
                 "对照清单应列出全组成员标注: " + fact);
         assertTrue(fact.contains("/orders/{id}"));
+    }
+
+    @Test
+    void 同名类不同文件不混为同一控制器() throws Exception {
+        try (ProjectArchiveSession session = openSession()) {
+            List<EntryRecord> entries = java.util.Arrays.asList(
+                    entry("delete", "src/OrderController.java", "delete", 11, "/delete", "DELETE", "Same"),
+                    entry("stats", "src/StatsController.java", "a", 6, "/stats", "GET", "Same"));
+            assertTrue(AuthzAnnotationMatrix.variantContrastFacts(AuthzAnnotationMatrix.extract(session, entries)).isEmpty());
+        }
+    }
+
+    @Test
+    void 同文件不同已知应用不混为同一政策作用域() throws Exception {
+        try (ProjectArchiveSession session = openSession()) {
+            EntryRecord get = entry("get", "src/OrderController.java", "get", 7, "/get", "GET", "OrderController");
+            EntryRecord delete = entry("delete", "src/OrderController.java", "delete", 11, "/delete", "DELETE", "OrderController");
+            get.getTransportBinding().put("applicationRef", "a"); delete.getTransportBinding().put("applicationRef", "b");
+            assertTrue(AuthzAnnotationMatrix.variantContrastFacts(AuthzAnnotationMatrix.extract(session, java.util.Arrays.asList(get, delete))).isEmpty());
+        }
+    }
+
+    @Test
+    void 同handler多路由保留全部变体且对照不预置结论() throws Exception {
+        try (ProjectArchiveSession session = openSession()) {
+            List<EntryRecord> entries = java.util.Arrays.asList(
+                    entry("get", "src/OrderController.java", "get", 7, "/get-a", "GET", "OrderController"),
+                    entry("get", "src/OrderController.java", "get", 7, "/get-b", "GET", "OrderController"),
+                    entry("delete", "src/OrderController.java", "delete", 11, "/delete", "DELETE", "OrderController"));
+            Map<String, String> facts = AuthzAnnotationMatrix.variantContrastFacts(AuthzAnnotationMatrix.extract(session, entries));
+            assertEquals(3, facts.size());
+            for (EntryRecord record : entries) {
+                String text = facts.get(LegacyEntryIdentity.key(record));
+                assertTrue(text.contains("/get-a") && text.contains("/get-b") && text.contains("/delete"));
+                assertFalse(text.contains("高危信号")); assertFalse(text.contains("最严口径"));
+            }
+        }
     }
 
     @Test

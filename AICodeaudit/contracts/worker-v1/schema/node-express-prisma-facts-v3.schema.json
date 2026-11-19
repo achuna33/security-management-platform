@@ -1,0 +1,130 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "worker-v1/node-express-prisma-facts-v3.schema.json",
+  "title": "Source-bound Express Prisma queries and lexical value candidates",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "adapterVersion",
+    "completeness",
+    "resources",
+    "operations",
+    "routes",
+    "discoveryDebts"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": "node-express-prisma-facts/3"
+    },
+    "adapterVersion": {
+      "const": "node-express-prisma/3"
+    },
+    "completeness": {
+      "const": "PARTIAL"
+    },
+    "resources": {
+      "type": "array",
+      "maxItems": 4096,
+      "items": {
+        "$ref": "node-express-prisma-facts-v1.schema.json#/definitions/resource"
+      }
+    },
+    "operations": {
+      "type": "array",
+      "maxItems": 10000,
+      "items": {
+        "$ref": "#/definitions/operation"
+      }
+    },
+    "routes": {
+      "type": "array",
+      "maxItems": 5000,
+      "items": {
+        "$ref": "node-express-prisma-facts-v1.schema.json#/definitions/route"
+      }
+    },
+    "discoveryDebts": {
+      "type": "array",
+      "maxItems": 500,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 512
+      }
+    }
+  },
+  "definitions": {
+    "operation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "operationId",
+        "resourceId",
+        "api",
+        "handlerRef",
+        "handlerName",
+        "handlerLine",
+        "handlerSource",
+        "source",
+        "argumentSource",
+        "whereSource",
+        "dataSource",
+        "awaited",
+        "relationship",
+        "queryConstraints",
+        "valueRelations"
+      ],
+      "properties": {
+        "operationId": {
+          "type": "string",
+          "pattern": "^node-prisma-op:[0-9a-f]{64}$"
+        },
+        "resourceId": {
+          "type": "string",
+          "pattern": "^node-prisma:[0-9a-f]{64}$"
+        },
+        "api": {
+          "$ref": "node-express-prisma-facts-v1.schema.json#/definitions/operation/properties/api"
+        },
+        "handlerRef": {
+          "$ref": "node-express-prisma-facts-v1.schema.json#/definitions/handlerRef"
+        },
+        "handlerName": {
+          "$ref": "node-express-prisma-facts-v1.schema.json#/definitions/identifier"
+        },
+        "handlerLine": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "handlerSource": {
+          "$ref": "node-express-prisma-facts-v1.schema.json#/definitions/source"
+        },
+        "source": {
+          "$ref": "node-express-prisma-facts-v1.schema.json#/definitions/source"
+        },
+        "argumentSource": {
+          "$ref": "node-express-prisma-facts-v1.schema.json#/definitions/source"
+        },
+        "whereSource": {
+          "$ref": "node-express-prisma-facts-v1.schema.json#/definitions/nullableSource"
+        },
+        "dataSource": {
+          "$ref": "node-express-prisma-facts-v1.schema.json#/definitions/nullableSource"
+        },
+        "awaited": {
+          "type": "boolean"
+        },
+        "relationship": {
+          "const": "WORKER_REPORTED_PRISMA_OPERATION_NOT_OBJECT_OR_POLICY_PROOF"
+        },
+        "queryConstraints": {
+          "$ref": "prisma-query-constraints-v1.schema.json"
+        },
+        "valueRelations": {
+          "$ref": "audit-value-relations-v1.schema.json"
+        }
+      }
+    }
+  }
+}

@@ -1,5 +1,6 @@
 package com.codeaudit.code_audit_backend.analysis.aimem;
 
+import com.codeaudit.code_audit_backend.audit.ai.evidence.SourceEvidenceBundle;
 import java.io.ByteArrayOutputStream;
 import java.io.ByteArrayInputStream;
 import java.io.DataInputStream;
@@ -104,7 +105,7 @@ final class AiMemSourceInventory {
             for (int i = start; i < shardEnd; i++) {
                 Candidate candidate = candidates.get(i);
                 add(shard, candidate.path, candidate.bytes, maxFileChars,
-                        candidate.classFile, candidate.truncated);
+                        candidate.classFile, candidate.truncated, artifactPath.toAbsolutePath().normalize().toString());
             }
             if (!shard.isEmpty()) {
                 shards.add(shard);
@@ -255,17 +256,28 @@ final class AiMemSourceInventory {
     }
 
     private static void add(List<SourceSnippet> sources, String path, byte[] bytes, int maxFileChars,
-                            boolean classFile, boolean truncated) {
+                            boolean classFile, boolean truncated, String artifactRef) {
         String text = classFile ? classPreview(path, bytes) : new String(bytes, StandardCharsets.UTF_8);
         if (text == null || text.trim().isEmpty()) {
             return;
         }
+        SourceEvidenceBundle evidence = null;
+        if (!classFile && !truncated) {
+            SourceEvidenceBundle candidate = SourceEvidenceBundle.fromSource(artifactRef, path, bytes,
+                    1, 1, Integer.MAX_VALUE, Math.max(1, maxFileChars));
+            if ("FOUND".equals(candidate.getResolution()) && !candidate.getContent().isEmpty()) {
+                if (candidate.isTruncated()) candidate.setExtent("WINDOW");
+                evidence = candidate;
+            }
+        }
         if (text.length() > maxFileChars) {
-            text = text.substring(0, maxFileChars) + "\n/* truncated */";
+            int end = Math.max(0, maxFileChars);
+            if (end > 0 && Character.isHighSurrogate(text.charAt(end - 1))) end--;
+            text = text.substring(0, end) + "\n/* truncated */";
         } else if (truncated) {
             text = text + "\n/* source entry truncated by inventory limit */";
         }
-        sources.add(new SourceSnippet(path.replace('\\', '/'), text, truncated));
+        sources.add(new SourceSnippet(path.replace('\\', '/'), text, truncated, evidence));
     }
 
     private static boolean matches(String path) {
@@ -643,11 +655,17 @@ final class AiMemSourceInventory {
         private final String path;
         private final String content;
         private final boolean truncated;
+        private final SourceEvidenceBundle sourceEvidence;
 
         SourceSnippet(String path, String content, boolean truncated) {
+            this(path, content, truncated, null);
+        }
+
+        private SourceSnippet(String path, String content, boolean truncated, SourceEvidenceBundle sourceEvidence) {
             this.path = path;
             this.content = content;
             this.truncated = truncated;
+            this.sourceEvidence = sourceEvidence;
         }
 
         String getPath() {
@@ -660,6 +678,11 @@ final class AiMemSourceInventory {
 
         boolean isTruncated() {
             return truncated;
+        }
+
+        SourceEvidenceBundle getSourceEvidence() {
+            return sourceEvidence == null ? null : com.alibaba.fastjson2.JSON.parseObject(
+                    com.alibaba.fastjson2.JSON.toJSONString(sourceEvidence), SourceEvidenceBundle.class);
         }
     }
 }

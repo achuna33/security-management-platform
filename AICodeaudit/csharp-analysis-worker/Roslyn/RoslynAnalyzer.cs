@@ -5,6 +5,8 @@ using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Operations;
 using System.Text.RegularExpressions;
+using System.Text;
+using System.Security.Cryptography;
 
 namespace AICodeaudit.CsharpAnalysisWorker.Roslyn;
 
@@ -47,7 +49,7 @@ public sealed class RoslynAnalyzer
                 facts.AddParseError(relative, diagnostic.GetMessage(), line);
             }
 
-            ExtractTypes(root, relative, facts);
+            ExtractTypes(root, relative, code, facts);
             ExtractRoutes(root, relative, facts);
             ExtractCalls(root, relative, facts);
             ExtractShallowSinkHits(root, relative, code, facts);
@@ -55,10 +57,13 @@ public sealed class RoslynAnalyzer
         }
         BindCalleesWithCompilation(parsed, facts);
         ResolveCallees(facts);
+        new AspNetEfAuthorizationExtractor().Analyze(inventory, facts, parsed);
     }
 
-    private static void ExtractTypes(CompilationUnitSyntax root, string relative, FactsDocument facts)
+    private static void ExtractTypes(CompilationUnitSyntax root, string relative, string source, FactsDocument facts)
     {
+        var sourceSha256 = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(source))).ToLowerInvariant();
+        var parsedCleanly = !root.GetDiagnostics().Any(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
         foreach (var type in root.DescendantNodes().OfType<TypeDeclarationSyntax>())
         {
             var ns = type.Ancestors().OfType<BaseNamespaceDeclarationSyntax>().FirstOrDefault()?.Name.ToString() ?? "";
@@ -89,7 +94,18 @@ public sealed class RoslynAnalyzer
                     ["file"] = relative,
                     ["startLine"] = methodSpan.StartLinePosition.Line + 1,
                     ["endLine"] = methodSpan.EndLinePosition.Line + 1,
-                    ["logicalId"] = logicalId
+                    ["logicalId"] = logicalId,
+                    ["sourceBoundary"] = parsedCleanly ? new Dictionary<string, object?>
+                    {
+                        ["contractVersion"] = 2, ["file"] = relative,
+                        ["methodName"] = method.Identifier.Text, ["qualifiedName"] = fqcn + "." + method.Identifier.Text,
+                        ["sourceSha256"] = sourceSha256,
+                        ["byteStart"] = Encoding.UTF8.GetByteCount(source.AsSpan(0, method.SpanStart)),
+                        ["byteEndExclusive"] = Encoding.UTF8.GetByteCount(source.AsSpan(0, method.Span.End)),
+                        ["parser"] = "roslyn", ["parserVersion"] = typeof(CSharpSyntaxTree).Assembly.GetName().Version?.ToString(),
+                        ["parseStatus"] = "PARSED",
+                        ["bodyState"] = method.Body != null || method.ExpressionBody != null ? "BODY_PRESENT" : "SIGNATURE_ONLY"
+                    } : null
                 });
             }
         }

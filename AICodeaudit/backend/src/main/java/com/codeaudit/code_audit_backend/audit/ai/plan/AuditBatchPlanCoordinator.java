@@ -227,8 +227,8 @@ public class AuditBatchPlanCoordinator {
         try {
             return planService.mandatoryMissing(planId);
         } catch (Exception e) {
-            log.warn("批末守门查询失败（放行）planId={}: {}", planId, e.getMessage());
-            return new ArrayList<String>();
+            log.warn("批末守门查询失败（状态未知）planId={}: {}", planId, e.getMessage());
+            return java.util.Collections.singletonList("GATE_UNKNOWN");
         }
     }
 

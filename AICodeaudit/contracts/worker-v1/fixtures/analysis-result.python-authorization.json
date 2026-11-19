@@ -1,0 +1,642 @@
+{
+  "analysisRunId": "python-authz-single",
+  "state": "COMPLETED",
+  "engine": "PYTHON_SAST",
+  "businessRelationFacts": {
+    "schemaVersion": "python-fastapi-sqlalchemy-facts/1",
+    "adapterVersion": "python-fastapi-sqlalchemy/1",
+    "completeness": "PARTIAL",
+    "resources": [
+      {
+        "resourceId": "python-sa:fe1fda4c303343bec3a699f789e137cf58beea5216f8d056a61ffa2494c01a34",
+        "bindingName": "orders",
+        "tableName": "orders",
+        "declarationSource": {
+          "file": "orders.py",
+          "sourceSha256": "06100f6a333432409a6840449279c6dbb8470a11a20549a5c5ec6a66408e796b",
+          "byteStart": 297,
+          "byteEndExclusive": 454,
+          "line": 8,
+          "column": 1,
+          "endLine": 8,
+          "endColumnExclusive": 158,
+          "nodeKind": "Assign"
+        },
+        "importSource": {
+          "file": "orders.py",
+          "sourceSha256": "06100f6a333432409a6840449279c6dbb8470a11a20549a5c5ec6a66408e796b",
+          "byteStart": 48,
+          "byteEndExclusive": 138,
+          "line": 2,
+          "column": 1,
+          "endLine": 2,
+          "endColumnExclusive": 91,
+          "nodeKind": "ImportFrom"
+        }
+      }
+    ],
+    "operations": [
+      {
+        "operationId": "python-sa-op:3bbe1d336fe5767132458ad56135e99ca23cdfbc9590d5d7ad9119f36388f85d",
+        "resourceId": "python-sa:fe1fda4c303343bec3a699f789e137cf58beea5216f8d056a61ffa2494c01a34",
+        "api": "SELECT",
+        "handlerRef": "python:orders.py#read",
+        "handlerName": "read",
+        "handlerLine": 14,
+        "handlerSource": {
+          "file": "orders.py",
+          "sourceSha256": "06100f6a333432409a6840449279c6dbb8470a11a20549a5c5ec6a66408e796b",
+          "byteStart": 579,
+          "byteEndExclusive": 787,
+          "line": 13,
+          "column": 1,
+          "endLine": 15,
+          "endColumnExclusive": 93,
+          "nodeKind": "FunctionDef"
+        },
+        "source": {
+          "file": "orders.py",
+          "sourceSha256": "06100f6a333432409a6840449279c6dbb8470a11a20549a5c5ec6a66408e796b",
+          "byteStart": 706,
+          "byteEndExclusive": 768,
+          "line": 15,
+          "column": 12,
+          "endLine": 15,
+          "endColumnExclusive": 74,
+          "nodeKind": "Call"
+        },
+        "querySource": {
+          "file": "orders.py",
+          "sourceSha256": "06100f6a333432409a6840449279c6dbb8470a11a20549a5c5ec6a66408e796b",
+          "byteStart": 722,
+          "byteEndExclusive": 767,
+          "line": 15,
+          "column": 28,
+          "endLine": 15,
+          "endColumnExclusive": 73,
+          "nodeKind": "Call"
+        },
+        "whereSource": {
+          "file": "orders.py",
+          "sourceSha256": "06100f6a333432409a6840449279c6dbb8470a11a20549a5c5ec6a66408e796b",
+          "byteStart": 722,
+          "byteEndExclusive": 767,
+          "line": 15,
+          "column": 28,
+          "endLine": 15,
+          "endColumnExclusive": 73,
+          "nodeKind": "Call"
+        },
+        "dataSource": null,
+        "supportSources": [
+          {
+            "file": "orders.py",
+            "sourceSha256": "06100f6a333432409a6840449279c6dbb8470a11a20549a5c5ec6a66408e796b",
+            "byteStart": 627,
+            "byteEndExclusive": 643,
+            "line": 14,
+            "column": 25,
+            "endLine": 14,
+            "endColumnExclusive": 41,
+            "nodeKind": "arg"
+          },
+          {
+            "file": "orders.py",
+            "sourceSha256": "06100f6a333432409a6840449279c6dbb8470a11a20549a5c5ec6a66408e796b",
+            "byteStart": 139,
+            "byteEndExclusive": 173,
+            "line": 3,
+            "column": 1,
+            "endLine": 3,
+            "endColumnExclusive": 35,
+            "nodeKind": "ImportFrom"
+          },
+          {
+            "file": "orders.py",
+            "sourceSha256": "06100f6a333432409a6840449279c6dbb8470a11a20549a5c5ec6a66408e796b",
+            "byteStart": 646,
+            "byteEndExclusive": 666,
+            "line": 14,
+            "column": 44,
+            "endLine": 14,
+            "endColumnExclusive": 64,
+            "nodeKind": "Call"
+          },
+          {
+            "file": "orders.py",
+            "sourceSha256": "06100f6a333432409a6840449279c6dbb8470a11a20549a5c5ec6a66408e796b",
+            "byteStart": 0,
+            "byteEndExclusive": 47,
+            "line": 1,
+            "column": 1,
+            "endLine": 1,
+            "endColumnExclusive": 48,
+            "nodeKind": "ImportFrom"
+          },
+          {
+            "file": "orders.py",
+            "sourceSha256": "06100f6a333432409a6840449279c6dbb8470a11a20549a5c5ec6a66408e796b",
+            "byteStart": 455,
+            "byteEndExclusive": 500,
+            "line": 9,
+            "column": 1,
+            "endLine": 10,
+            "endColumnExclusive": 27,
+            "nodeKind": "FunctionDef"
+          },
+          {
+            "file": "orders.py",
+            "sourceSha256": "06100f6a333432409a6840449279c6dbb8470a11a20549a5c5ec6a66408e796b",
+            "byteStart": 48,
+            "byteEndExclusive": 138,
+            "line": 2,
+            "column": 1,
+            "endLine": 2,
+            "endColumnExclusive": 91,
+            "nodeKind": "ImportFrom"
+          }
+        ],
+        "predicates": [
+          {
+            "kind": "COMPARE",
+            "operator": "Eq",
+            "source": {
+              "file": "orders.py",
+              "sourceSha256": "06100f6a333432409a6840449279c6dbb8470a11a20549a5c5ec6a66408e796b",
+              "byteStart": 743,
+              "byteEndExclusive": 766,
+              "line": 15,
+              "column": 49,
+              "endLine": 15,
+              "endColumnExclusive": 72,
+              "nodeKind": "Compare"
+            },
+            "leftSource": {
+              "file": "orders.py",
+              "sourceSha256": "06100f6a333432409a6840449279c6dbb8470a11a20549a5c5ec6a66408e796b",
+              "byteStart": 743,
+              "byteEndExclusive": 754,
+              "line": 15,
+              "column": 49,
+              "endLine": 15,
+              "endColumnExclusive": 60,
+              "nodeKind": "Attribute"
+            },
+            "rightSource": {
+              "file": "orders.py",
+              "sourceSha256": "06100f6a333432409a6840449279c6dbb8470a11a20549a5c5ec6a66408e796b",
+              "byteStart": 758,
+              "byteEndExclusive": 766,
+              "line": 15,
+              "column": 64,
+              "endLine": 15,
+              "endColumnExclusive": 72,
+              "nodeKind": "Name"
+            },
+            "children": []
+          }
+        ],
+        "predicateRoots": [
+          0
+        ],
+        "valueUses": [
+          {
+            "source": {
+              "file": "orders.py",
+              "sourceSha256": "06100f6a333432409a6840449279c6dbb8470a11a20549a5c5ec6a66408e796b",
+              "byteStart": 743,
+              "byteEndExclusive": 754,
+              "line": 15,
+              "column": 49,
+              "endLine": 15,
+              "endColumnExclusive": 60,
+              "nodeKind": "Attribute"
+            },
+            "parameterSource": null,
+            "dependencySource": null,
+            "providerSource": null,
+            "resolution": "UNRESOLVED"
+          },
+          {
+            "source": {
+              "file": "orders.py",
+              "sourceSha256": "06100f6a333432409a6840449279c6dbb8470a11a20549a5c5ec6a66408e796b",
+              "byteStart": 758,
+              "byteEndExclusive": 766,
+              "line": 15,
+              "column": 64,
+              "endLine": 15,
+              "endColumnExclusive": 72,
+              "nodeKind": "Name"
+            },
+            "parameterSource": {
+              "file": "orders.py",
+              "sourceSha256": "06100f6a333432409a6840449279c6dbb8470a11a20549a5c5ec6a66408e796b",
+              "byteStart": 612,
+              "byteEndExclusive": 625,
+              "line": 14,
+              "column": 10,
+              "endLine": 14,
+              "endColumnExclusive": 23,
+              "nodeKind": "arg"
+            },
+            "dependencySource": null,
+            "providerSource": null,
+            "resolution": "PARAMETER"
+          }
+        ],
+        "relationship": "WORKER_REPORTED_SQLALCHEMY_OPERATION_NOT_OBJECT_OR_POLICY_PROOF"
+      }
+    ],
+    "routes": [
+      {
+        "routeId": "python-route:b2f653c973577cd746e0efaa3159e59653d3cc3d9ac3fbca4193b7b26aedb6dc",
+        "file": "orders.py",
+        "method": "GET",
+        "path": "/{order_id}",
+        "handlerRef": "python:orders.py#read",
+        "handlerName": "read",
+        "handlerLine": 14,
+        "source": {
+          "file": "orders.py",
+          "sourceSha256": "06100f6a333432409a6840449279c6dbb8470a11a20549a5c5ec6a66408e796b",
+          "byteStart": 580,
+          "byteEndExclusive": 602,
+          "line": 13,
+          "column": 2,
+          "endLine": 13,
+          "endColumnExclusive": 24,
+          "nodeKind": "Call"
+        },
+        "handlerSource": {
+          "file": "orders.py",
+          "sourceSha256": "06100f6a333432409a6840449279c6dbb8470a11a20549a5c5ec6a66408e796b",
+          "byteStart": 579,
+          "byteEndExclusive": 787,
+          "line": 13,
+          "column": 1,
+          "endLine": 15,
+          "endColumnExclusive": 93,
+          "nodeKind": "FunctionDef"
+        },
+        "routerSource": {
+          "file": "orders.py",
+          "sourceSha256": "06100f6a333432409a6840449279c6dbb8470a11a20549a5c5ec6a66408e796b",
+          "byteStart": 208,
+          "byteEndExclusive": 223,
+          "line": 5,
+          "column": 1,
+          "endLine": 5,
+          "endColumnExclusive": 16,
+          "nodeKind": "Assign"
+        },
+        "fastapiImportSource": {
+          "file": "orders.py",
+          "sourceSha256": "06100f6a333432409a6840449279c6dbb8470a11a20549a5c5ec6a66408e796b",
+          "byteStart": 0,
+          "byteEndExclusive": 47,
+          "line": 1,
+          "column": 1,
+          "endLine": 1,
+          "endColumnExclusive": 48,
+          "nodeKind": "ImportFrom"
+        },
+        "mountSources": [],
+        "dependencySources": [
+          {
+            "file": "orders.py",
+            "sourceSha256": "06100f6a333432409a6840449279c6dbb8470a11a20549a5c5ec6a66408e796b",
+            "byteStart": 646,
+            "byteEndExclusive": 666,
+            "line": 14,
+            "column": 44,
+            "endLine": 14,
+            "endColumnExclusive": 64,
+            "nodeKind": "Call"
+          },
+          {
+            "file": "orders.py",
+            "sourceSha256": "06100f6a333432409a6840449279c6dbb8470a11a20549a5c5ec6a66408e796b",
+            "byteStart": 0,
+            "byteEndExclusive": 47,
+            "line": 1,
+            "column": 1,
+            "endLine": 1,
+            "endColumnExclusive": 48,
+            "nodeKind": "ImportFrom"
+          },
+          {
+            "file": "orders.py",
+            "sourceSha256": "06100f6a333432409a6840449279c6dbb8470a11a20549a5c5ec6a66408e796b",
+            "byteStart": 455,
+            "byteEndExclusive": 500,
+            "line": 9,
+            "column": 1,
+            "endLine": 10,
+            "endColumnExclusive": 27,
+            "nodeKind": "FunctionDef"
+          },
+          {
+            "file": "orders.py",
+            "sourceSha256": "06100f6a333432409a6840449279c6dbb8470a11a20549a5c5ec6a66408e796b",
+            "byteStart": 675,
+            "byteEndExclusive": 692,
+            "line": 14,
+            "column": 73,
+            "endLine": 14,
+            "endColumnExclusive": 90,
+            "nodeKind": "Call"
+          },
+          {
+            "file": "orders.py",
+            "sourceSha256": "06100f6a333432409a6840449279c6dbb8470a11a20549a5c5ec6a66408e796b",
+            "byteStart": 0,
+            "byteEndExclusive": 47,
+            "line": 1,
+            "column": 1,
+            "endLine": 1,
+            "endColumnExclusive": 48,
+            "nodeKind": "ImportFrom"
+          },
+          {
+            "file": "orders.py",
+            "sourceSha256": "06100f6a333432409a6840449279c6dbb8470a11a20549a5c5ec6a66408e796b",
+            "byteStart": 501,
+            "byteEndExclusive": 578,
+            "line": 11,
+            "column": 1,
+            "endLine": 12,
+            "endColumnExclusive": 62,
+            "nodeKind": "FunctionDef"
+          }
+        ],
+        "resolution": "SOURCE_BOUND_REGISTRATION_CANDIDATE_NOT_CONTROL_PROOF"
+      }
+    ],
+    "discoveryDebts": [
+      "EXCLUDED_DIRECTORIES_NOT_AUDITED",
+      "RUNTIME_SESSION_SUBJECT_TENANT_POLICY_CONTROL_AND_EXECUTION_UNRESOLVED"
+    ]
+  },
+  "callGraph": {
+    "nodes": [
+      {
+        "kind": "function",
+        "name": "get_session",
+        "logicalId": "python:orders.py#get_session",
+        "file": "orders.py",
+        "startLine": 9,
+        "signature": "get_session()",
+        "sourceBoundary": {
+          "contractVersion": 2,
+          "file": "orders.py",
+          "methodName": "get_session",
+          "qualifiedName": "get_session",
+          "sourceSha256": "06100f6a333432409a6840449279c6dbb8470a11a20549a5c5ec6a66408e796b",
+          "byteStart": 455,
+          "byteEndExclusive": 500,
+          "parser": "python/ast",
+          "parserVersion": "3.14.0",
+          "parseStatus": "PARSED",
+          "bodyState": "BODY_PRESENT"
+        }
+      },
+      {
+        "kind": "function",
+        "name": "get_user",
+        "logicalId": "python:orders.py#get_user",
+        "file": "orders.py",
+        "startLine": 11,
+        "signature": "get_user()",
+        "sourceBoundary": {
+          "contractVersion": 2,
+          "file": "orders.py",
+          "methodName": "get_user",
+          "qualifiedName": "get_user",
+          "sourceSha256": "06100f6a333432409a6840449279c6dbb8470a11a20549a5c5ec6a66408e796b",
+          "byteStart": 501,
+          "byteEndExclusive": 578,
+          "parser": "python/ast",
+          "parserVersion": "3.14.0",
+          "parseStatus": "PARSED",
+          "bodyState": "BODY_PRESENT"
+        }
+      },
+      {
+        "kind": "function",
+        "name": "read",
+        "logicalId": "python:orders.py#read",
+        "file": "orders.py",
+        "startLine": 14,
+        "signature": "read(order_id, session, user)",
+        "sourceBoundary": {
+          "contractVersion": 2,
+          "file": "orders.py",
+          "methodName": "read",
+          "qualifiedName": "read",
+          "sourceSha256": "06100f6a333432409a6840449279c6dbb8470a11a20549a5c5ec6a66408e796b",
+          "byteStart": 579,
+          "byteEndExclusive": 787,
+          "parser": "python/ast",
+          "parserVersion": "3.14.0",
+          "parseStatus": "PARSED",
+          "bodyState": "BODY_PRESENT"
+        }
+      }
+    ],
+    "edges": [
+      {
+        "callerLogicalId": "python:orders.py#get_session",
+        "calleeLogicalId": null,
+        "kind": "call",
+        "line": 10,
+        "file": "orders.py",
+        "calleeText": "Session"
+      },
+      {
+        "callerLogicalId": "python:orders.py#get_user",
+        "calleeLogicalId": null,
+        "kind": "call",
+        "line": 12,
+        "file": "orders.py",
+        "calleeText": "SimpleNamespace"
+      },
+      {
+        "callerLogicalId": "python:orders.py#read",
+        "calleeLogicalId": null,
+        "kind": "call",
+        "line": 15,
+        "file": "orders.py",
+        "calleeText": "select"
+      },
+      {
+        "callerLogicalId": "python:orders.py#read",
+        "calleeLogicalId": null,
+        "kind": "call",
+        "line": 15,
+        "file": "orders.py",
+        "calleeText": "select(orders).where"
+      },
+      {
+        "callerLogicalId": "python:orders.py#read",
+        "calleeLogicalId": null,
+        "kind": "call",
+        "line": 15,
+        "file": "orders.py",
+        "calleeText": "session.execute"
+      },
+      {
+        "callerLogicalId": "python:orders.py#read",
+        "calleeLogicalId": null,
+        "kind": "call",
+        "line": 15,
+        "file": "orders.py",
+        "calleeText": "session.execute(select(orders).where(orders.c.id == order_id)).mappings"
+      },
+      {
+        "callerLogicalId": "python:orders.py#read",
+        "calleeLogicalId": null,
+        "kind": "call",
+        "line": 15,
+        "file": "orders.py",
+        "calleeText": "session.execute(select(orders).where(orders.c.id == order_id)).mappings().first"
+      },
+      {
+        "callerLogicalId": "python:orders.py#file-scope",
+        "calleeLogicalId": null,
+        "kind": "call",
+        "line": 5,
+        "file": "orders.py",
+        "calleeText": "FastAPI"
+      },
+      {
+        "callerLogicalId": "python:orders.py#file-scope",
+        "calleeLogicalId": null,
+        "kind": "call",
+        "line": 6,
+        "file": "orders.py",
+        "calleeText": "APIRouter"
+      },
+      {
+        "callerLogicalId": "python:orders.py#file-scope",
+        "calleeLogicalId": null,
+        "kind": "call",
+        "line": 7,
+        "file": "orders.py",
+        "calleeText": "create_engine"
+      },
+      {
+        "callerLogicalId": "python:orders.py#file-scope",
+        "calleeLogicalId": null,
+        "kind": "call",
+        "line": 8,
+        "file": "orders.py",
+        "calleeText": "MetaData"
+      },
+      {
+        "callerLogicalId": "python:orders.py#file-scope",
+        "calleeLogicalId": null,
+        "kind": "call",
+        "line": 8,
+        "file": "orders.py",
+        "calleeText": "Column"
+      },
+      {
+        "callerLogicalId": "python:orders.py#file-scope",
+        "calleeLogicalId": null,
+        "kind": "call",
+        "line": 8,
+        "file": "orders.py",
+        "calleeText": "Column"
+      },
+      {
+        "callerLogicalId": "python:orders.py#file-scope",
+        "calleeLogicalId": null,
+        "kind": "call",
+        "line": 8,
+        "file": "orders.py",
+        "calleeText": "Column"
+      },
+      {
+        "callerLogicalId": "python:orders.py#file-scope",
+        "calleeLogicalId": null,
+        "kind": "call",
+        "line": 8,
+        "file": "orders.py",
+        "calleeText": "Column"
+      },
+      {
+        "callerLogicalId": "python:orders.py#file-scope",
+        "calleeLogicalId": null,
+        "kind": "call",
+        "line": 8,
+        "file": "orders.py",
+        "calleeText": "Table"
+      },
+      {
+        "callerLogicalId": "python:orders.py#file-scope",
+        "calleeLogicalId": null,
+        "kind": "call",
+        "line": 10,
+        "file": "orders.py",
+        "calleeText": "Session"
+      },
+      {
+        "callerLogicalId": "python:orders.py#file-scope",
+        "calleeLogicalId": null,
+        "kind": "call",
+        "line": 12,
+        "file": "orders.py",
+        "calleeText": "SimpleNamespace"
+      },
+      {
+        "callerLogicalId": "python:orders.py#file-scope",
+        "calleeLogicalId": null,
+        "kind": "call",
+        "line": 15,
+        "file": "orders.py",
+        "calleeText": "select"
+      },
+      {
+        "callerLogicalId": "python:orders.py#file-scope",
+        "calleeLogicalId": null,
+        "kind": "call",
+        "line": 15,
+        "file": "orders.py",
+        "calleeText": "select(orders).where"
+      },
+      {
+        "callerLogicalId": "python:orders.py#file-scope",
+        "calleeLogicalId": null,
+        "kind": "call",
+        "line": 15,
+        "file": "orders.py",
+        "calleeText": "session.execute"
+      },
+      {
+        "callerLogicalId": "python:orders.py#file-scope",
+        "calleeLogicalId": null,
+        "kind": "call",
+        "line": 15,
+        "file": "orders.py",
+        "calleeText": "session.execute(select(orders).where(orders.c.id == order_id)).mappings"
+      },
+      {
+        "callerLogicalId": "python:orders.py#file-scope",
+        "calleeLogicalId": null,
+        "kind": "call",
+        "line": 15,
+        "file": "orders.py",
+        "calleeText": "session.execute(select(orders).where(orders.c.id == order_id)).mappings().first"
+      },
+      {
+        "callerLogicalId": "python:orders.py#file-scope",
+        "calleeLogicalId": null,
+        "kind": "call",
+        "line": 13,
+        "file": "orders.py",
+        "calleeText": "app.get"
+      }
+    ]
+  }
+}

@@ -20,9 +20,12 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
         properties = {
@@ -77,6 +80,17 @@ class JavaAnalysisWorkerControllerTest {
         assertEquals(HttpStatus.OK, result.getStatusCode());
         assertNotNull(result.getBody());
         assertEquals(1, result.getBody().getMetrics().getCandidateFindingCount());
+        assertNotNull(result.getBody().getCallGraph());
+        assertEquals("java-source-call-graph/1", result.getBody().getCallGraph().get("schemaVersion"));
+        List<?> nodes = (List<?>) result.getBody().getCallGraph().get("nodes");
+        assertEquals(1, nodes.size());
+        assertNotNull(((Map<?, ?>) nodes.get(0)).get("sourceBoundary"));
+        assertEquals("PARTIAL", result.getBody().getCallGraph().get("completeness"));
+        assertNotNull(result.getBody().getBusinessRelationFacts());
+        assertEquals("business-relation-graph/4", result.getBody().getBusinessRelationFacts().get("schemaVersion"));
+        assertNotNull(result.getBody().getBusinessRelationFacts().get("values"));
+        assertNotNull(result.getBody().getBusinessRelationFacts().get("keyBindings"));
+        assertEquals("PARTIAL", result.getBody().getBusinessRelationFacts().get("completeness"));
     }
 
     @Test
@@ -106,6 +120,40 @@ class JavaAnalysisWorkerControllerTest {
         assertEquals(HttpStatus.OK, result.getStatusCode());
         assertNotNull(result.getBody());
         assertEquals(1, result.getBody().getMetrics().getCandidateFindingCount());
+        assertTrue(((List<?>) result.getBody().getCallGraph().get("nodes")).isEmpty());
+        assertTrue(result.getBody().getCallGraph().get("discoveryDebts").toString()
+                .contains("SOURCE_BYTES_UNAVAILABLE_OR_PARTIAL:Preview.java"));
+    }
+
+    @Test
+    void realRepositoryValuesAreReturnedOverWorkerHttp() throws Exception {
+        Files.writeString(tempDir.resolve("Order.java"), "import jakarta.persistence.Entity; import jakarta.persistence.Id; @Entity class Order { @Id Long id; }");
+        Files.writeString(tempDir.resolve("Repository.java"), "import org.springframework.data.jpa.repository.JpaRepository; interface Repository extends JpaRepository<Order,Long> {}");
+        Files.writeString(tempDir.resolve("Handler.java"), "class Handler { Repository repository; Object load(Long id,boolean allowed) { if(!allowed)return null; Long selected=id; return repository.findById(selected); } }");
+        AnalysisRequest request = new AnalysisRequest(); request.setAnalysisRunId("http-test-java-values");
+        request.setEngine("JAVA_DEEP"); request.setProfile("DEEP"); request.setArtifactPath(tempDir.toString()); request.setAnalyzerOptions(rulePackOptions());
+        ResponseEntity<AnalysisHandle> submitted = restTemplate.postForEntity("/worker/v1/analysis-runs", request, AnalysisHandle.class);
+        assertEquals(HttpStatus.OK, submitted.getStatusCode());
+        assertEquals(AnalysisState.COMPLETED, waitForCompletion(request.getAnalysisRunId()).getState());
+        AnalysisResult result = restTemplate.getForObject("/worker/v1/analysis-runs/{id}/result", AnalysisResult.class, request.getAnalysisRunId());
+        assertNotNull(result); assertEquals("java-analysis-worker-0.21.0", result.getAnalyzerVersion());
+        Map<String, Object> facts = result.getBusinessRelationFacts(); assertEquals("business-relation-graph/4", facts.get("schemaVersion"));
+        List<?> operations = (List<?>) facts.get("operations"); List<?> bindings = (List<?>) facts.get("keyBindings");
+        assertEquals(1, operations.size()); assertEquals(1, bindings.size());
+        assertTrue(((List<?>) facts.get("values")).stream().anyMatch(value -> "COPY".equals(((Map<?, ?>) value).get("kind"))));
+        assertEquals("PRIMARY_KEY_ARGUMENT", ((Map<?, ?>) bindings.get(0)).get("role"));
+        assertEquals("DECLARED_ARGUMENT_ROLE", ((Map<?, ?>) bindings.get(0)).get("resolution"));
+        List<?> controls = (List<?>) facts.get("controlBindings");
+        assertEquals(1, controls.size()); assertEquals(1, ((List<?>) facts.get("predicates")).size());
+        assertEquals("GUARD_FALLTHROUGH", ((Map<?, ?>) controls.get(0)).get("kind"));
+        assertEquals("FALSE", ((Map<?, ?>) controls.get(0)).get("requiredOutcome"));
+        assertEquals("WORKER_REPORTED_STRUCTURAL", ((Map<?, ?>) controls.get(0)).get("resolution"));
+        Map<?, ?> predicate = (Map<?, ?>) ((List<?>) facts.get("predicates")).get(0);
+        assertEquals("WORKER_REPORTED_LEXICAL", predicate.get("inputResolution"));
+        assertEquals(1, ((List<?>) predicate.get("inputs")).size());
+        assertNull(predicate.get("inputReasonCode"));
+        assertEquals("WORKER_REPORTED_LEXICAL", ((Map<?, ?>) operations.get(0)).get("argumentBindingResolution"));
+        assertEquals("PARTIAL", facts.get("completeness"));
     }
 
     private AnalysisStatus waitForCompletion(String analysisRunId) throws InterruptedException {

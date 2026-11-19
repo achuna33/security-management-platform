@@ -29,6 +29,8 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import com.codeaudit.code_audit_backend.audit.ai.evidence.EvidenceDeliveryLedger;
+import com.codeaudit.code_audit_backend.audit.ai.evidence.SourceEvidenceBundle;
 
 @Component
 @RequiredArgsConstructor
@@ -52,6 +54,7 @@ public class AiMemLlmAuditor {
         String degradedReason = null;
         List<AuditLlmMessage> conversation = new ArrayList<AuditLlmMessage>();
         List<UnifiedFinding> agentCheckpointFindings = new ArrayList<UnifiedFinding>();
+        com.codeaudit.code_audit_backend.audit.ai.evidence.EvidenceDeliveryLedger.Continuation continuation = null;
         if (properties.isAgentEnabled() && piAgentAuditor != null) {
             runContext.checkAbort();
             ScanProgressReporter reporter = request.getScanExecutionContext() != null
@@ -71,6 +74,7 @@ public class AiMemLlmAuditor {
                 degradedReason = "AI_MEM_AGENT_TOOLS_UNSUPPORTED";
             }
             if (agentOutcome != null) {
+                continuation = agentOutcome.continuation();
                 List<UnifiedFinding> agentFindings = agentOutcome.getFindings();
                 if (agentOutcome.isSubmitted()) {
                     Map<String, Object> summary = agentOutcome.getAuditSummary();
@@ -124,7 +128,8 @@ public class AiMemLlmAuditor {
             long modelStarted = System.currentTimeMillis();
             AuditLlmResult result;
             try {
-                result = hasContext ? skillEngineInvoker.completeTurn(conversation, null, null)
+                result = hasContext ? continuation == null ? skillEngineInvoker.completeTurn(conversation, null, null)
+                        : skillEngineInvoker.completeTurnWithEvidence(conversation, null, null, continuation)
                         : fromStream(skillEngineInvoker.stream(null, prompt, null));
             } catch (RuntimeException error) {
                 event(request, "MODEL_RESPONSE", "FAILED", turn, null, null,
@@ -174,6 +179,15 @@ public class AiMemLlmAuditor {
                     StringUtils.hasText(degradedReason)
                             ? "bounded one-shot fallback: " + degradedReason
                             : "one-shot source context was bounded");
+            summary.remove("evidenceDelivery");
+            if (result.getEvidenceDelivery() != null) {
+                summary.put("evidenceDelivery", com.alibaba.fastjson2.JSON.toJSON(result.getEvidenceDelivery()));
+            } else {
+                com.codeaudit.code_audit_backend.audit.ai.evidence.EvidenceDeliveryReport unproven =
+                        new com.codeaudit.code_audit_backend.audit.ai.evidence.EvidenceDeliveryReport();
+                unproven.getLimitations().add("ONESHOT_DELIVERY_UNPROVEN");
+                summary.put("evidenceDelivery", com.alibaba.fastjson2.JSON.toJSON(unproven));
+            }
             return new AiMemAuditOutcome(findings, degradedReason, summary);
         } catch (IOException | RuntimeException error) {
             event(request, "RUN_END", runContext.isCancelled() ? "CANCELLED" : "FAILED", turn,
@@ -225,7 +239,8 @@ public class AiMemLlmAuditor {
         }
         List<String> shardKeys = shardKeys(shards);
         List<UnifiedFinding> findings = new ArrayList<UnifiedFinding>(checkpoint.findings);
-        Map<String, Object> summary = checkpoint.summary;
+        AiMemShardDelivery shardDelivery = new AiMemShardDelivery(checkpoint.completed);
+        Map<String, Object> summary = shardDelivery.attach(unprovenShardDelivery(checkpoint.summary));
         int completed = checkpoint.completed;
         String effectiveDegradedReason = StringUtils.hasText(degradedReason)
                 ? degradedReason : "AI_MEM_ONESHOT_SHARDED";
@@ -236,7 +251,12 @@ public class AiMemLlmAuditor {
         for (int index = 0; index < shards.size(); index++) {
             int globalShard = Math.min(totalShards, completed + 1);
             runContext.checkAbort();
-            String prompt = buildPrompt(request, shards.get(index));
+            EvidenceDeliveryLedger shardLedger = new EvidenceDeliveryLedger();
+            String prompt = buildPrompt(request, shards.get(index), shardLedger);
+            int sourceCandidates = 0;
+            for (AiMemSourceInventory.SourceSnippet snippet : shards.get(index)) {
+                if (snippet.getSourceEvidence() != null) sourceCandidates++;
+            }
             prompt += "\n当前为源码分片 " + globalShard + "/" + totalShards
                     + "。只基于本分片报告有证据的发现；分片之间可能存在跨文件调用链，"
                     + "不要把本分片当作全项目完整审计，auditSummary.status 必须使用 PARTIAL，"
@@ -251,7 +271,14 @@ public class AiMemLlmAuditor {
             AuditLlmResult result;
             int shardOffset = Math.min(totalCandidates, page.getStartOffset() + index * shardSize);
             try {
-                result = fromStream(skillEngineInvoker.stream(null, prompt, null));
+                try {
+                    result = fromStream(skillEngineInvoker.streamWithEvidence(null, prompt, null, null, null,
+                            null, true, false, shardLedger));
+                } finally {
+                    shardDelivery.record(globalShard, shardOffset, prompt, shards.get(index).size(),
+                            sourceCandidates, shardLedger.report());
+                    summary = shardDelivery.attach(unprovenShardDelivery(summary));
+                }
             } catch (RuntimeException error) {
                 if (completed == 0 || error instanceof AiMemRunAbortedException) {
                     persistShardCheckpoint(request, shardKeys, completed, totalShards, findings, summary,
@@ -324,7 +351,7 @@ public class AiMemLlmAuditor {
                         firstPage.getInventoryFingerprint(), page.hasMore());
             }
             findings = mergeFindings(findings, parsed.findings);
-            summary = mergeAuditSummaries(summary, parsed.auditSummary);
+            summary = shardDelivery.attach(unprovenShardDelivery(mergeAuditSummaries(summary, parsed.auditSummary)));
             int nextOffset = Math.min(totalCandidates, page.getStartOffset() + (index + 1) * shardSize);
             completed = totalCandidates == 0
                     ? 1 : Math.min(totalShards, shardCount(nextOffset, shardSize));
@@ -722,6 +749,16 @@ public class AiMemLlmAuditor {
         }
     }
 
+    private static Map<String, Object> unprovenShardDelivery(Map<String, Object> summary) {
+        Map<String, Object> result = AuditSummaryValidator.copy(summary);
+        if (result == null) result = AuditSummaryValidator.partialFallback("source shard omitted auditSummary");
+        com.codeaudit.code_audit_backend.audit.ai.evidence.EvidenceDeliveryReport unproven =
+                new com.codeaudit.code_audit_backend.audit.ai.evidence.EvidenceDeliveryReport();
+        unproven.getLimitations().add("ONESHOT_SHARD_DELIVERY_UNPROVEN");
+        result.put("evidenceDelivery", com.alibaba.fastjson2.JSON.toJSON(unproven));
+        return result;
+    }
+
     private static Map<String, Object> mergeAuditSummaries(Map<String, Object> previous,
                                                              Map<String, Object> current) {
         if (previous == null) {
@@ -752,7 +789,8 @@ public class AiMemLlmAuditor {
         if (!(targetRaw instanceof Map) || !(sourceRaw instanceof Map)) {
             return;
         }
-        Map<String, Object> values = (Map<String, Object>) targetRaw;
+        Map<String, Object> values = new LinkedHashMap<String, Object>((Map<String, Object>) targetRaw);
+        target.put(section, values);
         for (Map.Entry<?, ?> entry : ((Map<?, ?>) sourceRaw).entrySet()) {
             if (entry.getKey() == null || !(entry.getValue() instanceof Number)) {
                 continue;
@@ -773,7 +811,8 @@ public class AiMemLlmAuditor {
         if (!(targetRaw instanceof List) || !(sourceRaw instanceof java.util.Collection)) {
             return;
         }
-        List<Object> values = (List<Object>) targetRaw;
+        List<Object> values = new ArrayList<Object>((List<Object>) targetRaw);
+        target.put(key, values);
         for (Object item : (java.util.Collection<?>) sourceRaw) {
             if (!values.contains(item)) {
                 values.add(item);
@@ -940,6 +979,11 @@ public class AiMemLlmAuditor {
     }
 
     private String buildPrompt(AnalysisRequest request, List<AiMemSourceInventory.SourceSnippet> sources) {
+        return buildPrompt(request, sources, null);
+    }
+
+    private String buildPrompt(AnalysisRequest request, List<AiMemSourceInventory.SourceSnippet> sources,
+                               EvidenceDeliveryLedger ledger) {
         StringBuilder prompt = new StringBuilder();
         prompt.append("你正在作为 AICodeaudit 的「AI 技能引擎」做一次 headless 安全代码审计。\n");
         prompt.append("平台项目 ID（即 playbook 中的 project 名称，无需再询问）: ")
@@ -965,6 +1009,14 @@ public class AiMemLlmAuditor {
             return prompt.toString();
         }
         for (AiMemSourceInventory.SourceSnippet snippet : sources) {
+            SourceEvidenceBundle source = snippet.getSourceEvidence();
+            if (ledger != null && source != null) {
+                ledger.registerInitialSources(Collections.singletonList(source));
+                SourceEvidenceBundle metadata = com.alibaba.fastjson2.JSON.parseObject(
+                        com.alibaba.fastjson2.JSON.toJSONString(source), SourceEvidenceBundle.class);
+                metadata.setContent(null);
+                prompt.append(com.alibaba.fastjson2.JSON.toJSONString(metadata)).append('\n');
+            }
             prompt.append("### ").append(snippet.getPath()).append("\n```\n")
                     .append(snippet.getContent()).append("\n```\n\n");
         }

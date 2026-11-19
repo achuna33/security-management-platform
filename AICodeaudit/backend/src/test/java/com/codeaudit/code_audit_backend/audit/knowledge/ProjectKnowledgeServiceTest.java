@@ -104,6 +104,8 @@ class ProjectKnowledgeServiceTest {
         assertNotNull(segment);
         assertTrue(segment.contains("以调用链为准"));
         assertTrue(segment.contains("[鉴权控制|确定性提取]"));
+        assertTrue(segment.contains("来源未绑定，仅作历史检索线索"));
+        assertTrue(segment.contains("不证明当前入口的控制、政策或有效性"));
         assertTrue(segment.contains("[架构事实|批次蒸馏]"));
         assertTrue(segment.contains("1."));
         assertTrue(segment.contains("2."));

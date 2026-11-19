@@ -22,6 +22,9 @@ public class PhpFactImportService {
         if (facts == null || facts.isEmpty()) {
             throw new IllegalArgumentException("PHP Worker facts 为空");
         }
+        if (facts.containsKey("businessRelationFacts")) {
+            com.codeaudit.code_audit_backend.audit.ai.evidence.PhpAuthorizationFacts.decode(facts.get("businessRelationFacts"));
+        }
         String schemaVersion = text(facts.get("schemaVersion"));
         if (!StringUtils.hasText(schemaVersion)) {
             throw new IllegalArgumentException("PHP Worker facts 缺少 schemaVersion");

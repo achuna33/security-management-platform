@@ -58,7 +58,7 @@ class ControlParadigmToolboxFactoryTest {
     }
 
     @Test
-    void 三条件满足_派生视图挂载两个检索工具() {
+    void 三条件满足_派生视图挂载共享调查工具() {
         AgentToolbox base = baseToolbox();
         NativeAgentAuditContext ctx = contextWithSession(tempDir, true);
 
@@ -69,7 +69,9 @@ class ControlParadigmToolboxFactoryTest {
         assertTrue(derived.has("supplement_methods"), "基础工具必须在派生视图中保留");
         assertTrue(derived.has("search_security_config"), "控制范式缺陷须能检索安全配置");
         assertTrue(derived.has("read_source_file"), "控制范式缺陷须能读取制品源文件");
-        assertEquals(3, derived.toolNames().size());
+        assertTrue(derived.has("grep_source"));
+        assertTrue(derived.has("discover_source"));
+        assertEquals(5, derived.toolNames().size());
     }
 
     @Test
@@ -208,7 +210,8 @@ class ControlParadigmToolboxFactoryTest {
         assertTrue(derived.has("read_source_file"), "常规污点缺陷须能读制品源文件（链外事实）");
         assertTrue(derived.has("grep_source"), "常规污点缺陷须能正则检索（链外事实）");
         assertFalse(derived.has("search_security_config"), "authz 检索仍限控制范式");
-        assertEquals(3, derived.toolNames().size());
+        assertTrue(derived.has("discover_source"));
+        assertEquals(4, derived.toolNames().size());
     }
 
     @Test
@@ -230,7 +233,8 @@ class ControlParadigmToolboxFactoryTest {
         assertTrue(derived.has("search_security_config"), "控制范式专属工具仍在");
         assertTrue(derived.has("read_source_file"));
         assertTrue(derived.has("grep_source"), "通用分支的 grep 在控制范式叠加时不丢失");
-        assertEquals(4, derived.toolNames().size());
+        assertTrue(derived.has("discover_source"));
+        assertEquals(5, derived.toolNames().size());
     }
 
     @Test
@@ -245,7 +249,8 @@ class ControlParadigmToolboxFactoryTest {
         assertTrue(derived.has("read_source_file"));
         assertTrue(derived.has("grep_source"));
         assertFalse(derived.has("search_security_config"));
-        assertEquals(3, derived.toolNames().size(), "secret 分支工具集与通用分支重合，直接复用");
+        assertTrue(derived.has("discover_source"));
+        assertEquals(4, derived.toolNames().size(), "secret 分支工具集与通用分支重合，直接复用");
     }
 
     @Test

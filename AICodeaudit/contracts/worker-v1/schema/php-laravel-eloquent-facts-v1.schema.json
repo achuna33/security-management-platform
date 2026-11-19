@@ -1,0 +1,79 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "worker-v1/php-laravel-eloquent-facts-v1.schema.json",
+  "title": "Source-bound Laravel registration and explicit Eloquent model/query candidates",
+  "type": "object", "additionalProperties": false,
+  "required": ["schemaVersion", "adapterVersion", "completeness", "resources", "operations", "routes", "discoveryDebts"],
+  "properties": {
+    "schemaVersion": {"const": "php-laravel-eloquent-facts/1"},
+    "adapterVersion": {"const": "php-laravel-eloquent/1"},
+    "completeness": {"const": "PARTIAL"},
+    "resources": {"type": "array", "maxItems": 4096, "items": {"$ref": "#/definitions/resource"}},
+    "operations": {"type": "array", "maxItems": 10000, "items": {"$ref": "#/definitions/operation"}},
+    "routes": {"type": "array", "maxItems": 5000, "items": {"$ref": "#/definitions/route"}},
+    "discoveryDebts": {"type": "array", "maxItems": 500, "items": {"type": "string", "minLength": 1, "maxLength": 512}}
+  },
+  "definitions": {
+    "text": {"type": "string", "minLength": 1, "maxLength": 2048, "pattern": "\\S"},
+    "positiveInteger": {"type": "integer", "minimum": 1, "maximum": 2147483647},
+    "source": {
+      "type": "object", "additionalProperties": false,
+      "required": ["file", "sourceSha256", "byteStart", "byteEndExclusive", "line", "column", "endLine", "endColumnExclusive", "nodeKind"],
+      "properties": {
+        "file": {"type": "string", "minLength": 1, "maxLength": 1024, "pattern": "\\.php$"},
+        "sourceSha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "byteStart": {"type": "integer", "minimum": 0, "maximum": 2147483647}, "byteEndExclusive": {"$ref": "#/definitions/positiveInteger"},
+        "line": {"$ref": "#/definitions/positiveInteger"}, "column": {"$ref": "#/definitions/positiveInteger"},
+        "endLine": {"$ref": "#/definitions/positiveInteger"}, "endColumnExclusive": {"$ref": "#/definitions/positiveInteger"},
+        "nodeKind": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9]{0,63}$"}
+      }
+    },
+    "nullableSource": {"anyOf": [{"$ref": "#/definitions/source"}, {"type": "null"}]},
+    "sourceList": {"type": "array", "maxItems": 128, "items": {"$ref": "#/definitions/source"}},
+    "resource": {
+      "type": "object", "additionalProperties": false,
+      "required": ["resourceId", "modelFqcn", "table", "connection", "declarationSource", "tableSource", "connectionSource", "modelImportSource"],
+      "properties": {
+        "resourceId": {"type": "string", "pattern": "^php-eloquent:[0-9a-f]{64}$"},
+        "modelFqcn": {"$ref": "#/definitions/text"}, "table": {"type": "string", "minLength": 1, "maxLength": 256, "pattern": "\\S"},
+        "connection": {"type": ["string", "null"], "minLength": 1, "maxLength": 256, "pattern": "\\S"},
+        "declarationSource": {"$ref": "#/definitions/source"}, "tableSource": {"$ref": "#/definitions/source"},
+        "connectionSource": {"$ref": "#/definitions/nullableSource"}, "modelImportSource": {"$ref": "#/definitions/source"}
+      }
+    },
+    "predicate": {
+      "type": "object", "additionalProperties": false, "required": ["operator", "source", "arguments"],
+      "properties": {
+        "operator": {"enum": ["where", "orWhere", "whereKey"]}, "source": {"$ref": "#/definitions/source"},
+        "arguments": {"type": "array", "minItems": 1, "maxItems": 3, "items": {"$ref": "#/definitions/source"}}
+      }
+    },
+    "operation": {
+      "type": "object", "additionalProperties": false,
+      "required": ["operationId", "resourceId", "api", "handlerRef", "handlerName", "handlerLine", "handlerSource", "source", "modelImportSource", "argumentSources", "predicates", "scopeSources", "dataSource", "relationship"],
+      "properties": {
+        "operationId": {"type": "string", "pattern": "^php-eloquent-op:[0-9a-f]{64}$"},
+        "resourceId": {"type": "string", "pattern": "^php-eloquent:[0-9a-f]{64}$"},
+        "api": {"enum": ["get", "first", "firstOrFail", "find", "findOrFail", "count", "update", "delete", "create"]},
+        "handlerRef": {"$ref": "#/definitions/text"}, "handlerName": {"$ref": "#/definitions/text"}, "handlerLine": {"$ref": "#/definitions/positiveInteger"},
+        "handlerSource": {"$ref": "#/definitions/source"}, "source": {"$ref": "#/definitions/source"}, "modelImportSource": {"$ref": "#/definitions/source"},
+        "argumentSources": {"$ref": "#/definitions/sourceList"}, "scopeSources": {"$ref": "#/definitions/sourceList"},
+        "predicates": {"type": "array", "maxItems": 128, "items": {"$ref": "#/definitions/predicate"}},
+        "dataSource": {"$ref": "#/definitions/nullableSource"},
+        "relationship": {"const": "WORKER_REPORTED_ELOQUENT_CHAIN_NOT_OBJECT_OR_POLICY_PROOF"}
+      }
+    },
+    "route": {
+      "type": "object", "additionalProperties": false,
+      "required": ["routeId", "file", "method", "path", "handlerRef", "handlerName", "handlerLine", "source", "handlerSource", "facadeImportSource", "groupSources", "middlewareSources", "bindingSources", "resolution"],
+      "properties": {
+        "routeId": {"type": "string", "pattern": "^php-route:[0-9a-f]{64}$"}, "file": {"type": "string", "minLength": 1, "maxLength": 1024},
+        "method": {"enum": ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]}, "path": {"$ref": "#/definitions/text"},
+        "handlerRef": {"$ref": "#/definitions/text"}, "handlerName": {"$ref": "#/definitions/text"}, "handlerLine": {"$ref": "#/definitions/positiveInteger"},
+        "source": {"$ref": "#/definitions/source"}, "handlerSource": {"$ref": "#/definitions/source"}, "facadeImportSource": {"$ref": "#/definitions/source"},
+        "groupSources": {"$ref": "#/definitions/sourceList"}, "middlewareSources": {"$ref": "#/definitions/sourceList"}, "bindingSources": {"$ref": "#/definitions/sourceList"},
+        "resolution": {"const": "WORKER_REPORTED_STATIC_REGISTRATION_NOT_MIDDLEWARE_OR_BINDING_EFFECT"}
+      }
+    }
+  }
+}

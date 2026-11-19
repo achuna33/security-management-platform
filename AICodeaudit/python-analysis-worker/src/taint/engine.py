@@ -10,7 +10,11 @@
 from __future__ import annotations
 
 import ast
+import hashlib
+import io
 import re
+import sys
+import tokenize
 
 from ..rules import sinks as sink_catalog
 from ..rules.rulepack import rule_meta
@@ -232,6 +236,33 @@ class FileAnalysis(object):
         self.calls = []
         self.findings = []
         self.framework_hints = set()
+        self.source_bytes = b''
+        self.source_sha256 = None
+        self.line_byte_offsets = []
+        self.decorator_tokens = []
+
+    def method_boundary(self, node, qualified_name):
+        end_line = getattr(node, 'end_lineno', None)
+        end_column = getattr(node, 'end_col_offset', None)
+        if end_line is None or end_column is None:
+            return None
+        start_line = node.lineno
+        start_column = node.col_offset
+        if node.decorator_list:
+            first_line = min(decorator.lineno for decorator in node.decorator_list)
+            candidates = [position for position in self.decorator_tokens
+                          if position[0] <= first_line and position[1] == node.col_offset]
+            if not candidates:
+                return None
+            start_line, start_column = max(candidates)
+        return {
+            'contractVersion': 2, 'file': self.rel, 'methodName': node.name,
+            'qualifiedName': qualified_name, 'sourceSha256': self.source_sha256,
+            'byteStart': self.line_byte_offsets[start_line - 1] + start_column,
+            'byteEndExclusive': self.line_byte_offsets[end_line - 1] + end_column,
+            'parser': 'python/ast', 'parserVersion': sys.version.split()[0],
+            'parseStatus': 'PARSED', 'bodyState': 'BODY_PRESENT',
+        }
 
     # ---- import / 名字解析 -------------------------------------------------
 
@@ -387,6 +418,7 @@ class ModuleIndexer(ast.NodeVisitor):
             'file': self.a.rel,
             'startLine': _lineno(node),
             'signature': '%s(%s)' % (node.name, ', '.join(sig_parts)),
+            'sourceBoundary': self.a.method_boundary(node, qual),
         })
         for dec in node.decorator_list:
             self._collect_decorator_route(info, dec)
@@ -1204,9 +1236,15 @@ class PatternDetector(ast.NodeVisitor):
 
 # ---- 文件分析入口 ------------------------------------------------------------
 
-def analyze_file(rel, source, options=None):
+def analyze_file(rel, source, options=None, authorization=None):
     """分析单个 .py 文件 → (analysis, parse_errors)。"""
     analysis = FileAnalysis(rel, options or {})
+    analysis.source_bytes = source.encode('utf-8')
+    analysis.source_sha256 = hashlib.sha256(analysis.source_bytes).hexdigest()
+    offset = 0
+    for source_line in analysis.source_bytes.split(b'\n'):
+        analysis.line_byte_offsets.append(offset)
+        offset += len(source_line) + 1
     try:
         tree = ast.parse(source, filename=rel)
     except SyntaxError as err:
@@ -1214,6 +1252,10 @@ def analyze_file(rel, source, options=None):
     except Exception as err:  # noqa: BLE001 - 任意解析异常都要转 parseErrors
         return analysis, [{'file': rel, 'message': 'ParseError: %s' % err}]
 
+    analysis.decorator_tokens = [token.start for token in tokenize.generate_tokens(io.StringIO(source).readline)
+                                 if token.type == tokenize.OP and token.string == '@']
+    if authorization is not None:
+        authorization.collect(rel, source, tree, analysis)
     indexer = ModuleIndexer(analysis)
     indexer.run(tree)
 

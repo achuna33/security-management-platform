@@ -71,6 +71,7 @@ final class FactsSharder
                 $shards[$idx][$section][] = $row;
             }
         }
+        if (array_key_exists('businessRelationFacts', $facts)) { $shards[0]['businessRelationFacts'] = $facts['businessRelationFacts']; }
         $shards[0]['shardFiles'] = $count; // 客户端合并锚点（片 0 为标头权威）
         return $shards;
     }
@@ -97,6 +98,9 @@ final class FactsSharder
         }
         $hasIncremental = array_key_exists('incremental', $shards[0]);
         foreach ($shards as $i => $shard) {
+            if (array_key_exists('businessRelationFacts', $shard) && ($i !== 0 || !is_array($shard['businessRelationFacts']) || array_is_list($shard['businessRelationFacts']))) {
+                throw new \InvalidArgumentException('业务事实只能由片0提供');
+            }
             if ((int) ($shard['shardIndex'] ?? -1) !== $i
                 || (int) ($shard['shardCount'] ?? 0) !== $expectedCount
                 || (string) ($shard['schemaVersion'] ?? '') !== $schema
@@ -122,6 +126,7 @@ final class FactsSharder
         if (isset($shards[0]['incremental'])) {
             $merged['incremental'] = $shards[0]['incremental'];
         }
+        if (array_key_exists('businessRelationFacts', $shards[0])) { $merged['businessRelationFacts'] = $shards[0]['businessRelationFacts']; }
         foreach ($shards as $shard) {
             foreach (['symbols', 'routes', 'calls', 'findings', 'parseErrors'] as $section) {
                 foreach ((array) ($shard[$section] ?? []) as $row) {

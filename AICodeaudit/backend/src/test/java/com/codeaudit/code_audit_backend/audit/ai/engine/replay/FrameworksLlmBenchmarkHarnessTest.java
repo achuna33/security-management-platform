@@ -138,13 +138,13 @@ class FrameworksLlmBenchmarkHarnessTest {
 
         JSONObject gk = report.getJSONObject("modes").getJSONObject("GATEKEEPER");
         assertEquals(1.0D, gk.getDoubleValue("overallRecall"), 1e-9, "stub 确认全部候选 → GK 召回 1.0");
-        // falsePositiveRate = FP/总报出：safe 6 例全误确认、总报出 16 → 0.375
-        assertEquals(safeTotal / (double) seeds.size(), gk.getDoubleValue("falsePositiveRate"), 1e-9,
-                "safe 全部误确认 → FP率=safe 占比");
+        assertEquals(1.0D, gk.getDoubleValue("falsePositiveRate"), 1e-9,
+                "FPR使用FP/(FP+TN)，不是FP/全部样本");
 
         JSONObject roam = report.getJSONObject("modes").getJSONObject("PLAN_ROAM");
-        assertEquals(safeTotal / (double) seeds.size(), roam.getDoubleValue("overallRecall"), 1e-9,
-                "巡检答案不含锚点 → 漏洞样本全 miss，召回应恰为 safe 误标占比");
+        assertEquals(0.0D, roam.getDoubleValue("overallRecall"), 1e-9,
+                "安全样本告警不能贡献正例召回");
+        assertEquals(seeds.size(), roam.getIntValue("caseAlerts"));
 
         // byFramework：netty 维度（1 vuln + 1 safe）——GK 全确认 tp=1/fp=1；
         // ROAM 漏洞样本锚点 miss → fn=1、safe 误报 → fp=1
@@ -156,7 +156,7 @@ class FrameworksLlmBenchmarkHarnessTest {
         assertEquals(1, roamNetty.getIntValue("fn"));
         assertEquals(1, roamNetty.getIntValue("fp"));
 
-        assertEquals("COMPLETE_JAVA_FRAMEWORKS", report.getJSONObject("scope").getString("displayStatus"));
+        assertEquals("COMPLETE_LEGACY_DIAGNOSTIC", report.getJSONObject("scope").getString("displayStatus"));
     }
 
     private static JSONObject find(String sampleId) throws Exception {

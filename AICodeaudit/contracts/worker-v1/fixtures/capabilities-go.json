@@ -5,7 +5,7 @@
   "auditDialect": {
     "language": "go",
     "engine": "GO_DEEP",
-    "engineVersion": "go-deep-ast/0.3.0",
+    "engineVersion": "go-deep-ast/0.4.0",
     "signatureDialect": "go-logical-v1",
     "supplementFence": "go",
     "logicalIdPrefix": "go:"

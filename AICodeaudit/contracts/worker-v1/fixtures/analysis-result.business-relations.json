@@ -1,0 +1,16 @@
+{
+  "analysisRunId": "authz-resource-contract",
+  "state": "COMPLETED",
+  "engine": "JAVA_DEEP",
+  "analyzerVersion": "java-analysis-worker-0.17.0",
+  "findings": [],
+  "callGraph": { "nodes": [], "edges": [] },
+  "businessRelationFacts": {
+    "schemaVersion": "business-relation-graph/1",
+    "adapterVersion": "java-business-relations/1",
+    "completeness": "PARTIAL",
+    "resources": [],
+    "operations": [],
+    "discoveryDebts": ["RELATION_CONNECTION_AND_RUNTIME_BINDING_UNRESOLVED"]
+  }
+}

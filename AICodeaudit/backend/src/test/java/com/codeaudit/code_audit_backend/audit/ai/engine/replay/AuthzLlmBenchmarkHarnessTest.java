@@ -142,12 +142,16 @@ class AuthzLlmBenchmarkHarnessTest {
 
         JSONObject gk = report.getJSONObject("modes").getJSONObject("GATEKEEPER");
         assertEquals(1.0D, gk.getDoubleValue("overallRecall"), 1e-9, "stub 确认全部候选 → GK 召回 1.0");
-        assertEquals(safeTotal / (double) seeds.size(), gk.getDoubleValue("falsePositiveRate"), 1e-9,
-                "safe 全部误确认 → FP率=safe 占比");
+        assertEquals(1.0D, gk.getDoubleValue("falsePositiveRate"), 1e-9,
+                "FPR使用FP/(FP+TN)，不是FP/全部样本");
 
         JSONObject roam = report.getJSONObject("modes").getJSONObject("PLAN_ROAM");
-        assertEquals(safeTotal / (double) seeds.size(), roam.getDoubleValue("overallRecall"), 1e-9,
-                "巡检答案不含锚点 → 漏洞样本全 miss，召回应恰为 safe 误标占比");
+        assertEquals(0.0D, roam.getDoubleValue("overallRecall"), 1e-9,
+                "正例锚点未命中，安全样本告警不能贡献召回");
+        assertEquals(seeds.size(), roam.getIntValue("caseAlerts"));
+        assertEquals(vulnTotal, roam.getIntValue("falseNegativeCases"));
+        assertEquals(LlmBenchmarkDiagnosticScoring.VERSION, report.getJSONObject("scoring").getString("version"));
+        assertFalse(report.getJSONObject("scoring").getBooleanValue("independentSemanticAcceptance"));
 
         // byGroup：idor 维度 vuln 5 + safe 2——GK 全确认 tp=5/fp=2；ROAM 锚点 miss fn=5、safe 误报 fp=2
         JSONObject gkIdor = report.getJSONObject("byGroup").getJSONObject("GATEKEEPER").getJSONObject("idor");
@@ -158,7 +162,7 @@ class AuthzLlmBenchmarkHarnessTest {
         assertEquals(5, roamIdor.getIntValue("fn"));
         assertEquals(2, roamIdor.getIntValue("fp"));
 
-        assertEquals("COMPLETE_AUTHZ_LOGIC", report.getJSONObject("scope").getString("displayStatus"));
+        assertEquals("COMPLETE_LEGACY_DIAGNOSTIC", report.getJSONObject("scope").getString("displayStatus"));
     }
 
     private static JSONObject find(String sampleId) throws Exception {

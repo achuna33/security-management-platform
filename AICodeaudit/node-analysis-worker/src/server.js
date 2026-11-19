@@ -86,6 +86,7 @@ function startServer(port, token) {
         engine: 'NODE_SAST',
         language: 'javascript',
         capabilities: [{ id: 'analysis.runs' }],
+        authorizationFacts: { schemaVersion: 'node-express-prisma-facts/3', adapterVersion: 'node-express-prisma/3', completeness: 'PARTIAL' },
       });
     }
     if (req.method === 'POST' && url === '/worker/v1/analysis-runs') {
@@ -198,6 +199,7 @@ function execute(run, body) {
       state: 'COMPLETED',
       engine: 'NODE_SAST',
       facts: facts,
+      businessRelationFacts: facts.businessRelationFacts,
     };
     appendLog(run.id, '分析完成 facts键数=' + Object.keys(facts || {}).length);
   } catch (e) {

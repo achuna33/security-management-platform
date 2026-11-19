@@ -7,7 +7,7 @@
     "node-analyze": "./bin/node-analyze"
   },
   "scripts": {
-    "test": "node src/heartbeat.test.js && node src/pipeline.test.js"
+    "test": "node src/heartbeat.test.js && node src/pipeline.test.js && node src/source-boundary.test.js && node src/authorization-facts.test.js && node src/prisma-query-constraints.test.js && node src/value-relations.test.js && node src/lexical-recheck.test.js && node src/authorization-http.test.js"
   },
   "dependencies": {
     "typescript": "^5.6.3"

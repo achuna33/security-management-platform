@@ -88,6 +88,19 @@ public class AgentGraphRunner {
     /** 工具输出字符上限（对齐 NATIVE 内循环 maxCharsPerRound，防工具直出撑爆上下文）。 */
     public static final int DEFAULT_MAX_TOOL_OUTPUT_CHARS = 24000;
     private int maxToolOutputChars = DEFAULT_MAX_TOOL_OUTPUT_CHARS;
+    private final com.codeaudit.code_audit_backend.audit.ai.evidence.EvidenceDeliveryLedger evidenceDeliveryLedger =
+            new com.codeaudit.code_audit_backend.audit.ai.evidence.EvidenceDeliveryLedger();
+
+    public com.codeaudit.code_audit_backend.audit.ai.evidence.EvidenceDeliveryLedger getEvidenceDeliveryLedger() {
+        return evidenceDeliveryLedger;
+    }
+
+    private java.util.Collection<com.codeaudit.code_audit_backend.audit.ai.evidence.SourceEvidenceBundle> initialSourceEvidence;
+
+    public AgentGraphRunner setInitialSourceEvidence(
+            java.util.Collection<com.codeaudit.code_audit_backend.audit.ai.evidence.SourceEvidenceBundle> sources) {
+        initialSourceEvidence = sources; return this;
+    }
     /** W2/TODO-167：上下文治理（null=关闭——默认，零行为漂移）。 */
     private ContextGovernor contextGovernor;
     /** W3/TODO-168：单轮失败就地恢复（默认 false=现状：错误即终止整 run，丢弃 N-1 轮）。 */
@@ -203,6 +216,8 @@ public class AgentGraphRunner {
                                   StreamDeltaListener listener,
                                   GraphListener graphListener,
                                   List<AuditLlmMessage> seedMessages) {
+        evidenceDeliveryLedger.reset();
+        evidenceDeliveryLedger.registerInitialSources(initialSourceEvidence);
         List<AuditLlmMessage> messages = new ArrayList<AuditLlmMessage>();
         if (seedMessages != null) {
             messages.addAll(seedMessages);
@@ -241,6 +256,7 @@ public class AgentGraphRunner {
                 wallClock.setError("整 run 墙钟预算耗尽（" + (runTimeoutMs / 1000)
                         + "s）——Provider 响应过慢或反复超时，本轮显式终止");
                 wallClock.setErrorCode(RUN_WALL_CLOCK_CODE);
+                wallClock.setEvidenceDelivery(evidenceDeliveryLedger.report());
                 log.warn("[AgentGraph] {} run={} 轮次 {}——已用 {}ms 超预算 {}ms",
                         RUN_WALL_CLOCK_CODE, runId, turn,
                         runTimeoutMs - (runDeadline - System.currentTimeMillis()), runTimeoutMs);
@@ -259,6 +275,7 @@ public class AgentGraphRunner {
                     overflow.setError("上下文压缩后仍超过窗口预算（载体+近窗即超限），显式终止");
                     overflow.setTurnBudgetExhausted(false);
                     overflow.setContextCompactions(contextGovernor.getCompactionCount() + contextCompactRetries);
+                    overflow.setEvidenceDelivery(evidenceDeliveryLedger.report());
                     return overflow;
                 }
             }
@@ -282,7 +299,10 @@ public class AgentGraphRunner {
             // null 结果必然 NPE，且该 NPE 会被上层 PI→NATIVE 兜底吞掉降级，错误被双重掩盖
             if (result == null) {
                 NativeAgentOutcome nullOutcome = OutcomeAdapter.toOutcome(messages, null, null, llmCalls);
+                nullOutcome.setTokensIn(tokensInTotal);
+                nullOutcome.setTokensOut(tokensOutTotal);
                 nullOutcome.setTurnBudgetExhausted(false); // 异常终止非预算耗尽
+                nullOutcome.setEvidenceDelivery(evidenceDeliveryLedger.report());
                 if (contextGovernor != null) {
                     nullOutcome.setContextCompactions(contextGovernor.getCompactionCount());
                 }
@@ -368,6 +388,7 @@ public class AgentGraphRunner {
                 }
                 String output = toolbox.dispatch(call.getName(), toolArgs);
                 String cappedOutput = AgentToolbox.capOutput(output, maxToolOutputChars);
+                evidenceDeliveryLedger.record(call.getId(), call.getName(), cappedOutput);
                 boolean toolOk = output != null && !output.trim().isEmpty()
                         && !output.startsWith("UNKNOWN_TOOL")
                         && !output.startsWith("TOOL_ERROR");
@@ -403,13 +424,15 @@ public class AgentGraphRunner {
             if (contextGovernor == null || !contextGovernor.isOverflowAfterCompaction()) {
                 AuditLlmResult harvest = executeTurn(messages, new JSONArray(), listener, true);
                 llmCalls++;
+                if (harvest != null) {
+                    tokensInTotal += harvest.getPromptTokens() != null ? harvest.getPromptTokens().longValue() : 0;
+                    tokensOutTotal += harvest.getCompletionTokens() != null ? harvest.getCompletionTokens().longValue() : 0;
+                }
                 boolean harvestOk = harvest != null && !harvest.isTimedOut()
                         && (harvest.getError() == null || harvest.getError().trim().isEmpty());
                 if (harvestOk) {
                     lastResult = harvest;
                     turnBudgetExhausted = false;
-                    tokensInTotal += harvest.getPromptTokens() != null ? harvest.getPromptTokens().longValue() : 0;
-                    tokensOutTotal += harvest.getCompletionTokens() != null ? harvest.getCompletionTokens().longValue() : 0;
                     messages.add(AuditLlmMessage.assistantTools(harvest.getFullAnswer(), harvest.getToolCalls()));
                     emitMessage(policy.getMaxTurns(), messages.get(messages.size() - 1), harvest, null);
                 }
@@ -420,6 +443,7 @@ public class AgentGraphRunner {
         outcome.setTokensIn(tokensInTotal);
         outcome.setTokensOut(tokensOutTotal);
         outcome.setTurnBudgetExhausted(turnBudgetExhausted);
+        outcome.setEvidenceDelivery(evidenceDeliveryLedger.report());
         int totalCompactions = contextCompactRetries
                 + (contextGovernor != null ? contextGovernor.getCompactionCount() : 0);
         if (totalCompactions > 0) {
@@ -442,6 +466,7 @@ public class AgentGraphRunner {
 
     private AuditLlmResult executeTurn(List<AuditLlmMessage> messages, JSONArray toolDefs,
                                        StreamDeltaListener listener, boolean finalTurn) {
+        evidenceDeliveryLedger.beforeSend(messages);
         if (turnRunner instanceof SkillEngineStreamingTurnRunner && listener != null) {
             return ((SkillEngineStreamingTurnRunner) turnRunner)
                     .completeStream(messages, toolDefs, listener);

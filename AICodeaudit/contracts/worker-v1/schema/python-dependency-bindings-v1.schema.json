@@ -1,0 +1,80 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "worker-v1/python-dependency-bindings-v1.schema.json",
+  "title": "Source-bound dependency and return/raise candidates, not identity or control proof",
+  "type": "object", "additionalProperties": false,
+  "required": ["schemaVersion", "resolution", "reasonCodes", "roots", "bindings", "relationship"],
+  "properties": {
+    "schemaVersion": {"const": "python-dependency-bindings/1"},
+    "resolution": {"enum": ["SOURCE_BOUND_DEPENDENCY_CANDIDATES", "PARTIAL", "UNRESOLVED"]},
+    "reasonCodes": {"type": "array", "maxItems": 32, "uniqueItems": true, "items": {"$ref": "#/definitions/reason"}},
+    "roots": {"type": "array", "maxItems": 64, "items": {"$ref": "#/definitions/root"}},
+    "bindings": {"type": "array", "maxItems": 64, "items": {"$ref": "#/definitions/binding"}},
+    "relationship": {"const": "WORKER_REPORTED_DEPENDENCY_AND_EXIT_SOURCES_NOT_IDENTITY_POLICY_OR_CONTROL_PROOF"}
+  },
+  "allOf": [
+    {"if": {"properties": {"resolution": {"const": "SOURCE_BOUND_DEPENDENCY_CANDIDATES"}}}, "then": {"properties": {"reasonCodes": {"maxItems": 0}}}},
+    {"if": {"properties": {"resolution": {"const": "PARTIAL"}}}, "then": {"properties": {"reasonCodes": {"minItems": 1}}}},
+    {"if": {"properties": {"resolution": {"const": "UNRESOLVED"}}}, "then": {"properties": {"roots": {"maxItems": 0}, "bindings": {"maxItems": 0}, "reasonCodes": {"enum": [["DEPENDENCY_GRAPH_LIMIT"], ["DEPENDENCY_GRAPH_IDENTIFIER_UNRESOLVED"]]}}}}
+  ],
+  "definitions": {
+    "source": {"$ref": "python-fastapi-sqlalchemy-facts-v1.schema.json#/definitions/source"},
+    "optionalSource": {"anyOf": [{"type": "null"}, {"$ref": "#/definitions/source"}]},
+    "name": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z_0-9]{0,255}$"},
+    "ref": {"type": "string", "pattern": "^python-dependency:[0-9a-f]{64}$"},
+    "reason": {"enum": ["CONFLICTING_DEPENDENCY_DECLARATIONS", "DEPENDENCY_OPTIONS_UNRESOLVED", "IMPLICIT_PROVIDER_UNRESOLVED", "EXTERNAL_OR_DYNAMIC_PROVIDER_UNRESOLVED", "DEPENDENCY_DEPTH_LIMIT", "DEPENDENCY_CYCLE_UNRESOLVED", "PROVIDER_DECORATOR_EFFECT_UNRESOLVED", "PROVIDER_FLOW_LIMIT", "PROVIDER_CONTROL_SHAPE_UNRESOLVED", "PROVIDER_SOURCE_UNRESOLVED", "DEPENDENCY_GRAPH_LIMIT", "DEPENDENCY_GRAPH_IDENTIFIER_UNRESOLVED"]},
+    "root": {
+      "type": "object", "additionalProperties": false,
+      "required": ["parameterName", "parameterSource", "bindingRef"],
+      "properties": {"parameterName": {"$ref": "#/definitions/name"}, "parameterSource": {"$ref": "#/definitions/source"}, "bindingRef": {"$ref": "#/definitions/ref"}}
+    },
+    "option": {
+      "type": "object", "additionalProperties": false,
+      "required": ["name", "source"],
+      "properties": {"name": {"enum": ["use_cache", "scope", "scopes"]}, "source": {"$ref": "#/definitions/source"}}
+    },
+    "binding": {
+      "type": "object", "additionalProperties": false,
+      "required": ["bindingRef", "parameterName", "parameterSource", "ownerSource", "declarationKind", "annotationSource", "annotationImportSource", "typeSource", "dependencySource", "dependencyImportSource", "api", "providerExpressionSource", "providerName", "providerSource", "providerImportSources", "options", "dependencyRefs", "providerFlow", "resolution", "reasonCode"],
+      "properties": {
+        "bindingRef": {"$ref": "#/definitions/ref"}, "parameterName": {"$ref": "#/definitions/name"},
+        "parameterSource": {"$ref": "#/definitions/source"}, "ownerSource": {"$ref": "#/definitions/source"},
+        "declarationKind": {"enum": ["DEFAULT", "ANNOTATED"]},
+        "annotationSource": {"$ref": "#/definitions/optionalSource"}, "annotationImportSource": {"$ref": "#/definitions/optionalSource"}, "typeSource": {"$ref": "#/definitions/optionalSource"},
+        "dependencySource": {"$ref": "#/definitions/source"}, "dependencyImportSource": {"$ref": "#/definitions/source"},
+        "api": {"enum": ["Depends", "Security"]}, "providerExpressionSource": {"$ref": "#/definitions/optionalSource"},
+        "providerName": {"anyOf": [{"type": "null"}, {"$ref": "#/definitions/name"}]}, "providerSource": {"$ref": "#/definitions/optionalSource"},
+        "providerImportSources": {"type": "array", "maxItems": 32, "items": {"$ref": "#/definitions/source"}},
+        "options": {"type": "array", "maxItems": 8, "items": {"$ref": "#/definitions/option"}},
+        "dependencyRefs": {"type": "array", "maxItems": 64, "uniqueItems": true, "items": {"$ref": "#/definitions/ref"}},
+        "providerFlow": {"$ref": "#/definitions/flow"},
+        "resolution": {"enum": ["LOCAL_PROVIDER_CANDIDATE", "UNRESOLVED"]},
+        "reasonCode": {"anyOf": [{"type": "null"}, {"$ref": "#/definitions/reason"}]}
+      },
+      "allOf": [{"if": {"properties": {"resolution": {"const": "LOCAL_PROVIDER_CANDIDATE"}}}, "then": {"properties": {"reasonCode": {"type": "null"}, "providerSource": {"type": "object"}, "providerName": {"type": "string"}}}, "else": {"properties": {"reasonCode": {"type": "string"}}}}]
+    },
+    "flow": {
+      "type": "object", "additionalProperties": false,
+      "required": ["resolution", "reasonCode", "exits"],
+      "properties": {
+        "resolution": {"enum": ["SOURCE_BOUND_RETURN_RAISE_CANDIDATES", "UNRESOLVED"]},
+        "reasonCode": {"anyOf": [{"type": "null"}, {"$ref": "#/definitions/reason"}]},
+        "exits": {"type": "array", "maxItems": 32, "items": {"$ref": "#/definitions/exit"}}
+      },
+      "allOf": [{"if": {"properties": {"resolution": {"const": "UNRESOLVED"}}}, "then": {"properties": {"reasonCode": {"type": "string"}, "exits": {"maxItems": 0}}}, "else": {"properties": {"reasonCode": {"type": "null"}}}}]
+    },
+    "exit": {
+      "type": "object", "additionalProperties": false,
+      "required": ["kind", "source", "valueSource", "guards"],
+      "properties": {
+        "kind": {"enum": ["RETURN", "RAISE"]}, "source": {"$ref": "#/definitions/source"}, "valueSource": {"$ref": "#/definitions/optionalSource"},
+        "guards": {"type": "array", "maxItems": 8, "items": {"$ref": "#/definitions/guard"}}
+      }
+    },
+    "guard": {
+      "type": "object", "additionalProperties": false,
+      "required": ["source", "testSource", "branch"],
+      "properties": {"source": {"$ref": "#/definitions/source"}, "testSource": {"$ref": "#/definitions/source"}, "branch": {"enum": ["BODY", "ELSE"]}}
+    }
+  }
+}

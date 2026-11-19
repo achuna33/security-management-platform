@@ -1,0 +1,201 @@
+{
+  "analysisRunId": "node-authorization-fixture",
+  "state": "COMPLETED",
+  "engine": "NODE_SAST",
+  "analyzerVersion": "node-analysis-worker/1",
+  "findings": [],
+  "callGraph": {
+    "nodes": [
+      {
+        "kind": "const-fn",
+        "name": "file-scope",
+        "logicalId": "js:orders.js#file-scope#5",
+        "file": "orders.js",
+        "startLine": 5,
+        "sourceBoundary": {
+          "contractVersion": 2,
+          "file": "orders.js",
+          "methodName": "file-scope",
+          "qualifiedName": "file-scope",
+          "sourceSha256": "6d51eedd872317bc06736e222ff04c773bc9bc95eed5e77c7b9cba5c4add3764",
+          "byteStart": 163,
+          "byteEndExclusive": 268,
+          "parser": "typescript-api",
+          "parserVersion": "5.9.3",
+          "parseStatus": "PARSED",
+          "bodyState": "BODY_PRESENT"
+        }
+      }
+    ],
+    "edges": [
+      {
+        "callerLogicalId": "js:orders.js#file-scope#5",
+        "calleeLogicalId": null,
+        "kind": "call",
+        "line": 5,
+        "file": "orders.js",
+        "calleeText": "res.json"
+      },
+      {
+        "callerLogicalId": "js:orders.js#file-scope#5",
+        "calleeLogicalId": null,
+        "kind": "call",
+        "line": 5,
+        "file": "orders.js",
+        "calleeText": "db.order.findMany"
+      }
+    ]
+  },
+  "businessRelationFacts": {
+    "schemaVersion": "node-express-prisma-facts/1",
+    "adapterVersion": "node-express-prisma/1",
+    "completeness": "PARTIAL",
+    "resources": [
+      {
+        "resourceId": "node-prisma:64390bc689891691c83c98a08a410207c56f63dc1fa1df800b358608ceb4fc4c",
+        "clientName": "db",
+        "delegate": "order",
+        "clientSource": {
+          "file": "orders.js",
+          "sourceSha256": "6d51eedd872317bc06736e222ff04c773bc9bc95eed5e77c7b9cba5c4add3764",
+          "byteStart": 125,
+          "byteEndExclusive": 142,
+          "line": 4,
+          "column": 7,
+          "endLine": 4,
+          "endColumnExclusive": 24,
+          "nodeKind": "VariableDeclaration"
+        },
+        "importSource": {
+          "file": "orders.js",
+          "sourceSha256": "6d51eedd872317bc06736e222ff04c773bc9bc95eed5e77c7b9cba5c4add3764",
+          "byteStart": 42,
+          "byteEndExclusive": 94,
+          "line": 2,
+          "column": 7,
+          "endLine": 2,
+          "endColumnExclusive": 59,
+          "nodeKind": "VariableDeclaration"
+        }
+      }
+    ],
+    "operations": [
+      {
+        "operationId": "node-prisma-op:fbb51b97d85ad471f2c6f227ca441952fc15c4ae7322efa01566859b6ad5d67d",
+        "resourceId": "node-prisma:64390bc689891691c83c98a08a410207c56f63dc1fa1df800b358608ceb4fc4c",
+        "api": "findMany",
+        "handlerRef": "js:orders.js#file-scope#5",
+        "handlerName": "file-scope",
+        "handlerLine": 5,
+        "handlerSource": {
+          "file": "orders.js",
+          "sourceSha256": "6d51eedd872317bc06736e222ff04c773bc9bc95eed5e77c7b9cba5c4add3764",
+          "byteStart": 163,
+          "byteEndExclusive": 268,
+          "line": 5,
+          "column": 20,
+          "endLine": 5,
+          "endColumnExclusive": 125,
+          "nodeKind": "ArrowFunction"
+        },
+        "source": {
+          "file": "orders.js",
+          "sourceSha256": "6d51eedd872317bc06736e222ff04c773bc9bc95eed5e77c7b9cba5c4add3764",
+          "byteStart": 207,
+          "byteEndExclusive": 264,
+          "line": 5,
+          "column": 64,
+          "endLine": 5,
+          "endColumnExclusive": 121,
+          "nodeKind": "CallExpression"
+        },
+        "argumentSource": {
+          "file": "orders.js",
+          "sourceSha256": "6d51eedd872317bc06736e222ff04c773bc9bc95eed5e77c7b9cba5c4add3764",
+          "byteStart": 225,
+          "byteEndExclusive": 263,
+          "line": 5,
+          "column": 82,
+          "endLine": 5,
+          "endColumnExclusive": 120,
+          "nodeKind": "ObjectLiteralExpression"
+        },
+        "whereSource": {
+          "file": "orders.js",
+          "sourceSha256": "6d51eedd872317bc06736e222ff04c773bc9bc95eed5e77c7b9cba5c4add3764",
+          "byteStart": 233,
+          "byteEndExclusive": 262,
+          "line": 5,
+          "column": 90,
+          "endLine": 5,
+          "endColumnExclusive": 119,
+          "nodeKind": "ObjectLiteralExpression"
+        },
+        "dataSource": null,
+        "awaited": true,
+        "relationship": "WORKER_REPORTED_PRISMA_OPERATION_NOT_OBJECT_OR_POLICY_PROOF"
+      }
+    ],
+    "routes": [
+      {
+        "routeId": "node-route:ddd39ebdb002efa526baeebd70fcea7405b77c18423fcea85ef45ff026eefda1",
+        "file": "orders.js",
+        "method": "GET",
+        "path": "/orders",
+        "handlerRef": "js:orders.js#file-scope#5",
+        "handlerName": "file-scope",
+        "handlerLine": 5,
+        "source": {
+          "file": "orders.js",
+          "sourceSha256": "6d51eedd872317bc06736e222ff04c773bc9bc95eed5e77c7b9cba5c4add3764",
+          "byteStart": 144,
+          "byteEndExclusive": 269,
+          "line": 5,
+          "column": 1,
+          "endLine": 5,
+          "endColumnExclusive": 126,
+          "nodeKind": "CallExpression"
+        },
+        "handlerSource": {
+          "file": "orders.js",
+          "sourceSha256": "6d51eedd872317bc06736e222ff04c773bc9bc95eed5e77c7b9cba5c4add3764",
+          "byteStart": 163,
+          "byteEndExclusive": 268,
+          "line": 5,
+          "column": 20,
+          "endLine": 5,
+          "endColumnExclusive": 125,
+          "nodeKind": "ArrowFunction"
+        },
+        "routerSource": {
+          "file": "orders.js",
+          "sourceSha256": "6d51eedd872317bc06736e222ff04c773bc9bc95eed5e77c7b9cba5c4add3764",
+          "byteStart": 102,
+          "byteEndExclusive": 117,
+          "line": 3,
+          "column": 7,
+          "endLine": 3,
+          "endColumnExclusive": 22,
+          "nodeKind": "VariableDeclaration"
+        },
+        "expressImportSource": {
+          "file": "orders.js",
+          "sourceSha256": "6d51eedd872317bc06736e222ff04c773bc9bc95eed5e77c7b9cba5c4add3764",
+          "byteStart": 6,
+          "byteEndExclusive": 34,
+          "line": 1,
+          "column": 7,
+          "endLine": 1,
+          "endColumnExclusive": 35,
+          "nodeKind": "VariableDeclaration"
+        },
+        "mountSources": [],
+        "middlewareSources": [],
+        "resolution": "SOURCE_BOUND_REGISTRATION_CANDIDATE_NOT_CONTROL_PROOF"
+      }
+    ],
+    "discoveryDebts": [
+      "RUNTIME_INSTANCE_SUBJECT_TENANT_POLICY_AND_CONTROL_EFFECT_UNRESOLVED"
+    ]
+  }
+}

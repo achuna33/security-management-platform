@@ -5,7 +5,7 @@
   "auditDialect": {
     "language": "java",
     "engine": "JAVA_DEEP",
-    "engineVersion": "java-analysis-worker-0.15.0",
+    "engineVersion": "java-analysis-worker-0.21.0",
     "signatureDialect": "jni-v1",
     "supplementFence": "java",
     "logicalIdPrefix": null

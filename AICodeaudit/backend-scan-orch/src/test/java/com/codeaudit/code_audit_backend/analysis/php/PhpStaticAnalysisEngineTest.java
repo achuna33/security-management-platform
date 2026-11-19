@@ -139,6 +139,27 @@ class PhpStaticAnalysisEngineTest {
     }
 
     @Test
+    void workerPathCarriesStrictNativeAuthorizationFactsIntoAnalysisResult() throws Exception {
+        Path artifact = tempDir.resolve("src"); Files.createDirectories(artifact);
+        when(workerClient.localAvailable()).thenReturn(true);
+        when(phpProjectDetector.detect(any(Path.class))).thenReturn(detection());
+        com.fasterxml.jackson.databind.ObjectMapper mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        Path fixture = java.nio.file.Paths.get(System.getProperty("contract.dir", "../contracts/worker-v1/fixtures"), "analysis-result.php-authorization.json");
+        Map<String, Object> envelope = mapper.readValue(Files.readAllBytes(fixture), Map.class);
+        Map<String, Object> facts = new java.util.LinkedHashMap<>(PhpFactImportServiceTest.cannedFacts());
+        facts.put("businessRelationFacts", envelope.get("businessRelationFacts"));
+        when(workerClient.analyze(any(Path.class), eq("LARAVEL"), any(), any(), any(), any())).thenReturn(facts);
+        when(callGraphPersistenceService.buildGraph(any(PhpFactsIndex.class))).thenReturn(newGraphStub());
+        when(findingPersistenceService.persistDetailed(any(), any())).thenReturn(persistStats(1, 1, 1));
+        AnalysisHandle handle = engine.submit(request(artifact));
+        assertEquals(AnalysisState.COMPLETED, handle.getState());
+        AnalysisResult result = engine.collect(handle.getAnalysisRunId());
+        assertEquals(mapper.valueToTree(envelope.get("businessRelationFacts")), mapper.valueToTree(result.getBusinessRelationFacts()));
+        assertEquals("php-laravel-eloquent-facts/1", result.getBusinessRelationFacts().get("schemaVersion"));
+        assertNotNull(result.getCallGraph());
+    }
+
+    @Test
     void workerFailureFallsBackWithRedLineDecorations() throws IOException {
         Path artifact = tempDir.resolve("src");
         Files.createDirectories(artifact);

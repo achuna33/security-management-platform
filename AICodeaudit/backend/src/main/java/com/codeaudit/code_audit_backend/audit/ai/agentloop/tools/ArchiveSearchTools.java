@@ -165,8 +165,11 @@ public final class ArchiveSearchTools {
 
             @Override
             public String description() {
-                return "读取项目制品内源文件。参数 path：zip 内文件路径（如 src/main/java/Foo.java），"
-                        + "或类简单名（如 Foo——唯一命中时回传整类源码）。";
+                return "读取制品内源码并返回来源摘要、实际范围与交付回执。path 为精确归档路径或唯一类简单名；"
+                        + "可指定 startLine/startColumn/endLine/maxChars，行列从1开始，列按UTF-16字符计。"
+                        + "有 nextLine/nextColumn 时用其续读；WINDOW 或 truncated 不表示完整方法。"
+                        + "可指定 methodName 与可选 anchorLine；Java 本地解析，其余受支持语言仅使用快照绑定的 AST 边界。"
+                        + "边界缺失、歧义或哈希不匹配时不返回完整方法证明。";
             }
 
             @Override
@@ -178,6 +181,15 @@ public final class ArchiveSearchTools {
                 path.put("type", "string");
                 path.put("description", "文件路径或类简单名");
                 properties.put("path", path);
+                JSONObject methodName = new JSONObject();
+                methodName.put("type", "string");
+                properties.put("methodName", methodName);
+                for (String name : Arrays.asList("startLine", "startColumn", "endLine", "maxChars", "anchorLine")) {
+                    JSONObject number = new JSONObject();
+                    number.put("type", "integer");
+                    number.put("minimum", 1);
+                    properties.put(name, number);
+                }
                 schema.put("properties", properties);
                 schema.put("required", new JSONArray(Arrays.asList("path")));
                 return schema;
@@ -190,11 +202,20 @@ public final class ArchiveSearchTools {
                     return "参数 path 必填";
                 }
                 String hint = String.valueOf(pathArg).trim();
+                int startLine = positiveInt(args, "startLine", 1);
+                int startColumn = positiveInt(args, "startColumn", 1);
+                int endLine = positiveInt(args, "endLine", Integer.MAX_VALUE);
+                int maxChars = positiveInt(args, "maxChars", 12000);
+                String method = args != null && args.get("methodName") instanceof String
+                        ? (String) args.get("methodName") : null;
+                Integer anchor = args != null && args.containsKey("anchorLine")
+                        ? positiveInt(args, "anchorLine", 1) : null;
                 if (hint.contains("/") || hint.contains(".")) {
-                    String text = session.readEntryText(hint, MAX_SOURCE_BYTES);
-                    if (text != null) {
-                        return "【" + hint + "】\n" + text;
+                    if (method != null) {
+                        return JSONObject.toJSONString(session.readEntryMethod(hint, method, anchor, maxChars));
                     }
+                    return JSONObject.toJSONString(session.readEntryRange(
+                            hint, startLine, startColumn, endLine, maxChars));
                 }
                 // 类简单名模糊回退（唯一命中整类）
                 List<String> candidates;
@@ -204,9 +225,11 @@ public final class ArchiveSearchTools {
                     candidates = new ArrayList<String>();
                 }
                 if (candidates.size() == 1) {
-                    String text = session.readEntryText(candidates.get(0), MAX_SOURCE_BYTES);
-                    return text != null ? "【" + candidates.get(0) + "】\n" + text
-                            : "找到条目但读取失败: " + candidates.get(0);
+                    if (method != null) {
+                        return JSONObject.toJSONString(session.readEntryMethod(candidates.get(0), method, anchor, maxChars));
+                    }
+                    return JSONObject.toJSONString(session.readEntryRange(
+                            candidates.get(0), startLine, startColumn, endLine, maxChars));
                 }
                 if (candidates.size() > 1) {
                     return "多命中，请用完整路径：\n" + candidates;
@@ -214,6 +237,90 @@ public final class ArchiveSearchTools {
                 return "未找到: " + hint;
             }
         };
+    }
+
+    public static AgentToolbox.Tool discoverSource(ProjectArchiveSession session) {
+        return new AgentToolbox.Tool() {
+            @Override
+            public String name() {
+                return "discover_source";
+            }
+
+            @Override
+            public String description() {
+                return "按归档内路径子串查找源码或配置，返回精确路径；query 可为空，offset/limit 分页。"
+                        + "inventoryLimited 表示超过扫描清单上限，不能据此断言其他文件不存在。";
+            }
+
+            @Override
+            public JSONObject parametersSchema() {
+                JSONObject schema = new JSONObject();
+                schema.put("type", "object");
+                JSONObject properties = new JSONObject();
+                JSONObject query = new JSONObject();
+                query.put("type", "string");
+                properties.put("query", query);
+                for (String key : Arrays.asList("offset", "limit")) {
+                    JSONObject number = new JSONObject();
+                    number.put("type", "integer");
+                    number.put("minimum", "offset".equals(key) ? 0 : 1);
+                    properties.put(key, number);
+                }
+                schema.put("properties", properties);
+                return schema;
+            }
+
+            @Override
+            public String execute(Map<String, Object> args) {
+                JSONObject result = new JSONObject();
+                result.put("artifactRef", session.getFileUuid());
+                if (!session.isZipReady()) {
+                    result.put("resolution", "ERROR");
+                    result.put("reasonCode", "ARCHIVE_UNAVAILABLE");
+                    return result.toJSONString();
+                }
+                String query = args != null && args.get("query") != null ? String.valueOf(args.get("query")) : "";
+                int offset = args == null || args.get("offset") == null ? 0
+                        : Integer.parseInt(String.valueOf(args.get("offset")));
+                int limit = Math.min(100, positiveInt(args, "limit", 30));
+                if (offset < 0 || offset > 20000) {
+                    throw new IllegalArgumentException("INVALID_OFFSET");
+                }
+                List<String> inventory = session.listSourceTextEntryPaths(20001);
+                boolean limited = inventory.size() > 20000;
+                List<String> matches = new ArrayList<String>();
+                for (String path : inventory.subList(0, Math.min(20000, inventory.size()))) {
+                    if (path.contains(query)) {
+                        matches.add(path);
+                    }
+                }
+                java.util.Collections.sort(matches);
+                int from = Math.min(offset, matches.size());
+                int to = Math.min(from + limit, matches.size());
+                result.put("resolution", "FOUND");
+                result.put("paths", matches.subList(from, to));
+                result.put("matchedInInventory", matches.size());
+                result.put("inventoryLimited", limited);
+                result.put("hasMore", to < matches.size());
+                result.put("nextOffset", to < matches.size() ? to : null);
+                return result.toJSONString();
+            }
+        };
+    }
+
+    private static int positiveInt(Map<String, Object> args, String key, int defaultValue) {
+        Object value = args != null ? args.get(key) : null;
+        if (value == null) {
+            return defaultValue;
+        }
+        try {
+            int number = Integer.parseInt(String.valueOf(value));
+            if (number > 0) {
+                return number;
+            }
+        } catch (NumberFormatException ignored) {
+        }
+        throw new IllegalArgumentException("INVALID_RANGE: " + key);
     }
 
     /** 通用 grep 单次命中上限与扫描墙钟（大制品防久占 zip 锁）。 */

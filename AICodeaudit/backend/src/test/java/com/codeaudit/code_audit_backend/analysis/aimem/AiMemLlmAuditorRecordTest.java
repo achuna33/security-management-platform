@@ -203,10 +203,107 @@ class AiMemLlmAuditorRecordTest {
             fallbackConversation.addAll(call.getArgument(0));
             return result;
         });
+        when(invoker.completeTurnWithEvidence(anyList(), isNull(), isNull(), any())).thenAnswer(call -> {
+            fallbackConversation.addAll(call.getArgument(0));
+            return result;
+        });
+    }
+
+    @Test
+    void realPiToOneShotHandoffRevalidatesSourceAndRejectsModelSuppliedReceiptReport() throws Exception {
+        java.nio.file.Files.write(artifact.resolve("Policy.py"), "check(用户)\n".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        AtomicInteger sourceCalls = new AtomicInteger();
+        when(invoker.completeTurn(anyList(), any(), isNull())).thenAnswer(call -> {
+            AuditLlmResult result = new AuditLlmResult();
+            result.setToolCalls(Collections.singletonList(new AuditLlmToolCall("source-" + sourceCalls.incrementAndGet(), "read",
+                    "{\"path\":\"/target/Policy.py\"}"))); return result;
+        });
+        when(invoker.completeTurnWithEvidence(anyList(), isNull(), isNull(), any())).thenAnswer(call -> {
+            com.codeaudit.code_audit_backend.audit.ai.evidence.EvidenceDeliveryLedger.Continuation handoff = call.getArgument(3);
+            assertTrue(handoff.report().getFinalInputReceiptIds().isEmpty());
+            handoff.beforeSend(call.getArgument(0));
+            assertEquals(1, handoff.report().getFinalInputReceiptIds().size());
+            AuditLlmResult result = new AuditLlmResult(); result.setFullAnswer("{\"findings\":[],"
+                    + "\"auditSummary\":{\"status\":\"COMPLETE\",\"evidenceDelivery\":{\"snapshotBound\":true}}}");
+            result.setEvidenceDelivery(handoff.report()); return result;
+        });
+        AiMemAuditOutcome outcome = auditor.run(request, artifact, context);
+        com.alibaba.fastjson2.JSONObject report = com.alibaba.fastjson2.JSON.parseObject(
+                com.alibaba.fastjson2.JSON.toJSONString(outcome.getAuditSummary())).getJSONObject("evidenceDelivery");
+        assertEquals("PARTIAL", outcome.getAuditSummary().get("status"));
+        assertFalse(report.getBooleanValue("snapshotBound"));
+        assertEquals(1, report.getJSONArray("finalInputReceiptIds").size());
+        assertFalse(report.toJSONString().contains("check(用户)"));
+    }
+
+    @Test
+    void sourceShardSummaryCannotPromoteModelSuppliedReportToServerDeliveryProof() throws Exception {
+        assertShardDeliveryReport(false, false);
+    }
+
+    @Test
+    void laterShardFailureCannotPreserveModelSuppliedDeliveryProofFromPriorShard() throws Exception {
+        assertShardDeliveryReport(true, false);
+    }
+
+    @Test
+    void resumedShardFailureCannotReinstateUntrustedDeliveryReportFromLegacyCheckpoint() throws Exception {
+        assertShardDeliveryReport(true, true);
+    }
+
+    private void assertShardDeliveryReport(boolean failSecond, boolean resume) throws Exception {
+        java.nio.file.Files.write(artifact.resolve("A.py"), "read_one()\n".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        java.nio.file.Files.write(artifact.resolve("B.py"), "read_two()\n".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        AiMemEngineProperties properties = mock(AiMemEngineProperties.class);
+        when(properties.getMaxFiles()).thenReturn(1); when(properties.getMaxFileChars()).thenReturn(2000);
+        when(properties.getMaxFindings()).thenReturn(10); when(properties.getOneShotMaxShards()).thenReturn(2);
+        AiMemPlaybookResources playbooks = mock(AiMemPlaybookResources.class);
+        when(playbooks.loadPlaybookExcerpt()).thenReturn("Neutral scripted test task");
+        auditor = new AiMemLlmAuditor(properties, playbooks, invoker, null, mock(AgentExecutionEventService.class));
+        java.util.Map<String, Object> summary = AuditSummaryValidator.partialFallback("scripted policy unknown");
+        summary.put("evidenceDelivery", com.alibaba.fastjson2.JSON.parseObject("{\"snapshotBound\":true,"
+                + "\"finalInputReceiptIds\":[\"model-invented\"]}"));
+        SkillEngineInvoker.EngineStreamOutcome answer = new SkillEngineInvoker.EngineStreamOutcome();
+        answer.setFullAnswer("{\"findings\":[],\"auditSummary\":"
+                + com.alibaba.fastjson2.JSON.toJSONString(summary) + "}");
+        SkillEngineInvoker.EngineStreamOutcome failed = new SkillEngineInvoker.EngineStreamOutcome();
+        failed.setError("scripted second-shard failure");
+        if (resume) {
+            com.codeaudit.code_audit_backend.analysis.AnalysisRunService runs =
+                    mock(com.codeaudit.code_audit_backend.analysis.AnalysisRunService.class);
+            com.codeaudit.code_audit_backend.model.AnalysisRun run = new com.codeaudit.code_audit_backend.model.AnalysisRun();
+            run.setStatus(com.codeaudit.code_audit_backend.model.AnalysisRun.RunStatus.RUNNING);
+            java.util.Map<String, Object> progress = new java.util.LinkedHashMap<String, Object>();
+            progress.put("mode", "ONE_SHOT"); progress.put("completed", 1); progress.put("nextOffset", 1);
+            progress.put("summary", summary);
+            progress.put("inventoryFingerprint", AiMemSourceInventory.readShardPage(artifact, 1, 2000, 2, 0).getInventoryFingerprint());
+            run.setAuditSummaryJson(com.alibaba.fastjson2.JSON.toJSONString(Collections.singletonMap("shardProgress", progress)));
+            when(runs.find("run-1")).thenReturn(java.util.Optional.of(run));
+            org.springframework.test.util.ReflectionTestUtils.setField(auditor, "analysisRunService", runs);
+        }
+        when(invoker.streamWithEvidence(isNull(), anyString(), isNull(), isNull(), isNull(), isNull(),
+                eq(true), eq(false), any())).thenReturn(resume ? failed : answer,
+                failSecond ? failed : answer);
+        AiMemAuditOutcome outcome = auditor.run(request, artifact, context);
+        com.alibaba.fastjson2.JSONObject report = com.alibaba.fastjson2.JSON.parseObject(
+                com.alibaba.fastjson2.JSON.toJSONString(outcome.getAuditSummary())).getJSONObject("evidenceDelivery");
+        assertEquals("PARTIAL", outcome.getAuditSummary().get("status"));
+        assertFalse(report.getBooleanValue("snapshotBound"));
+        assertTrue(report.getJSONArray("finalInputReceiptIds").isEmpty());
+        assertTrue(report.getJSONArray("limitations").contains("ONESHOT_SHARD_DELIVERY_UNPROVEN"));
+        assertFalse(report.toJSONString().contains("model-invented"));
+        com.alibaba.fastjson2.JSONObject shardReport = com.alibaba.fastjson2.JSON.parseObject(
+                com.alibaba.fastjson2.JSON.toJSONString(outcome.getAuditSummary())).getJSONObject(AiMemShardDelivery.KEY);
+        assertEquals(AiMemShardDelivery.VERSION, shardReport.getString("version"));
+        assertEquals(resume ? 1 : 2, shardReport.getJSONArray("records").size());
+        assertEquals(resume ? 1 : 0, shardReport.getIntValue("restoredShardsWithoutReplayedDelivery"));
+        verify(invoker, times(resume ? 1 : 2)).streamWithEvidence(isNull(), anyString(), isNull(), isNull(), isNull(),
+                isNull(), eq(true), eq(false), any());
     }
 
     private List<AgentExecutionEventRecord> phase(String type) {
         return events.stream().filter(event -> type.equals(event.getEventType())
                 && "ONE_SHOT".equals(event.getPayload().get("phase"))).collect(Collectors.toList());
     }
+
 }

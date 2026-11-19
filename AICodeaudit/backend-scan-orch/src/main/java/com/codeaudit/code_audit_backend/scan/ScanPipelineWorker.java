@@ -491,7 +491,10 @@ public class ScanPipelineWorker {
         // TODO-191 PR-A：项目级入口清单采集（入口巡检轨道的审计单元面），覆盖写 entry_inventory
         try {
             int entryCount = entryInventoryService.collectAndPersist(
-                    executionCtx.getProjectId(), executionCtx.getTaskId(), artifactPath);
+                    executionCtx.getProjectId(), executionCtx.getTaskId(), artifactPath,
+                    analysisResult != null ? analysisResult.getCallGraph() : null,
+                    executionCtx.getLanguage(), executionCtx.getArtifactSha256(),
+                    analysisResult != null ? analysisResult.getBusinessRelationFacts() : null);
             log.info("[ScanPipeline] 入口清单采集完成 projectId={} taskId={} entries={}",
                     executionCtx.getProjectId(), executionCtx.getTaskId(), entryCount);
         } catch (Exception inventoryEx) {

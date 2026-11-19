@@ -134,6 +134,7 @@ def execute_run(store, run, body):
             'state': 'COMPLETED',
             'engine': ENGINE_CODE,
             'facts': facts,
+            'businessRelationFacts': facts.get('businessRelationFacts'),
         }
         store.append_log(run_id, '分析完成 findings=%d symbols=%d parseErrors=%d' % (
             len(facts.get('findings') or []), len(facts.get('symbols') or []),
@@ -217,6 +218,8 @@ class Handler(BaseHTTPRequestHandler):
                 'engine': ENGINE_CODE,
                 'language': 'python',
                 'contractVersion': 'worker-v1',
+                'authorizationFacts': {'schemaVersion': 'python-fastapi-sqlalchemy-facts/5',
+                                       'adapterVersion': 'python-fastapi-sqlalchemy/5', 'completeness': 'PARTIAL'},
                 # auditDialect：机器契约（签名方言/补码围栏），禁止携带 languageSpec 全文
                 'auditDialect': {
                     'language': 'python',

@@ -174,10 +174,10 @@ public class PiAgentAuditor {
             if (runResult.isSubmitted()) {
                 return new AiMemAgentOutcome(findings == null
                         ? java.util.Collections.<UnifiedFinding>emptyList() : findings,
-                        runResult.getAuditSummary(), true, turnNo.get());
+                        runResult.getAuditSummary(), true, turnNo.get(), runResult.continuation());
             }
             return new AiMemAgentOutcome(findings != null && !findings.isEmpty() ? findings : null,
-                    runResult.getAuditSummary(), false, turnNo.get());
+                    runResult.getAuditSummary(), false, turnNo.get(), runResult.continuation());
         } catch (AiMemRunAbortedException e) {
             // run 级中止（取消/预算）不是模型故障，不记模型失败日志，由引擎落终态
             recordScan(request, AiAuditLogEventType.STATUS_FAILED, e.getCode(), e.getMessage(),
@@ -204,13 +204,20 @@ public class PiAgentAuditor {
         private final boolean submitted;
         /** Agent 循环实际用掉的轮数（TODO-160/BUDGET_TURNS：透传给引擎预算绑定）。 */
         private final Integer turnsUsed;
+        private final com.codeaudit.code_audit_backend.audit.ai.evidence.EvidenceDeliveryLedger.Continuation continuation;
 
         private AiMemAgentOutcome(List<UnifiedFinding> findings, Map<String, Object> auditSummary,
-                                  boolean submitted, Integer turnsUsed) {
+                                  boolean submitted, Integer turnsUsed,
+                                  com.codeaudit.code_audit_backend.audit.ai.evidence.EvidenceDeliveryLedger.Continuation continuation) {
             this.findings = findings;
             this.auditSummary = auditSummary;
             this.submitted = submitted;
             this.turnsUsed = turnsUsed;
+            this.continuation = continuation;
+        }
+
+        com.codeaudit.code_audit_backend.audit.ai.evidence.EvidenceDeliveryLedger.Continuation continuation() {
+            return continuation;
         }
 
         List<UnifiedFinding> getFindings() {

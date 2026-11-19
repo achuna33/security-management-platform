@@ -4,6 +4,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 
 /**
  * 多语言 worker facts.routes → {@link EntryRecord} 归一器（TODO-191 PR-A 承载，PR-F 接线）。
@@ -27,28 +29,87 @@ public final class FactsRouteEntryNormalizer {
      * @param filePath facts 来源文件路径（logicalId 兜底）
      */
     public static List<EntryRecord> normalize(List<Map<String, Object>> routes, String language, String filePath) {
+        return normalize(routes, Collections.<Map<String, Object>>emptyList(), language, filePath);
+    }
+
+    public static List<EntryRecord> normalize(List<Map<String, Object>> routes,
+                                               List<Map<String, Object>> nodes,
+                                               String language, String filePath) {
         List<EntryRecord> records = new ArrayList<EntryRecord>();
         if (routes == null) {
             return records;
         }
         String framework = frameworkOf(language);
-        for (Map<String, Object> route : routes) {
+        Map<String, Map<String, Object>> symbols = new LinkedHashMap<String, Map<String, Object>>();
+        if (nodes != null) {
+            for (Map<String, Object> node : nodes) {
+                if (node == null) {
+                    continue;
+                }
+                Map<String, Object> flattened = new LinkedHashMap<String, Object>(node);
+                if (node.get("properties") instanceof Map) {
+                    flattened.putAll((Map<String, Object>) node.get("properties"));
+                }
+                String logicalId = firstText(flattened, "logicalId", "id", "key");
+                if (logicalId != null) {
+                    symbols.put(logicalId, flattened);
+                }
+            }
+        }
+        for (Map<String, Object> route : expandBindings(routes)) {
             if (route == null) {
                 continue;
             }
             EntryRecord record = new EntryRecord();
             record.setFramework(framework);
+            record.setLanguage(language);
+            record.getProvenance().add("worker:routes");
+            for (String binding : new String[]{"host", "version", "dispatcher", "topic", "rpcMethod", "field"}) {
+                if (route.containsKey(binding)) {
+                    record.getTransportBinding().put(binding, route.get(binding));
+                }
+            }
+            record.getMountChain().addAll(mapRows(route.get("mountChain")));
+            for (Map<String, Object> sourceControl : mapRows(route.get("controlBindings"))) {
+                Map<String, Object> control = new LinkedHashMap<String, Object>(sourceControl);
+                String status = firstText(control, "status");
+                if (!java.util.Arrays.asList("REGISTERED", "MATCHED", "EXCLUDED", "UNKNOWN").contains(status)) {
+                    control.put("status", "UNKNOWN");
+                }
+                record.getControlBindings().add(control);
+            }
             record.setEntryKind(EntryRecord.EntryKind.ANNOTATION_ROUTE);
             Object method = route.get("method");
             record.setHttpMethod(method != null ? String.valueOf(method).toUpperCase(Locale.ROOT) : null);
             Object path = route.get("path");
             record.setRoute(path != null ? String.valueOf(path) : null);
+            String discoveryKind = firstText(route, "discoveryKind");
+            if ("python".equalsIgnoreCase(framework) && java.util.Arrays.asList("PYTHON_HANDLER_DECLARATION", "PYTHON_MOUNT_CANDIDATE").contains(discoveryKind)) {
+                record.getTransportBinding().put("discoveryKind", discoveryKind);
+                record.getTransportBinding().put("sourceDeclarationRouteId", route.get("sourceDeclarationRouteId"));
+                record.getProvenance().add("worker:python-entry-discovery/1");
+                if ("PYTHON_HANDLER_DECLARATION".equals(discoveryKind)) {
+                    record.setEntryKind(EntryRecord.EntryKind.CONFIG_DECLARED);
+                    record.setHttpMethod(null);
+                    record.setRoute(null);
+                }
+            }
             Object handler = route.get("handlerLogicalId") != null ? route.get("handlerLogicalId") : route.get("handler");
             String handlerText = handler != null ? String.valueOf(handler) : "";
-            record.setMethodName(extractMethodName(handlerText));
+            Map<String, Object> symbol = symbols.get(handlerText);
+            String symbolName = symbol != null ? firstText(symbol, "name", "methodName") : null;
+            record.setMethodName(symbolName != null ? symbolName : extractMethodName(handlerText));
             record.setClassName(extractClassName(handlerText));
-            record.setLogicalId(handlerText.isEmpty() ? filePath : handlerText);
-            record.setFilePath(handlerText.isEmpty() ? filePath : handlerText);
+            String resolvedPath = firstText(route, "file", "filePath", "sourceFile");
+            if (resolvedPath == null && symbol != null) {
+                resolvedPath = firstText(symbol, "file", "filePath", "sourceFile");
+            }
+            if (resolvedPath == null) {
+                resolvedPath = filePath;
+            }
+            record.setLogicalId(handlerText.isEmpty() ? resolvedPath : handlerText);
+            record.setFilePath(resolvedPath);
+            record.setLine(lineOf(symbol != null ? symbol : route));
             EntryRecord.ParamProfile profile = record.getParamProfile();
             String httpMethod = record.getHttpMethod();
             profile.setWriteOperation(httpMethod != null
@@ -62,6 +123,76 @@ public final class FactsRouteEntryNormalizer {
             records.add(record);
         }
         return records;
+    }
+
+    private static List<Map<String, Object>> expandBindings(List<Map<String, Object>> routes) {
+        List<Map<String, Object>> expanded = new ArrayList<Map<String, Object>>();
+        for (Map<String, Object> route : routes) {
+            if (route == null) {
+                continue;
+            }
+            Object methods = route.containsKey("methods") ? route.get("methods") : route.get("method");
+            Object paths = route.containsKey("paths") ? route.get("paths") : route.get("path");
+            List<?> methodValues = methods instanceof List ? (List<?>) methods : Collections.singletonList(methods);
+            List<?> pathValues = paths instanceof List ? (List<?>) paths : Collections.singletonList(paths);
+            if (methodValues.isEmpty()) {
+                methodValues = Collections.singletonList(null);
+            }
+            if (pathValues.isEmpty()) {
+                pathValues = Collections.singletonList(null);
+            }
+            for (Object method : methodValues) {
+                for (Object path : pathValues) {
+                    if (expanded.size() >= 5000) {
+                        throw new IllegalArgumentException("WORKER_ROUTE_VARIANT_LIMIT");
+                    }
+                    Map<String, Object> binding = new LinkedHashMap<String, Object>(route);
+                    binding.put("method", method);
+                    binding.put("path", path);
+                    expanded.add(binding);
+                }
+            }
+        }
+        return expanded;
+    }
+
+    private static List<Map<String, Object>> mapRows(Object value) {
+        List<Map<String, Object>> rows = new ArrayList<Map<String, Object>>();
+        if (value instanceof List) {
+            for (Object item : (List<?>) value) {
+                if (item instanceof Map) {
+                    rows.add(new LinkedHashMap<String, Object>((Map<String, Object>) item));
+                }
+            }
+        }
+        return rows;
+    }
+
+    private static String firstText(Map<String, Object> source, String... keys) {
+        for (String key : keys) {
+            Object value = source.get(key);
+            if (value instanceof String && !((String) value).trim().isEmpty()) {
+                return (String) value;
+            }
+        }
+        return null;
+    }
+
+    private static int lineOf(Map<String, Object> source) {
+        for (String key : new String[]{"line", "startLine", "lineNumber", "beginLine"}) {
+            Object value = source.get(key);
+            if (value != null) {
+                try {
+                    return Math.max(0, Integer.parseInt(String.valueOf(value)));
+                } catch (NumberFormatException ignored) {
+                }
+            }
+        }
+        Object location = source.get("location");
+        if (location instanceof Map) {
+            return lineOf((Map<String, Object>) location);
+        }
+        return 0;
     }
 
     private static int score(EntryRecord.ParamProfile profile) {
@@ -80,6 +211,12 @@ public final class FactsRouteEntryNormalizer {
         if (lower.contains("node") || lower.contains("javascript")) {
             return "node";
         }
+        if (lower.contains("typescript")) {
+            return "node";
+        }
+        if (lower.contains("python")) {
+            return "python";
+        }
         if (lower.contains("csharp") || lower.contains("c#")) {
             return "csharp";
         }
@@ -96,7 +233,10 @@ public final class FactsRouteEntryNormalizer {
     private static String extractMethodName(String handlerLogicalId) {
         if (handlerLogicalId.contains("#")) {
             String[] parts = handlerLogicalId.split("#");
-            return parts.length >= 2 ? parts[parts.length - 2] : handlerLogicalId;
+            if (parts.length >= 3 && parts[parts.length - 1].matches("\\d+")) {
+                return parts[parts.length - 2];
+            }
+            return parts[parts.length - 1];
         }
         if (handlerLogicalId.contains("@")) {
             int at = handlerLogicalId.lastIndexOf('@');

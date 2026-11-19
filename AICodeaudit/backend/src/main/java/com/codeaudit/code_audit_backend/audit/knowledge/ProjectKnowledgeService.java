@@ -58,7 +58,7 @@ public class ProjectKnowledgeService {
                 return null;
             }
             StringBuilder sb = new StringBuilder();
-            sb.append("【项目架构事实（扫描提取与先前批次审计观察沉淀；与当前调用链证据冲突时，以调用链为准）】\n");
+            sb.append("【项目调查材料（历史来源尚未绑定当前审计，不证明当前入口的控制、政策或有效性；与当前调用链证据冲突时，以调用链为准）】\n");
             int items = 0;
             for (ProjectKnowledge knowledge : active) {
                 if (items >= MAX_INJECT_ITEMS) {
@@ -72,6 +72,8 @@ public class ProjectKnowledgeService {
                 sb.append(items).append(". [").append(kindLabel(knowledge.getKind()))
                         .append('|').append(originLabel(knowledge.getOrigin())).append("] ")
                         .append(knowledge.getTitle()).append("：")
+                        .append(knowledge.getKind() == ProjectKnowledge.Kind.AUTHZ_CONTROL
+                                ? "[来源未绑定，仅作历史检索线索] " : "")
                         .append(KnowledgeContentGuard.clip(knowledge.getContent().trim(), MAX_ITEM_CHARS))
                         .append('\n');
             }

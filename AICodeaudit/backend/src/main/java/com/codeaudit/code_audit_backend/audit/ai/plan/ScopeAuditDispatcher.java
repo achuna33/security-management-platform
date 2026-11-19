@@ -80,10 +80,10 @@ public class ScopeAuditDispatcher {
      */
     public ScopeResult dispatch(AuditPlanUnitEntity unit, Long projectId, String fileUuid) {
         if (unit == null || unit.getUnitKey() == null) {
-            return new ScopeResult("(null)", true, "空单元", null, 0, 0, null);
+            return new ScopeResult("(null)", false, "空单元", null, 0, 0, "INVALID_UNIT");
         }
         if (fileUuid == null || fileUuid.trim().isEmpty()) {
-            return new ScopeResult(unit.getUnitKey(), true, "项目无制品归档，scope 审计跳过", null, 0, 0, null);
+            return new ScopeResult(unit.getUnitKey(), false, "项目无制品归档", null, 0, 0, "ARCHIVE_UNAVAILABLE");
         }
         try (ProjectArchiveSession session = ProjectArchiveSession.open(
                 uploadFilePath, fileUuid.trim(), new DefaultCodeParser())) {
@@ -91,6 +91,7 @@ public class ScopeAuditDispatcher {
             AgentToolbox toolbox = new AgentToolbox()
                     .register(ArchiveSearchTools.searchSecurityConfig(session, patternLibrary))
                     .register(ArchiveSearchTools.readSourceFile(session))
+                    .register(ArchiveSearchTools.discoverSource(session))
                     .register(ArchiveSearchTools.grepSource(session));
             AgentGraphRunner runner = new AgentGraphRunner(
                     new SkillEngineStreamingTurnRunner(skillEngineInvoker), toolbox);
@@ -119,42 +120,44 @@ public class ScopeAuditDispatcher {
                     ? Math.max(0, outcome.getTokensIn()) + Math.max(0, outcome.getTokensOut()) : 0;
             int llmCalls = outcome != null ? outcome.getLlmCalls() : 0;
             if (outcome == null || !outcome.hasAnswer() || outcome.getFullAnswer() == null) {
-                return new ScopeResult(unit.getUnitKey(), true,
+                return new ScopeResult(unit.getUnitKey(), false,
                         "无返回: " + (outcome != null ? outcome.getError() : "-"), null,
-                        tokens, llmCalls, outcome != null ? outcome.getError() : "无返回");
+                        tokens, llmCalls, outcome != null && outcome.getError() != null ? outcome.getError() : "NO_ANSWER");
             }
             return conclude(unit, projectId, outcome.getFullAnswer(), tokens, llmCalls);
         } catch (Exception e) {
             log.warn("[ScopeAudit] 派发失败 unit={}: {}", unit.getUnitKey(), e.getMessage());
-            return new ScopeResult(unit.getUnitKey(), true, "派发异常：" + e.getMessage(), null, 0, 0, e.getMessage());
+            return new ScopeResult(unit.getUnitKey(), false, "派发异常：" + e.getMessage(), null, 0, 0,
+                    e.getMessage() != null ? e.getMessage() : "DISPATCH_FAILED");
         }
     }
 
-    private ScopeConclusion conclude(AuditPlanUnitEntity unit, Long projectId,
+    ScopeResult conclude(AuditPlanUnitEntity unit, Long projectId,
                                             String fullAnswer, long tokens, int llmCalls) {
         JSONObject parsed = extractJson(fullAnswer);
         if (parsed == null) {
-            return new ScopeConclusion(unit.getUnitKey(), true, "结论不可解析（按干净留痕不落库）",
+            return new ScopeConclusion(unit.getUnitKey(), false, "结论不可解析",
                     null, tokens, llmCalls, "UNPARSEABLE");
         }
         String verdict = parsed.getString("verdict");
-        boolean vulnerable = verdict != null && verdict.contains("存在漏洞");
+        boolean vulnerable = "存在漏洞".equals(verdict);
         String riskEvidence = parsed.getString("risk_evidence");
         if (!vulnerable) {
-            String state = verdict != null && verdict.contains("需要人工复核") ? "需人工复核" : "干净";
-            return new ScopeConclusion(unit.getUnitKey(), true,
-                    state + ": " + firstLine(riskEvidence), null, tokens, llmCalls, null);
+            boolean clean = "不是漏洞".equals(verdict) && riskEvidence != null && !riskEvidence.trim().isEmpty();
+            return new ScopeConclusion(unit.getUnitKey(), clean,
+                    (clean ? "本范围未发现问题" : "尚未闭合") + ": " + firstLine(riskEvidence),
+                    null, tokens, llmCalls, clean ? null : "SCOPE_EVIDENCE_GAP");
         }
         if (riskEvidence == null || riskEvidence.trim().length() < MIN_RISK_EVIDENCE_CHARS) {
-            return new ScopeConclusion(unit.getUnitKey(), true,
+            return new ScopeConclusion(unit.getUnitKey(), false,
                     "SCOPE_EVIDENCE_GAP: 论证不足不落库（" + firstLine(riskEvidence) + "）", null,
                     tokens, llmCalls, "SCOPE_EVIDENCE_GAP");
         }
         Long vulnerabilityId = persistScopeFinding(projectId, unit, parsed, riskEvidence);
-        return new ScopeConclusion(unit.getUnitKey(), vulnerabilityId == null,
+        return new ScopeConclusion(unit.getUnitKey(), false,
                 vulnerabilityId != null ? "存在漏洞（已落库 #" + vulnerabilityId + "）: " + firstLine(riskEvidence)
                         : "落库失败: " + firstLine(riskEvidence),
-                vulnerabilityId, tokens, llmCalls, null);
+                vulnerabilityId, tokens, llmCalls, vulnerabilityId == null ? "PUBLICATION_FAILED" : null);
     }
 
     /** 轻量结论形态（scope 专用，不复用污点三元组契约）。 */
@@ -192,6 +195,9 @@ public class ScopeAuditDispatcher {
         finding.setConfidenceScore(0.5d);
         try {
             Long vulnerabilityId = findingPersistenceService.persist("plan-scope", finding, null, true);
+            if (vulnerabilityId == null || vulnerabilityId <= 0) {
+                return null;
+            }
             writeBackConclusion(vulnerabilityId);
             return vulnerabilityId;
         } catch (Exception e) {

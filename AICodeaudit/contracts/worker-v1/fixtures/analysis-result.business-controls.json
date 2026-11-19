@@ -1,0 +1,15 @@
+{
+  "analysisRunId": "authz-control-contract",
+  "state": "COMPLETED",
+  "engine": "JAVA_DEEP",
+  "analyzerVersion": "java-analysis-worker-0.19.0",
+  "findings": [],
+  "callGraph": { "nodes": [], "edges": [] },
+  "businessRelationFacts": {
+    "schemaVersion": "business-relation-graph/3",
+    "adapterVersion": "java-business-relations/3",
+    "completeness": "PARTIAL",
+    "resources": [], "operations": [], "values": [], "keyBindings": [], "predicates": [], "controlBindings": [],
+    "discoveryDebts": ["RELATION_OBJECT_SUBJECT_TENANT_POLICY_AND_EXECUTION_UNRESOLVED"]
+  }
+}

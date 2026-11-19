@@ -149,7 +149,7 @@ class AuditBatchPlanCoordinatorTest {
     }
 
     @Test
-    void 守门缺额透传_异常放行() {
+    void 守门缺额透传_查询异常不得伪装通过() {
         AuditPlanService service = mock(AuditPlanService.class);
         when(service.beginOrMerge(anyLong(), anyString(), anyString(), anyList(), org.mockito.ArgumentMatchers.isNull(), org.mockito.ArgumentMatchers.isNull())).thenReturn(11L);
         when(service.mandatoryMissing(11L)).thenReturn(Arrays.asList("vuln:3", "vuln:4"));
@@ -158,9 +158,8 @@ class AuditBatchPlanCoordinatorTest {
         coordinator.begin(Collections.singletonList(defect(1L, "HIGH")));
         assertEquals(Arrays.asList("vuln:3", "vuln:4"), coordinator.gateMissing());
 
-        // 服务异常：放行（守门失败不阻塞批次——响亮失败由日志与事件承担）
         when(service.mandatoryMissing(11L)).thenThrow(new RuntimeException("db down"));
-        assertTrue(coordinator.gateMissing().isEmpty());
+        assertEquals(Collections.singletonList("GATE_UNKNOWN"), coordinator.gateMissing());
         // begin 失败：退化为无计划，后续零操作
         AuditPlanService failing = mock(AuditPlanService.class);
         when(failing.beginOrMerge(anyLong(), anyString(), anyString(), anyList()))

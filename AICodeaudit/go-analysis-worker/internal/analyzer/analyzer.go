@@ -17,6 +17,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -26,7 +27,7 @@ import (
 )
 
 // AnalyzerVersion is the wire engineVersion for GO_DEEP findings and capabilities.auditDialect.
-const AnalyzerVersion = "go-deep-ast/0.3.0"
+const AnalyzerVersion = "go-deep-ast/0.4.0"
 
 // analysisLevel 能力分级（GO-003 短期方案）：当前引擎为 AST + 静态类型提示的
 // 启发式分析，未接入 go/types / SSA / 指针分析，结果须按该级别解读。
@@ -109,10 +110,12 @@ type sourceFile struct {
 }
 
 type parsedFile struct {
-	path        string
-	ast         *ast.File
-	imports     map[string]string
-	packageName string
+	data         []byte
+	sourceSha256 string
+	path         string
+	ast          *ast.File
+	imports      map[string]string
+	packageName  string
 }
 
 type function struct {
@@ -284,7 +287,7 @@ func (a *astAnalyzer) Analyze(ctx context.Context, request model.AnalysisRequest
 		sinkCatalog:      sinks,
 		sanitizers:       sanitizers,
 		packageVars:      make(map[string]bool),
-		varTypeInFlight: make(map[string]bool),
+		varTypeInFlight:  make(map[string]bool),
 		modulePaths:      findModulePaths(files),
 	}
 	if len(files) == 0 {
@@ -321,6 +324,10 @@ func (a *astAnalyzer) Analyze(ctx context.Context, request model.AnalysisRequest
 		return nil, err
 	}
 	findings = deduplicateFindings(findings)
+	businessFacts := state.sqlResourceFacts(ctx, parsedFiles)
+	if err := state.handleContext(ctx); err != nil {
+		return nil, err
+	}
 	graph := map[string]any{
 		"nodes": state.graphNodes(),
 		"edges": state.graphEdges(),
@@ -330,20 +337,21 @@ func (a *astAnalyzer) Analyze(ctx context.Context, request model.AnalysisRequest
 		completeness = "PARTIAL"
 	}
 	result := &model.AnalysisResult{
-		AnalysisRunID:     request.AnalysisRunID,
-		State:             model.StateCompleted,
-		Completeness:      completeness,
-		Engine:            defaultString(request.Engine, "GO_DEEP"),
-		AnalyzerVersion:   AnalyzerVersion,
-		AnalysisLevel:     analysisLevel,
-		ModelPackVersion:  request.ModelPackVersion,
-		Profile:           request.Profile,
-		RequestedEngine:   defaultString(request.Engine, "GO_DEEP"),
-		EffectiveEngine:   defaultString(request.Engine, "GO_DEEP"),
-		Findings:          findings,
-		CallGraph:         graph,
-		Warnings:          state.warnings,
-		LegacyRuleResults: map[string][]map[string]any{},
+		AnalysisRunID:         request.AnalysisRunID,
+		State:                 model.StateCompleted,
+		Completeness:          completeness,
+		Engine:                defaultString(request.Engine, "GO_DEEP"),
+		AnalyzerVersion:       AnalyzerVersion,
+		AnalysisLevel:         analysisLevel,
+		ModelPackVersion:      request.ModelPackVersion,
+		Profile:               request.Profile,
+		RequestedEngine:       defaultString(request.Engine, "GO_DEEP"),
+		EffectiveEngine:       defaultString(request.Engine, "GO_DEEP"),
+		Findings:              findings,
+		CallGraph:             graph,
+		BusinessRelationFacts: businessFacts,
+		Warnings:              state.warnings,
+		LegacyRuleResults:     map[string][]map[string]any{},
 		Metrics: model.AnalysisMetrics{
 			ElapsedMs:             time.Since(started).Milliseconds(),
 			RuleGroupCount:        len(state.rules),
@@ -683,10 +691,12 @@ func (s *analysisState) parseFiles(ctx context.Context, files []sourceFile) []*p
 			}
 		}
 		parsed = append(parsed, &parsedFile{
-			path:        file.path,
-			ast:         astFile,
-			imports:     imports,
-			packageName: astFile.Name.Name,
+			data:         file.data,
+			sourceSha256: fmt.Sprintf("%x", sha256.Sum256(file.data)),
+			path:         file.path,
+			ast:          astFile,
+			imports:      imports,
+			packageName:  astFile.Name.Name,
 		})
 	}
 	return parsed
@@ -2474,12 +2484,28 @@ func (s *analysisState) newDirectFinding(
 func (s *analysisState) graphNodes() []model.GraphNode {
 	nodes := make([]model.GraphNode, 0, len(s.functions)+len(s.unknownCalls))
 	for _, function := range s.functions {
+		var boundary *model.SourceMethodBoundary
+		if function.decl != nil && function.parsedFile != nil && function.syntheticReason == "" {
+			qualifiedName := function.name
+			if function.receiver != "" {
+				qualifiedName = function.receiver + "." + function.name
+			}
+			boundary = &model.SourceMethodBoundary{
+				ContractVersion: 2, File: function.file, MethodName: function.name,
+				QualifiedName:    qualifiedName,
+				SourceSha256:     function.parsedFile.sourceSha256,
+				ByteStart:        s.fset.Position(function.decl.Pos()).Offset,
+				ByteEndExclusive: s.fset.Position(function.decl.End()).Offset,
+				Parser:           "go/parser", ParserVersion: runtime.Version(), ParseStatus: "PARSED", BodyState: "BODY_PRESENT",
+			}
+		}
 		className := function.packagePath
 		if function.receiver != "" {
 			className += "." + function.receiver
 		}
 		nodes = append(nodes, model.GraphNode{
-			ID: function.id, LogicalID: function.id, Name: function.name, ClassName: className,
+			SourceBoundary: boundary,
+			ID:             function.id, LogicalID: function.id, Name: function.name, ClassName: className,
 			Signature: function.signature, Language: "go", File: function.file,
 			StartLine: function.startLine, EndLine: function.endLine,
 			PackageName: function.packagePath, ReceiverType: function.receiver, ModulePath: function.modulePath,

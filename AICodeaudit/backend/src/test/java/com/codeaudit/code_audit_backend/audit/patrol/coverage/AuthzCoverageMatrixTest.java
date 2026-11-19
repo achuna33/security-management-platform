@@ -15,6 +15,7 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -157,7 +158,7 @@ class AuthzCoverageMatrixTest {
         // COVERED：事实 + 剩余论证责任（control_effective）
         String covered = AuthzCoverageFacts.entryFact(entry("/api/orders/{id}", "lid-1"), registry);
         assertNotNull(covered);
-        assertTrue(covered.contains("coverage=COVERED"));
+        assertTrue(covered.contains("pathCandidate=COVERED"));
         assertTrue(covered.contains("control_effective"), "COVERED 事实须把论证责任转向有效性：\n" + covered);
         assertTrue(covered.contains("/api/**"));
         assertTrue(covered.contains("WebConfig.java"), "须带来源定位");
@@ -165,13 +166,14 @@ class AuthzCoverageMatrixTest {
         // UNKNOWN：显式禁止「把矩阵没有当无防护」
         String unknown = AuthzCoverageFacts.entryFact(entry("/orders/list", "lid-2"), registry);
         assertNotNull(unknown);
-        assertTrue(unknown.contains("coverage=UNKNOWN"));
-        assertTrue(unknown.contains("不是「无防护」"), "UNKNOWN 文案必须防止硬判：\n" + unknown);
+        assertTrue(unknown.contains("pathCandidate=UNKNOWN"));
+        assertTrue(unknown.contains("不代表无防护"), "UNKNOWN 文案必须防止硬判：\n" + unknown);
         assertTrue(unknown.contains("search_security_config"));
 
         // 无路由/空注册表：不注入（null）
-        assertNull(AuthzCoverageFacts.entryFact(entry(null, "lid-3"), registry));
-        assertNull(AuthzCoverageFacts.entryFact(entry("/api/x", "lid-4"), AuthzControlRegistry.empty()));
+        assertTrue(AuthzCoverageFacts.entryFact(entry(null, "lid-3"), registry).contains("UNRESOLVED"));
+        assertTrue(AuthzCoverageFacts.entryFact(entry("/api/x", "lid-4"), AuthzControlRegistry.empty()).contains("PARTIAL"));
+        assertFalse(covered.contains("存在性与层级"));
     }
 
     @Test
@@ -183,6 +185,17 @@ class AuthzCoverageMatrixTest {
         assertEquals(2, facts.size());
         assertTrue(facts.get("lid-1").contains("COVERED"));
         assertTrue(facts.get("lid-2").contains("UNKNOWN"));
+    }
+
+    @Test
+    void 兼容logicalId聚合不覆盖同handler的不同路径() throws Exception {
+        Map<String, String> facts = AuthzCoverageFacts.batchFacts(java.util.Arrays.asList(
+                entry("/api/orders", "shared"), entry("/other", "shared")), extractRegistry());
+        assertEquals(1, facts.size());
+        assertTrue(facts.get("shared").contains("route=/api/orders"));
+        assertTrue(facts.get("shared").contains("route=/other"));
+        assertTrue(facts.get("shared").contains("pathCandidate=COVERED"));
+        assertTrue(facts.get("shared").contains("pathCandidate=UNKNOWN"));
     }
 
     private static EntryRecord entry(String route, String logicalId) {

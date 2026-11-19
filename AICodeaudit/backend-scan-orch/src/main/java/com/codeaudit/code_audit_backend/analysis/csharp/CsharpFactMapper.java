@@ -39,6 +39,11 @@ public final class CsharpFactMapper {
     }
 
     public static AnalysisResult toResult(String analysisRunId, Map<String, Object> facts) {
+        Map<String, Object> business = null;
+        if (facts.containsKey("businessRelationFacts")) {
+            business = new com.fasterxml.jackson.databind.ObjectMapper().convertValue(
+                    com.codeaudit.code_audit_backend.audit.ai.evidence.CsharpAuthorizationFacts.decode(facts.get("businessRelationFacts")), Map.class);
+        }
         List<UnifiedFinding> findings = new ArrayList<UnifiedFinding>();
         Set<String> seen = new HashSet<String>();
         for (Map<String, Object> row : listOfMaps(facts.get("findings"))) {
@@ -70,6 +75,7 @@ public final class CsharpFactMapper {
                 .analyzerVersion("csharp-analysis-worker/0.1.0")
                 .findings(findings)
                 .callGraph(Collections.<String, Object>emptyMap())
+                .businessRelationFacts(business)
                 .warnings(warnings)
                 .build();
     }

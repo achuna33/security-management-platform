@@ -1683,7 +1683,7 @@ public class HitDefectAuditOrchestrator {
         // 服务缺席/开关关/无匹配=不注入，回落 LLM 检索自证——事实不裁决）
         if (AuditParadigmRouting.isControlParadigm(ctx.getType()) && authzCoverageFactsService != null) {
             ctx.setAuthzCoverageFacts(
-                    authzCoverageFactsService.factsForFile(projectId, auditVuln.getFile()));
+                    authzCoverageFactsService.factsForFile(projectId, auditVuln.getFile(), archiveSession));
         }
         // TODO-222：秘密范式（硬编码凭证族）缺陷注入确定性真实度事实（按缺陷文件+行读取制品源码；
         // 服务缺席/开关关/失败=不注入，回落 LLM 自证——事实不裁决）
@@ -2512,12 +2512,17 @@ public class HitDefectAuditOrchestrator {
                 continue;
             }
             String sig = frame.getLogicalSignature();
-            if (supplementedSignatures.contains(sig)) {
+            if (supplementedSignatures.contains(sig) && frame.isFullCode()) {
                 alreadyProvided++;
                 continue;
             }
-            String fullBlock = frame.getMethodBlock();
+            String fullBlock = frame.isFullCode() ? frame.getMethodBlock() : null;
+            com.codeaudit.code_audit_backend.audit.ai.evidence.SourceEvidenceBundle evidence = fullBlock == null ? null : frame.getSourceEvidence();
             if (fullBlock == null || fullBlock.isEmpty()) {
+                evidence = supplementSourceRouter.loadMethodEvidence(projectId, archiveSession, frame);
+                if (evidence != null) fullBlock = evidence.getContent();
+            }
+            if ((fullBlock == null || fullBlock.isEmpty()) && evidence == null) {
                 // 内容库优先(docs/supplement-code-store-design.md §6.2):双链路统一经 Router 取码
                 fullBlock = supplementSourceRouter.loadMethodBlock(projectId, archiveSession, sig,
                         frame.getClassName());
@@ -2528,12 +2533,20 @@ public class HitDefectAuditOrchestrator {
                 }
             }
             String chunk;
+            if ((fullBlock == null || fullBlock.isEmpty()) && frame.getMethodBlock() != null && !frame.getMethodBlock().isEmpty()) {
+                fullBlock = frame.getMethodBlock();
+                evidence = com.codeaudit.code_audit_backend.audit.ai.evidence.SourceEvidenceBundle
+                        .unverifiedContent(archiveSession == null ? null : archiveSession.getFileUuid(), frame.getFile(), fullBlock);
+            }
             if (fullBlock != null && !fullBlock.isEmpty()) {
                 // 只有真正发出方法体才记账「已补」：此前 miss 也预登记，模型下轮重索要时
                 // 会被误判成「此前已提供过完整代码」（AVUL-SAST-00016630：模型被拒后只能
                 // 判需要人工复核，而代码实际可从制品反编译取得）
                 supplementedSignatures.add(sig);
-                ctx.applyMethodBlockToFrame(frame, fullBlock);
+                if (evidence == null) evidence = com.codeaudit.code_audit_backend.audit.ai.evidence.SourceEvidenceBundle
+                        .unverifiedContent(archiveSession == null ? null : archiveSession.getFileUuid(), frame.getFile(), fullBlock);
+                evidence.setContent(fullBlock);
+                ctx.applyMethodEvidenceToFrame(frame, evidence);
                 callChainCodeExtractor.refreshPromptPayload(ctx);
                 chunk = callChainCodeExtractor.buildSupplementCodeBlocks(
                         CallChainFrame.builder()
@@ -2546,6 +2559,8 @@ public class HitDefectAuditOrchestrator {
                                 .role(frame.getRole())
                                 .codeSource(CallChainFrame.CodeSource.PROJECT)
                                 .fullCode(true)
+                                .codeExtent(frame.getCodeExtent())
+                                .sourceEvidence(frame.getSourceEvidence())
                                 .methodBlock(fullBlock)
                                 .index(frame.getIndex())
                                 .build());
@@ -4038,6 +4053,8 @@ public class HitDefectAuditOrchestrator {
         if (context == null || !isNegativeConclusion(conclusion)) {
             return false;
         }
+        if (hasUnprovenCodeExtent(context)) return true;
+        if (hasUnprovenCodeDelivery(context)) return true;
         boolean missingCode = effectiveMissingCode(context, supplementedSignatures);
         boolean hasUnresolvedRelated = !effectiveUnresolvedRelatedMethods(
                 context, supplementedSignatures).isEmpty();
@@ -4315,6 +4332,8 @@ public class HitDefectAuditOrchestrator {
         if (context != null && context.isContextTruncated()) {
             reasons.add("CONTEXT_TRUNCATED");
         }
+        if (context != null && hasUnprovenCodeExtent(context)) reasons.add("CODE_EXTENT_UNPROVEN");
+        if (context != null && hasUnprovenCodeDelivery(context)) reasons.add("CODE_DELIVERY_UNPROVEN");
         if (context != null
                 && effectiveMissingCode(context, supplementedSignatures)) {
             reasons.add("REQUIRED_PROJECT_CODE_MISSING");
@@ -4372,7 +4391,7 @@ public class HitDefectAuditOrchestrator {
             if (frame == null || frame.getRole() == CallChainFrame.FrameRole.SINK) {
                 continue;
             }
-            if (frame.getMethodBlock() != null && !frame.getMethodBlock().isEmpty()) {
+            if (frame.isFullCode()) {
                 continue;
             }
             if (!isSignatureDelivered(frame.getLogicalSignature(), delivered)
@@ -4387,9 +4406,6 @@ public class HitDefectAuditOrchestrator {
     private static Set<String> deliveredCodeKeys(CallChainAuditContext context,
                                                  Set<String> supplementedSignatures) {
         Set<String> delivered = new HashSet<String>();
-        if (supplementedSignatures != null) {
-            delivered.addAll(supplementedSignatures);
-        }
         if (context != null) {
             collectDeliveredFrameSignatures(context.getChainFrames(), delivered);
             collectDeliveredFrameSignatures(context.getRelatedFrames(), delivered);
@@ -4403,7 +4419,7 @@ public class HitDefectAuditOrchestrator {
             return;
         }
         for (CallChainFrame frame : frames) {
-            if (frame == null || frame.getMethodBlock() == null || frame.getMethodBlock().isEmpty()) {
+            if (frame == null || !frame.isFullCode()) {
                 continue;
             }
             if (frame.getLogicalSignature() != null) {
@@ -4413,6 +4429,29 @@ public class HitDefectAuditOrchestrator {
                 target.add(frame.getNormalizedSignature());
             }
         }
+    }
+
+    private static boolean hasUnprovenCodeExtent(CallChainAuditContext context) {
+        List<CallChainFrame> visible = context.getFrames() != null && !context.getFrames().isEmpty()
+                ? context.getFrames() : context.getChainFrames();
+        if (visible == null) return false;
+        for (CallChainFrame frame : visible) {
+            if (frame != null && !frame.isFullCode()) return true;
+        }
+        return false;
+    }
+
+    private static boolean hasUnprovenCodeDelivery(CallChainAuditContext context) {
+        List<CallChainFrame> visible = context.getFrames() != null && !context.getFrames().isEmpty()
+                ? context.getFrames() : context.getChainFrames();
+        for (List<CallChainFrame> frames : java.util.Arrays.asList(visible, context.getRelatedFrames())) {
+            if (frames == null) continue;
+            for (CallChainFrame frame : frames) {
+                if (frame != null && (context.getEvidenceDelivery() == null
+                        || !context.getEvidenceDelivery().retains(frame.getSourceEvidence()))) return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -5266,6 +5305,7 @@ public class HitDefectAuditOrchestrator {
         if (supplementedSignatures != null) {
             supplementedSignatures.addAll(agentCtx.getSupplementedSignatures());
         }
+        if (ctx != null) ctx.setEvidenceDelivery(agentOut != null ? agentOut.getEvidenceDelivery() : null);
         return agentOut;
     }
 

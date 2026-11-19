@@ -1,6 +1,7 @@
 package com.codeaudit.code_audit_backend.audit.patrol;
 
 import com.codeaudit.code_audit_backend.audit.ai.AiChatSessionService;
+import com.codeaudit.code_audit_backend.audit.ai.evidence.AuditContractMode;
 import com.codeaudit.code_audit_backend.entity.AiChatSession;
 import com.codeaudit.code_audit_backend.model.EntryPatrolJob;
 import com.codeaudit.code_audit_backend.model.EntryPatrolResult;
@@ -38,6 +39,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
 @RequiredArgsConstructor
 public class EntryPatrolJobService {
 
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.codeaudit.code_audit_backend.audit.ai.evidence.AuditPatrolJobV2ViewService v2ResultViews;
+
     private final EntryPatrolJobRepository jobRepository;
     private final EntryPatrolResultRepository resultRepository;
     private final EntryPatrolOrchestrator entryPatrolOrchestrator;
@@ -50,6 +54,9 @@ public class EntryPatrolJobService {
     /** 工作流 D：批末知识蒸馏（可选装配——缺席/开关关=零行为）。 */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.codeaudit.code_audit_backend.audit.knowledge.ProjectKnowledgeDistillService projectKnowledgeDistillService;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    private EntryPatrolV2Coordinator v2Coordinator;
 
     private final ConcurrentHashMap<Long, AtomicBoolean> activeCancels = new ConcurrentHashMap<Long, AtomicBoolean>();
 
@@ -131,9 +138,26 @@ public class EntryPatrolJobService {
         opts.put("priorityFloor", priorityFloor);
         opts.put("maxEntries", maxEntries);
         opts.put("tokenBudget", tokenBudget);
-        job.setOptionsJson(opts.toJSONString());
+        if (v2Coordinator != null) opts.put("auditContractState", "PREPARING");
+        job.setOptionsJson(opts.toJSONString(com.alibaba.fastjson2.JSONWriter.Feature.WriteNulls));
         job = jobRepository.save(job);
         final Long jobId = job.getId();
+        if (v2Coordinator != null) {
+            try {
+                EntryPatrolV2Coordinator.FrozenJob frozen = v2Coordinator.prepare(projectId, jobId, tokenBudget, maxEntries);
+                if (frozen == null || frozen.getContractVersion() != 2) throw new IllegalStateException("FROZEN_CONTRACT_REQUIRED");
+                opts.put("auditContract", frozen);
+                opts.put("auditContractState", "READY");
+                job.setOptionsJson(opts.toJSONString(com.alibaba.fastjson2.JSONWriter.Feature.WriteNulls));
+                jobRepository.save(job);
+            } catch (Exception exception) {
+                job.setStatus(EntryPatrolJob.JobStatus.failed);
+                job.setErrorMessage("审计运行契约冻结失败，未派发模型调用");
+                jobRepository.save(job);
+                v2Coordinator.forget(jobId);
+                throw new IllegalStateException("AUDIT_CONTRACT_FREEZE_FAILED", exception);
+            }
+        }
 
         AiChatSession batchSession = null;
         try {
@@ -148,26 +172,8 @@ public class EntryPatrolJobService {
         return new PatrolJobStartResult(jobId, batchSession != null ? batchSession.getId() : null);
     }
 
-    /** 断点续跑跳过集（round2 修复，miss-analysis 杠杆 7）：跨批次按 logicalId 最新行中
-     * 语义终态（confirmed/rejected/review）者；failed/skipped 可重试不入集。 */
     private java.util.Set<String> resumeSkipLogicalIds(Long projectId) {
-        try {
-            java.util.Set<String> skip = new java.util.HashSet<String>();
-            for (EntryPatrolResult row : resultRepository.findLatestRowsPerLogicalId(projectId)) {
-                String verdict = row.getVerdict() == null ? "" : row.getVerdict().trim().toLowerCase();
-                if ("confirmed".equals(verdict) || "rejected".equals(verdict) || "review".equals(verdict)) {
-                    skip.add(row.getLogicalId());
-                }
-            }
-            if (!skip.isEmpty()) {
-                log.info("[EntryPatrol] 断点续跑：跳过已审入口 {} 个 projectId={}", skip.size(), projectId);
-            }
-            return skip;
-        } catch (Exception e) {
-            log.warn("[EntryPatrol] 续跑跳过集计算失败（按全量执行）projectId={} reason={}",
-                    projectId, e.getMessage());
-            return java.util.Collections.emptySet();
-        }
+        return java.util.Collections.emptySet();
     }
 
     /**
@@ -177,7 +183,15 @@ public class EntryPatrolJobService {
     private void submitJobRun(Long jobId, Long projectId, AiChatSession session,
                               Integer concurrency, Integer priorityFloor, Integer maxEntries,
                               Long tokenBudget) {
+        EntryPatrolJob persisted = jobRepository.findById(jobId).orElse(null);
+        final EntryPatrolV2Coordinator.FrozenJob frozen = persisted == null ? null : frozenContract(persisted);
+        final AuditContractMode mode = frozen == null ? AuditContractMode.LEGACY : AuditContractMode.parse(frozen.getMode());
+        final String legacyState = persisted == null ? null : parseOptionsJson(persisted).getString("legacyExecutionState");
+        if (mode != AuditContractMode.LEGACY && v2Coordinator == null) {
+            throw new IllegalStateException("V2_COORDINATOR_UNAVAILABLE");
+        }
         AtomicBoolean cancelFlag = new AtomicBoolean(false);
+        AtomicBoolean legacyPhaseRan = new AtomicBoolean(false);
         activeCancels.put(jobId, cancelFlag);
         EntryPatrolOrchestrator.ProgressReporter reporter = new JobEntryPatrolProgressReporter(
                 jobId, jobRepository, cancelFlag, aiChatSessionService, session);
@@ -191,20 +205,53 @@ public class EntryPatrolJobService {
                 .maxEntries(maxEntries)
                 .tokenBudget(tokenBudget)
                 .cancelFlag(cancelFlag)
-                // round2 修复（miss-analysis 杠杆 7）：断点续跑——跳过跨批次已有语义终态
-                // （confirmed/rejected/review）的入口；failed/skipped 可重试不入集。
                 .skipLogicalIds(resumeSkipLogicalIds(projectId))
                 .build();
 
         try {
             jobExecutor().submit(() -> {
                 try {
-                    entryPatrolOrchestrator.patrolBatch(options, reporter);
+                    if (mode != AuditContractMode.ENFORCE_V2 && !"COMPLETED".equals(legacyState)) {
+                        if (mode == AuditContractMode.SHADOW_V2 && "RUNNING".equals(legacyState)) {
+                            throw new IllegalStateException("LEGACY_SHADOW_PHASE_INTERRUPTED");
+                        }
+                        if (mode == AuditContractMode.SHADOW_V2) persistLegacyState(jobId, "RUNNING");
+                        legacyPhaseRan.set(true);
+                        entryPatrolOrchestrator.patrolBatch(options, reporter);
+                        if (mode == AuditContractMode.SHADOW_V2) persistLegacyState(jobId, "COMPLETED");
+                    }
+                    if (mode != AuditContractMode.LEGACY) {
+                        if (mode == AuditContractMode.ENFORCE_V2) reporter.onStart(0);
+                        try {
+                            Map<String, Object> summary = v2Coordinator.run(frozen, projectId, jobId, cancelFlag,
+                                    () -> jobRepository.findById(jobId).map(row -> Boolean.TRUE.equals(row.getCancelRequested())).orElse(true),
+                                    (processed, total) -> {
+                                        if (mode == AuditContractMode.ENFORCE_V2) reporter.onProgress(processed, total);
+                                    });
+                            persistV2Summary(jobId, mode, summary);
+                        } catch (Exception exception) {
+                            if (mode == AuditContractMode.ENFORCE_V2) throw exception;
+                            Map<String, Object> failedShadow = new LinkedHashMap<String, Object>();
+                            failedShadow.put("status", "FAILED");
+                            failedShadow.put("reasonCode", "SHADOW_EXECUTION_FAILED");
+                            failedShadow.put("planId", frozen.getContext().getPlanId());
+                            persistV2Summary(jobId, mode, failedShadow);
+                            log.warn("[EntryPatrol] 影子评估失败，不覆盖 v1 权威结果 jobId={}", jobId, exception);
+                        }
+                    }
                 } catch (Exception e) {
                     log.error("[EntryPatrol] 批次执行失败 jobId={}: {}", jobId, e.getMessage(), e);
-                    reporter.onError(e.getMessage());
+                    if (cancelFlag.get() || jobRepository.findById(jobId)
+                            .map(row -> Boolean.TRUE.equals(row.getCancelRequested())).orElse(false)) {
+                        jobRepository.findById(jobId).ifPresent(row -> {
+                            row.setStatus(EntryPatrolJob.JobStatus.cancelled);
+                            jobRepository.save(row);
+                        });
+                    } else reporter.onError(e.getMessage());
                 } finally {
                     activeCancels.remove(jobId);
+                    if (v2Coordinator != null) v2Coordinator.forget(jobId);
+                    if (mode != AuditContractMode.ENFORCE_V2 && legacyPhaseRan.get()) {
                     // TODO-191 PR-D：巡检发现（LLM）与 SAST 命中同 sink 收敛 HYBRID（合并开关尊重全局配置）
                     try {
                         if (crossStreamMergeService.isEnabled()) {
@@ -253,12 +300,14 @@ public class EntryPatrolJobService {
                         log.warn("[EntryPatrol] 批次后知识蒸馏派发失败（不阻断）projectId={} reason={}",
                                 projectId, distillEx.getMessage());
                     }
+                    }
                 }
             });
         } catch (java.util.concurrent.RejectedExecutionException rejected) {
             // 队列满（64）：AbortPolicy 拒绝——批次落库 failed（可见可重发），
             // 绝不 CallerRuns：那会让 Spring 事件监听线程同步跑完整批巡检（数小时）
             activeCancels.remove(jobId);
+            if (v2Coordinator != null) v2Coordinator.forget(jobId);
             log.error("[EntryPatrol] 巡检执行队列已满（{}），批次落为 failed 可重发 jobId={} projectId={}",
                     JOB_QUEUE_CAPACITY, jobId, projectId);
             jobRepository.findById(jobId).ifPresent(j -> {
@@ -285,11 +334,14 @@ public class EntryPatrolJobService {
         for (EntryPatrolJob job : interrupted) {
             try {
                 if (Boolean.TRUE.equals(job.getCancelRequested())) {
+                    EntryPatrolV2Coordinator.FrozenJob frozen = frozenContract(job);
+                    if (frozen != null && v2Coordinator != null) v2Coordinator.cancel(frozen, job.getProjectId(), job.getId());
                     job.setStatus(EntryPatrolJob.JobStatus.cancelled);
                     job.setErrorMessage("后端重启时已请求取消（启动恢复器落定）");
                     jobRepository.save(job);
                     cancelled++;
-                } else if (job.getStatus() == EntryPatrolJob.JobStatus.running) {
+                } else if (job.getStatus() == EntryPatrolJob.JobStatus.running
+                        && (frozenContract(job) == null || AuditContractMode.parse(frozenContract(job).getMode()) == AuditContractMode.LEGACY)) {
                     job.setStatus(EntryPatrolJob.JobStatus.failed);
                     job.setErrorMessage("后端重启中断（启动恢复器标记，可重新发起）");
                     jobRepository.save(job);
@@ -346,8 +398,52 @@ public class EntryPatrolJobService {
         try {
             return com.alibaba.fastjson2.JSON.parseObject(json);
         } catch (Exception e) {
-            return new com.alibaba.fastjson2.JSONObject();
+            throw new IllegalArgumentException("JOB_OPTIONS_INVALID", e);
         }
+    }
+
+    private static EntryPatrolV2Coordinator.FrozenJob frozenContract(EntryPatrolJob job) {
+        com.alibaba.fastjson2.JSONObject options = parseOptionsJson(job);
+        if ("PREPARING".equals(options.getString("auditContractState"))) {
+            throw new IllegalStateException("AUDIT_CONTRACT_FREEZE_INTERRUPTED");
+        }
+        EntryPatrolV2Coordinator.FrozenJob frozen = options.getObject("auditContract", EntryPatrolV2Coordinator.FrozenJob.class);
+        if (frozen == null && options.containsKey("auditContractState") || frozen != null && frozen.getContractVersion() != 2) {
+            throw new IllegalArgumentException("FROZEN_JOB_CONTRACT_INVALID");
+        }
+        if (frozen != null) AuditContractMode.parse(frozen.getMode());
+        return frozen;
+    }
+
+    private void persistV2Summary(Long jobId, AuditContractMode mode, Map<String, Object> summary) {
+        EntryPatrolJob job = jobRepository.findById(jobId).orElseThrow(() -> new IllegalStateException("JOB_NOT_FOUND"));
+        if (mode == AuditContractMode.SHADOW_V2) {
+            com.alibaba.fastjson2.JSONObject current = job.getResultSummary() == null ? new com.alibaba.fastjson2.JSONObject()
+                    : com.alibaba.fastjson2.JSON.parseObject(job.getResultSummary());
+            current.put("shadowV2", summary);
+            job.setResultSummary(current.toJSONString());
+            String previousStatus = parseOptionsJson(job).getString("legacyJobStatus");
+            if (Boolean.TRUE.equals(job.getCancelRequested())) job.setStatus(EntryPatrolJob.JobStatus.cancelled);
+            else if (previousStatus != null) job.setStatus(EntryPatrolJob.JobStatus.valueOf(previousStatus));
+        } else {
+            job.setResultSummary(com.alibaba.fastjson2.JSON.toJSONString(summary));
+            job.setTotalCount(((Number) summary.getOrDefault("totalUnits", 0)).intValue());
+            job.setProgressPercent(100);
+            job.setStatus(Boolean.TRUE.equals(job.getCancelRequested()) ? EntryPatrolJob.JobStatus.cancelled : EntryPatrolJob.JobStatus.success);
+        }
+        jobRepository.save(job);
+    }
+
+    private void persistLegacyState(Long jobId, String state) {
+        EntryPatrolJob job = jobRepository.findById(jobId).orElseThrow(() -> new IllegalStateException("JOB_NOT_FOUND"));
+        com.alibaba.fastjson2.JSONObject options = parseOptionsJson(job);
+        options.put("legacyExecutionState", state);
+        if ("COMPLETED".equals(state)) {
+            options.put("legacyJobStatus", job.getStatus().name());
+            job.setStatus(EntryPatrolJob.JobStatus.running);
+        }
+        job.setOptionsJson(options.toJSONString(com.alibaba.fastjson2.JSONWriter.Feature.WriteNulls));
+        jobRepository.save(job);
     }
 
     public Map<String, Object> getJobStatus(Long jobId) {
@@ -372,7 +468,34 @@ public class EntryPatrolJobService {
         m.put("errorMessage", job.getErrorMessage());
         m.put("createdAt", job.getCreatedAt());
         m.put("updatedAt", job.getUpdatedAt());
+        appendContractMetadata(m, job);
         return m;
+    }
+
+    private static void appendContractMetadata(Map<String, Object> body, EntryPatrolJob job) {
+        try {
+            EntryPatrolV2Coordinator.FrozenJob frozen = frozenContract(job);
+            AuditContractMode mode = frozen == null ? AuditContractMode.LEGACY : AuditContractMode.parse(frozen.getMode());
+            body.put("contractVersion", mode == AuditContractMode.LEGACY ? 1 : 2);
+            body.put("publicationMode", mode.name());
+            body.put("contractState", "READY");
+            if (mode != AuditContractMode.LEGACY) {
+                if (frozen.getContext() == null) throw new IllegalArgumentException("FROZEN_JOB_CONTEXT_REQUIRED");
+                body.put("planId", frozen.getContext().getPlanId());
+                body.put("snapshotId", frozen.getContext().getSnapshotId());
+                body.put("runFingerprint", frozen.getContext().fingerprint());
+                body.put("v1ProjectionLossy", true);
+                if (mode == AuditContractMode.ENFORCE_V2) {
+                    body.put("tokenBudget", frozen.getExecutionPolicy() == null ? null : frozen.getExecutionPolicy().getTokenLimit());
+                    body.put("tokenUsed", null);
+                    body.put("tokenUsageState", "SEE_V2_BUDGET_LEDGER");
+                }
+            }
+        } catch (RuntimeException exception) {
+            body.put("contractVersion", 2);
+            body.put("publicationMode", "UNKNOWN");
+            body.put("contractState", "INVALID_OR_INCOMPLETE");
+        }
     }
 
     /** 从 optionsJson 快照还原预算（null=不限量；旧批次无该键 → null）。 */
@@ -407,6 +530,7 @@ public class EntryPatrolJobService {
             m.put("tokenBudget", snapshotTokenBudget(job));
             m.put("tokenUsed", resultRepository.sumTokensByJobId(job.getId()));
             m.put("createdAt", job.getCreatedAt());
+            appendContractMetadata(m, job);
             out.add(m);
         }
         return out;
@@ -423,6 +547,8 @@ public class EntryPatrolJobService {
         if (flag != null) {
             flag.set(true);
         }
+        EntryPatrolV2Coordinator.FrozenJob frozen = frozenContract(job);
+        if (frozen != null && v2Coordinator != null) v2Coordinator.cancel(frozen, job.getProjectId(), jobId);
         log.info("[EntryPatrol] 取消请求 jobId={} operator={}", jobId, LogUtils.resolveUsername());
         return true;
     }
@@ -450,6 +576,11 @@ public class EntryPatrolJobService {
     public Map<String, Object> getJobResults(Long jobId) {
         EntryPatrolJob job = jobRepository.findById(jobId)
                 .orElseThrow(() -> new IllegalArgumentException("job not found: " + jobId));
+        EntryPatrolV2Coordinator.FrozenJob frozen = frozenContract(job);
+        if (frozen != null && "ENFORCE_V2".equals(frozen.getMode())) {
+            if (v2ResultViews == null) throw new IllegalStateException("V2_RESULT_PROJECTION_UNAVAILABLE");
+            return v2ResultViews.legacyResults(jobId);
+        }
         List<EntryPatrolResult> rows = resultRepository.findLatestRowsByJobId(jobId);
         Map<String, Object> m = new HashMap<String, Object>();
         m.put("jobId", jobId);
@@ -458,11 +589,17 @@ public class EntryPatrolJobService {
         m.put("summary", job.getResultSummary());
         m.put("results", resultRows(rows));
         m.put("patternGroups", derivePatternGroups(rows));
+        appendContractMetadata(m, job);
         return m;
     }
 
     /** 项目最新批次结果（无 jobId 直达时的覆盖视图兜底）。 */
     public Map<String, Object> getLatestResults(Long projectId) {
+        EntryPatrolJob latest = jobRepository.findFirstByProjectIdOrderByCreatedAtDescIdDesc(projectId).orElse(null);
+        if (latest != null) {
+            EntryPatrolV2Coordinator.FrozenJob frozen = frozenContract(latest);
+            if (frozen != null && !"LEGACY".equals(frozen.getMode())) return getJobResults(latest.getId());
+        }
         List<EntryPatrolResult> rows = resultRepository.findLatestJobResultsByProject(projectId);
         Map<String, Object> m = new HashMap<String, Object>();
         m.put("projectId", projectId);
@@ -478,6 +615,25 @@ public class EntryPatrolJobService {
     public Map<String, Object> findResult(Long projectId, String file, String method) {
         if (file == null || file.trim().isEmpty() || method == null || method.trim().isEmpty()) {
             throw new IllegalArgumentException("file 与 method 必填");
+        }
+        EntryPatrolJob latest = jobRepository.findFirstByProjectIdOrderByCreatedAtDescIdDesc(projectId).orElse(null);
+        if (latest != null) {
+            EntryPatrolV2Coordinator.FrozenJob frozen = frozenContract(latest);
+            if (frozen != null && "ENFORCE_V2".equals(frozen.getMode())) {
+                Map<String, Object> projected = getJobResults(latest.getId());
+                List<Map<String, Object>> matching = new java.util.ArrayList<>();
+                for (Object value : (List<?>) projected.get("results")) {
+                    @SuppressWarnings("unchecked") Map<String, Object> row = (Map<String, Object>) value;
+                    if (file.trim().equals(row.get("filePath")) && method.trim().equals(row.get("methodName"))) matching.add(row);
+                }
+                if (matching.isEmpty()) return null;
+                matching.sort(java.util.Comparator.comparingInt(row -> "confirmed".equals(row.get("verdict")) ? 0
+                        : "review".equals(row.get("verdict")) ? 1 : 2));
+                Map<String, Object> selected = new LinkedHashMap<>(matching.get(0));
+                selected.put("matchingEntryVariants", matching);
+                selected.put("hasUnclosedScope", matching.stream().anyMatch(row -> Boolean.TRUE.equals(row.get("hasUnclosedScope"))));
+                return selected;
+            }
         }
         String prefix = file.trim() + "#" + method.trim() + "#";
         EntryPatrolResult row = resultRepository.findLatestByProjectAndPrefix(projectId, prefix);

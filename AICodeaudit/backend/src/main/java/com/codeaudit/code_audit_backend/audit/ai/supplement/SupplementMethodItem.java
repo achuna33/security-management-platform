@@ -12,4 +12,5 @@ public class SupplementMethodItem {
     private String message;
     /** 单方法补码文本片段（FOUND 时可能有值） */
     private String chunk;
+    private com.codeaudit.code_audit_backend.audit.ai.evidence.SourceEvidenceBundle sourceEvidence;
 }

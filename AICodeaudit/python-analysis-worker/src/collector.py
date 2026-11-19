@@ -13,7 +13,7 @@ SKIP_DIR_SEGMENTS = {
 }
 
 
-def collect_python_files(root):
+def collect_python_files(root, diagnostic=None):
     """按相对路径序稳定遍历制品内全部 .py 文件。超限即截断（thirdPartySkipped 口径）。"""
     files = []
     truncated = False
@@ -28,8 +28,12 @@ def collect_python_files(root):
             full = os.path.join(dirpath, name)
             try:
                 if os.path.getsize(full) > MAX_FILE_BYTES:
+                    if diagnostic:
+                        diagnostic('SOURCE_FILE_TOO_LARGE:' + os.path.relpath(full, root))
                     continue
             except OSError:
+                if diagnostic:
+                    diagnostic('SOURCE_STAT_UNRESOLVED:' + os.path.relpath(full, root))
                 continue
             files.append(os.path.relpath(full, root).replace(os.sep, '/'))
         if truncated:
@@ -37,7 +41,7 @@ def collect_python_files(root):
     return files, truncated
 
 
-def read_source(root, rel):
+def read_source(root, rel, strict=False):
     path = os.path.join(root, rel)
-    with open(path, 'r', encoding='utf-8', errors='replace') as handle:
+    with open(path, 'r', encoding='utf-8', errors='strict' if strict else 'replace', newline='') as handle:
         return handle.read()

@@ -7,6 +7,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -82,5 +83,18 @@ class PatrolMemoryServiceTest {
         assertTrue(hint.contains("差量论证"), "纪律二：差量论证仍须完成: " + hint);
         assertTrue(hint.contains("control_effective"));
         assertTrue(hint.contains("不得仅凭记忆"), "纪律三：禁止仅凭记忆判非漏洞");
+        assertTrue(hint.contains("历史控制调查线索"));
+        assertTrue(hint.contains("不是当前控制或政策证明"));
+        assertFalse(hint.contains("已被入口"));
+    }
+
+    @Test
+    void 缺失任一指纹不能取得记忆命中资格() {
+        service.setEnabled(true);
+        service.record(PROJECT_ID, "no-hash", "config.java:L1", null, "历史摘要", "lid");
+        service.record(PROJECT_ID, "has-hash", "config.java:L1", "sha", "历史摘要", "lid");
+        assertNull(service.validHit(PROJECT_ID, "no-hash", "sha"));
+        assertNull(service.validHit(PROJECT_ID, "has-hash", null));
+        assertNull(service.validHit(PROJECT_ID, "has-hash", " "));
     }
 }

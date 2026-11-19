@@ -35,13 +35,16 @@ class RealworldLlmBenchmarkHarnessTest {
         int safe = 0;
         for (JSONObject seed : seeds) {
             String id = seed.getString("sampleId");
-            assertTrue(new File(seed.getString("caseFile")).isFile(), id + " caseFile 缺失: " + seed.getString("caseFile"));
+            assertNotNull(seed.getString("caseFile"), id + " 来源路径缺失");
+            assertTrue(seed.getString("caseFile").endsWith(seed.getString("entryFile")), id + " 来源路径映射错误");
             assertEquals(seed.getString("harnessCategory"), seed.getString("category"), id + " category 映射");
             assertEquals(!"taint".equals(seed.getString("harnessCategory")),
                     seed.getBoolean("beyondSastRules").booleanValue(), id + " beyondSastRules 映射");
             if (!seed.getBoolean("vulnerable").booleanValue()) {
                 safe++;
-                assertNotNull(seed.getString("gatekeeperCandidate"), id + " safe 样本缺 gatekeeperCandidate（防标注泄漏）");
+                if (new File(seed.getString("caseFile")).isFile()) {
+                    assertNotNull(seed.getString("gatekeeperCandidate"), id + " 可执行safe样本缺gatekeeperCandidate");
+                }
             }
             if ("jimureport".equals(seed.getString("project"))) {
                 jimureport++;
@@ -116,12 +119,18 @@ class RealworldLlmBenchmarkHarnessTest {
         assertEquals(safeTotal, report.getIntValue("safeSeeds"));
 
         JSONObject gk = report.getJSONObject("modes").getJSONObject("GATEKEEPER");
-        assertEquals(1.0D, gk.getDoubleValue("overallRecall"), 1e-9, "stub 确认全部候选 → GK 召回 1.0");
+        int availablePositive = 0;
+        int missingSources = 0;
+        for (JSONObject seed : seeds) {
+            boolean available = new File(seed.getString("caseFile")).isFile();
+            missingSources += available ? 0 : 1;
+            availablePositive += available && Boolean.TRUE.equals(seed.getBoolean("vulnerable")) ? 1 : 0;
+        }
+        assertEquals(availablePositive / (double) vulnTotal, gk.getDoubleValue("overallRecall"), 1e-9);
+        assertEquals(missingSources, gk.getJSONObject("dispositions").getIntValue("FAILED"));
         JSONObject roam = report.getJSONObject("modes").getJSONObject("PLAN_ROAM");
-        // 口径同 seeds60：overallRecall=found/total 不区分 safe——stub 巡检答案不含锚点标识符，
-        // 漏洞样本全 miss（anchorHit 纪律，由 byProject.fn 断言覆盖），唯 safe 样本被误标计入
-        assertEquals(safeTotal / (double) seeds.size(), roam.getDoubleValue("overallRecall"), 1e-9,
-                "巡检召回应恰为 safe 误标占比（漏洞样本锚点全 miss）");
+        assertEquals(0.0D, roam.getDoubleValue("overallRecall"), 1e-9,
+                "未命中正例的告警不贡献召回，缺源码也不能退出分母");
 
         JSONObject gkByProject = report.getJSONObject("byProject").getJSONObject("GATEKEEPER");
         JSONObject jmr = gkByProject.getJSONObject("jimureport");
@@ -137,15 +146,35 @@ class RealworldLlmBenchmarkHarnessTest {
         assertEquals(jmrSafe, jmr.getIntValue("safeSeeds"));
         assertEquals(jmrSafe, jmr.getIntValue("fp"), "jimureport safe 全部被误确认 → FP=jmrSafe");
         JSONObject ls = gkByProject.getJSONObject("lilishop");
-        assertEquals(vulnTotal - jmrVuln, ls.getIntValue("vulnSeeds"));
-        assertEquals(safeTotal - jmrSafe, ls.getIntValue("fp"), "lilishop safe 全部被误确认 → FP=lilishop safe 数");
+        int lilishopVuln = 0;
+        int lilishopSafe = 0;
+        for (JSONObject seed : seeds) {
+            if ("lilishop".equals(seed.getString("project"))) {
+                if (Boolean.TRUE.equals(seed.getBoolean("vulnerable"))) {
+                    lilishopVuln++;
+                } else {
+                    lilishopSafe++;
+                }
+            }
+        }
+        assertEquals(lilishopVuln, ls.getIntValue("vulnSeeds"));
+        assertEquals(lilishopSafe, ls.getIntValue("fp"));
 
         // PLAN_ROAM byProject：vuln 全 FN（锚点 miss）、safe 全 FP
         JSONObject roamLs = report.getJSONObject("byProject").getJSONObject("PLAN_ROAM").getJSONObject("lilishop");
-        assertEquals(safeTotal - jmrSafe, roamLs.getIntValue("fp"));
-        assertEquals(vulnTotal - jmrVuln, roamLs.getIntValue("fn"));
+        assertEquals(lilishopSafe, roamLs.getIntValue("fp"));
+        assertEquals(lilishopVuln, roamLs.getIntValue("fn"));
 
-        assertEquals("COMPLETE_REALWORLD", report.getJSONObject("scope").getString("displayStatus"));
+        for (Object item : report.getJSONObject("caseOutcomes").getJSONArray("GATEKEEPER")) {
+            JSONObject outcome = (JSONObject) item;
+            JSONObject seed = find(outcome.getString("sampleId"));
+            if (!new File(seed.getString("caseFile")).isFile()) {
+                assertEquals("FAILED", outcome.getString("disposition"));
+                assertEquals("SOURCE_UNAVAILABLE", outcome.getJSONArray("observations").getJSONObject(0).getString("reasonCode"));
+            }
+        }
+        assertEquals(missingSources == 0 ? "COMPLETE_LEGACY_DIAGNOSTIC" : "PARTIAL_LEGACY_DIAGNOSTIC",
+                report.getJSONObject("scope").getString("displayStatus"));
         assertTrue(report.getString("sampleVersion").startsWith("realworld"));
     }
 

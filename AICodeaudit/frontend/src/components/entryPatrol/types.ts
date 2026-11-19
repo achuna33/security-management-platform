@@ -87,6 +87,11 @@ export type PatrolResultsResponse = {
 /** 批次摘要（GET /jobs/{id} 与 /jobs?projectId 列表行） */
 export type PatrolJobBrief = {
   jobId: number;
+  contractVersion?: number;
+  contractState?: string;
+  publicationMode?: 'LEGACY' | 'SHADOW_V2' | 'ENFORCE_V2' | 'UNKNOWN';
+  planId?: number;
+  snapshotId?: number;
   status?: string | null;
   progressPercent?: number | null;
   confirmedCount?: number | null;

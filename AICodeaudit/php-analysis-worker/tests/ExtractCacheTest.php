@@ -20,7 +20,7 @@ final class ExtractCacheTest extends TestCase
      */
     public function testEngineVersionPinned(): void
     {
-        self::assertSame('php-facts-engine-v5', \AICodeaudit\PhpAnalysisWorker\Scan\ExtractCache::ENGINE_VERSION);
+        self::assertSame('php-facts-engine-v8-laravel-authorization-budgets', \AICodeaudit\PhpAnalysisWorker\Scan\ExtractCache::ENGINE_VERSION);
     }
 
     public function testSecondRunWithCacheEquivalent(): void

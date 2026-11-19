@@ -1,0 +1,249 @@
+{
+  "analysisRunId": "sql-resource-fixture",
+  "state": "COMPLETED",
+  "completeness": "COMPLETE",
+  "engine": "GO_DEEP",
+  "analyzerVersion": "go-deep-ast/0.4.0",
+  "findings": [],
+  "callGraph": {
+    "edges": [
+      {
+        "callerId": "go:example/orders#*Store.Readfunc(id int)",
+        "calleeId": "go:example/orders#<unresolved:cb394bd09415c7a7>",
+        "line": 4,
+        "callExpr": "store.DB.QueryRow(\"SELECT id FROM orders WHERE id=?\", id)",
+        "dispatchType": "interface",
+        "confidence": "LOW"
+      },
+      {
+        "callerId": "go:example/orders#*Store.Writefunc(id int)",
+        "calleeId": "go:example/orders#<unresolved:4e1df3c1e43d4a38>",
+        "line": 5,
+        "callExpr": "store.DB.ExecContext(context.Background(), \"UPDATE orders SET id=? WHERE id=?\", id, id)",
+        "dispatchType": "interface",
+        "confidence": "LOW"
+      },
+      {
+        "callerId": "go:example/orders#*Store.Writefunc(id int)",
+        "calleeId": "go:example/orders#<unresolved:1c7e6363f77aea1d>",
+        "line": 5,
+        "callExpr": "context.Background()",
+        "dispatchType": "interface",
+        "confidence": "LOW"
+      }
+    ],
+    "nodes": [
+      {
+        "sourceBoundary": {
+          "contractVersion": 2,
+          "file": "orders.go",
+          "methodName": "Read",
+          "qualifiedName": "*Store.Read",
+          "sourceSha256": "618de3e1a0d3677a082d454dd08a019f6905fbf60bedc8de880369ede68179c0",
+          "byteStart": 82,
+          "byteEndExclusive": 175,
+          "parser": "go/parser",
+          "parserVersion": "go1.26.1",
+          "parseStatus": "PARSED",
+          "bodyState": "BODY_PRESENT"
+        },
+        "id": "go:example/orders#*Store.Readfunc(id int)",
+        "logicalId": "go:example/orders#*Store.Readfunc(id int)",
+        "name": "Read",
+        "className": "example/orders.*Store",
+        "signature": "func func(id int)",
+        "language": "go",
+        "file": "orders.go",
+        "startLine": 4,
+        "endLine": 4,
+        "packageName": "example/orders",
+        "receiverType": "*Store",
+        "modulePath": "example/orders"
+      },
+      {
+        "sourceBoundary": {
+          "contractVersion": 2,
+          "file": "orders.go",
+          "methodName": "Write",
+          "qualifiedName": "*Store.Write",
+          "sourceSha256": "618de3e1a0d3677a082d454dd08a019f6905fbf60bedc8de880369ede68179c0",
+          "byteStart": 176,
+          "byteEndExclusive": 298,
+          "parser": "go/parser",
+          "parserVersion": "go1.26.1",
+          "parseStatus": "PARSED",
+          "bodyState": "BODY_PRESENT"
+        },
+        "id": "go:example/orders#*Store.Writefunc(id int)",
+        "logicalId": "go:example/orders#*Store.Writefunc(id int)",
+        "name": "Write",
+        "className": "example/orders.*Store",
+        "signature": "func func(id int)",
+        "language": "go",
+        "file": "orders.go",
+        "startLine": 5,
+        "endLine": 5,
+        "packageName": "example/orders",
+        "receiverType": "*Store",
+        "modulePath": "example/orders"
+      },
+      {
+        "id": "go:example/orders#<unresolved:cb394bd09415c7a7>",
+        "logicalId": "go:example/orders#<unresolved:cb394bd09415c7a7>",
+        "name": "<unresolved>",
+        "className": "example/orders",
+        "signature": "store.DB.QueryRow(\"SELECT id FROM orders WHERE id=?\", id)",
+        "language": "go",
+        "file": "orders.go",
+        "startLine": 4,
+        "endLine": 4,
+        "packageName": "example/orders",
+        "modulePath": "example/orders",
+        "syntheticReason": "interface"
+      },
+      {
+        "id": "go:example/orders#<unresolved:4e1df3c1e43d4a38>",
+        "logicalId": "go:example/orders#<unresolved:4e1df3c1e43d4a38>",
+        "name": "<unresolved>",
+        "className": "example/orders",
+        "signature": "store.DB.ExecContext(context.Background(), \"UPDATE orders SET id=? WHERE id=?\", id, id)",
+        "language": "go",
+        "file": "orders.go",
+        "startLine": 5,
+        "endLine": 5,
+        "packageName": "example/orders",
+        "modulePath": "example/orders",
+        "syntheticReason": "interface"
+      },
+      {
+        "id": "go:example/orders#<unresolved:1c7e6363f77aea1d>",
+        "logicalId": "go:example/orders#<unresolved:1c7e6363f77aea1d>",
+        "name": "<unresolved>",
+        "className": "example/orders",
+        "signature": "context.Background()",
+        "language": "go",
+        "file": "orders.go",
+        "startLine": 5,
+        "endLine": 5,
+        "packageName": "example/orders",
+        "modulePath": "example/orders",
+        "syntheticReason": "interface"
+      }
+    ]
+  },
+  "businessRelationFacts": {
+    "adapterVersion": "go-database-sql/1",
+    "completeness": "PARTIAL",
+    "discoveryDebts": [
+      "SQL_CONNECTION_INSTANCE_KEY_POLICY_AND_EXECUTION_UNRESOLVED"
+    ],
+    "operations": [
+      {
+        "api": "QueryRow",
+        "kind": "READ",
+        "methodLine": 4,
+        "methodName": "Read",
+        "methodRef": "go:example/orders#*Store.Readfunc(id int)",
+        "methodSource": {
+          "byteEndExclusive": 175,
+          "byteStart": 82,
+          "column": 1,
+          "endColumnExclusive": 94,
+          "endLine": 4,
+          "file": "orders.go",
+          "line": 4,
+          "nodeKind": "FuncDecl",
+          "sourceSha256": "618de3e1a0d3677a082d454dd08a019f6905fbf60bedc8de880369ede68179c0"
+        },
+        "operationId": "go-sql-op:1677e5192cfc90642cd94847a15b2ded205b3d85b6b117ccf75ca3ccc0bea0ab",
+        "querySource": {
+          "byteEndExclusive": 169,
+          "byteStart": 135,
+          "column": 54,
+          "endColumnExclusive": 88,
+          "endLine": 4,
+          "file": "orders.go",
+          "line": 4,
+          "nodeKind": "BasicLit",
+          "sourceSha256": "618de3e1a0d3677a082d454dd08a019f6905fbf60bedc8de880369ede68179c0"
+        },
+        "relationship": "WORKER_REPORTED_SQL_RESOURCE_CANDIDATE",
+        "resourceId": "go-sql:474ac27a71dd2ebb0fe70953a15c0a7a4a73cb1254122d1ea71e8590cccdab32",
+        "source": {
+          "byteEndExclusive": 173,
+          "byteStart": 117,
+          "column": 36,
+          "endColumnExclusive": 92,
+          "endLine": 4,
+          "file": "orders.go",
+          "line": 4,
+          "nodeKind": "CallExpr",
+          "sourceSha256": "618de3e1a0d3677a082d454dd08a019f6905fbf60bedc8de880369ede68179c0"
+        }
+      },
+      {
+        "api": "ExecContext",
+        "kind": "WRITE",
+        "methodLine": 5,
+        "methodName": "Write",
+        "methodRef": "go:example/orders#*Store.Writefunc(id int)",
+        "methodSource": {
+          "byteEndExclusive": 298,
+          "byteStart": 176,
+          "column": 1,
+          "endColumnExclusive": 123,
+          "endLine": 5,
+          "file": "orders.go",
+          "line": 5,
+          "nodeKind": "FuncDecl",
+          "sourceSha256": "618de3e1a0d3677a082d454dd08a019f6905fbf60bedc8de880369ede68179c0"
+        },
+        "operationId": "go-sql-op:f01102f8ff79dac5548427b54fafdd576c7abf865e65f124738569bc4543db7d",
+        "querySource": {
+          "byteEndExclusive": 289,
+          "byteStart": 254,
+          "column": 79,
+          "endColumnExclusive": 114,
+          "endLine": 5,
+          "file": "orders.go",
+          "line": 5,
+          "nodeKind": "BasicLit",
+          "sourceSha256": "618de3e1a0d3677a082d454dd08a019f6905fbf60bedc8de880369ede68179c0"
+        },
+        "relationship": "WORKER_REPORTED_SQL_RESOURCE_CANDIDATE",
+        "resourceId": "go-sql:474ac27a71dd2ebb0fe70953a15c0a7a4a73cb1254122d1ea71e8590cccdab32",
+        "source": {
+          "byteEndExclusive": 296,
+          "byteStart": 212,
+          "column": 37,
+          "endColumnExclusive": 121,
+          "endLine": 5,
+          "file": "orders.go",
+          "line": 5,
+          "nodeKind": "CallExpr",
+          "sourceSha256": "618de3e1a0d3677a082d454dd08a019f6905fbf60bedc8de880369ede68179c0"
+        }
+      }
+    ],
+    "resources": [
+      {
+        "fieldName": "DB",
+        "receiverSource": {
+          "byteEndExclusive": 79,
+          "byteStart": 69,
+          "column": 21,
+          "endColumnExclusive": 31,
+          "endLine": 3,
+          "file": "orders.go",
+          "line": 3,
+          "nodeKind": "Field",
+          "sourceSha256": "618de3e1a0d3677a082d454dd08a019f6905fbf60bedc8de880369ede68179c0"
+        },
+        "receiverType": "Store",
+        "resourceId": "go-sql:474ac27a71dd2ebb0fe70953a15c0a7a4a73cb1254122d1ea71e8590cccdab32",
+        "tableCandidate": "orders"
+      }
+    ],
+    "schemaVersion": "go-sql-resource-facts/1"
+  }
+}

@@ -90,14 +90,24 @@ public class AdversarialRecheckService {
      */
     public RecheckResult recheck(ProjectConfigDTO config, EntryRecord entry,
                                  String conclusionJson, String evidenceRefsJson, String coverageFact) {
+        return recheck(config, entry, conclusionJson, evidenceRefsJson, coverageFact, null);
+    }
+
+    public RecheckResult recheck(ProjectConfigDTO config, EntryRecord entry,
+                                 String conclusionJson, String evidenceRefsJson, String coverageFact,
+                                 String expectedSourceFingerprint) {
         if (skillEngineInvoker == null || config == null
                 || config.getFileUuid() == null || config.getFileUuid().trim().isEmpty()) {
             return uncertain("复核设施缺席");
         }
         try (ProjectArchiveSession session = ProjectArchiveSession.open(
                 uploadFilePath, config.getFileUuid(), new DefaultCodeParser())) {
+            if (expectedSourceFingerprint != null
+                    && !expectedSourceFingerprint.equals(session.verifySourceIdentity().fingerprint()))
+                return uncertain("RECHECK_SOURCE_CHANGED");
             AgentToolbox toolbox = new AgentToolbox()
                     .register(ArchiveSearchTools.searchSecurityConfig(session))
+                    .register(ArchiveSearchTools.grepSource(session))
                     .register(ArchiveSearchTools.readSourceFile(session));
             AgentGraphRunner runner = new AgentGraphRunner(
                     new SkillEngineStreamingTurnRunner(skillEngineInvoker), toolbox);
@@ -106,6 +116,9 @@ public class AdversarialRecheckService {
                     AdversarialRecheckPrompts.SYSTEM_PROMPT,
                     AdversarialRecheckPrompts.buildUserPrompt(entry, conclusionJson, evidenceRefsJson, coverageFact),
                     PiScenePolicy.forInspection(recheckMaxTurns), null, null, null);
+            if (expectedSourceFingerprint != null
+                    && !expectedSourceFingerprint.equals(session.verifySourceIdentity().fingerprint()))
+                return uncertain("RECHECK_SOURCE_CHANGED");
             if (outcome == null || !outcome.hasAnswer() || outcome.getFullAnswer() == null) {
                 return uncertain("反驳会话无答案");
             }
@@ -177,6 +190,7 @@ public class AdversarialRecheckService {
                 } else {
                     toolbox = new AgentToolbox()
                             .register(ArchiveSearchTools.searchSecurityConfig(session))
+                            .register(ArchiveSearchTools.grepSource(session))
                             .register(ArchiveSearchTools.readSourceFile(session));
                 }
                 AgentGraphRunner runner = new AgentGraphRunner(

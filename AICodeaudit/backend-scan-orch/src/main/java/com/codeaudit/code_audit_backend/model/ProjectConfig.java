@@ -157,6 +157,12 @@ public class ProjectConfig {
     @Column(name = "ai_audit_entry_patrol_enabled")
     private Boolean aiAuditEntryPatrolEnabled;
 
+    @Column(name = "ai_audit_contract_mode", length = 24, columnDefinition = "VARCHAR(24) DEFAULT 'LEGACY'")
+    private String aiAuditContractMode = "LEGACY";
+
+    @Column(name = "ai_audit_shadow_token_budget", columnDefinition = "BIGINT DEFAULT 0")
+    private Long aiAuditShadowTokenBudget = 0L;
+
     /**
      * 项目级 AI 审计模型覆盖：仅覆盖模型名，凭据/端点沿用系统用途绑定的条目。
      * null/空 = 跟随系统配置（设置→模型与密钥 的 AUDIT_LLM 绑定）。

@@ -48,6 +48,33 @@ class AgentGraphRunnerToolContextTest {
     }
 
     @Test
+    void deliveryLedgerTracksCappedToolOutputActuallyConsumedByFinalTurn() {
+        com.codeaudit.code_audit_backend.audit.ai.evidence.SourceEvidenceBundle bundle =
+                com.codeaudit.code_audit_backend.audit.ai.evidence.SourceEvidenceBundle.fromSource(
+                        "artifact", "Orders.java", "class Orders {}".getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                        1, 1, Integer.MAX_VALUE, 1000);
+        String output = com.alibaba.fastjson2.JSON.toJSONString(bundle);
+        AgentToolbox toolbox = new AgentToolbox().register(new AgentToolbox.Tool() {
+            public String name() { return "read_source_file"; }
+            public String description() { return "read"; }
+            public String execute(Map<String, Object> args) { return output; }
+        });
+        java.util.concurrent.atomic.AtomicInteger calls = new java.util.concurrent.atomic.AtomicInteger();
+        AgentGraphRunner graph = new AgentGraphRunner((messages, tools) -> {
+            AuditLlmResult result = new AuditLlmResult();
+            if (calls.incrementAndGet() == 1) {
+                result.setToolCalls(Arrays.asList(new AuditLlmToolCall("source-call", "read_source_file", "{}")));
+            } else {
+                result.setFullAnswer("{\"verdict\":\"NEEDS_REVIEW\"}");
+            }
+            return result;
+        }, toolbox);
+        graph.run("neutral task", "entry", PiScenePolicy.forInspection(2), null, null, null);
+        assertEquals(1, graph.getEvidenceDeliveryLedger().getTrustedReceipts().size());
+        assertTrue(graph.getEvidenceDeliveryLedger().getFinalInputReceiptIds().contains(bundle.getDeliveryReceiptId()));
+    }
+
+    @Test
     void 分发前注入上下文_服务端键覆盖模型伪造键() {
         ScriptedRunner runner = new ScriptedRunner();
         final Object serverContext = new Object();

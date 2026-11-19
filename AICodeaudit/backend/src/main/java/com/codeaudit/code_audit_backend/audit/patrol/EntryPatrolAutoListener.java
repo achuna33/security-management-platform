@@ -1,6 +1,7 @@
 package com.codeaudit.code_audit_backend.audit.patrol;
 
 import com.codeaudit.code_audit_backend.audit.ScanTaskSucceededEvent;
+import com.codeaudit.code_audit_backend.audit.ai.evidence.AuditContractMode;
 import com.codeaudit.code_audit_backend.dto.ProjectConfigDTO;
 import com.codeaudit.code_audit_backend.model.EntryPatrolJob;
 import com.codeaudit.code_audit_backend.repository.EntryPatrolJobRepository;
@@ -63,7 +64,9 @@ public class EntryPatrolAutoListener {
                         projectId, event.getTaskId());
                 return;
             }
-            if (entryInventoryService.loadEntries(projectId).isEmpty()) {
+            AuditContractMode mode = AuditContractMode.parse(config.getAiAuditContractMode());
+            if (mode == AuditContractMode.LEGACY
+                    && entryInventoryService.loadEntries(projectId).isEmpty()) {
                 log.warn("项目入口清单为空（未扫描或无入口），跳过自动巡检 projectId={} taskId={}",
                         projectId, event.getTaskId());
                 return;

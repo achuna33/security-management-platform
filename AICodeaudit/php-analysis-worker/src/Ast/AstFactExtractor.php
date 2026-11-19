@@ -33,7 +33,7 @@ final class AstFactExtractor
             if ($ast === null) {
                 return;
             }
-            $this->extractAstInto($relative, $ast, $facts);
+            $this->extractAstInto($relative, $ast, $facts, $code);
         } catch (Error $e) {
             $facts->addParseError($relative, $e->getMessage(), $e->getStartLine());
         }
@@ -44,10 +44,10 @@ final class AstFactExtractor
      *
      * @param list<Node\Stmt> $ast
      */
-    public function extractAstInto(string $relative, array $ast, FactsDocument $facts): void
+    public function extractAstInto(string $relative, array $ast, FactsDocument $facts, ?string $source = null): void
     {
         $traverser = new NodeTraverser();
-        $traverser->addVisitor(new FactVisitor($relative, $facts, $this->projectPath));
+        $traverser->addVisitor(new FactVisitor($relative, $facts, $this->projectPath, $source));
         $traverser->traverse($ast);
     }
 
@@ -106,8 +106,24 @@ final class FactVisitor extends NodeVisitorAbstract
     public function __construct(
         private string $file,
         private FactsDocument $facts,
-        private string $projectPath
+        private string $projectPath,
+        private ?string $source = null
     ) {
+    }
+
+    private function methodBoundary(Node $node, string $name, string $qualifiedName): ?array
+    {
+        $version = \Composer\InstalledVersions::getPrettyVersion('nikic/php-parser');
+        if ($this->source === null || $node->getStartFilePos() < 0 || $node->getEndFilePos() < 0 || $version === null) {
+            return null;
+        }
+        return [
+            'contractVersion' => 2, 'file' => $this->file, 'methodName' => $name,
+            'qualifiedName' => $qualifiedName, 'sourceSha256' => hash('sha256', $this->source),
+            'byteStart' => $node->getStartFilePos(), 'byteEndExclusive' => $node->getEndFilePos() + 1,
+            'parser' => 'nikic/php-parser', 'parserVersion' => $version, 'parseStatus' => 'PARSED',
+            'bodyState' => $node instanceof Node\Stmt\ClassMethod && $node->stmts === null ? 'SIGNATURE_ONLY' : 'BODY_PRESENT',
+        ];
     }
 
     public function enterNode(Node $node)
@@ -264,6 +280,7 @@ final class FactVisitor extends NodeVisitorAbstract
                 'kind' => 'function',
                 'name' => $name,
                 'fqcn' => $fqfn,
+                'sourceBoundary' => $this->methodBoundary($node, $name, $fqfn),
                 'namespace' => $this->namespace,
                 'params' => $this->params($node->params),
                 'returnTypes' => $this->returnTypeHints($node->returnType, $node->getDocComment()),
@@ -299,6 +316,7 @@ final class FactVisitor extends NodeVisitorAbstract
                 'kind' => 'method',
                 'name' => $method,
                 'fqcn' => $id,
+                'sourceBoundary' => $this->methodBoundary($node, $method, $id),
                 'className' => $className,
                 'visibility' => $this->visibility($node),
                 'static' => $node->isStatic(),

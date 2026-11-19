@@ -1,0 +1,36 @@
+server:
+  port: 8090
+  tomcat:
+    uri-encoding: UTF-8
+
+spring:
+  application:
+    name: acme-mall
+  datasource:
+    url: jdbc:mysql://127.0.0.1:3306/acme_mall?useUnicode=true&characterEncoding=utf8&serverTimezone=GMT%2B8
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    username: mall_app
+    password: mall_app_2026
+  jackson:
+    date-format: yyyy-MM-dd HH:mm:ss
+    time-zone: GMT+8
+    default-property-inclusion: non_null
+
+mybatis:
+  configuration:
+    map-underscore-to-camel-case: true
+
+logging:
+  level:
+    root: info
+
+mall:
+  token:
+    secret: acme-mall-hmac-3f9d2026
+  storage:
+    base-dir: /data/mall/files
+  console:
+    # 运营后台与订单老后台的角色门槛（老后台仅开放单层操作路径）
+    area-patterns:
+      - /api/console/**
+      - /api/admin/orders/*

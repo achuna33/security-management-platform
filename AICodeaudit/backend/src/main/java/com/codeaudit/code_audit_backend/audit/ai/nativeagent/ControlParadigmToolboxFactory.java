@@ -76,11 +76,14 @@ public final class ControlParadigmToolboxFactory {
             AgentToolbox scoped = baseToolbox.scopedView(null);
             scoped.register(ArchiveSearchTools.readSourceFile(ctx.getArchiveSession()));
             scoped.register(ArchiveSearchTools.grepSource(ctx.getArchiveSession()));
+            scoped.register(ArchiveSearchTools.discoverSource(ctx.getArchiveSession()));
             effective = scoped;
         }
         if (enabled && ctx.isControlParadigm()) {
             AgentToolbox scoped = effective.scopedView(null);
             scoped.register(ArchiveSearchTools.searchSecurityConfig(ctx.getArchiveSession(), library));
+            scoped.register(ArchiveSearchTools.discoverSource(ctx.getArchiveSession()));
+            scoped.register(ArchiveSearchTools.grepSource(ctx.getArchiveSession()));
             scoped.register(ArchiveSearchTools.readSourceFile(ctx.getArchiveSession()));
             return scoped;
         }

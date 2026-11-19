@@ -21,9 +21,92 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * TODO-212/PR-G（TODO-219）：业务流提取器回归（真实 zip 夹具——跳步/非原子信号与保守剔除）。
  */
 class EntryFlowExtractorTest {
+    @Test
+    void sharedDataOperationsAreIncludedWithoutSettersAndUnrelatedApiResourcesStaySeparate() throws Exception {
+        String source = "class Operations {\n"
+                + " void first() { orderDao.updateAmount(1); }\n"
+                + " void second() { orderDao.findById(1); }\n"
+                + " void third() { userDao.deleteById(1); }\n"
+                + "}\n";
+        try (ProjectArchiveSession session = openSession("Operations.java", source)) {
+            List<EntryRecord> entries = new ArrayList<EntryRecord>();
+            entries.add(entry("one", "Operations.java", "first", 2, "/api/orders", "POST", "Operations"));
+            entries.add(entry("two", "Operations.java", "second", 3, "/public/orders", "GET", "Operations"));
+            entries.add(entry("three", "Operations.java", "third", 4, "/api/users", "POST", "Operations"));
+            List<EntryFlowExtractor.FlowUnit> flows = EntryFlowExtractor.extract(session, entries);
+            assertEquals(2, flows.size());
+            EntryFlowExtractor.FlowUnit orders = flows.stream().filter(flow -> flow.resource.endsWith("#orderDao")).findFirst().get();
+            assertEquals(2, orders.steps.size());
+            assertTrue(orders.steps.stream().anyMatch(step -> "GET".equals(step.entry.getHttpMethod())));
+            assertTrue(flows.stream().filter(flow -> flow.resource.endsWith("#userDao")).findFirst().get().steps.size() == 1);
+        }
+    }
+
+    @Test
+    void nonJavaSqlResourceIsObservedWithExplicitPartialBodyDebt() throws Exception {
+        String source = "def debit(db, identity):\n    db.execute(\"UPDATE wallet SET balance=balance-1 WHERE id=?\", identity)\n";
+        try (ProjectArchiveSession session = openSession("wallet.py", source)) {
+            EntryRecord entry = entry("python-debit", "wallet.py", "debit", 1, "/api/debit", "POST", "wallet");
+            EntryFlowExtractor.Extraction result = EntryFlowExtractor.extractWithDebts(session,
+                    java.util.Collections.singletonList(entry));
+            EntryFlowExtractor.FlowUnit wallet = result.flows.stream()
+                    .filter(flow -> "sql:wallet".equals(flow.resource)).findFirst().get();
+            assertTrue(wallet.steps.get(0).debts.contains("STEP_BODY_PARTIAL"));
+            assertEquals("CANDIDATE_SHARED_RESOURCE_NOT_PROVEN_SEQUENCE", wallet.relationship);
+        }
+    }
+
+    @Test
+    void overTwelveOperationsAreShardedWithCrossShardDebtInsteadOfDropped() throws Exception {
+        StringBuilder source = new StringBuilder("class Many {\n");
+        List<EntryRecord> entries = new ArrayList<EntryRecord>();
+        for (int index = 0; index < 13; index++) {
+            String method = "action" + index;
+            source.append("void ").append(method).append("() { orderDao.updateAmount(1); }\n");
+            entries.add(entry("entry-" + index, "Many.java", method, index + 2,
+                    "/operations/" + index, "POST", "Many"));
+        }
+        source.append("}\n");
+        try (ProjectArchiveSession session = openSession("Many.java", source.toString())) {
+            EntryFlowExtractor.Extraction result = EntryFlowExtractor.extractWithDebts(session, entries);
+            assertEquals(2, result.flows.size());
+            assertEquals(12, result.flows.get(0).steps.size());
+            assertEquals(1, result.flows.get(1).steps.size());
+            assertTrue(result.flows.get(0).debts.contains("FLOW_CROSS_SHARD_RELATIONSHIPS:13"));
+        }
+    }
 
     @TempDir
     Path tempDir;
+
+    @Test
+    void actualSourceStepsSurviveEmptyLexicalFactsAndFiftyResourceLimit() throws Exception {
+        StringBuilder source = new StringBuilder("class Operations {\nvoid empty() { int number=1; }\n");
+        List<EntryRecord> entries = new ArrayList<EntryRecord>();
+        entries.add(entry("empty", "Operations.java", "empty", 2, "/empty", "GET", "Operations"));
+        for (int index = 0; index < 60; index++) {
+            source.append("void read").append(index).append("() { repository").append(index).append(".findById(1); }\n");
+            entries.add(entry("read-" + index, "Operations.java", "read" + index, index + 3, "/read/" + index, "GET", "Operations"));
+        }
+        source.append("}\n");
+        try (ProjectArchiveSession session = openSession("Operations.java", source.toString())) {
+            EntryFlowExtractor.Extraction result = EntryFlowExtractor.extractWithDebts(session, entries);
+            assertEquals(61, result.sourceSteps.size()); assertEquals(50, result.flows.size());
+            assertEquals("empty", result.sourceSteps.get(0).entry.getMethodName()); assertTrue(result.sourceSteps.get(0).facts.isEmpty());
+            assertTrue(result.debts.stream().anyMatch(reason -> reason.startsWith("NO_RESOURCE_FACTS_OBSERVED:")));
+            assertTrue(result.debts.stream().anyMatch(reason -> reason.startsWith("FLOW_RESOURCE_LIMIT:")));
+        }
+    }
+
+    @Test
+    void sourceStepBudgetReportsOmittedEntriesWithoutChangingLegacyFlowLimit() throws Exception {
+        try (ProjectArchiveSession session = openSession("Operations.java", "class Operations { void empty() { int number=1; } }")) {
+            EntryRecord entry = entry("empty", "Operations.java", "empty", 1, "/empty", "GET", "Operations");
+            EntryFlowExtractor.Extraction result = EntryFlowExtractor.extractWithDebts(session, java.util.Collections.nCopies(4097, entry));
+            assertEquals(4096, result.sourceSteps.size()); assertTrue(result.flows.isEmpty());
+            assertEquals(1, result.debts.stream().filter(reason -> reason.startsWith("FLOW_SOURCE_STEP_LIMIT:")).count());
+        }
+    }
 
     private static final String ORDER_CONTROLLER =
             "package demo;\n"
@@ -102,21 +185,19 @@ class EntryFlowExtractorTest {
         List<EntryFlowExtractor.FlowUnit> flows = EntryFlowExtractor.extract(session, entries);
         session.close();
 
-        assertEquals(1, flows.size(), "读操作与无状态迁移的写操作不构成流程");
+        assertEquals(1, flows.size());
         EntryFlowExtractor.FlowUnit flow = flows.get(0);
-        assertEquals("orders", flow.resource);
-        assertEquals("flow:orders", flow.logicalId);
+        assertTrue(flow.resource.endsWith("#orderDao"));
+        assertTrue(flow.logicalId.startsWith("flow:"));
         assertEquals(2, flow.steps.size());
 
         EntryFlowExtractor.FlowStep pay = flow.steps.get(0);
-        assertTrue(pay.hasPrecheck, "pay 有 getStatus 前置比对");
-        assertFalse(pay.nonAtomic, "有前置校验的步骤不算非原子候选");
+        assertTrue(pay.facts.stream().anyMatch(fact -> "OBSERVED_CONDITION".equals(fact.kind)));
+        assertEquals("METHOD_COMPLETE", pay.extent);
         EntryFlowExtractor.FlowStep ship = flow.steps.get(1);
-        assertFalse(ship.hasPrecheck, "ship 直接 setStatus 无前置校验——跳步候选");
-        assertTrue(ship.transitionExpr.contains("SHIPPED"));
-
-        assertTrue(flow.hasSkipStepSignal(), "跳步信号：ship 无前置状态校验");
-        assertTrue(flow.hasNonAtomicSignal(), "非原子信号：ship 读-判-写且文件无锁原语");
+        assertTrue(ship.facts.stream().anyMatch(fact -> fact.text.contains("SHIPPED")));
+        assertEquals("CANDIDATE_SHARED_RESOURCE_NOT_PROVEN_SEQUENCE", flow.relationship);
+        assertTrue(flow.debts.contains("FLOW_RELATIONSHIP_AND_ORDER_UNRESOLVED"));
     }
 
     @Test
@@ -129,8 +210,8 @@ class EntryFlowExtractorTest {
         session.close();
 
         assertEquals(1, flows.size());
-        assertFalse(flows.get(0).hasNonAtomicSignal(), "@Transactional 在场 demote 非原子信号");
-        assertFalse(flows.get(0).hasSkipStepSignal(), "deduct 有前置校验——无跳步信号");
+        assertTrue(flows.get(0).steps.get(0).debts.contains("RESOURCE_AND_POLICY_BINDING_REQUIRES_EVIDENCE"));
+        assertTrue(flows.get(0).debts.contains("FLOW_RELATIONSHIP_AND_ORDER_UNRESOLVED"));
     }
 
     @Test

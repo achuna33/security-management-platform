@@ -74,6 +74,56 @@ Pattern 字段保持宽松解析，支持 JSON 数组、普通正则、换行或
 
 ## API
 
+### 权限与业务流程调查图
+
+自 `java-analysis-worker-0.16.0` 起（当前 `0.17.0`），在分析结果的 `callGraph` 导出
+`java-source-call-graph/1`：源码声明、带类型/参数个数约束的候选调用边，以及
+`discoveryDebts`。该图不替换既有规则分析，`completeness` 固定为 `PARTIAL`；
+调用边不证明运行时可达、资源身份、鉴权覆盖或执行顺序。
+
+声明 `sourceBoundary` 使用原始 UTF-8 文件字节 SHA-256 与字节范围，支持 BOM、
+CRLF、tab 和 Unicode。inline 预览/按行重建、截断、嵌套归档、坏编码、解析失败
+或暂不支持的 Unicode escape 不生成完整原始源码边界。重载、虚分派、继承、
+构造器链及延迟 callable 的未解析范围保留中性债务，不默认为安全。
+
+调查限额为 512 个 Java 源文件、32 MiB 源码、50000 个声明、100000 条边/调用点、
+1000000 次目标匹配、单调用 32 个候选；超限返回债务。backend 继续通过现有扫描
+清单冻结 facts，保留图债务，使用原源码工具及最终输入回执进行后续审计。
+
+提取阶段仅为完整、可寻址的 Java 源码额外保留原字节，累计最多 32 MiB。
+可用 `java-analysis-worker.max-retained-source-bytes` 降低此限额（值钳制为 0—32 MiB）；
+超限仅丢弃额外的原字节副本，仍保留既有规则行视图，并导出
+`JAVA_SOURCE_BYTES_RETENTION_LIMIT` 债务。不为配置文件重复保留原字节。
+
+跨 JDK 验证可在运行 `JavaSourceCallGraphExporterTest` 时传入
+`-Dauthz.java.worker.fixtureDir=/absolute/temporary/path` 生成实际 worker JSON 和源码 ZIP，
+再以相同属性在 JDK8 backend 运行 `AuditFlowExecutionDatabaseTest`，覆盖冻结计划、
+Native 取码/独立复核、cap 和恢复。默认未传此属性时，跨 JVM 用例明确跳过，不能据
+普通单测通过声称已完成这项验收。具体运行记录及当前常规 worker 测试入口的既有
+心跳测试编译阻断见仓库 `docs/Agent权限与业务逻辑审计整改开发进度-2026-11-17.md` §3.7。
+
+`0.17.0` 另在结果顶层输出独立的 `businessRelationFacts`，schema 为
+`business-relation-graph/1`，adapter 为 `java-business-relations/1`。当前支持显式
+`jakarta.persistence` / `javax.persistence` Entity/Table/字段 Id/EmbeddedId 声明，
+以及通过明确 import 绑定的 JpaRepository/CrudRepository/ListCrudRepository
+实体泛型与直接字段接收者调用。导出实体/键声明、repository 声明和调用点的原字节来源；
+不同 repository 显式指向同一实体可进入同一候选 FLOW，不再只依赖 receiver 拼写。
+
+该关系图恒为 `PARTIAL`。连接、对象键实例、主体/租户/政策、参数数据流、动态执行、
+事务和幂等关系仍未证明；方法名只作操作候选，不证明真实副作用。通配 import、
+重复类型、自定义覆盖、泛型继承、属性访问键和延迟 callable 不猜测绑定。
+上限为 512 文件、32 MiB 原始源码、4096 顶层类型、10000 操作、单实体 32 个键、
+单调用 16 参数（每个 256 字符）、500 条含汇总的债务；触限明确留债。
+backend 继续绑定制品摘要并核对每个来源的文件摘要、字节/行列范围和独立方法归属。
+元信息读取不登记模型送达；当前实体候选 FLOW 的连接/键/政策债务强制保持 OPEN，
+即使脚本模型对全部源码 claims 回 SATISFIED 也不能冒充关系已证明。
+
+运行 `JavaBusinessRelationExporterTest` 时可传
+`-Dauthz.java.business.fixtureDir=/absolute/temporary/path` 生成真实资源事实制品，
+随后在 JDK8 backend 用同一属性运行 `AuditBusinessRelationGraphTest` 和
+`AuditFlowExecutionDatabaseTest`，分别验证生产清单冻结，以及 H2/Native/独立复核/cap/恢复。
+这两项跨 JVM 用例默认明确跳过；不能把手工契约数据或未开启的测试当作真实 worker 验收。
+
 ```http
 POST /worker/v1/analysis-runs
 GET  /worker/v1/analysis-runs/{analysisRunId}

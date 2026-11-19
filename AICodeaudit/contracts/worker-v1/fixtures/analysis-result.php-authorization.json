@@ -1,0 +1,347 @@
+{
+  "analysisRunId": "php-authz-single",
+  "state": "COMPLETED",
+  "engine": "PHP_SAST",
+  "businessRelationFacts": {
+    "schemaVersion": "php-laravel-eloquent-facts/1",
+    "adapterVersion": "php-laravel-eloquent/1",
+    "completeness": "PARTIAL",
+    "resources": [
+      {
+        "modelFqcn": "App\\Models\\Order",
+        "table": "orders",
+        "connection": "tenant-db",
+        "declarationSource": {
+          "file": "app/Models/Order.php",
+          "sourceSha256": "e0c53da28ea0b0947c8d39d04fdfd912918db82902834bdcf89ec9e3354ed5b9",
+          "byteStart": 68,
+          "byteEndExclusive": 171,
+          "line": 4,
+          "column": 1,
+          "endLine": 7,
+          "endColumnExclusive": 2,
+          "nodeKind": "StmtClass"
+        },
+        "tableSource": {
+          "file": "app/Models/Order.php",
+          "sourceSha256": "e0c53da28ea0b0947c8d39d04fdfd912918db82902834bdcf89ec9e3354ed5b9",
+          "byteStart": 100,
+          "byteEndExclusive": 128,
+          "line": 5,
+          "column": 5,
+          "endLine": 5,
+          "endColumnExclusive": 33,
+          "nodeKind": "StmtProperty"
+        },
+        "connectionSource": {
+          "file": "app/Models/Order.php",
+          "sourceSha256": "e0c53da28ea0b0947c8d39d04fdfd912918db82902834bdcf89ec9e3354ed5b9",
+          "byteStart": 133,
+          "byteEndExclusive": 169,
+          "line": 6,
+          "column": 5,
+          "endLine": 6,
+          "endColumnExclusive": 41,
+          "nodeKind": "StmtProperty"
+        },
+        "modelImportSource": {
+          "file": "app/Models/Order.php",
+          "sourceSha256": "e0c53da28ea0b0947c8d39d04fdfd912918db82902834bdcf89ec9e3354ed5b9",
+          "byteStart": 28,
+          "byteEndExclusive": 67,
+          "line": 3,
+          "column": 1,
+          "endLine": 3,
+          "endColumnExclusive": 40,
+          "nodeKind": "StmtUse"
+        },
+        "resourceId": "php-eloquent:b7bcd9c8c6c1ab1162f8a3d59c407b943264a2068a1a4b89e3fb22d292a6bcaa"
+      }
+    ],
+    "operations": [
+      {
+        "api": "first",
+        "source": {
+          "file": "app/Http/Controllers/Orders.php",
+          "sourceSha256": "4912ff4ef635b051d20dbb88ebdc94627e7cdf5f27a0784fc5c428c88b28f7c5",
+          "byteStart": 131,
+          "byteEndExclusive": 172,
+          "line": 6,
+          "column": 16,
+          "endLine": 6,
+          "endColumnExclusive": 57,
+          "nodeKind": "ExprMethodCall"
+        },
+        "modelImportSource": {
+          "file": "app/Http/Controllers/Orders.php",
+          "sourceSha256": "4912ff4ef635b051d20dbb88ebdc94627e7cdf5f27a0784fc5c428c88b28f7c5",
+          "byteStart": 38,
+          "byteEndExclusive": 59,
+          "line": 3,
+          "column": 1,
+          "endLine": 3,
+          "endColumnExclusive": 22,
+          "nodeKind": "StmtUse"
+        },
+        "argumentSources": [],
+        "predicates": [
+          {
+            "operator": "where",
+            "source": {
+              "file": "app/Http/Controllers/Orders.php",
+              "sourceSha256": "4912ff4ef635b051d20dbb88ebdc94627e7cdf5f27a0784fc5c428c88b28f7c5",
+              "byteStart": 131,
+              "byteEndExclusive": 163,
+              "line": 6,
+              "column": 16,
+              "endLine": 6,
+              "endColumnExclusive": 48,
+              "nodeKind": "ExprMethodCall"
+            },
+            "arguments": [
+              {
+                "file": "app/Http/Controllers/Orders.php",
+                "sourceSha256": "4912ff4ef635b051d20dbb88ebdc94627e7cdf5f27a0784fc5c428c88b28f7c5",
+                "byteStart": 153,
+                "byteEndExclusive": 157,
+                "line": 6,
+                "column": 38,
+                "endLine": 6,
+                "endColumnExclusive": 42,
+                "nodeKind": "ScalarString"
+              },
+              {
+                "file": "app/Http/Controllers/Orders.php",
+                "sourceSha256": "4912ff4ef635b051d20dbb88ebdc94627e7cdf5f27a0784fc5c428c88b28f7c5",
+                "byteStart": 159,
+                "byteEndExclusive": 162,
+                "line": 6,
+                "column": 44,
+                "endLine": 6,
+                "endColumnExclusive": 47,
+                "nodeKind": "ExprVariable"
+              }
+            ]
+          }
+        ],
+        "scopeSources": [],
+        "dataSource": null,
+        "resourceId": "php-eloquent:b7bcd9c8c6c1ab1162f8a3d59c407b943264a2068a1a4b89e3fb22d292a6bcaa",
+        "handlerRef": "php:app/Http/Controllers/Orders.php#read",
+        "handlerName": "read",
+        "handlerLine": 5,
+        "handlerSource": {
+          "file": "app/Http/Controllers/Orders.php",
+          "sourceSha256": "4912ff4ef635b051d20dbb88ebdc94627e7cdf5f27a0784fc5c428c88b28f7c5",
+          "byteStart": 79,
+          "byteEndExclusive": 179,
+          "line": 5,
+          "column": 5,
+          "endLine": 7,
+          "endColumnExclusive": 6,
+          "nodeKind": "StmtClassMethod"
+        },
+        "operationId": "php-eloquent-op:dfc7c23f92d81f6dbe8969fb1b9433fd21f874844cdc50323f8c7e8ba34ee6cc",
+        "relationship": "WORKER_REPORTED_ELOQUENT_CHAIN_NOT_OBJECT_OR_POLICY_PROOF"
+      },
+      {
+        "api": "update",
+        "source": {
+          "file": "app/Http/Controllers/Orders.php",
+          "sourceSha256": "4912ff4ef635b051d20dbb88ebdc94627e7cdf5f27a0784fc5c428c88b28f7c5",
+          "byteStart": 245,
+          "byteEndExclusive": 313,
+          "line": 9,
+          "column": 16,
+          "endLine": 9,
+          "endColumnExclusive": 84,
+          "nodeKind": "ExprMethodCall"
+        },
+        "modelImportSource": {
+          "file": "app/Http/Controllers/Orders.php",
+          "sourceSha256": "4912ff4ef635b051d20dbb88ebdc94627e7cdf5f27a0784fc5c428c88b28f7c5",
+          "byteStart": 38,
+          "byteEndExclusive": 59,
+          "line": 3,
+          "column": 1,
+          "endLine": 3,
+          "endColumnExclusive": 22,
+          "nodeKind": "StmtUse"
+        },
+        "argumentSources": [
+          {
+            "file": "app/Http/Controllers/Orders.php",
+            "sourceSha256": "4912ff4ef635b051d20dbb88ebdc94627e7cdf5f27a0784fc5c428c88b28f7c5",
+            "byteStart": 306,
+            "byteEndExclusive": 312,
+            "line": 9,
+            "column": 77,
+            "endLine": 9,
+            "endColumnExclusive": 83,
+            "nodeKind": "ExprVariable"
+          }
+        ],
+        "predicates": [
+          {
+            "operator": "where",
+            "source": {
+              "file": "app/Http/Controllers/Orders.php",
+              "sourceSha256": "4912ff4ef635b051d20dbb88ebdc94627e7cdf5f27a0784fc5c428c88b28f7c5",
+              "byteStart": 245,
+              "byteEndExclusive": 268,
+              "line": 9,
+              "column": 16,
+              "endLine": 9,
+              "endColumnExclusive": 39,
+              "nodeKind": "ExprStaticCall"
+            },
+            "arguments": [
+              {
+                "file": "app/Http/Controllers/Orders.php",
+                "sourceSha256": "4912ff4ef635b051d20dbb88ebdc94627e7cdf5f27a0784fc5c428c88b28f7c5",
+                "byteStart": 258,
+                "byteEndExclusive": 262,
+                "line": 9,
+                "column": 29,
+                "endLine": 9,
+                "endColumnExclusive": 33,
+                "nodeKind": "ScalarString"
+              },
+              {
+                "file": "app/Http/Controllers/Orders.php",
+                "sourceSha256": "4912ff4ef635b051d20dbb88ebdc94627e7cdf5f27a0784fc5c428c88b28f7c5",
+                "byteStart": 264,
+                "byteEndExclusive": 267,
+                "line": 9,
+                "column": 35,
+                "endLine": 9,
+                "endColumnExclusive": 38,
+                "nodeKind": "ExprVariable"
+              }
+            ]
+          },
+          {
+            "operator": "where",
+            "source": {
+              "file": "app/Http/Controllers/Orders.php",
+              "sourceSha256": "4912ff4ef635b051d20dbb88ebdc94627e7cdf5f27a0784fc5c428c88b28f7c5",
+              "byteStart": 245,
+              "byteEndExclusive": 297,
+              "line": 9,
+              "column": 16,
+              "endLine": 9,
+              "endColumnExclusive": 68,
+              "nodeKind": "ExprMethodCall"
+            },
+            "arguments": [
+              {
+                "file": "app/Http/Controllers/Orders.php",
+                "sourceSha256": "4912ff4ef635b051d20dbb88ebdc94627e7cdf5f27a0784fc5c428c88b28f7c5",
+                "byteStart": 276,
+                "byteEndExclusive": 287,
+                "line": 9,
+                "column": 47,
+                "endLine": 9,
+                "endColumnExclusive": 58,
+                "nodeKind": "ScalarString"
+              },
+              {
+                "file": "app/Http/Controllers/Orders.php",
+                "sourceSha256": "4912ff4ef635b051d20dbb88ebdc94627e7cdf5f27a0784fc5c428c88b28f7c5",
+                "byteStart": 289,
+                "byteEndExclusive": 296,
+                "line": 9,
+                "column": 60,
+                "endLine": 9,
+                "endColumnExclusive": 67,
+                "nodeKind": "ExprVariable"
+              }
+            ]
+          }
+        ],
+        "scopeSources": [],
+        "dataSource": {
+          "file": "app/Http/Controllers/Orders.php",
+          "sourceSha256": "4912ff4ef635b051d20dbb88ebdc94627e7cdf5f27a0784fc5c428c88b28f7c5",
+          "byteStart": 306,
+          "byteEndExclusive": 312,
+          "line": 9,
+          "column": 77,
+          "endLine": 9,
+          "endColumnExclusive": 83,
+          "nodeKind": "ExprVariable"
+        },
+        "resourceId": "php-eloquent:b7bcd9c8c6c1ab1162f8a3d59c407b943264a2068a1a4b89e3fb22d292a6bcaa",
+        "handlerRef": "php:app/Http/Controllers/Orders.php#write",
+        "handlerName": "write",
+        "handlerLine": 8,
+        "handlerSource": {
+          "file": "app/Http/Controllers/Orders.php",
+          "sourceSha256": "4912ff4ef635b051d20dbb88ebdc94627e7cdf5f27a0784fc5c428c88b28f7c5",
+          "byteStart": 184,
+          "byteEndExclusive": 320,
+          "line": 8,
+          "column": 5,
+          "endLine": 10,
+          "endColumnExclusive": 6,
+          "nodeKind": "StmtClassMethod"
+        },
+        "operationId": "php-eloquent-op:e52d5577322bb8fbd9dd34eb9565d34d24d01e5b9f98f5b858cbf3fbdcd09a77",
+        "relationship": "WORKER_REPORTED_ELOQUENT_CHAIN_NOT_OBJECT_OR_POLICY_PROOF"
+      }
+    ],
+    "routes": [
+      {
+        "method": "GET",
+        "path": "/orders/{id}",
+        "source": {
+          "file": "routes/web.php",
+          "sourceSha256": "0b00a9774366120e1f39f1533d4cca2cc0c4d14124d728023bde918848eeccf0",
+          "byteStart": 77,
+          "byteEndExclusive": 128,
+          "line": 4,
+          "column": 1,
+          "endLine": 4,
+          "endColumnExclusive": 52,
+          "nodeKind": "ExprStaticCall"
+        },
+        "facadeImportSource": {
+          "file": "routes/web.php",
+          "sourceSha256": "0b00a9774366120e1f39f1533d4cca2cc0c4d14124d728023bde918848eeccf0",
+          "byteStart": 6,
+          "byteEndExclusive": 43,
+          "line": 2,
+          "column": 1,
+          "endLine": 2,
+          "endColumnExclusive": 38,
+          "nodeKind": "StmtUse"
+        },
+        "groupSources": [],
+        "middlewareSources": [],
+        "bindingSources": [],
+        "handlerRef": "php:app/Http/Controllers/Orders.php#read",
+        "handlerName": "read",
+        "handlerLine": 5,
+        "handlerSource": {
+          "file": "app/Http/Controllers/Orders.php",
+          "sourceSha256": "4912ff4ef635b051d20dbb88ebdc94627e7cdf5f27a0784fc5c428c88b28f7c5",
+          "byteStart": 79,
+          "byteEndExclusive": 179,
+          "line": 5,
+          "column": 5,
+          "endLine": 7,
+          "endColumnExclusive": 6,
+          "nodeKind": "StmtClassMethod"
+        },
+        "file": "app/Http/Controllers/Orders.php",
+        "routeId": "php-route:6a044942d237b61e90efdf709a7acf0c49b85aef978841e7188f08fabcb90373",
+        "resolution": "WORKER_REPORTED_STATIC_REGISTRATION_NOT_MIDDLEWARE_OR_BINDING_EFFECT"
+      }
+    ],
+    "discoveryDebts": [
+      "FRAMEWORK_VERSION_AND_BOOTSTRAP_UNRESOLVED",
+      "GLOBAL_SCOPES_BINDING_AND_MODEL_EVENTS_UNRESOLVED",
+      "RUNTIME_INSTANCE_PRINCIPAL_TENANT_POLICY_AND_CONTROL_EFFECT_UNRESOLVED"
+    ]
+  }
+}

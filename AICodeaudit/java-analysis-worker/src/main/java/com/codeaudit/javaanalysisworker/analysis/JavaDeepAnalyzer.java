@@ -88,6 +88,8 @@ public class JavaDeepAnalyzer {
         stageMetrics.putAll(buildFindingQualityMetrics(legacyRuleResults));
         List<Object> warnings = buildWarnings(request, rulePack, extractionResult, sourceHits);
         String effectiveEngine = request != null ? request.getEngine() : null;
+        Map<String, Object> callGraph = new JavaSourceCallGraphExporter().export(extractionResult, cancellationSignal);
+        Map<String, Object> businessFacts = new JavaBusinessRelationExporter().export(extractionResult, cancellationSignal);
 
         return AnalysisResult.builder()
                 .analysisRunId(request != null ? request.getAnalysisRunId() : null)
@@ -96,11 +98,13 @@ public class JavaDeepAnalyzer {
                 .requestedEngine(request != null ? request.getEngine() : null)
                 .effectiveEngine(effectiveEngine)
                 .degradedReason(degradedReason(warnings))
-                .analyzerVersion("java-analysis-worker-0.15.0")
+                .analyzerVersion("java-analysis-worker-0.21.0")
                 .modelPackVersion(rulePack.getVersion())
                 .profile(request != null ? request.getProfile() : null)
                 .findings(flattenFindings(legacyRuleResults))
                 .artifacts(buildArtifacts(request, rulePack, extractionResult))
+                .callGraph(callGraph)
+                .businessRelationFacts(businessFacts)
                 .warnings(warnings)
                 .legacyRuleResults(legacyRuleResults)
                 .metrics(AnalysisMetrics.builder()

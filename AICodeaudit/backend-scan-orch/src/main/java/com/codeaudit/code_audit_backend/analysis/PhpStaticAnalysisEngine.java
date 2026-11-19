@@ -281,6 +281,10 @@ public class PhpStaticAnalysisEngine implements StaticAnalysisEngine {
             result.setAnalyzerVersion(ANALYZER_VERSION_WORKER);
             result.setModelPackVersion(request.getModelPackVersion());
             result.setCallGraph(callGraph);
+            if (index.getRawFacts() != null && index.getRawFacts().containsKey("businessRelationFacts")) {
+                result.setBusinessRelationFacts(new com.fasterxml.jackson.databind.ObjectMapper().convertValue(
+                        com.codeaudit.code_audit_backend.audit.ai.evidence.PhpAuthorizationFacts.decode(index.getRawFacts().get("businessRelationFacts")), Map.class));
+            }
             result.setCompleteness(index.parseErrorCount() > 0
                     ? AnalysisCompleteness.PARTIAL : AnalysisCompleteness.COMPLETE);
             List<AnalysisWarning> warnings = new ArrayList<AnalysisWarning>();

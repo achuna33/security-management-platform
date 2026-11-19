@@ -40,6 +40,9 @@ public class EntryInventoryService {
     private final JdbcTemplate jdbcTemplate;
     private final ObjectMapper objectMapper;
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private EvidenceSnapshotBuilder snapshotBuilder;
+
     @Value("${ai.audit.entry-inventory.enabled:true}")
     private boolean enabled;
 
@@ -106,26 +109,67 @@ public class EntryInventoryService {
 
     /** 扫描后采集并持久化（每项目覆盖写）。返回入口条数（失败/关闭返回 -1）。 */
     public int collectAndPersist(Long projectId, Long taskId, Path artifactPath) {
+        return collectAndPersist(projectId, taskId, artifactPath, null, null, null);
+    }
+
+    public int collectAndPersist(Long projectId, Long taskId, Path artifactPath,
+            Map<String, Object> workerGraph, String language, String expectedSha256) {
+        return collectAndPersist(projectId, taskId, artifactPath, workerGraph, language, expectedSha256, null);
+    }
+
+    public int collectAndPersist(Long projectId, Long taskId, Path artifactPath,
+            Map<String, Object> workerGraph, String language, String expectedSha256,
+            Map<String, Object> businessRelationFacts) {
         if (!enabled || projectId == null || artifactPath == null || !Files.exists(artifactPath)) {
             return -1;
         }
         List<EntryRecord> entries = new ArrayList<EntryRecord>();
+        List<String> debts = new ArrayList<String>();
+        EvidenceSnapshotBuilder.FrozenArtifact frozen = null;
         try {
+            if (snapshotBuilder != null) {
+                frozen = snapshotBuilder.freeze(projectId, artifactPath, expectedSha256);
+                artifactPath = frozen.getArtifactPath();
+            }
             Path normalized = artifactPath.toAbsolutePath().normalize();
             String lower = normalized.getFileName().toString().toLowerCase(Locale.ROOT);
             if (lower.endsWith(".zip") || lower.endsWith(".jar") || lower.endsWith(".war")) {
-                collectZip(normalized, entries);
+                collectZip(normalized, entries, debts);
             } else if (Files.isDirectory(normalized)) {
                 collectDirectory(normalized, entries, new int[]{0});
+                debts.add("LEGACY_DIRECTORY_COLLECTION_WITHOUT_FROZEN_SNAPSHOT");
+            } else {
+                debts.add("UNSUPPORTED_ARTIFACT_FORMAT");
+            }
+            for (EntryRecord entry : entries) {
+                entry.getProvenance().add("source:entry-extractor");
+                if (entry.getLanguage() == null) {
+                    entry.setLanguage(sourceLanguage(entry.getFilePath(), language));
+                }
+            }
+            if (workerGraph != null && workerGraph.get("routes") instanceof List) {
+                try {
+                    List<Map<String, Object>> routes = mapRows(workerGraph.get("routes"));
+                    List<Map<String, Object>> nodes = mapRows(workerGraph.get("nodes"));
+                    entries.addAll(FactsRouteEntryNormalizer.normalize(routes, nodes, language, null));
+                } catch (IllegalArgumentException limit) {
+                    debts.add(limit.getMessage());
+                }
             }
         } catch (Exception e) {
             log.warn("[EntryInventory] 清单采集失败（不阻塞管线）projectId={} reason={}", projectId, e.getMessage());
             return -1;
         }
         if (entries.size() > MAX_ENTRIES) {
+            debts.add("ENTRY_VARIANT_LIMIT");
             entries = new ArrayList<EntryRecord>(entries.subList(0, MAX_ENTRIES));
         }
         try {
+            if (frozen != null) {
+                snapshotBuilder.publish(frozen, taskId,
+                        com.codeaudit.code_audit_backend.audit.ai.evidence.AuditWorkerFacts.combine(workerGraph, businessRelationFacts),
+                        entries, debts);
+            }
             persist(projectId, taskId, entries);
         } catch (Exception e) {
             log.warn("[EntryInventory] 清单持久化失败（不阻塞管线）projectId={} reason={}", projectId, e.getMessage());
@@ -146,6 +190,31 @@ public class EntryInventoryService {
             }
         }
         return entries.size();
+    }
+
+    private static List<Map<String, Object>> mapRows(Object value) {
+        List<Map<String, Object>> rows = new ArrayList<Map<String, Object>>();
+        if (value instanceof List) {
+            for (Object row : (List<?>) value) {
+                if (row instanceof Map) {
+                    rows.add((Map<String, Object>) row);
+                }
+            }
+        }
+        return rows;
+    }
+
+    private static String sourceLanguage(String file, String fallback) {
+        if (file != null) {
+            if (file.endsWith(".java")) return "java";
+            if (file.endsWith(".go")) return "go";
+            if (file.endsWith(".ts") || file.endsWith(".tsx")) return "typescript";
+            if (file.endsWith(".js") || file.endsWith(".jsx")) return "javascript";
+            if (file.endsWith(".py")) return "python";
+            if (file.endsWith(".php")) return "php";
+            if (file.endsWith(".cs")) return "csharp";
+        }
+        return fallback;
     }
 
     /**
@@ -241,23 +310,39 @@ public class EntryInventoryService {
         return records;
     }
 
-    private void collectZip(Path zipPath, List<EntryRecord> entries) throws Exception {
+    private void collectZip(Path zipPath, List<EntryRecord> entries, List<String> debts) throws Exception {
         int[] fileCount = {0};
         try (ZipFile zip = new ZipFile(zipPath.toFile())) {
             Enumeration<? extends ZipEntry> zipEntries = zip.entries();
-            while (zipEntries.hasMoreElements() && entries.size() < MAX_ENTRIES) {
+            while (zipEntries.hasMoreElements()) {
                 ZipEntry entry = zipEntries.nextElement();
                 if (entry.isDirectory()) {
                     continue;
                 }
                 String name = entry.getName().replace('\\', '/');
+                if (entries.size() >= MAX_ENTRIES) {
+                    debts.add("ENTRY_VARIANT_LIMIT");
+                    break;
+                }
                 if (name.contains("node_modules/") || name.contains("vendor/")
                         || name.contains("/.git/") || name.contains("__MACOSX") || name.contains("/test/")
                         || name.startsWith("test/")) {
+                    debts.add("SOURCE_PATH_EXCLUDED:" + name);
                     continue;
                 }
                 if (entry.getSize() > MAX_SOURCE_BYTES) {
+                    debts.add("SOURCE_SIZE_LIMIT:" + name);
                     continue;
+                }
+                String lowerName = name.toLowerCase(Locale.ROOT);
+                if (lowerName.endsWith(".cpp") || lowerName.endsWith(".c") || lowerName.endsWith(".h")
+                        || lowerName.endsWith(".cc") || lowerName.endsWith(".rb")
+                        || lowerName.endsWith(".kt") || lowerName.endsWith(".groovy")) {
+                    debts.add("UNSUPPORTED_ENTRY_ADAPTER:" + name);
+                }
+                if (isSupportedSource(name) && fileCount[0] >= MAX_FILES) {
+                    debts.add("SOURCE_FILE_LIMIT");
+                    break;
                 }
                 if (name.endsWith(".java")) {
                     if (++fileCount[0] > MAX_FILES) {
@@ -305,6 +390,9 @@ public class EntryInventoryService {
                     // TODO-191 PR-F：配置声明式入口并轨（web.xml/struts/spring-xml/dubbo）
                     appendConfigEntries(fileNameOf(name), readText(zip, entry), entries);
                 }
+            }
+            if (fileCount[0] == 0) {
+                debts.add("NO_SUPPORTED_SOURCE");
             }
         }
     }
@@ -446,6 +534,9 @@ public class EntryInventoryService {
             byte[] chunk = new byte[8192];
             int n;
             while ((n = input.read(chunk)) > 0) {
+                if (buffer.size() + n > MAX_SOURCE_BYTES) {
+                    throw new java.io.IOException("SOURCE_SIZE_LIMIT:" + entry.getName());
+                }
                 buffer.write(chunk, 0, n);
             }
             return new String(buffer.toByteArray(), StandardCharsets.UTF_8);

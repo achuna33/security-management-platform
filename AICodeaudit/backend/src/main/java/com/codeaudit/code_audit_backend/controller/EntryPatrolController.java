@@ -38,6 +38,9 @@ public class EntryPatrolController {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.codeaudit.code_audit_backend.scan.inventory.EntryInventoryService entryInventoryService;
 
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.codeaudit.code_audit_backend.audit.ai.evidence.AuditPatrolJobV2ViewService v2Views;
+
     /**
      * TODO-212/PR-C C4（TODO-215）：拦截器覆盖矩阵查询——调试与前端呈现两用。
      * 返回 {rows, summary:{total,covered,excluded,unknown}}；矩阵随扫描覆盖式重建。
@@ -181,7 +184,13 @@ public class EntryPatrolController {
 
     /** PR-H1：批次逐入口结果全集（覆盖视图：漏斗/入口表/论证卡/同形态聚类数据源）。 */
     @GetMapping("/jobs/{jobId}/results")
-    public ResponseEntity<?> jobResults(@PathVariable Long jobId) {
+    public ResponseEntity<?> jobResults(@PathVariable Long jobId,
+                                       @RequestParam(defaultValue = "v1") String view,
+                                       @RequestParam(defaultValue = "0") int page,
+                                       @RequestParam(defaultValue = "20") int size) {
+        if ("v2".equals(view)) return ResponseEntity.ok(v2Views.results(jobId, page, size));
+        if (!"v1".equals(view)) throw new org.springframework.web.server.ResponseStatusException(
+                org.springframework.http.HttpStatus.BAD_REQUEST, "UNSUPPORTED_VIEW_VERSION");
         try {
             return ResponseEntity.ok(entryPatrolJobService.getJobResults(jobId));
         } catch (IllegalArgumentException e) {

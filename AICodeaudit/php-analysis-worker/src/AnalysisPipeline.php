@@ -6,6 +6,7 @@ namespace AICodeaudit\PhpAnalysisWorker;
 
 use AICodeaudit\PhpAnalysisWorker\Artifact\ZipArtifactExtractor;
 use AICodeaudit\PhpAnalysisWorker\Ast\AstFactExtractor;
+use AICodeaudit\PhpAnalysisWorker\Authorization\LaravelAuthorizationExtractor;
 use AICodeaudit\PhpAnalysisWorker\Framework\ProjectDetector;
 use AICodeaudit\PhpAnalysisWorker\Framework\ThinkPhpCveDetector;
 use AICodeaudit\PhpAnalysisWorker\Pattern\PatternDetector;
@@ -140,6 +141,7 @@ final class AnalysisPipeline
         $parser = self::buildParser();
         $asts = [];
         $extractor = new AstFactExtractor($projectPath);
+        $authorization = new LaravelAuthorizationExtractor();
         $cache = new \AICodeaudit\PhpAnalysisWorker\Scan\ExtractCache();
         $cacheEnabled = $cache->enabled();
         $cachedHit = [];  // 相对路径 => true
@@ -154,6 +156,7 @@ final class AnalysisPipeline
             $contentHash = $cacheEnabled ? hash('sha256', $code) : '';
             $cached = $cacheEnabled ? $cache->get($relative, $contentHash) : null;
             if ($cached !== null) {
+                $authorization->add((array) ($cached['authorization'] ?? []));
                 $cachedHit[$relative] = true;
                 foreach (['symbols', 'routes', 'calls'] as $section) {
                     foreach ((array) ($cached[$section] ?? []) as $row) {
@@ -175,8 +178,10 @@ final class AnalysisPipeline
             try {
                 $ast = $parser->parse($code);
                 if ($ast !== null) {
+                    $authorizationFile = $authorization->collect($relative, $ast, $code);
+                    $authorization->add($authorizationFile);
                     $before = ['symbols' => $facts->symbols(), 'routes' => $facts->routes(), 'calls' => $facts->calls()];
-                    $extractor->extractAstInto($relative, $ast, $facts);
+                    $extractor->extractAstInto($relative, $ast, $facts, $code);
                     if ($cacheEnabled) {
                         $after = ['symbols' => $facts->symbols(), 'routes' => $facts->routes(), 'calls' => $facts->calls()];
                         $cache->put($relative, $contentHash, [
@@ -184,6 +189,7 @@ final class AnalysisPipeline
                             'routes' => self::rowsAdded($before['routes'], $after['routes']),
                             'calls' => self::rowsAdded($before['calls'], $after['calls']),
                             'parseErrors' => [],
+                            'authorization' => $authorizationFile,
                         ]);
                     }
                 }
@@ -358,6 +364,17 @@ final class AnalysisPipeline
         }
 
         $result = $facts->toArray();
+        if ($result['parseErrors'] !== [] || $result['warnings'] !== []) { $authorization->gap('PARSE_OR_SCAN_GAPS_PRESENT'); }
+        $result['businessRelationFacts'] = $authorization->finish($result['symbols'], $incremental !== null);
+        $exactRoutes = LaravelAuthorizationExtractor::entryRoutes($result['businessRelationFacts']);
+        $registrations = [];
+        foreach ($exactRoutes as $route) { $registrations[$route['registrationFile'] . ':' . $route['registrationLine'] . ':' . $route['method']][] = $route; }
+        foreach ($result['routes'] as &$route) {
+            $key = ($route['file'] ?? '') . ':' . ($route['line'] ?? 0) . ':' . ($route['httpMethod'] ?? '');
+            if (!empty($registrations[$key])) { $route = array_merge($route, array_shift($registrations[$key])); }
+        }
+        unset($route);
+        foreach ($registrations as $pending) { array_push($result['routes'], ...$pending); }
         if ($incremental !== null) {
             // M-P3③ 输出增量瘦身（计划 §6.1 第 2 条）：增量 run 只输出受影响闭包文件的段
             //（symbols/calls/routes/findings/parseErrors），未变更文件的 findings/图由平台复用

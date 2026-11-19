@@ -20,6 +20,7 @@ import java.util.List;
  * {@code {id}} 路径变量按字面段参与匹配（对 {@code /api/**} 等模式的判定正确）。</p>
  */
 public final class AuthzCoverageComputer {
+    public static final String VERSION = "authz-path-candidate/1";
 
     public enum Coverage { COVERED, EXCLUDED, UNKNOWN }
 

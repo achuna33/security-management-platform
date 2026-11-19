@@ -117,19 +117,18 @@ class EvidenceGuardTest {
     }
 
     @Test
-    void g20FrameDeliveryClearsMissingCodeGuard() {
+    void unprovenFrameTextDoesNotClearMissingCodeGuard() {
         CallChainAuditContext ctx = guardedMissingCodeContext();
         assertTrue(HitDefectAuditOrchestrator.shouldForceNeedsReview(ctx, "不是漏洞", true),
                 "信封缺码未补 → 维持守门");
-        // 模拟本轮补码成功：applyMethodBlockToFrame 把代码写回链帧
         CallChainFrame missing = ctx.getChainFrames().get(0);
         ctx.applyMethodBlockToFrame(missing, "public void baz() { /* delivered */ }");
-        assertFalse(HitDefectAuditOrchestrator.shouldForceNeedsReview(ctx, "不是漏洞", true, null, null),
-                "帧已补码 → 缺码守门动态消除（G20）");
+        assertTrue(HitDefectAuditOrchestrator.shouldForceNeedsReview(ctx, "不是漏洞", true, null, null),
+                "非空代码没有方法边界和交付证明，不能解除缺口");
     }
 
     @Test
-    void g20SupplementedSignatureClearsUnresolvedRelatedGuard() {
+    void supplementedSignatureAloneCannotClearUnresolvedRelatedGuard() {
         CallChainAuditContext ctx = CallChainAuditContext.builder()
                 .auditEvidence(completeEvidence())
                 .unresolvedRelatedMethods(Arrays.asList("com.foo.Bar.baz()V"))
@@ -138,37 +137,36 @@ class EvidenceGuardTest {
                 "未解析相关方法未送达 → 维持守门");
         Set<String> delivered = new HashSet<>();
         delivered.add("com.foo.Bar.baz()V");
-        assertFalse(HitDefectAuditOrchestrator.shouldForceNeedsReview(
+        assertTrue(HitDefectAuditOrchestrator.shouldForceNeedsReview(
                 ctx, "不是漏洞", true, null, delivered),
-                "签名已送达 → 未解析守门动态消除（G20）");
-        assertNull(HitDefectAuditOrchestrator.forcedReviewReason(
-                        ctx, AiAuditAnswerParser.CONCLUSION_NOT_VULNERABLE, true, null, null, delivered),
-                "送达后否定结论可作为终局落库（guardReason=null）");
+                "去重签名不是代码交付证明");
+        assertTrue(HitDefectAuditOrchestrator.forcedReviewReason(
+                        ctx, AiAuditAnswerParser.CONCLUSION_NOT_VULNERABLE, true, null, null, delivered)
+                        .contains("RELATED_METHOD_UNRESOLVED"));
     }
 
     @Test
-    void g20WholeClassDeliveryCoversFrameSignatures() {
-        // 整类回传 class:FQN 覆盖该类全部方法（含嵌套类 $ 剥层）
+    void wholeClassDedupeKeysCannotProveMethodDelivery() {
         Set<String> delivered = new HashSet<>();
         delivered.add("class:com.foo.Outer");
         CallChainAuditContext nested = CallChainAuditContext.builder()
                 .auditEvidence(completeEvidence())
                 .unresolvedRelatedMethods(Arrays.asList("com.foo.Outer$Inner.run()V"))
                 .build();
-        assertFalse(HitDefectAuditOrchestrator.shouldForceNeedsReview(
+        assertTrue(HitDefectAuditOrchestrator.shouldForceNeedsReview(
                         nested, "不是漏洞", true, null, delivered),
-                "外部类整类回传覆盖嵌套类方法（G19+G20）");
+                "整类去重键不证明嵌套方法边界或完整交付");
         CallChainAuditContext flat = CallChainAuditContext.builder()
                 .auditEvidence(completeEvidence())
                 .unresolvedRelatedMethods(Arrays.asList("com.foo.Outer.run()V"))
                 .build();
-        assertFalse(HitDefectAuditOrchestrator.shouldForceNeedsReview(
+        assertTrue(HitDefectAuditOrchestrator.shouldForceNeedsReview(
                         flat, "不是漏洞", true, null, delivered),
-                "整类回传覆盖同类方法签名");
+                "整类去重键不证明方法交付");
     }
 
     @Test
-    void g20FuzzyDedupeKeyIsNotDeliveryButFuzzycodeIs() {
+    void fuzzyAndFuzzycodeDedupeKeysAreNotMethodDeliveryProof() {
         CallChainAuditContext ctx = guardedMissingCodeContext();
         Set<String> dedupeOnly = new HashSet<>();
         dedupeOnly.add("fuzzy:Bar"); // 多候选清单也记账的去重键，不代表代码已送达
@@ -177,8 +175,53 @@ class EvidenceGuardTest {
                 "fuzzy: 去重键不作送达信号——候选清单≠代码");
         Set<String> delivered = new HashSet<>();
         delivered.add("fuzzycode:Bar"); // 唯一命中整类回传的正向记账键
-        assertFalse(HitDefectAuditOrchestrator.shouldForceNeedsReview(
+        assertTrue(HitDefectAuditOrchestrator.shouldForceNeedsReview(
                         ctx, "不是漏洞", true, null, delivered),
-                "fuzzycode: 唯一命中整类回传 → 守门动态消除（G20）");
+                "fuzzycode 去重键仍不是方法交付回执");
+    }
+
+    @Test
+    void actualCompleteMethodEvidenceClearsMatchingMissingAndRelatedGaps() {
+        String signature = "com.foo.Bar.baz()V";
+        CallChainFrame frame = CallChainFrame.builder().logicalSignature(signature).methodName("baz")
+                .file("Bar.java").role(CallChainFrame.FrameRole.INTERMEDIATE).build();
+        CallChainAuditContext ctx = CallChainAuditContext.builder().auditEvidence(completeEvidence())
+                .chainFrames(Arrays.asList(frame)).missingCode(true)
+                .unresolvedRelatedMethods(Arrays.asList(signature)).build();
+        com.codeaudit.code_audit_backend.audit.ai.evidence.SourceEvidenceBundle evidence =
+                com.codeaudit.code_audit_backend.audit.ai.evidence.SourceMethodResolver.resolve("artifact.zip", "Bar.java",
+                        "class Bar { public void baz() { return; } }".getBytes(StandardCharsets.UTF_8), "baz", 1, 24000);
+        ctx.applyMethodEvidenceToFrame(frame, evidence);
+        assertTrue(ctx.getChainFrames().get(0).isFullCode());
+        assertTrue(HitDefectAuditOrchestrator.shouldForceNeedsReview(ctx, "不是漏洞", true, null, null));
+        assertTrue(HitDefectAuditOrchestrator.forcedReviewReason(ctx,
+                AiAuditAnswerParser.CONCLUSION_NOT_VULNERABLE, true).contains("CODE_DELIVERY_UNPROVEN"));
+        com.codeaudit.code_audit_backend.audit.ai.evidence.EvidenceDeliveryLedger ledger =
+                new com.codeaudit.code_audit_backend.audit.ai.evidence.EvidenceDeliveryLedger();
+        String delivered = com.alibaba.fastjson2.JSON.toJSONString(evidence);
+        ledger.record("method", delivered);
+        ledger.beforeSend(java.util.Collections.singletonList(
+                com.codeaudit.code_audit_backend.audit.ai.engine.AuditLlmMessage.tool("method", delivered)));
+        ctx.setEvidenceDelivery(ledger.report());
+        assertFalse(HitDefectAuditOrchestrator.shouldForceNeedsReview(ctx, "不是漏洞", true, null, null));
+        assertNull(HitDefectAuditOrchestrator.forcedReviewReason(ctx, AiAuditAnswerParser.CONCLUSION_NOT_VULNERABLE, true));
+        ledger.beforeSend(java.util.Collections.singletonList(
+                com.codeaudit.code_audit_backend.audit.ai.engine.AuditLlmMessage.user("compressed method summary")));
+        ctx.setEvidenceDelivery(ledger.report());
+        ctx.setType("JWT");
+        assertTrue(HitDefectAuditOrchestrator.shouldForceNeedsReview(ctx, "不是漏洞", true, null, null));
+    }
+
+    @Test
+    void familyExemptionsCannotOverrideUnprovenVisibleCode() {
+        for (String type : Arrays.asList("JWT", "REFLECTION")) {
+            CallChainFrame frame = CallChainFrame.builder().methodBlock("return permitted;")
+                    .fullCode(true).codeExtent("METHOD_COMPLETE").build();
+            CallChainAuditContext ctx = CallChainAuditContext.builder().type(type).auditEvidence(completeEvidence())
+                    .frames(Arrays.asList(frame)).build();
+            assertTrue(HitDefectAuditOrchestrator.shouldForceNeedsReview(ctx, "不是漏洞", true));
+            assertTrue(HitDefectAuditOrchestrator.forcedReviewReason(ctx,
+                    AiAuditAnswerParser.CONCLUSION_NOT_VULNERABLE, true).contains("CODE_EXTENT_UNPROVEN"));
+        }
     }
 }

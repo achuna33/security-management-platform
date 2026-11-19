@@ -26,6 +26,10 @@
       "description": "项目级调用图（nodes/edges，worker 产出；scan-orch 侧按 finding 组装 worker-call-graph/v2 信封落 vulnerability.call_graph，见 worker-call-graph-v2.schema.json）",
       "additionalProperties": true
     },
+    "businessRelationFacts": {
+      "description": "Independent, source-bound declaration candidates; not runtime, object-key, tenant or policy proof.",
+      "anyOf": [{ "$ref": "business-relation-facts-v1.schema.json" }, { "$ref": "business-relation-facts-v2.schema.json" }, { "$ref": "business-relation-facts-v3.schema.json" }, { "$ref": "business-relation-facts-v4.schema.json" }, { "$ref": "go-sql-resource-facts-v1.schema.json" }, { "$ref": "node-express-prisma-facts-v1.schema.json" }, { "$ref": "node-express-prisma-facts-v2.schema.json" }, { "$ref": "node-express-prisma-facts-v3.schema.json" }, { "$ref": "python-fastapi-sqlalchemy-facts-v1.schema.json" }, { "$ref": "python-fastapi-sqlalchemy-facts-v2.schema.json" }, { "$ref": "python-fastapi-sqlalchemy-facts-v3.schema.json" }, { "$ref": "python-fastapi-sqlalchemy-facts-v4.schema.json" }, { "$ref": "python-fastapi-sqlalchemy-facts-v5.schema.json" }, { "$ref": "php-laravel-eloquent-facts-v1.schema.json" }, { "$ref": "csharp-aspnet-ef-facts-v1.schema.json" }, { "type": "null" }]
+    },
     "facts": {
       "type": ["object", "null"],
       "description": "optional language facts document; Node uses node-facts-v1 in facts.schemaVersion. findings 内允许加性携带 trace（源→传播→sink 全序列）与 chains（路径快照），required 不变",

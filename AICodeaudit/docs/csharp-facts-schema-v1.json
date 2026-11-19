@@ -15,6 +15,15 @@
     "schemaVersion": {
       "const": "csharp-facts-v1"
     },
+    "businessRelationFacts": {
+      "description": "Optional independent ASP.NET/declared DbSet source candidates, fixed PARTIAL; not runtime framework, authorization or vulnerability proof.",
+      "$ref": "../contracts/worker-v1/schema/csharp-aspnet-ef-facts-v1.schema.json"
+    },
+    "affectedFiles": {
+      "type": "array",
+      "description": "Existing pipeline incremental-file inventory; its presence is not complete business-scope evidence.",
+      "items": { "type": "string" }
+    },
     "project": {
       "type": "object",
       "required": [

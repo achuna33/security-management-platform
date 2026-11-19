@@ -14,6 +14,7 @@ public sealed class FactsDocument
     public List<Dictionary<string, object?>> AspFindings { get; } = new();
     public List<Dictionary<string, object?>> ParseErrors { get; } = new();
     public List<string> AffectedFiles { get; } = new();
+    public Dictionary<string, object?>? BusinessRelationFacts { get; set; }
 
     public FactsDocument(Dictionary<string, object?> project)
     {
@@ -36,8 +37,10 @@ public sealed class FactsDocument
             ["message"] = message
         });
 
-    public Dictionary<string, object?> ToDictionary() => new()
+    public Dictionary<string, object?> ToDictionary()
     {
+        var result = new Dictionary<string, object?>
+        {
         ["schemaVersion"] = SchemaVersion,
         ["project"] = Project,
         ["symbols"] = Symbols,
@@ -50,7 +53,10 @@ public sealed class FactsDocument
         ["aspFindings"] = AspFindings,
         ["parseErrors"] = ParseErrors,
         ["affectedFiles"] = AffectedFiles
-    };
+        };
+        if (BusinessRelationFacts != null) result["businessRelationFacts"] = BusinessRelationFacts;
+        return result;
+    }
 }
 
 public sealed class FindingBuilder

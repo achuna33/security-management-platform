@@ -45,7 +45,7 @@ public final class SupplementMethodsTool implements AgentTool {
                     + "下一轮请以 methods 参数传入 1–8 个完整方法签名（优先从调用栈「签名:」行原样复制；"
                     + "也可传类 FQN 回传整类源码、传源码文件路径回传文件全文），"
                     + "或先输出含 requested_methods 的严格 JSON 后再调用。"
-                    + "不要猜测最终结论，不要填「需要人工复核」】";
+                    + "不得推测结论；仍无法定位时保留未解析项并说明缺失事实】";
 
     private final SupplementMethodService supplementMethodService;
 
@@ -68,7 +68,7 @@ public final class SupplementMethodsTool implements AgentTool {
     @Override
     public String description() {
         return "按 methods 参数（或缺席时取会话最近 requested_methods）从调用链/制品取码，进程内执行；"
-                + "每轮最多 " + MAX_METHODS_PER_CALL + " 个方法";
+                + "每轮最多 " + MAX_METHODS_PER_CALL + " 个方法；结构化 sources 的范围和回执说明实际取得的内容";
     }
 
     @Override
@@ -124,7 +124,33 @@ public final class SupplementMethodsTool implements AgentTool {
         // 模型显式传参（PI 主通道）走统一补码服务，与其归档回退链同序。
         if (fromParsedOnly && parsed != null && ctx.getChunkResolver() != null) {
             String chunk = ctx.getChunkResolver().resolve(parsed, ctx.getSupplementedSignatures());
-            return neverBlank(chunk, methods);
+            com.codeaudit.code_audit_backend.audit.ai.evidence.SourceEvidenceBatch batch =
+                    new com.codeaudit.code_audit_backend.audit.ai.evidence.SourceEvidenceBatch();
+            java.util.Set<String> included = new java.util.LinkedHashSet<String>();
+            for (com.codeaudit.code_audit_backend.audit.ai.evidence.SourceEvidenceBundle source : ctx.sourceEvidence()) {
+                com.codeaudit.code_audit_backend.audit.ai.evidence.SourceEvidenceBundle metadata =
+                        com.alibaba.fastjson2.JSON.parseObject(com.alibaba.fastjson2.JSON.toJSONString(source),
+                                com.codeaudit.code_audit_backend.audit.ai.evidence.SourceEvidenceBundle.class);
+                metadata.setContent(null);
+                if (source.getDeliveryReceiptId() != null && source.getContent() != null && chunk != null
+                        && (chunk.contains(com.alibaba.fastjson2.JSON.toJSONString(source))
+                        || (chunk.contains(com.alibaba.fastjson2.JSON.toJSONString(metadata)) && chunk.contains(source.getContent())))
+                        && included.add(source.getDeliveryReceiptId())) batch.getSources().add(source);
+            }
+            if (batch.getSources().isEmpty()) return neverBlank(chunk, methods);
+            String remaining = chunk;
+            for (com.codeaudit.code_audit_backend.audit.ai.evidence.SourceEvidenceBundle source : batch.getSources()) {
+                String marker = "[source_receipt=" + source.getDeliveryReceiptId() + "]";
+                remaining = remaining.replace(com.alibaba.fastjson2.JSON.toJSONString(source), marker);
+                com.codeaudit.code_audit_backend.audit.ai.evidence.SourceEvidenceBundle metadata =
+                        com.alibaba.fastjson2.JSON.parseObject(com.alibaba.fastjson2.JSON.toJSONString(source),
+                                com.codeaudit.code_audit_backend.audit.ai.evidence.SourceEvidenceBundle.class);
+                metadata.setContent(null);
+                remaining = remaining.replace(com.alibaba.fastjson2.JSON.toJSONString(metadata), marker);
+                if (!source.getContent().isEmpty()) remaining = remaining.replace(source.getContent(), marker);
+            }
+            batch.setUnverifiedText(remaining);
+            return batch.encodeWithin(Integer.MAX_VALUE);
         }
         SupplementMethodRequest request = SupplementMethodRequest.builder()
                 .projectId(ctx.getProjectId())
@@ -141,7 +167,28 @@ public final class SupplementMethodsTool implements AgentTool {
         recordSupplementStats(ctx, result);
         String text = StringUtils.hasText(result.getSupplementText())
                 ? result.getSupplementText() : result.getGuidance();
-        return neverBlank(text, methods);
+        com.codeaudit.code_audit_backend.audit.ai.evidence.SourceEvidenceBatch batch =
+                new com.codeaudit.code_audit_backend.audit.ai.evidence.SourceEvidenceBatch();
+        StringBuilder unverified = new StringBuilder();
+        java.util.Set<String> included = new java.util.LinkedHashSet<String>();
+        if (result.getItems() != null) for (com.codeaudit.code_audit_backend.audit.ai.supplement.SupplementMethodItem item : result.getItems()) {
+            if (item == null) continue;
+            com.codeaudit.code_audit_backend.audit.ai.evidence.SourceEvidenceBundle source = item.getSourceEvidence();
+            if (source != null && source.getContent() == null && source.getDeliveryReceiptId() != null) {
+                for (com.codeaudit.code_audit_backend.audit.ai.evidence.SourceEvidenceBundle candidate : ctx.sourceEvidence()) {
+                    if (source.getDeliveryReceiptId().equals(candidate.getDeliveryReceiptId()) && candidate.getContent() != null) {
+                        source = candidate; break;
+                    }
+                }
+            }
+            if (source != null && source.getDeliveryReceiptId() != null && source.getContent() != null) {
+                if (included.add(source.getDeliveryReceiptId())) batch.getSources().add(source);
+                ctx.registerSourceEvidence(source);
+            } else if (StringUtils.hasText(item.getChunk())) unverified.append(item.getChunk()).append('\n');
+        }
+        if (batch.getSources().isEmpty()) return neverBlank(text, methods);
+        if (unverified.length() > 0) batch.setUnverifiedText(unverified.toString());
+        return batch.encodeWithin(Integer.MAX_VALUE);
     }
 
     /**

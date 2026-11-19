@@ -6,7 +6,7 @@
 zip（零泄漏纪律：制品内不得残留判定线索），供浏览器/API 建项扫描与双轨验收复现。
 
 产物（输出到 eval/artifacts/）：
-  authz-java-benchmark-<date>.zip   33 例（eval/authz-logic-llm 零泄漏语料，25 入口 + 8 函数级）
+  authz-java-benchmark-<date>.zip   eval/authz-logic-llm 中的 Java 源码条目
   authz-java-benchmark-<date>.labels.json   ← 标签 sidecar（在 zip 外，防答案泄漏）
   authz-go-benchmark-<date>.zip     8 例（stat 基准 Go 用例，确定性中性重命名）
   authz-go-benchmark-<date>.labels.json
@@ -15,6 +15,7 @@ zip（零泄漏纪律：制品内不得残留判定线索），供浏览器/API 
 """
 import argparse
 import datetime
+import hashlib
 import json
 import re
 import sys
@@ -29,17 +30,7 @@ STAT_MANIFEST = REPO / "backend-scan-orch/src/test/resources/benchmark/authz-log
 # 泄漏标记（文件名与内容双检）：命中即中止——CI 语料演进时防止把答案带进制品
 LEAK_PATTERNS = [r"Vulnerable\b", r"\bSafe\b", r"正例", r"反例", r"vulnerable", r"\bVuln\b"]
 
-# Go 用例中性重命名（确定性映射；safe 侧沿用战役 *_strict 后缀惯例）
-GO_RENAME = {
-    "GinAuthMiddlewareContinueVuln.go": "middleware/gatekeeper.go",
-    "GinAuthMiddlewareAbortSafe.go": "middleware/gatekeeper_strict.go",
-    "NethttpAuthMiddlewareContinueVuln.go": "middleware/entrypass.go",
-    "NethttpAuthMiddlewareReturnSafe.go": "middleware/entrypass_strict.go",
-    "EchoAuthMiddlewareContinueVuln.go": "middleware/handlepass.go",
-    "GoJwtParseNoWhitelistVuln.go": "auth/tokenparse.go",
-    "GoJwtParseWhitelistSafe.go": "auth/tokenparse_strict.go",
-    "GoJwtSigningNoneVuln.go": "auth/tokenissue.go",
-}
+PACKAGING_VERSION = "source-artifact/2"
 
 GO_MOD = """module benchmark/authz-go
 
@@ -56,12 +47,12 @@ require (
 
 README_TMPL = """# {title}
 
-访问控制面样本集（{n} 例，{lang}）。用于代码审计平台的扫描与 AI 双轨能力验证。
+{lang} 源码项目（{n} 个源码单元）。
 
 结构：
 {layout}
 
-说明：样本覆盖常见 Web 入口形态与认证/鉴权实现方式；部分文件包含安全实现作为对照。
+各源码目录独立保留原有实现；请根据实际源码和依赖关系分析。
 """
 
 
@@ -71,16 +62,41 @@ def assert_no_leak(text: str, where: str):
             raise SystemExit(f"[泄漏检查失败] {where} 命中模式 {pat!r}——制品不得携带判定线索")
 
 
+def write_source_archive(zip_path: Path, entries):
+    members = {}
+    for name, content in entries:
+        if name in members:
+            raise SystemExit(f"[重复源码成员] {name}")
+        assert_no_leak(name, f"制品成员 {name}")
+        if re.search(r"(?:^|[/_.-])(?:strict|fixed|labels?|expected)(?:[/_.-]|$)", name, re.I):
+            raise SystemExit(f"[判定线索成员] {name}")
+        assert_no_leak(content, f"成员内容 {name}")
+        members[name] = content
+    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as archive:
+        for name in sorted(members):
+            member = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
+            member.compress_type = zipfile.ZIP_DEFLATED
+            member.create_system = 3
+            member.external_attr = 0o100644 << 16
+            archive.writestr(member, members[name].encode("utf-8"))
+    return hashlib.sha256(zip_path.read_bytes()).hexdigest()
+
+
 def build_java(zip_path: Path, labels_path: Path):
     src = EVAL / "authz-logic-llm/cases"
     labels_doc = json.loads((EVAL / "authz-logic-llm/labels.json").read_text(encoding="utf-8"))
     items = labels_doc if isinstance(labels_doc, list) else labels_doc.get("labels", labels_doc)
 
     entries = []
-    sidecar = {"artifact": zip_path.name, "source": "eval/authz-logic-llm (zero-leak corpus)",
-               "cases": []}
+    sidecar = {"artifact": zip_path.name, "packagingVersion": PACKAGING_VERSION,
+               "source": "eval/authz-logic-llm (token-screened corpus)",
+               "excludedCases": [], "cases": []}
     for it in items:
         rel = it.get("caseFile") or it.get("entryFile")
+        if not rel or Path(rel).suffix.lower() != ".java":
+            sidecar["excludedCases"].append({"sampleId": it.get("sampleId"), "file": rel,
+                                             "reason": "OUTSIDE_JAVA_ARTIFACT_SCOPE"})
+            continue
         p = src / rel
         if not p.is_file():
             raise SystemExit(f"[缺文件] {p}")
@@ -90,7 +106,9 @@ def build_java(zip_path: Path, labels_path: Path):
         entries.append((Path(rel).name, content))
         sidecar["cases"].append({
             "sampleId": it.get("sampleId"),
+            "name": it.get("sampleId"),
             "file": Path(rel).name,
+            "files": [Path(rel).name],
             "framework": it.get("framework"),
             "group": it.get("project"),
             "category": it.get("category"),
@@ -99,11 +117,9 @@ def build_java(zip_path: Path, labels_path: Path):
             "beyondSastRules": bool(it.get("beyondSastRules")),
         })
     layout = "  *.java（入口控制器/资源/Servlet，平铺）"
-    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
-        for name, content in entries:
-            zf.writestr(name, content)
-        zf.writestr("README.md", README_TMPL.format(
-            title="authz-java-benchmark", n=len(entries), lang="Java", layout=layout))
+    members = entries + [("README.md", README_TMPL.format(
+        title="Java source project", n=len(entries), lang="Java", layout=layout))]
+    sidecar["artifactSha256"] = write_source_archive(zip_path, members)
     labels_path.write_text(json.dumps(sidecar, ensure_ascii=False, indent=1), encoding="utf-8")
     return len(entries)
 
@@ -113,35 +129,34 @@ def build_go(zip_path: Path, labels_path: Path):
     cases = manifest if isinstance(manifest, list) else manifest.get("cases", [])
     go_cases = [c for c in cases if (c.get("file") or "").endswith(".go")]
 
-    sidecar = {"artifact": zip_path.name,
-               "source": "benchmark/authz-logic-stat go cases (renamed, deterministic map)",
-               "renameMap": dict(GO_RENAME), "cases": []}
+    sidecar = {"artifact": zip_path.name, "packagingVersion": PACKAGING_VERSION,
+               "source": "benchmark/authz-logic-stat go cases (source-hash names)",
+               "renameMap": {}, "cases": []}
     entries = []
     for c in go_cases:
         base = Path(c["file"]).name
-        target = GO_RENAME.get(base)
-        if target is None:
-            raise SystemExit(f"[缺映射] {base} 未登记中性重命名——请补 GO_RENAME")
         content = (STAT_CASES / base).read_text(encoding="utf-8")
+        token = hashlib.sha256(content.encode("utf-8")).hexdigest()[:20]
+        target = f"samples/{token}/unit_{token}.go"
+        sidecar["renameMap"][base] = target
         assert_no_leak(target, f"重命名后文件名 {target}")
         assert_no_leak(content, f"内容 {base}")
         entries.append((target, content))
         sidecar["cases"].append({
             "sampleId": c.get("name"),
+            "name": c.get("name"),
             "original": base,
             "file": target,
+            "files": [target],
             "framework": c.get("framework"),
             "group": c.get("group"),
             "category": c.get("category"),
             "vulnerable": bool(c.get("realVulnerability")),
         })
-    layout = "  middleware/*.go（认证中间件样本）\n  auth/*.go（令牌解析/签发样本）\n  go.mod / README.md"
-    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
-        for name, content in entries:
-            zf.writestr(name, content)
-        zf.writestr("go.mod", GO_MOD)
-        zf.writestr("README.md", README_TMPL.format(
-            title="authz-go-benchmark", n=len(entries), lang="Go", layout=layout))
+    layout = "  samples/<source-hash>/unit_<source-hash>.go\n  go.mod / README.md"
+    members = entries + [("go.mod", GO_MOD), ("README.md", README_TMPL.format(
+        title="Go source project", n=len(entries), lang="Go", layout=layout))]
+    sidecar["artifactSha256"] = write_source_archive(zip_path, members)
     labels_path.write_text(json.dumps(sidecar, ensure_ascii=False, indent=1), encoding="utf-8")
     return len(entries)
 
@@ -188,20 +203,22 @@ def build_deep_chain(out: Path, stamp: str):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default=str(EVAL / "artifacts"))
+    ap.add_argument("--suite", choices=("all", "authz", "deep-chain"), default="all")
     args = ap.parse_args()
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     stamp = datetime.date.today().strftime("%Y%m%d")
 
-    java_zip = out / f"authz-java-benchmark-{stamp}.zip"
-    go_zip = out / f"authz-go-benchmark-{stamp}.zip"
-    n_java = build_java(java_zip, out / f"authz-java-benchmark-{stamp}.labels.json")
-    n_go = build_go(go_zip, out / f"authz-go-benchmark-{stamp}.labels.json")
-
-    print(f"[ok] {java_zip}  ({n_java} 例)")
-    print(f"[ok] {go_zip}  ({n_go} 例)")
-    for line in build_deep_chain(out, stamp):
-        print(f"[ok] {{}}".format(line))
+    if args.suite in ("all", "authz"):
+        java_zip = out / f"authz-java-benchmark-{stamp}.zip"
+        go_zip = out / f"authz-go-benchmark-{stamp}.zip"
+        n_java = build_java(java_zip, out / f"authz-java-benchmark-{stamp}.labels.json")
+        n_go = build_go(go_zip, out / f"authz-go-benchmark-{stamp}.labels.json")
+        print(f"[ok] {java_zip}  ({n_java} 例)")
+        print(f"[ok] {go_zip}  ({n_go} 例)")
+    if args.suite in ("all", "deep-chain"):
+        for line in build_deep_chain(out, stamp):
+            print(f"[ok] {line}")
     print(f"[ok] 标签 sidecar 已生成于 {out}（zip 外，上传时只传 zip）")
 
 

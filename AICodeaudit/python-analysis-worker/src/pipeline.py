@@ -11,6 +11,7 @@ import zipfile
 from . import collector
 from .rules import rulepack
 from .taint import engine as taint_engine
+from .authorization import AuthorizationFacts
 
 SCHEMA_VERSION = 'python-facts-v1'
 
@@ -70,7 +71,12 @@ def analyze_project(root, options=None):
 
 
 def _analyze_directory(root, options):
-    files, truncated = collector.collect_python_files(root)
+    authorization = AuthorizationFacts(entry_discovery=options.get('authorizationFactsVersion', 5) == 5)
+    files, truncated = collector.collect_python_files(root, authorization.debt)
+    if truncated:
+        authorization.debt('SOURCE_FILE_LIMIT')
+    if options.get('changedFiles'):
+        authorization.debt('CHANGED_FILES_REQUESTED')
 
     symbols = []
     routes = []
@@ -81,11 +87,15 @@ def _analyze_directory(root, options):
 
     for rel in files:
         try:
-            source = collector.read_source(root, rel)
-        except OSError as err:
+            source = collector.read_source(root, rel, strict=True)
+        except (OSError, UnicodeError) as err:
+            authorization.debt('SOURCE_READ_OR_ENCODING_UNRESOLVED:' + rel)
             parse_errors.append({'file': rel, 'message': 'ReadError: %s' % err})
             continue
-        analysis, errors = taint_engine.analyze_file(rel, source, options)
+        authorization.register_source(rel, source)
+        analysis, errors = taint_engine.analyze_file(rel, source, options, authorization)
+        if errors:
+            authorization.debt('PARSE_ERROR:' + rel)
         parse_errors.extend(errors)
         symbols.extend(analysis.symbols)
         routes.extend(analysis.routes)
@@ -103,6 +113,24 @@ def _analyze_directory(root, options):
     findings.sort(key=lambda f: (f.get('file') or '', f.get('line') or 0))
 
     framework = detect_framework(root, import_hints)
+    business = authorization.finish()
+    symbols_by_id = {symbol.get('logicalId'): symbol for symbol in symbols}
+    routes = [route for route in routes if symbols_by_id.get(route.get('handlerLogicalId'), {}).get('file') not in authorization.fastapi_files]
+    routes.extend({'framework': 'fastapi', 'method': route['method'], 'path': route['path'],
+                   'handlerLogicalId': route['handlerRef'], 'line': route['handlerLine'],
+                   'mountChain': [json.dumps(item, sort_keys=True) for item in route['mountSources']]}
+                  for route in business['routes'])
+    if business['schemaVersion'] == 'python-fastapi-sqlalchemy-facts/5':
+        fastapi_routes = routes[-len(business['routes']):] if business['routes'] else []
+        for projected, route in zip(fastapi_routes, business['routes']):
+            binding = route['assemblyBinding']
+            projected['assemblyBinding'] = binding
+            projected['discoveryKind'] = 'PYTHON_HANDLER_DECLARATION' if binding['kind'] == 'HANDLER_DECLARATION' else 'PYTHON_MOUNT_CANDIDATE'
+            projected['sourceDeclarationRouteId'] = route['routeId']
+            projected['mountChain'] = [dict(kind='PYTHON_ASSEMBLY_ENTRY', binding=binding)] + route['mountSources']
+            if binding['kind'] == 'HANDLER_DECLARATION':
+                projected['method'] = None
+                projected['path'] = None
     return {
         'schemaVersion': SCHEMA_VERSION,
         'project': {
@@ -117,6 +145,7 @@ def _analyze_directory(root, options):
         'calls': calls,
         'findings': findings,
         'parseErrors': parse_errors,
+        'businessRelationFacts': business,
     }
 
 
@@ -149,7 +178,7 @@ def write_facts(facts, output_path):
 def parse_args(argv):
     """CLI 参数（与主控 PythonAnalysisWorkerClient 构造的命令行一一对应）。"""
     opts = {'project': None, 'output': None, 'enabledRules': [], 'changedFiles': [],
-            'candidateSinks': [], 'maxCallDepth': None}
+            'candidateSinks': [], 'maxCallDepth': None, 'authorizationFactsVersion': 5}
     i = 0
     while i < len(argv):
         arg = argv[i]
@@ -173,6 +202,11 @@ def parse_args(argv):
                 opts['maxCallDepth'] = int(argv[i + 1])
             except ValueError:
                 pass
+            i += 2
+        elif arg == '--authorization-facts-version' and i + 1 < len(argv):
+            if argv[i + 1] not in {'4', '5'}:
+                raise ValueError('UNSUPPORTED_AUTHORIZATION_FACTS_VERSION')
+            opts['authorizationFactsVersion'] = int(argv[i + 1])
             i += 2
         else:
             i += 1

@@ -1,0 +1,57 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "worker-v1/prisma-query-constraints-v1.schema.json",
+  "title": "Ordered source query literal structure, not runtime query or policy proof",
+  "type": "object", "additionalProperties": false,
+  "required": ["schemaVersion", "argumentSource", "resolution", "rootRef", "nodes", "slots", "policyAndPrincipalTrust", "runtimeQueryEffect"],
+  "properties": {
+    "schemaVersion": {"const": "prisma-query-constraints/1"},
+    "argumentSource": {"$ref": "node-express-prisma-facts-v1.schema.json#/definitions/source"},
+    "resolution": {"enum": ["WORKER_REPORTED_LITERAL_STRUCTURE_NOT_RUNTIME_QUERY_PROOF", "UNRESOLVED"]},
+    "rootRef": {"anyOf": [{"$ref": "#/definitions/reference"}, {"type": "null"}]},
+    "nodes": {"type": "array", "maxItems": 256, "items": {"$ref": "#/definitions/node"}},
+    "slots": {"type": "array", "maxItems": 4, "items": {"$ref": "#/definitions/slot"}},
+    "policyAndPrincipalTrust": {"const": "UNRESOLVED"}, "runtimeQueryEffect": {"const": "UNRESOLVED"},
+    "reasonCode": {"enum": ["QUERY_SOURCE_LIMIT", "QUERY_NODE_OR_DEPTH_LIMIT", "QUERY_MEMBER_LIMIT", "QUERY_OMITTED_ELEMENT"]}
+  },
+  "if": {"properties": {"resolution": {"const": "UNRESOLVED"}}},
+  "then": {"required": ["reasonCode"], "properties": {"rootRef": {"type": "null"}, "nodes": {"maxItems": 0}, "slots": {"maxItems": 0}}},
+  "else": {"not": {"required": ["reasonCode"]}, "properties": {"rootRef": {"const": "q0"}, "nodes": {"minItems": 1}, "slots": {"minItems": 4}}},
+  "definitions": {
+    "reference": {"type": "string", "pattern": "^q[0-9]{1,3}$"},
+    "identifier": {"type": "string", "pattern": "^[A-Za-z_$][A-Za-z0-9_$]{0,127}$"},
+    "node": {
+      "type": "object", "additionalProperties": false, "required": ["nodeId", "kind", "source", "children"],
+      "properties": {
+        "nodeId": {"$ref": "#/definitions/reference"},
+        "kind": {"enum": ["OBJECT", "ARRAY", "PROPERTY", "EXPRESSION", "SPREAD", "UNRESOLVED_PROPERTY"]},
+        "source": {"$ref": "node-express-prisma-facts-v1.schema.json#/definitions/source"},
+        "children": {"type": "array", "maxItems": 64, "items": {"$ref": "#/definitions/reference"}},
+        "key": {"allOf": [{"$ref": "#/definitions/identifier"}, {"not": {"const": "__proto__"}}]},
+        "keySource": {"$ref": "node-express-prisma-facts-v1.schema.json#/definitions/source"},
+        "valueForm": {"enum": ["SOURCE_PROPERTY_PATH_NOT_VALUE_OR_TRUST_PROOF", "LITERAL_SOURCE_ONLY", "UNRESOLVED_EXPRESSION"]},
+        "path": {"type": "array", "minItems": 1, "maxItems": 8, "items": {"$ref": "#/definitions/identifier"}}
+      },
+      "allOf": [
+        {"if": {"properties": {"kind": {"const": "PROPERTY"}}},
+         "then": {"required": ["key", "keySource"], "properties": {"children": {"minItems": 1, "maxItems": 1}}, "not": {"anyOf": [{"required": ["valueForm"]}, {"required": ["path"]}]}},
+         "else": {"not": {"anyOf": [{"required": ["key"]}, {"required": ["keySource"]}]}}},
+        {"if": {"properties": {"kind": {"const": "EXPRESSION"}}},
+         "then": {"required": ["valueForm"], "properties": {"children": {"maxItems": 0}},
+                  "if": {"properties": {"valueForm": {"const": "SOURCE_PROPERTY_PATH_NOT_VALUE_OR_TRUST_PROOF"}}},
+                  "then": {"required": ["path"]}, "else": {"not": {"required": ["path"]}}},
+         "else": {"not": {"anyOf": [{"required": ["valueForm"]}, {"required": ["path"]}]}}},
+        {"if": {"properties": {"kind": {"enum": ["SPREAD", "UNRESOLVED_PROPERTY"]}}}, "then": {"properties": {"children": {"maxItems": 0}}}}
+      ]
+    },
+    "slot": {
+      "type": "object", "additionalProperties": false, "required": ["role", "propertyRefs", "effectivePropertyRef", "resolution"],
+      "properties": {
+        "role": {"enum": ["where", "data", "create", "update"]},
+        "propertyRefs": {"type": "array", "maxItems": 64, "items": {"$ref": "#/definitions/reference"}},
+        "effectivePropertyRef": {"anyOf": [{"$ref": "#/definitions/reference"}, {"type": "null"}]},
+        "resolution": {"enum": ["SOURCE_LAST_LITERAL_PROPERTY", "SOURCE_DYNAMIC_OVERRIDE_UNRESOLVED", "NO_LITERAL_PROPERTY_NOT_RUNTIME_ABSENCE_PROOF"]}
+      }
+    }
+  }
+}

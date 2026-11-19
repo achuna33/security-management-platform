@@ -207,6 +207,162 @@ class WorkerContractConformanceTest {
     }
 
     @Test
+    void independentGoSqlFactsKeepTheirOwnSchemaAndActualSources() throws Exception {
+        JsonNode fixture = MAPPER.readTree(Files.readAllBytes(FIXTURE_DIR.resolve("analysis-result.go-sql-resources.json")));
+        AnalysisResult result = MAPPER.treeToValue(fixture, AnalysisResult.class);
+        assertEquals("GO_DEEP", result.getEngine());
+        assertEquals("go-deep-ast/0.4.0", result.getAnalyzerVersion());
+        assertEquals("go-sql-resource-facts/1", result.getBusinessRelationFacts().get("schemaVersion"));
+        assertEquals("PARTIAL", result.getBusinessRelationFacts().get("completeness"));
+        assertEquals(fixture.path("businessRelationFacts"), MAPPER.valueToTree(result.getBusinessRelationFacts()));
+        assertEquals(fixture.path("callGraph"), MAPPER.valueToTree(result.getCallGraph()));
+    }
+
+    @Test
+    void independentNodeAuthorizationFactsPreserveNativeSchemaAndActualSources() throws Exception {
+        JsonNode fixture = MAPPER.readTree(Files.readAllBytes(FIXTURE_DIR.resolve("analysis-result.node-authorization.json")));
+        AnalysisResult result = MAPPER.treeToValue(fixture, AnalysisResult.class);
+        assertEquals("NODE_SAST", result.getEngine());
+        assertEquals("node-express-prisma-facts/1", result.getBusinessRelationFacts().get("schemaVersion"));
+        assertEquals(fixture.path("businessRelationFacts"), MAPPER.valueToTree(result.getBusinessRelationFacts()));
+        assertEquals(fixture.path("callGraph"), MAPPER.valueToTree(result.getCallGraph()));
+        com.codeaudit.code_audit_backend.audit.ai.evidence.NodeAuthorizationFacts typed = MAPPER.convertValue(result.getBusinessRelationFacts(), com.codeaudit.code_audit_backend.audit.ai.evidence.NodeAuthorizationFacts.class);
+        assertEquals(1, typed.getOperations().size()); assertEquals(1, typed.getRoutes().size());
+        assertEquals("typescript-api", fixture.path("callGraph").path("nodes").get(0).path("sourceBoundary").path("parser").asText());
+    }
+
+    @Test
+    void orderedPrismaQueryFactsPreserveVersionedNativeStructureWithoutChangingLegacyGolden() throws Exception {
+        JsonNode fixture = MAPPER.readTree(Files.readAllBytes(FIXTURE_DIR.resolve("analysis-result.node-query-constraints.json")));
+        AnalysisResult result = MAPPER.treeToValue(fixture, AnalysisResult.class);
+        assertEquals("node-express-prisma-facts/2", result.getBusinessRelationFacts().get("schemaVersion"));
+        assertEquals(fixture.path("businessRelationFacts"), MAPPER.valueToTree(result.getBusinessRelationFacts()));
+        com.codeaudit.code_audit_backend.audit.ai.evidence.NodeAuthorizationFacts typed = MAPPER.convertValue(result.getBusinessRelationFacts(), com.codeaudit.code_audit_backend.audit.ai.evidence.NodeAuthorizationFacts.class);
+        assertEquals("prisma-query-constraints/1", typed.getOperations().get(0).getQueryConstraints().get("schemaVersion"));
+        assertEquals("UNRESOLVED", typed.getOperations().get(0).getQueryConstraints().get("policyAndPrincipalTrust"));
+    }
+
+    @Test
+    void lexicalNodeValuesRemainWorkerReportedAndPreserveQueryUseReferences() throws Exception {
+        JsonNode fixture = MAPPER.readTree(Files.readAllBytes(FIXTURE_DIR.resolve("analysis-result.node-value-relations.json")));
+        AnalysisResult result = MAPPER.treeToValue(fixture, AnalysisResult.class);
+        assertEquals("node-express-prisma-facts/3", result.getBusinessRelationFacts().get("schemaVersion"));
+        assertEquals(fixture.path("businessRelationFacts"), MAPPER.valueToTree(result.getBusinessRelationFacts()));
+        com.codeaudit.code_audit_backend.audit.ai.evidence.NodeAuthorizationFacts typed = MAPPER.convertValue(result.getBusinessRelationFacts(), com.codeaudit.code_audit_backend.audit.ai.evidence.NodeAuthorizationFacts.class);
+        assertEquals("audit-value-relations/1", typed.getOperations().get(0).getValueRelations().get("schemaVersion"));
+        assertEquals("UNRESOLVED", typed.getOperations().get(0).getValueRelations().get("heapAndRuntimeValues"));
+    }
+
+    @Test
+    void independentCsharpAuthorizationFactsPreserveContextEntityAndActualQuerySources() throws Exception {
+        JsonNode fixture = MAPPER.readTree(Files.readAllBytes(FIXTURE_DIR.resolve("analysis-result.csharp-authorization.json")));
+        AnalysisResult result = MAPPER.treeToValue(fixture, AnalysisResult.class);
+        assertEquals("CSHARP_SAST", result.getEngine());
+        assertEquals(fixture.path("businessRelationFacts"), MAPPER.valueToTree(result.getBusinessRelationFacts()));
+        com.codeaudit.code_audit_backend.audit.ai.evidence.CsharpAuthorizationFacts typed = com.codeaudit.code_audit_backend.audit.ai.evidence.CsharpAuthorizationFacts.decode(result.getBusinessRelationFacts());
+        assertEquals(2, typed.getOperations().size()); assertEquals(1, typed.getRoutes().size());
+        assertEquals("PARTIAL", typed.getCompleteness()); assertEquals("Data/AppDb.cs", typed.getResources().get(0).getDeclarationSource().getFile());
+        assertEquals("Models/Order.cs", typed.getResources().get(0).getEntitySource().getFile());
+        assertEquals("Controllers/Orders.cs", typed.getRoutes().get(0).getFile());
+    }
+
+    @Test
+    void independentPhpAuthorizationFactsPreserveCrossFileSourcesAndNativePredicates() throws Exception {
+        JsonNode fixture = MAPPER.readTree(Files.readAllBytes(FIXTURE_DIR.resolve("analysis-result.php-authorization.json")));
+        AnalysisResult result = MAPPER.treeToValue(fixture, AnalysisResult.class);
+        assertEquals("PHP_SAST", result.getEngine());
+        assertEquals(fixture.path("businessRelationFacts"), MAPPER.valueToTree(result.getBusinessRelationFacts()));
+        com.codeaudit.code_audit_backend.audit.ai.evidence.PhpAuthorizationFacts typed = com.codeaudit.code_audit_backend.audit.ai.evidence.PhpAuthorizationFacts.decode(result.getBusinessRelationFacts());
+        assertEquals(2, typed.getOperations().size()); assertEquals(1, typed.getRoutes().size());
+        assertEquals("PARTIAL", typed.getCompleteness());
+        assertEquals("routes/web.php", typed.getRoutes().get(0).getSource().getFile());
+        assertEquals("app/Http/Controllers/Orders.php", typed.getRoutes().get(0).getFile());
+        assertEquals("app/Models/Order.php", typed.getResources().get(0).getDeclarationSource().getFile());
+        assertTrue(!typed.getOperations().get(0).getPredicates().isEmpty());
+    }
+
+    @Test
+    void independentPythonAuthorizationFactsPreservePredicatesAndDependencySources() throws Exception {
+        JsonNode fixture = MAPPER.readTree(Files.readAllBytes(FIXTURE_DIR.resolve("analysis-result.python-authorization.json")));
+        AnalysisResult result = MAPPER.treeToValue(fixture, AnalysisResult.class);
+        assertEquals("PYTHON_SAST", result.getEngine());
+        assertEquals("python-fastapi-sqlalchemy-facts/1", result.getBusinessRelationFacts().get("schemaVersion"));
+        assertEquals(fixture.path("businessRelationFacts"), MAPPER.valueToTree(result.getBusinessRelationFacts()));
+        com.codeaudit.code_audit_backend.audit.ai.evidence.PythonAuthorizationFacts typed = MAPPER.convertValue(result.getBusinessRelationFacts(), com.codeaudit.code_audit_backend.audit.ai.evidence.PythonAuthorizationFacts.class);
+        assertEquals(1, typed.getOperations().size()); assertEquals(1, typed.getRoutes().size());
+        assertTrue(!typed.getOperations().get(0).getPredicates().isEmpty());
+        assertEquals("python/ast", fixture.path("callGraph").path("nodes").get(0).path("sourceBoundary").path("parser").asText());
+    }
+
+    @Test
+    void pythonValueOriginsPreserveNativeBindingsWithoutReplacingLegacyContract() throws Exception {
+        JsonNode fixture = MAPPER.readTree(Files.readAllBytes(FIXTURE_DIR.resolve("analysis-result.python-value-origins.json")));
+        AnalysisResult result = MAPPER.treeToValue(fixture, AnalysisResult.class);
+        assertEquals("PYTHON_SAST", result.getEngine());
+        assertEquals("python-fastapi-sqlalchemy-facts/2", result.getBusinessRelationFacts().get("schemaVersion"));
+        assertEquals(fixture.path("businessRelationFacts"), MAPPER.valueToTree(result.getBusinessRelationFacts()));
+        com.codeaudit.code_audit_backend.audit.ai.evidence.PythonAuthorizationFacts typed = MAPPER.convertValue(result.getBusinessRelationFacts(), com.codeaudit.code_audit_backend.audit.ai.evidence.PythonAuthorizationFacts.class);
+        com.codeaudit.code_audit_backend.audit.ai.evidence.PythonAuthorizationFacts.ValueOrigin origin = typed.getOperations().get(0).getValueUses().get(3).getValueOrigin();
+        assertEquals("LOCAL_ALIAS_CHAIN", origin.getResolution());
+        assertEquals(2, origin.getBindings().size()); assertEquals("owner", origin.getBindings().get(0).getName());
+        assertEquals("user", origin.getParameterName()); assertEquals(Collections.singletonList("id"), origin.getParameterPath());
+        assertEquals("WORKER_REPORTED_BINDINGS_NOT_IDENTITY_OBJECT_OR_POLICY_PROOF", origin.getRelationship());
+    }
+
+    @Test
+    void pythonDependenciesRetainProviderExitAndQuerySourcesWithoutIdentityTrust() throws Exception {
+        JsonNode fixture = MAPPER.readTree(Files.readAllBytes(FIXTURE_DIR.resolve("analysis-result.python-dependencies.json")));
+        AnalysisResult result = MAPPER.treeToValue(fixture, AnalysisResult.class);
+        assertEquals("PYTHON_SAST", result.getEngine());
+        assertEquals("python-fastapi-sqlalchemy-facts/3", result.getBusinessRelationFacts().get("schemaVersion"));
+        assertEquals(fixture.path("businessRelationFacts"), MAPPER.valueToTree(result.getBusinessRelationFacts()));
+        com.codeaudit.code_audit_backend.audit.ai.evidence.PythonAuthorizationFacts typed = MAPPER.convertValue(result.getBusinessRelationFacts(), com.codeaudit.code_audit_backend.audit.ai.evidence.PythonAuthorizationFacts.class);
+        Map<String, Object> graph = typed.getOperations().get(0).getDependencyGraph();
+        assertEquals("python-dependency-bindings/1", graph.get("schemaVersion"));
+        assertEquals(3, ((List<?>) graph.get("bindings")).size());
+        assertEquals(2, ((List<?>) graph.get("roots")).size());
+        assertEquals("WORKER_REPORTED_DEPENDENCY_AND_EXIT_SOURCES_NOT_IDENTITY_POLICY_OR_CONTROL_PROOF", graph.get("relationship"));
+    }
+
+    @Test
+    void pythonFieldWritesKeepAllValuesCallsWithoutReplacingPriorGoldens() throws Exception {
+        JsonNode fixture = MAPPER.readTree(Files.readAllBytes(FIXTURE_DIR.resolve("analysis-result.python-writes.json")));
+        AnalysisResult result = MAPPER.treeToValue(fixture, AnalysisResult.class);
+        assertEquals("PYTHON_SAST", result.getEngine());
+        assertEquals("python-fastapi-sqlalchemy-facts/4", result.getBusinessRelationFacts().get("schemaVersion"));
+        assertEquals(fixture.path("businessRelationFacts"), MAPPER.valueToTree(result.getBusinessRelationFacts()));
+        com.codeaudit.code_audit_backend.audit.ai.evidence.PythonAuthorizationFacts typed = MAPPER.convertValue(result.getBusinessRelationFacts(), com.codeaudit.code_audit_backend.audit.ai.evidence.PythonAuthorizationFacts.class);
+        Map<String, Object> graph = typed.getOperations().get(0).getWriteBindings();
+        assertEquals("python-write-bindings/1", graph.get("schemaVersion"));
+        assertEquals(2, ((List<?>) graph.get("calls")).size());
+        assertEquals(2, ((List<?>) graph.get("writes")).size());
+        assertEquals("WORKER_REPORTED_FIELD_WRITES_NOT_EFFECTIVE_SQL_TRANSACTION_OR_POLICY_PROOF", graph.get("relationship"));
+    }
+
+    @Test
+    void optionalBusinessFactsMatchWorkerFixtureAndDoNotChangeLegacyGolden() throws Exception {
+        JsonNode fixture = MAPPER.readTree(Files.readAllBytes(FIXTURE_DIR.resolve("analysis-result.business-relations.json")));
+        AnalysisResult result = MAPPER.treeToValue(fixture, AnalysisResult.class);
+        assertEquals("business-relation-graph/1", result.getBusinessRelationFacts().get("schemaVersion"));
+        assertEquals("PARTIAL", result.getBusinessRelationFacts().get("completeness"));
+        assertEquals(fixture.path("businessRelationFacts"), MAPPER.valueToTree(result.getBusinessRelationFacts()));
+        assertTrue(!MAPPER.readTree(MAPPER.writeValueAsString(buildFullResult())).has("businessRelationFacts"));
+        JsonNode values = MAPPER.readTree(Files.readAllBytes(FIXTURE_DIR.resolve("analysis-result.business-values.json")));
+        AnalysisResult valueResult = MAPPER.treeToValue(values, AnalysisResult.class);
+        assertEquals("business-relation-graph/2", valueResult.getBusinessRelationFacts().get("schemaVersion"));
+        assertEquals(values.path("businessRelationFacts"), MAPPER.valueToTree(valueResult.getBusinessRelationFacts()));
+        JsonNode controls = MAPPER.readTree(Files.readAllBytes(FIXTURE_DIR.resolve("analysis-result.business-controls.json")));
+        AnalysisResult controlResult = MAPPER.treeToValue(controls, AnalysisResult.class);
+        assertEquals("business-relation-graph/3", controlResult.getBusinessRelationFacts().get("schemaVersion"));
+        assertEquals("PARTIAL", controlResult.getBusinessRelationFacts().get("completeness"));
+        assertEquals(controls.path("businessRelationFacts"), MAPPER.valueToTree(controlResult.getBusinessRelationFacts()));
+        JsonNode inputs = MAPPER.readTree(Files.readAllBytes(FIXTURE_DIR.resolve("analysis-result.business-inputs.json")));
+        AnalysisResult inputResult = MAPPER.treeToValue(inputs, AnalysisResult.class);
+        assertEquals("business-relation-graph/4", inputResult.getBusinessRelationFacts().get("schemaVersion"));
+        assertEquals(inputs.path("businessRelationFacts"), MAPPER.valueToTree(inputResult.getBusinessRelationFacts()));
+    }
+
+    @Test
     void analysisHandleMatchesGoldenFixture() throws Exception {
         golden("analysis-handle.json", AnalysisHandle.of(
                 "42:GO_DEEP:main", "GO_DEEP", AnalysisState.QUEUED,

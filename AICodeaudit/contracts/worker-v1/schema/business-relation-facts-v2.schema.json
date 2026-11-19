@@ -1,0 +1,78 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "worker-v1/business-relation-facts-v2.schema.json",
+  "title": "BusinessRelationFactsV2",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "adapterVersion", "completeness", "resources", "operations", "values", "keyBindings", "discoveryDebts"],
+  "properties": {
+    "schemaVersion": { "const": "business-relation-graph/2" },
+    "adapterVersion": { "const": "java-business-relations/2" },
+    "completeness": { "const": "PARTIAL" },
+    "resources": { "type": "array", "maxItems": 4096, "items": { "$ref": "#/definitions/resource" } },
+    "operations": { "type": "array", "maxItems": 10000, "items": { "$ref": "#/definitions/operation" } },
+    "values": { "type": "array", "maxItems": 20000, "items": { "$ref": "#/definitions/value" } },
+    "keyBindings": { "type": "array", "maxItems": 10000, "items": { "$ref": "#/definitions/binding" } },
+    "discoveryDebts": { "type": "array", "maxItems": 500, "items": { "type": "string", "minLength": 1, "maxLength": 1024 } }
+  },
+  "definitions": {
+    "id": { "type": "string", "minLength": 1, "maxLength": 256 },
+    "source": { "$ref": "business-relation-facts-v1.schema.json#/definitions/source" },
+    "resource": {
+      "type": "object", "additionalProperties": false,
+      "required": ["resourceId", "entitySymbol", "connectionResolution", "source", "keys", "keyResolution"],
+      "properties": {
+        "resourceId": { "$ref": "#/definitions/id" },
+        "entitySymbol": { "type": "string", "minLength": 1, "maxLength": 512 },
+        "table": { "type": ["string", "null"], "maxLength": 256 },
+        "schema": { "type": ["string", "null"], "maxLength": 256 },
+        "catalog": { "type": ["string", "null"], "maxLength": 256 },
+        "connectionResolution": { "const": "UNRESOLVED" },
+        "keyResolution": { "enum": ["DECLARED_SINGLE_FIELD", "UNRESOLVED"] },
+        "source": { "$ref": "#/definitions/source" },
+        "keys": { "type": "array", "maxItems": 32, "items": { "$ref": "business-relation-facts-v1.schema.json#/definitions/key" } }
+      }
+    },
+    "operation": {
+      "type": "object", "additionalProperties": false,
+      "required": ["operationId", "resourceId", "repositorySymbol", "kind", "methodName", "methodLine", "source", "repositorySource", "arguments", "argumentValueRefs", "relationship"],
+      "properties": {
+        "operationId": { "$ref": "#/definitions/id" }, "resourceId": { "$ref": "#/definitions/id" },
+        "repositorySymbol": { "type": "string", "minLength": 1, "maxLength": 512 },
+        "kind": { "enum": ["READ", "WRITE", "DELETE"] },
+        "methodName": { "$ref": "#/definitions/id" }, "methodLine": { "type": "integer", "minimum": 1 },
+        "source": { "$ref": "#/definitions/source" }, "repositorySource": { "$ref": "#/definitions/source" },
+        "arguments": { "type": "array", "maxItems": 16, "items": { "$ref": "#/definitions/id" } },
+        "argumentValueRefs": { "type": "array", "maxItems": 16, "items": { "$ref": "#/definitions/id" } },
+        "relationship": { "const": "DECLARED_REPOSITORY_ENTITY_CANDIDATE" }
+      }
+    },
+    "value": {
+      "type": "object", "additionalProperties": false,
+      "required": ["valueId", "methodRef", "methodName", "methodLine", "lexicalScopeRef", "assignmentVersion", "kind", "source", "inputs", "resolution", "reasonCode"],
+      "properties": {
+        "valueId": { "$ref": "#/definitions/id" }, "methodRef": { "$ref": "#/definitions/id" },
+        "methodName": { "$ref": "#/definitions/id" }, "methodLine": { "type": "integer", "minimum": 1 },
+        "lexicalScopeRef": { "$ref": "#/definitions/id" }, "assignmentVersion": { "type": "integer", "minimum": 0, "maximum": 512 },
+        "kind": { "enum": ["PARAMETER", "COPY", "LITERAL", "UNRESOLVED"] },
+        "source": { "$ref": "#/definitions/source" },
+        "inputs": { "type": "array", "maxItems": 16, "items": { "$ref": "#/definitions/id" } },
+        "resolution": { "enum": ["TRACKED", "UNRESOLVED"] },
+        "reasonCode": { "type": ["string", "null"], "minLength": 1, "maxLength": 256 }
+      }
+    },
+    "binding": {
+      "type": "object", "additionalProperties": false,
+      "required": ["bindingId", "operationId", "resourceId", "argumentIndex", "valueId", "role", "resolution", "source"],
+      "properties": {
+        "bindingId": { "$ref": "#/definitions/id" }, "operationId": { "$ref": "#/definitions/id" },
+        "resourceId": { "$ref": "#/definitions/id" }, "valueId": { "$ref": "#/definitions/id" },
+        "argumentIndex": { "type": "integer", "minimum": 0, "maximum": 15 },
+        "keyField": { "$ref": "#/definitions/id" },
+        "role": { "enum": ["PRIMARY_KEY_ARGUMENT", "ENTITY_ARGUMENT", "BATCH_KEY_ARGUMENT", "BATCH_ENTITY_ARGUMENT", "UNRESOLVED_ARGUMENT"] },
+        "resolution": { "enum": ["DECLARED_ARGUMENT_ROLE", "UNRESOLVED"] },
+        "source": { "$ref": "#/definitions/source" }
+      }
+    }
+  }
+}

@@ -14,6 +14,8 @@ import com.codeaudit.code_audit_backend.audit.ai.engine.AuditLlmToolCall;
 import com.codeaudit.code_audit_backend.scan.ScanProgressReporter;
 import com.codeaudit.code_audit_backend.scan.ScanStage;
 import com.codeaudit.code_audit_backend.audit.ai.engine.LlmErrorClassifier;
+import com.codeaudit.code_audit_backend.audit.ai.evidence.EvidenceDeliveryLedger;
+import com.codeaudit.code_audit_backend.audit.ai.evidence.EvidenceDeliveryReport;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.util.StringUtils;
 
@@ -53,6 +55,7 @@ public final class PiAgentLoop {
     private final ExecutionListener executionListener;
     /** W2/TODO-167：上下文治理（null=关闭，默认零漂移；巡检与审计同口径）。 */
     private ContextGovernor contextGovernor;
+    private final EvidenceDeliveryLedger evidenceDeliveryLedger = new EvidenceDeliveryLedger();
 
     public PiAgentLoop(TurnRunner turnRunner, int maxTurns) {
         this(turnRunner, maxTurns, new ExecutionListener() { });
@@ -86,6 +89,8 @@ public final class PiAgentLoop {
 
     public RunResult runWithSummary(AnalysisRequest request, PiSkillCatalog catalog, PiAgentTools tools,
                              ScanProgressReporter reporter, List<AuditLlmMessage> messages) {
+        evidenceDeliveryLedger.reset();
+        tools.enableEvidenceDeliveryTracking();
         JSONArray toolDefs = PiAgentTools.definitions();
         appendMessage(messages, 0, AuditLlmMessage.system(systemPrompt(catalog)), null);
         appendMessage(messages, 0, AuditLlmMessage.user(userPrompt(request)), null);
@@ -114,6 +119,8 @@ public final class PiAgentLoop {
                     throw new IllegalStateException("技能引擎模型调用失败：上下文压缩后仍超过窗口预算（载体+近窗即超限）");
                 }
             }
+            evidenceDeliveryLedger.beforeSend(messages);
+            tools.applyEvidenceDelivery(evidenceDeliveryLedger.report());
             AuditLlmResult result = turnRunner.complete(messages, toolDefs);
             if (result == null) {
                 throw new IllegalStateException("技能引擎模型调用失败：模型未返回响应");
@@ -175,6 +182,10 @@ public final class PiAgentLoop {
                             StringUtils.hasText(call.getId()) ? call.getId() : call.getName(),
                             clipToolOutput(call, output));
                     toolMessage.setName(call.getName());
+                    if (PiAgentTools.READ.equals(call.getName())) {
+                        evidenceDeliveryLedger.recordRendered(toolMessage.getToolCallId(), output, toolMessage.getContent(),
+                                tools.sourceEvidenceForOutput(output));
+                    }
                     appendMessage(messages, turn, toolMessage, null);
                     executionListener.checkAbort();
                     if (tools.submitted()) {
@@ -209,7 +220,7 @@ public final class PiAgentLoop {
                     continue;
                 }
                 if (acceptedSubmission && tools.submitted()) {
-                    return new RunResult(tools.findings() == null
+                    return finish(tools, tools.findings() == null
                             ? Collections.<UnifiedFinding>emptyList() : tools.findings(),
                             tools.auditSummary(), true);
                 }
@@ -239,7 +250,7 @@ public final class PiAgentLoop {
                                         + ". 请继续工具审计，并通过 submit_findings 完成结构化提交；不要以文本 JSON 提前结束。"), null);
                         continue;
                     }
-                    return new RunResult(parsed, summary, true);
+                    return finish(tools, parsed, summary, true);
                 }
             }
             if (turn < maxTurns) {
@@ -255,23 +266,35 @@ public final class PiAgentLoop {
         // the result look cleaner than the actual tool trace.
         if (!tools.submitted() && tools.hasCheckpoint()) {
             tools.finalizeCheckpoint("Pi Agent turn budget exhausted before coverage was complete");
-            return new RunResult(tools.findings(), tools.auditSummary(), true);
+            return finish(tools, tools.findings(), tools.auditSummary(), true);
         }
         if (tools.submitted()) {
-            return new RunResult(tools.findings(), tools.auditSummary(), tools.submitted());
+            return finish(tools, tools.findings(), tools.auditSummary(), tools.submitted());
         }
-        return new RunResult(Collections.<UnifiedFinding>emptyList(), tools.auditSummary(), false);
+        return finish(tools, Collections.<UnifiedFinding>emptyList(), tools.auditSummary(), false);
+    }
+
+    private RunResult finish(PiAgentTools tools, List<UnifiedFinding> findings,
+                             Map<String, Object> summary, boolean submitted) {
+        EvidenceDeliveryReport report = evidenceDeliveryLedger.report();
+        return new RunResult(findings, tools.summaryWithEvidenceDelivery(summary, report), submitted, report,
+                evidenceDeliveryLedger.continuation());
     }
 
     public static final class RunResult {
         private final List<UnifiedFinding> findings;
         private final Map<String, Object> auditSummary;
         private final boolean submitted;
+        private final EvidenceDeliveryReport evidenceDelivery;
+        private final EvidenceDeliveryLedger.Continuation continuation;
 
-        private RunResult(List<UnifiedFinding> findings, Map<String, Object> auditSummary, boolean submitted) {
+        private RunResult(List<UnifiedFinding> findings, Map<String, Object> auditSummary, boolean submitted,
+                          EvidenceDeliveryReport evidenceDelivery, EvidenceDeliveryLedger.Continuation continuation) {
             this.findings = findings == null ? Collections.<UnifiedFinding>emptyList() : findings;
             this.auditSummary = auditSummary;
             this.submitted = submitted;
+            this.evidenceDelivery = evidenceDelivery;
+            this.continuation = continuation;
         }
 
         public List<UnifiedFinding> getFindings() {
@@ -285,6 +308,10 @@ public final class PiAgentLoop {
         public boolean isSubmitted() {
             return submitted;
         }
+
+        public EvidenceDeliveryReport getEvidenceDelivery() { return evidenceDelivery; }
+
+        public EvidenceDeliveryLedger.Continuation continuation() { return continuation; }
     }
 
     private void appendMessage(List<AuditLlmMessage> messages, int turn, AuditLlmMessage message,
@@ -333,7 +360,7 @@ public final class PiAgentLoop {
             // 兑现「must retain their tail」注释契约；此前单侧保头恰好裁掉契约段
             return AgentToolbox.capOutput(output, limit, AgentToolbox.ClipMode.HEAD_TAIL);
         }
-        return output.substring(0, limit) + "\n/* truncated */";
+        return AgentToolbox.capOutput(output, limit);
     }
 
     private static boolean isSkillRead(AuditLlmToolCall call) {

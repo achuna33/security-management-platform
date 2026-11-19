@@ -1,0 +1,486 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "worker-v1/python-fastapi-sqlalchemy-facts-v1.schema.json",
+  "title": "Source-bound Python FastAPI/SQLAlchemy candidates, not authorization proof",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "adapterVersion",
+    "completeness",
+    "resources",
+    "operations",
+    "routes",
+    "discoveryDebts"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": "python-fastapi-sqlalchemy-facts/1"
+    },
+    "adapterVersion": {
+      "const": "python-fastapi-sqlalchemy/1"
+    },
+    "completeness": {
+      "const": "PARTIAL"
+    },
+    "resources": {
+      "type": "array",
+      "maxItems": 4096,
+      "items": {
+        "$ref": "#/definitions/resource"
+      }
+    },
+    "operations": {
+      "type": "array",
+      "maxItems": 10000,
+      "items": {
+        "$ref": "#/definitions/operation"
+      }
+    },
+    "routes": {
+      "type": "array",
+      "maxItems": 5000,
+      "items": {
+        "$ref": "#/definitions/route"
+      }
+    },
+    "discoveryDebts": {
+      "type": "array",
+      "maxItems": 500,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 512
+      }
+    }
+  },
+  "definitions": {
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "file",
+        "sourceSha256",
+        "byteStart",
+        "byteEndExclusive",
+        "line",
+        "column",
+        "endLine",
+        "endColumnExclusive",
+        "nodeKind"
+      ],
+      "properties": {
+        "file": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024,
+          "pattern": "\\.py$"
+        },
+        "sourceSha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "nodeKind": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "byteStart": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2147483647
+        },
+        "byteEndExclusive": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        },
+        "line": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        },
+        "column": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        },
+        "endLine": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        },
+        "endColumnExclusive": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        }
+      }
+    },
+    "resource": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "resourceId",
+        "bindingName",
+        "tableName",
+        "declarationSource",
+        "importSource"
+      ],
+      "properties": {
+        "resourceId": {
+          "type": "string",
+          "pattern": "^python-sa:[0-9a-f]{64}$"
+        },
+        "bindingName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "tableName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "declarationSource": {
+          "$ref": "#/definitions/source"
+        },
+        "importSource": {
+          "$ref": "#/definitions/source"
+        }
+      }
+    },
+    "operation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "operationId",
+        "resourceId",
+        "api",
+        "handlerRef",
+        "handlerName",
+        "handlerLine",
+        "handlerSource",
+        "source",
+        "querySource",
+        "whereSource",
+        "dataSource",
+        "supportSources",
+        "predicates",
+        "predicateRoots",
+        "valueUses",
+        "relationship"
+      ],
+      "properties": {
+        "operationId": {
+          "type": "string",
+          "pattern": "^python-sa-op:[0-9a-f]{64}$"
+        },
+        "resourceId": {
+          "type": "string",
+          "pattern": "^python-sa:[0-9a-f]{64}$"
+        },
+        "api": {
+          "enum": [
+            "SELECT",
+            "UPDATE",
+            "DELETE",
+            "INSERT"
+          ]
+        },
+        "handlerRef": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        },
+        "handlerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "handlerLine": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        },
+        "handlerSource": {
+          "$ref": "#/definitions/source"
+        },
+        "source": {
+          "$ref": "#/definitions/source"
+        },
+        "querySource": {
+          "$ref": "#/definitions/source"
+        },
+        "whereSource": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/source"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "dataSource": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/source"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "supportSources": {
+          "type": "array",
+          "maxItems": 128,
+          "items": {
+            "$ref": "#/definitions/source"
+          }
+        },
+        "predicates": {
+          "type": "array",
+          "maxItems": 128,
+          "items": {
+            "$ref": "#/definitions/predicate"
+          }
+        },
+        "predicateRoots": {
+          "type": "array",
+          "maxItems": 128,
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 127
+          }
+        },
+        "valueUses": {
+          "type": "array",
+          "maxItems": 256,
+          "items": {
+            "$ref": "#/definitions/valueUse"
+          }
+        },
+        "relationship": {
+          "const": "WORKER_REPORTED_SQLALCHEMY_OPERATION_NOT_OBJECT_OR_POLICY_PROOF"
+        }
+      }
+    },
+    "route": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "routeId",
+        "file",
+        "method",
+        "path",
+        "handlerRef",
+        "handlerName",
+        "handlerLine",
+        "handlerSource",
+        "source",
+        "routerSource",
+        "fastapiImportSource",
+        "mountSources",
+        "dependencySources",
+        "resolution"
+      ],
+      "properties": {
+        "routeId": {
+          "type": "string",
+          "pattern": "^python-route:[0-9a-f]{64}$"
+        },
+        "file": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "method": {
+          "enum": [
+            "GET",
+            "POST",
+            "PUT",
+            "PATCH",
+            "DELETE",
+            "HEAD",
+            "OPTIONS"
+          ]
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048,
+          "pattern": "^/"
+        },
+        "handlerRef": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        },
+        "handlerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "handlerLine": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        },
+        "handlerSource": {
+          "$ref": "#/definitions/source"
+        },
+        "source": {
+          "$ref": "#/definitions/source"
+        },
+        "routerSource": {
+          "$ref": "#/definitions/source"
+        },
+        "fastapiImportSource": {
+          "$ref": "#/definitions/source"
+        },
+        "mountSources": {
+          "type": "array",
+          "maxItems": 6,
+          "items": {
+            "$ref": "#/definitions/source"
+          }
+        },
+        "dependencySources": {
+          "type": "array",
+          "maxItems": 128,
+          "items": {
+            "$ref": "#/definitions/source"
+          }
+        },
+        "resolution": {
+          "const": "SOURCE_BOUND_REGISTRATION_CANDIDATE_NOT_CONTROL_PROOF"
+        }
+      }
+    },
+    "predicate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "operator",
+        "source",
+        "leftSource",
+        "rightSource",
+        "children"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "COMPARE",
+            "AND",
+            "OR",
+            "NOT",
+            "UNKNOWN"
+          ]
+        },
+        "operator": {
+          "enum": [
+            "Eq",
+            "NotEq",
+            "Lt",
+            "LtE",
+            "Gt",
+            "GtE",
+            "Is",
+            "IsNot",
+            "In",
+            "NotIn",
+            null
+          ]
+        },
+        "source": {
+          "$ref": "#/definitions/source"
+        },
+        "leftSource": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/source"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "rightSource": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/source"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "children": {
+          "type": "array",
+          "maxItems": 128,
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 127
+          }
+        }
+      }
+    },
+    "valueUse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "source",
+        "parameterSource",
+        "dependencySource",
+        "providerSource",
+        "resolution"
+      ],
+      "properties": {
+        "source": {
+          "$ref": "#/definitions/source"
+        },
+        "parameterSource": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/source"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "dependencySource": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/source"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "providerSource": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/source"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "resolution": {
+          "enum": [
+            "PARAMETER",
+            "DEPENDENCY_RESULT",
+            "UNRESOLVED"
+          ]
+        }
+      }
+    }
+  }
+}

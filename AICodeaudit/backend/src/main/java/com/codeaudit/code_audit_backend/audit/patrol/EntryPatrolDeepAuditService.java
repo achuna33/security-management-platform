@@ -263,6 +263,8 @@ public class EntryPatrolDeepAuditService {
                             .resolveForSkill(skillId, patternOverridesEnabled);
             AgentToolbox toolbox = new AgentToolbox()
                     .register(ArchiveSearchTools.searchSecurityConfig(session, patternLibrary))
+                    .register(ArchiveSearchTools.grepSource(session))
+                    .register(ArchiveSearchTools.discoverSource(session))
                     .register(ArchiveSearchTools.readSourceFile(session));
             AgentGraphRunner runner = new AgentGraphRunner(
                     new SkillEngineStreamingTurnRunner(skillEngineInvoker), toolbox);

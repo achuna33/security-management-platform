@@ -25,7 +25,7 @@ class AuthorizationRiskAnalyzerTest {
     Path tempDir;
 
     @Test
-    void detectsObjectScopeAndBroadMatcherRisksWithoutFlaggingGuardedEndpoint() throws Exception {
+    void retainsObjectScopeCandidatesDespiteActionAuthorization() throws Exception {
         Path artifact = tempDir.resolve("authz-sample.zip");
         String controller = "package demo;\n"
                 + "import org.springframework.web.bind.annotation.*;\n"
@@ -65,9 +65,12 @@ class AuthorizationRiskAnalyzerTest {
         Set<String> rules = findings.stream()
                 .map(SecurityAgentCandidate::getRuleKey)
                 .collect(Collectors.toSet());
-        assertEquals(2, findings.size());
+        assertEquals(3, findings.size());
         assertTrue(rules.contains("AUTHZ_OBJECT_SCOPE_NOT_ENFORCED"));
         assertTrue(rules.contains("AUTHZ_BROAD_MATCHER_PERMIT_ALL"));
+        assertTrue(findings.stream().filter(candidate -> "AUTHZ_OBJECT_SCOPE_NOT_ENFORCED".equals(candidate.getRuleKey()))
+                .map(candidate -> JSON.parseObject(candidate.getEvidenceJson()).getJSONObject("facts"))
+                .anyMatch(facts -> facts.getBooleanValue("authorizationObserved")));
         SecurityAgentCandidate objectScope = findByRule(findings, "AUTHZ_OBJECT_SCOPE_NOT_ENFORCED");
         assertNotNull(objectScope);
         assertEquals(10, objectScope.getLineNumber());

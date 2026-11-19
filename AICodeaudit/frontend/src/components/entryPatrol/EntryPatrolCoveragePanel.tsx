@@ -8,6 +8,7 @@ import {
   getEntryInventory, getLatestPatrolResults, getPatrolJobResults, getPatrolJobs,
 } from './api';
 import ControlArgumentCard, { entryLabel } from './ControlArgumentCard';
+import AuditPlanV2Panel from './AuditPlanV2Panel';
 import {
   CATEGORY_ZH, CIRCUIT_BREAK_STATE, TOKEN_BUDGET_CIRCUIT_BREAK, parsePatrolSummary,
   type EntryInventoryRow, type PatrolJobBrief, type PatrolResultRow,
@@ -78,6 +79,12 @@ const EntryPatrolCoveragePanel: React.FC<Props> = ({ projectId, initialLogicalId
   // 选中批次 → 结果全集（含聚类）
   useEffect(() => {
     if (selectedJobId == null) return;
+    const selected = jobs.find((job) => job.jobId === selectedJobId);
+    if (selected?.contractVersion === 2 && selected.publicationMode !== 'SHADOW_V2') {
+      setRows([]);
+      setPatternGroups([]);
+      return;
+    }
     let alive = true;
     void (async () => {
       try {
@@ -96,7 +103,7 @@ const EntryPatrolCoveragePanel: React.FC<Props> = ({ projectId, initialLogicalId
       }
     })();
     return () => { alive = false; };
-  }, [selectedJobId, projectId]);
+  }, [selectedJobId, projectId, jobs]);
 
   const counts = useMemo(() => {
     const base: Record<string, number> = { confirmed: 0, rejected: 0, review: 0, skipped: 0, failed: 0 };
@@ -192,8 +199,31 @@ const EntryPatrolCoveragePanel: React.FC<Props> = ({ projectId, initialLogicalId
     entries: Array<{ logicalId: string; methodName?: string | null; verdict: string }>;
   }>;
 
+  if (selectedJob?.contractVersion === 2 && selectedJob.publicationMode !== 'SHADOW_V2') {
+    return (
+      <Space orientation="vertical" style={{ width: '100%', padding: '12px 4px' }}>
+        <Select
+          aria-label="巡检批次"
+          value={selectedJobId ?? undefined}
+          style={{ minWidth: 280 }}
+          onChange={(value) => setSelectedJobId(Number(value))}
+          options={jobs.map((job) => ({ value: job.jobId, label: `#${job.jobId} · ${job.publicationMode ?? 'LEGACY'} · ${job.status ?? ''}` }))}
+        />
+        {selectedJob.contractState !== 'READY' || selectedJob.planId == null
+          ? <Alert type="warning" showIcon title="运行契约未完成或损坏；不能回退为无问题结果" />
+          : <AuditPlanV2Panel key={selectedJob.planId} planId={selectedJob.planId} />}
+      </Space>
+    );
+  }
+
   return (
     <div style={{ padding: '12px 4px', display: 'flex', flexDirection: 'column', gap: 12 }}>
+      {selectedJob?.publicationMode === 'SHADOW_V2' && selectedJob.planId != null && (
+        <>
+          <Alert type="info" title="影子评估：不发布、不替代下方 v1 权威结果，额外预算单独记账" />
+          <AuditPlanV2Panel key={selectedJob.planId} planId={selectedJob.planId} />
+        </>
+      )}
       {/* 批次选择 */}
       <Space>
         <RadarChartOutlined />

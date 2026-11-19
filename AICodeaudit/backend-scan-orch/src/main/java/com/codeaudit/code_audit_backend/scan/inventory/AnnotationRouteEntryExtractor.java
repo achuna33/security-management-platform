@@ -146,13 +146,175 @@ public final class AnnotationRouteEntryExtractor {
                         classRoutePrefix, solonImport, jaxrsImport, servletClass, strutsClass,
                         jfinalClass, springXmlFormClass);
                 if (record != null) {
-                    records.add(record);
+                    records.addAll(expandSpringBindings(clazz, method, record));
                 }
             }
         }
         // ── 控制面入口提取（v2 基准驱动，2026-10-31）──
         records.addAll(extractControlPlaneEntries(cu, filePath));
         return records;
+    }
+
+    private static List<EntryRecord> expandSpringBindings(ClassOrInterfaceDeclaration owner,
+            MethodDeclaration method, EntryRecord original) {
+        if (!"spring-mvc".equals(original.getFramework())) {
+            return java.util.Collections.singletonList(original);
+        }
+        AnnotationExpr mapping = null;
+        for (String name : SPRING_METHOD_MAPPINGS) {
+            if (method.getAnnotationByName(name).isPresent()) {
+                mapping = method.getAnnotationByName(name).get();
+                break;
+            }
+        }
+        AnnotationExpr classMapping = owner.getAnnotationByName("RequestMapping").orElse(null);
+        List<String> prefixes = routeValues(classMapping);
+        List<String> paths = routeValues(mapping);
+        List<String> verbs = new ArrayList<String>();
+        if (mapping != null && !"RequestMapping".equals(mapping.getNameAsString())) {
+            verbs.add(original.getHttpMethod());
+        } else {
+            verbs.addAll(methodValues(mapping));
+        }
+        List<String> classVerbs = methodValues(classMapping);
+        if (verbs.isEmpty()) {
+            verbs.addAll(classVerbs);
+        }
+        if (verbs.isEmpty()) {
+            verbs.add(null);
+        }
+        List<EntryRecord> variants = new ArrayList<EntryRecord>();
+        for (String prefix : prefixes) {
+            for (String path : paths) {
+                for (String verb : verbs) {
+                    if (variants.size() >= 5000) {
+                        throw new IllegalArgumentException("JAVA_ROUTE_VARIANT_LIMIT");
+                    }
+                    EntryRecord variant = new EntryRecord();
+                    variant.setFramework(original.getFramework());
+                    variant.setEntryKind(original.getEntryKind());
+                    variant.setHttpMethod(verb);
+                    variant.setRoute(joinRoute(prefix, path));
+                    variant.setClassName(original.getClassName());
+                    variant.setClassFqn(original.getClassFqn());
+                    variant.setMethodName(original.getMethodName());
+                    variant.setLogicalId(original.getLogicalId());
+                    variant.setFilePath(original.getFilePath());
+                    variant.setLine(original.getLine());
+                    variant.setParamProfile(original.getParamProfile());
+                    variant.setPriorityScore(original.getPriorityScore());
+                    variant.setLanguage("java");
+                    variant.getProvenance().add("source:spring-mapping");
+                    java.util.Map<String, Object> mount = new java.util.TreeMap<String, Object>();
+                    mount.put("class", owner.getNameAsString());
+                    mount.put("prefix", prefix);
+                    mount.put("origin", original.getFilePath() + ":" + owner.getBegin().map(position -> position.line).orElse(0));
+                    variant.getMountChain().add(mount);
+                    if (!classVerbs.isEmpty() && !classVerbs.contains(verb)) {
+                        variant.getTransportBinding().put("methodScopeResolution", "CONFLICT_REQUIRES_FRAMEWORK_RESOLUTION");
+                    }
+                    for (String attribute : Arrays.asList("params", "headers", "consumes", "produces")) {
+                        String classValue = annotationAttribute(classMapping, attribute);
+                        String methodValue = annotationAttribute(mapping, attribute);
+                        if (classValue != null) {
+                            variant.getTransportBinding().put("class:" + attribute, classValue);
+                        }
+                        if (methodValue != null) {
+                            variant.getTransportBinding().put("method:" + attribute, methodValue);
+                        }
+                    }
+                    if (hasUnresolvedRoute(classMapping) || hasUnresolvedRoute(mapping)) {
+                        variant.getTransportBinding().put("routeResolution", "UNRESOLVED_EXPRESSION");
+                        variant.getTransportBinding().put("classRouteExpression", String.valueOf(routeExpression(classMapping)));
+                        variant.getTransportBinding().put("methodRouteExpression", String.valueOf(routeExpression(mapping)));
+                    }
+                    variants.add(variant);
+                }
+            }
+        }
+        return variants;
+    }
+
+    private static List<String> routeValues(AnnotationExpr annotation) {
+        List<String> values = new ArrayList<String>();
+        com.github.javaparser.ast.expr.Expression expression = routeExpression(annotation);
+        appendStringValues(expression, values);
+        if (values.isEmpty()) {
+            values.add(null);
+        }
+        return values;
+    }
+
+    private static boolean hasUnresolvedRoute(AnnotationExpr annotation) {
+        com.github.javaparser.ast.expr.Expression expression = routeExpression(annotation);
+        if (expression == null || expression instanceof StringLiteralExpr) {
+            return false;
+        }
+        if (expression instanceof ArrayInitializerExpr) {
+            for (com.github.javaparser.ast.expr.Expression item : ((ArrayInitializerExpr) expression).getValues()) {
+                if (!(item instanceof StringLiteralExpr)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        return true;
+    }
+
+    private static com.github.javaparser.ast.expr.Expression routeExpression(AnnotationExpr annotation) {
+        if (annotation instanceof SingleMemberAnnotationExpr) {
+            return ((SingleMemberAnnotationExpr) annotation).getMemberValue();
+        }
+        if (annotation instanceof NormalAnnotationExpr) {
+            for (MemberValuePair pair : ((NormalAnnotationExpr) annotation).getPairs()) {
+                if ("value".equals(pair.getNameAsString()) || "path".equals(pair.getNameAsString())) {
+                    return pair.getValue();
+                }
+            }
+        }
+        return null;
+    }
+
+    private static void appendStringValues(com.github.javaparser.ast.expr.Expression expression, List<String> values) {
+        if (expression instanceof StringLiteralExpr) {
+            values.add(((StringLiteralExpr) expression).getValue());
+        } else if (expression instanceof ArrayInitializerExpr) {
+            for (com.github.javaparser.ast.expr.Expression item : ((ArrayInitializerExpr) expression).getValues()) {
+                appendStringValues(item, values);
+            }
+        }
+    }
+
+    private static List<String> methodValues(AnnotationExpr annotation) {
+        List<String> verbs = new ArrayList<String>();
+        if (annotation instanceof NormalAnnotationExpr) {
+            for (MemberValuePair pair : ((NormalAnnotationExpr) annotation).getPairs()) {
+                if ("method".equals(pair.getNameAsString())) {
+                    List<com.github.javaparser.ast.expr.Expression> values = new ArrayList<com.github.javaparser.ast.expr.Expression>();
+                    if (pair.getValue() instanceof ArrayInitializerExpr) {
+                        values.addAll(((ArrayInitializerExpr) pair.getValue()).getValues());
+                    } else {
+                        values.add(pair.getValue());
+                    }
+                    for (com.github.javaparser.ast.expr.Expression value : values) {
+                        String text = value.toString();
+                        verbs.add(text.substring(text.lastIndexOf('.') + 1));
+                    }
+                }
+            }
+        }
+        return verbs;
+    }
+
+    private static String annotationAttribute(AnnotationExpr annotation, String attribute) {
+        if (annotation instanceof NormalAnnotationExpr) {
+            for (MemberValuePair pair : ((NormalAnnotationExpr) annotation).getPairs()) {
+                if (attribute.equals(pair.getNameAsString())) {
+                    return pair.getValue().toString();
+                }
+            }
+        }
+        return null;
     }
 
     private static EntryRecord buildRecord(MethodDeclaration method, String filePath, String className,

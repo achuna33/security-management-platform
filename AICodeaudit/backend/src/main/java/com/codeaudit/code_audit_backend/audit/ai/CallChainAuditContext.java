@@ -18,6 +18,7 @@ import java.util.Map;
 @Builder
 public class CallChainAuditContext {
     private Long defectId;
+    private com.codeaudit.code_audit_backend.audit.ai.evidence.EvidenceDeliveryReport evidenceDelivery;
     /** 审计语言短码(go/java/php/…);null 表示未知,走 Java 兼容逻辑。判定见 {@link AuditLanguageResolver}。 */
     private String language;
     /**
@@ -186,19 +187,33 @@ public class CallChainAuditContext {
      * 补码成功后同步更新链帧与展示帧中的 methodBlock。
      */
     public void applyMethodBlockToFrame(CallChainFrame target, String methodBlock) {
+        applyMethodEvidenceToFrame(target, com.codeaudit.code_audit_backend.audit.ai.evidence.SourceEvidenceBundle
+                .unverifiedContent(null, target == null ? null : target.getFile(), methodBlock));
+    }
+
+    public void applyMethodEvidenceToFrame(CallChainFrame target,
+            com.codeaudit.code_audit_backend.audit.ai.evidence.SourceEvidenceBundle evidence) {
+        String methodBlock = evidence == null ? null : evidence.getContent();
         if (target == null || methodBlock == null || methodBlock.isEmpty()) {
             return;
         }
+        evidence = com.alibaba.fastjson2.JSON.parseObject(com.alibaba.fastjson2.JSON.toJSONString(evidence),
+                com.codeaudit.code_audit_backend.audit.ai.evidence.SourceEvidenceBundle.class);
+        evidence.setContent(null);
+        target.setSourceEvidence(evidence);
+        target.setMethodBlock(methodBlock);
+        target.setFullCode(true);
         String sig = target.getLogicalSignature();
-        updateMatchingFrame(chainFrames, sig, methodBlock);
-        updateMatchingFrame(relatedFrames, sig, methodBlock);
-        updateMatchingFrame(frames, sig, methodBlock);
+        updateMatchingFrame(chainFrames, sig, methodBlock, evidence);
+        updateMatchingFrame(relatedFrames, sig, methodBlock, evidence);
+        updateMatchingFrame(frames, sig, methodBlock, evidence);
         if (codeBlocks != null && frames != null) {
             // 由 CallChainCodeExtractor 在 orchestrator 侧重算 codeBlocks
         }
     }
 
-    private static void updateMatchingFrame(List<CallChainFrame> list, String signature, String methodBlock) {
+    private static void updateMatchingFrame(List<CallChainFrame> list, String signature, String methodBlock,
+            com.codeaudit.code_audit_backend.audit.ai.evidence.SourceEvidenceBundle evidence) {
         if (list == null || signature == null) {
             return;
         }
@@ -215,6 +230,8 @@ public class CallChainAuditContext {
                         .role(f.getRole())
                         .codeSource(CallChainFrame.CodeSource.PROJECT)
                         .fullCode(true)
+                        .codeExtent(f.getCodeExtent())
+                        .sourceEvidence(evidence)
                         .methodBlock(methodBlock)
                         .index(f.getIndex())
                         .build());

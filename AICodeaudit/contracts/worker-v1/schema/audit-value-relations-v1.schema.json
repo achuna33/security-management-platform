@@ -1,0 +1,212 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "worker-v1/audit-value-relations-v1.schema.json",
+  "title": "Worker-reported lexical candidates, never trust or runtime value proof",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "handlerSource",
+    "operationSource",
+    "argumentSource",
+    "resolution",
+    "nodes",
+    "queryBindings",
+    "reasonCode",
+    "policyAndPrincipalTrust",
+    "heapAndRuntimeValues",
+    "controlAndReachability"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": "audit-value-relations/1"
+    },
+    "handlerSource": {
+      "$ref": "node-express-prisma-facts-v1.schema.json#/definitions/source"
+    },
+    "operationSource": {
+      "$ref": "node-express-prisma-facts-v1.schema.json#/definitions/source"
+    },
+    "argumentSource": {
+      "$ref": "node-express-prisma-facts-v1.schema.json#/definitions/source"
+    },
+    "resolution": {
+      "enum": [
+        "UNRESOLVED",
+        "WORKER_REPORTED_LEXICAL_CANDIDATES_NOT_RUNTIME_PROOF"
+      ]
+    },
+    "nodes": {
+      "type": "array",
+      "maxItems": 256,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "nodeId",
+          "kind",
+          "source",
+          "symbolRef",
+          "name",
+          "declarationSource",
+          "inputRefs",
+          "path",
+          "resolution"
+        ],
+        "properties": {
+          "nodeId": {
+            "type": "string",
+            "pattern": "^v[0-9]{1,3}$"
+          },
+          "kind": {
+            "enum": [
+              "PARAMETER",
+              "DECLARATION",
+              "ASSIGNMENT",
+              "READ",
+              "EXPRESSION"
+            ]
+          },
+          "source": {
+            "$ref": "node-express-prisma-facts-v1.schema.json#/definitions/source"
+          },
+          "symbolRef": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^s[0-9]+$"
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[A-Za-z_$][A-Za-z0-9_$]{0,127}$"
+          },
+          "declarationSource": {
+            "anyOf": [
+              {
+                "$ref": "node-express-prisma-facts-v1.schema.json#/definitions/source"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "inputRefs": {
+            "type": "array",
+            "maxItems": 256,
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "pattern": "^v[0-9]{1,3}$"
+            }
+          },
+          "path": {
+            "type": "array",
+            "maxItems": 8,
+            "items": {
+              "type": "string",
+              "pattern": "^[A-Za-z_$][A-Za-z0-9_$]{0,127}$"
+            }
+          },
+          "resolution": {
+            "enum": [
+              "SOURCE_PARAMETER_BINDING_ONLY",
+              "SOURCE_UNINITIALIZED_DECLARATION",
+              "WORKER_REPORTED_INITIALIZER",
+              "WORKER_REPORTED_ASSIGNMENT",
+              "UNRESOLVED_COMPOUND_WRITE",
+              "WORKER_REPORTED_SINGLE_DEFINITION",
+              "WORKER_REPORTED_CANDIDATE_DEFINITIONS",
+              "UNRESOLVED_BINDING_OR_INITIALIZATION",
+              "UNRESOLVED_EXPRESSION_EFFECT",
+              "SOURCE_EXPRESSION_NOT_RUNTIME_VALUE"
+            ]
+          }
+        }
+      }
+    },
+    "queryBindings": {
+      "type": "array",
+      "maxItems": 256,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "queryNodeRef",
+          "readRef",
+          "resolution"
+        ],
+        "properties": {
+          "queryNodeRef": {
+            "type": "string",
+            "pattern": "^q[0-9]+$"
+          },
+          "readRef": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^v[0-9]{1,3}$"
+          },
+          "resolution": {
+            "enum": [
+              "SOURCE_QUERY_READ_CANDIDATE",
+              "UNRESOLVED_QUERY_READ"
+            ]
+          }
+        }
+      }
+    },
+    "reasonCode": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "policyAndPrincipalTrust": {
+      "const": "UNRESOLVED"
+    },
+    "heapAndRuntimeValues": {
+      "const": "UNRESOLVED"
+    },
+    "controlAndReachability": {
+      "const": "UNRESOLVED"
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "resolution": {
+            "const": "UNRESOLVED"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "nodes": {
+            "maxItems": 0
+          },
+          "queryBindings": {
+            "maxItems": 0
+          },
+          "reasonCode": {
+            "type": "string"
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "reasonCode": {
+            "type": "null"
+          }
+        }
+      }
+    }
+  ]
+}

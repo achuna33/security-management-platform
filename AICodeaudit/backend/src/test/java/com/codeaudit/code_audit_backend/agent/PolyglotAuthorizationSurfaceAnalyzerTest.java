@@ -48,7 +48,7 @@ class PolyglotAuthorizationSurfaceAnalyzerTest {
     }
 
     @Test
-    void ignoresFastApiRouteWithCurrentUserDependency() throws Exception {
+    void retainsFastApiScopeCandidateWithCurrentUserDependency() throws Exception {
         Path source = Files.createDirectories(tempDir.resolve("app")).resolve("main.py");
         Files.write(source, Arrays.asList(
                 "from fastapi import APIRouter, Depends",
@@ -57,7 +57,10 @@ class PolyglotAuthorizationSurfaceAnalyzerTest {
                 "def delete_user(user_id: int, current_user = Depends(get_current_user)):",
                 "    service.delete(user_id)"), StandardCharsets.UTF_8);
 
-        assertTrue(analyze().isEmpty());
+        List<SecurityAgentCandidate> findings = analyze();
+        assertEquals(1, findings.size());
+        assertEquals("observed", JSON.parseObject(findings.get(0).getEvidenceJson())
+                .getJSONObject("facts").getString("authorizationGuard"));
     }
 
     @Test
@@ -79,7 +82,7 @@ class PolyglotAuthorizationSurfaceAnalyzerTest {
     }
 
     @Test
-    void ignoresAspNetRouteWithAuthorizeAttribute() throws Exception {
+    void retainsAspNetScopeCandidateWithAuthorizeAttribute() throws Exception {
         Path source = Files.createDirectories(tempDir.resolve("Controllers")).resolve("UsersController.cs");
         Files.write(source, Arrays.asList(
                 "[Authorize]",
@@ -89,7 +92,7 @@ class PolyglotAuthorizationSurfaceAnalyzerTest {
                 "  return Ok();",
                 "}"), StandardCharsets.UTF_8);
 
-        assertTrue(analyze().isEmpty());
+        assertEquals(1, analyze().size());
     }
 
     @Test

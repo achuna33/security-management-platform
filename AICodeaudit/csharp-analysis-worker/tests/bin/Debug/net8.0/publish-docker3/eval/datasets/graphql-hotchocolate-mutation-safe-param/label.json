@@ -1,0 +1,8 @@
+{
+  "sampleId": "graphql-hotchocolate-mutation-safe-param",
+  "countsTowardMetrics": false,
+  "category": "graphql",
+  "vulnerable": false,
+  "expectedFinding": "",
+  "generatedBy": "csharp-generate-datasets@v1"
+}

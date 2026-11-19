@@ -408,12 +408,42 @@ def main():
     ap.add_argument("--gold-diff", dest="gold_diff", default=None,
                     help="差分模式：gold-diff labels JSON（每 case 含 vulnProjectId/fixedProjectId）")
     ap.add_argument("--selftest", action="store_true", help="离线自测（无网络）")
+    ap.add_argument("--root-cause-truth", help="独立根因真值sidecar；加法离线评分，不使用文件命中算法")
+    ap.add_argument("--root-cause-runs", help="冻结v2运行导出JSON，标明live/replay/mock")
+    ap.add_argument("--root-cause-reviews", help="独立盲审裁决JSON；未提供则发现保持未裁决")
+    ap.add_argument("--root-cause-artifacts", help="实物源码归档目录，文件名为<artifactSha256>.zip；根因评分必需")
+    ap.add_argument("--blind-packet", action="store_true", help="只从运行导出生成无真值盲审锚点包")
+    ap.add_argument("--output", help="根因报告/盲审包输出JSON文件，默认标准输出")
     ap.add_argument("--base", default="http://localhost:18082")
     ap.add_argument("--user", default="admin")
     ap.add_argument("--pass", dest="password", default="123456")
     ap.add_argument("--discovery", default=None, help="只计指定来源（SAST/LLM/HYBRID），缺省=全部")
     args = ap.parse_args()
 
+    if args.root_cause_runs or args.root_cause_truth or args.root_cause_reviews or args.root_cause_artifacts or args.blind_packet:
+        if args.project or args.labels or args.gold_diff or args.selftest or args.discovery:
+            ap.error("独立根因模式不能与旧评分/过滤模式混合")
+        if not args.root_cause_runs or (not args.blind_packet and (not args.root_cause_truth or not args.root_cause_artifacts)):
+            ap.error("根因评分需--root-cause-truth、--root-cause-runs及--root-cause-artifacts；盲审包仅需--root-cause-runs --blind-packet")
+        if args.blind_packet and (args.root_cause_truth or args.root_cause_reviews or args.root_cause_artifacts):
+            ap.error("盲审包生成不得读取真值或裁决")
+        from root_cause_eval import blind_packet, score
+        from root_cause_artifacts import read_document
+        from zipfile import BadZipFile
+        try:
+            runs = read_document(args.root_cause_runs)
+            result = blind_packet(runs) if args.blind_packet else score(read_document(args.root_cause_truth), runs, read_document(args.root_cause_reviews) if args.root_cause_reviews else None, args.root_cause_artifacts)
+            encoded = json.dumps(result, ensure_ascii=False, sort_keys=True, indent=2, allow_nan=False) + "\n"
+            if args.output:
+                with open(args.output, "w", encoding="utf-8") as stream:
+                    stream.write(encoded)
+            else:
+                sys.stdout.write(encoded)
+        except (OSError, ValueError, KeyError, TypeError, RecursionError, BadZipFile) as error:
+            ap.error(str(error))
+        return 0
+    if args.output:
+        ap.error("--output仅用于独立根因模式")
     if args.selftest:
         return selftest()
     if args.gold_diff:

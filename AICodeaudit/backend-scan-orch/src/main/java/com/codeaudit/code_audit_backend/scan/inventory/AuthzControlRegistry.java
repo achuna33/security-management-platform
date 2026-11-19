@@ -30,6 +30,7 @@ import java.util.zip.ZipEntry;
  */
 @Slf4j
 public final class AuthzControlRegistry {
+    public static final String VERSION = "authz-control-registry/2";
 
     public enum ControlKind { INTERCEPTOR, WEB_FILTER, SERVLET_FILTER, FILTER_MAPPING, SECURITY_CONSTRAINT }
 
@@ -43,8 +44,8 @@ public final class AuthzControlRegistry {
         Registration(ControlKind kind, List<String> includePatterns, List<String> excludePatterns,
                      String sourceRef) {
             this.kind = kind;
-            this.includePatterns = Collections.unmodifiableList(includePatterns);
-            this.excludePatterns = Collections.unmodifiableList(excludePatterns);
+            this.includePatterns = Collections.unmodifiableList(new ArrayList<String>(includePatterns));
+            this.excludePatterns = Collections.unmodifiableList(new ArrayList<String>(excludePatterns));
             this.sourceRef = sourceRef;
         }
 
@@ -68,6 +69,8 @@ public final class AuthzControlRegistry {
     private static final int MAX_REGISTRATIONS = 200;
     private static final int MAX_PER_FILE = 20;
     private static final int MAX_FILE_BYTES = 512 * 1024;
+    private static final int MAX_SCAN_ENTRIES = 10000;
+    private static final long MAX_SOURCE_BYTES = 16L * 1024 * 1024;
     /** 链式语句向前看行数上限（addInterceptor(...) 换行书写形态）。 */
     private static final int STATEMENT_LOOKAHEAD_LINES = 15;
 
@@ -90,13 +93,27 @@ public final class AuthzControlRegistry {
             "<url-pattern>\\s*([^<]+?)\\s*</url-pattern>");
 
     private final List<Registration> registrations;
+    private final List<String> extractionDebts;
 
     private AuthzControlRegistry(List<Registration> registrations) {
-        this.registrations = Collections.unmodifiableList(registrations);
+        this(registrations, Collections.<String>emptyList());
+    }
+
+    private AuthzControlRegistry(List<Registration> registrations, List<String> extractionDebts) {
+        this.registrations = Collections.unmodifiableList(new ArrayList<Registration>(registrations));
+        this.extractionDebts = Collections.unmodifiableList(new ArrayList<String>(new java.util.LinkedHashSet<String>(extractionDebts)));
     }
 
     public static AuthzControlRegistry empty() {
-        return new AuthzControlRegistry(Collections.<Registration>emptyList());
+        return new AuthzControlRegistry(Collections.<Registration>emptyList(), Collections.singletonList("REGISTRY_NOT_EXTRACTED"));
+    }
+
+    public List<String> extractionDebts() {
+        return extractionDebts;
+    }
+
+    public String extractionState() {
+        return extractionDebts.isEmpty() ? "COMPLETE_BOUNDED_SCAN" : "PARTIAL";
     }
 
     public List<Registration> registrations() {
@@ -115,28 +132,44 @@ public final class AuthzControlRegistry {
             return empty();
         }
         List<Registration> found = new ArrayList<Registration>();
+        List<String> debts = new ArrayList<String>();
+        java.util.Set<String> names = new java.util.HashSet<String>();
+        int scanned = 0;
+        long remaining = MAX_SOURCE_BYTES;
         try {
             Enumeration<? extends ZipEntry> en = session.zipEntries();
-            while (en.hasMoreElements() && found.size() < MAX_REGISTRATIONS) {
+            while (en.hasMoreElements() && found.size() < MAX_REGISTRATIONS && scanned++ < MAX_SCAN_ENTRIES && remaining > 0) {
                 ZipEntry ze = en.nextElement();
                 String name = ze.getName();
                 if (ze.isDirectory() || !isCandidateEntry(name)) {
                     continue;
                 }
-                String text = session.readEntryText(name, MAX_FILE_BYTES);
-                if (text == null || text.isEmpty()) {
+                if (!validSourceName(name) || !names.add(name)) {
+                    debts.add("REGISTRY_MEMBER_AMBIGUOUS:" + name);
                     continue;
                 }
+                if (ze.getSize() < 0 || ze.getSize() > MAX_FILE_BYTES) debts.add("REGISTRY_SOURCE_TRUNCATED:" + name);
+                remaining -= ze.getSize() < 0 ? MAX_FILE_BYTES : Math.min(ze.getSize(), MAX_FILE_BYTES);
+                String text = session.readEntryText(name, MAX_FILE_BYTES);
+                if (text == null) {
+                    debts.add("REGISTRY_SOURCE_UNREADABLE:" + name);
+                    continue;
+                }
+                int before = found.size();
                 if (name.endsWith(".xml")) {
                     extractXml(name, text, found);
                 } else {
                     extractJava(name, text, found);
                 }
+                if (found.size() - before >= MAX_PER_FILE) debts.add("REGISTRY_PER_FILE_LIMIT:" + name);
             }
+            if (en.hasMoreElements() || found.size() >= MAX_REGISTRATIONS) debts.add("REGISTRY_TOTAL_LIMIT");
+            if (scanned >= MAX_SCAN_ENTRIES || remaining <= 0) debts.add("REGISTRY_SCAN_LIMIT");
         } catch (Exception e) {
+            debts.add("REGISTRY_READ_FAILED");
             log.warn("鉴权控制注册表提取异常（返回已提取部分）: {}", e.getMessage());
         }
-        return cap(found);
+        return cap(found, debts);
     }
 
     /**
@@ -148,36 +181,58 @@ public final class AuthzControlRegistry {
             return empty();
         }
         List<Registration> found = new ArrayList<Registration>();
+        List<String> debts = new ArrayList<String>();
+        java.util.Set<String> names = new java.util.HashSet<String>();
+        int scanned = 0;
+        long remaining = MAX_SOURCE_BYTES;
         try {
             Enumeration<? extends ZipEntry> en = zipFile.entries();
-            while (en.hasMoreElements() && found.size() < MAX_REGISTRATIONS) {
+            while (en.hasMoreElements() && found.size() < MAX_REGISTRATIONS && scanned++ < MAX_SCAN_ENTRIES && remaining > 0) {
                 ZipEntry ze = en.nextElement();
                 String name = ze.getName();
                 if (ze.isDirectory() || !isCandidateEntry(name)) {
                     continue;
                 }
-                String text = readZipEntryText(zipFile, name);
-                if (text == null || text.isEmpty()) {
+                if (!validSourceName(name) || !names.add(name)) {
+                    debts.add("REGISTRY_MEMBER_AMBIGUOUS:" + name);
                     continue;
                 }
+                if (ze.getSize() < 0 || ze.getSize() > MAX_FILE_BYTES) debts.add("REGISTRY_SOURCE_TRUNCATED:" + name);
+                remaining -= ze.getSize() < 0 ? MAX_FILE_BYTES : Math.min(ze.getSize(), MAX_FILE_BYTES);
+                String text = readZipEntryText(zipFile, name);
+                if (text == null) {
+                    debts.add("REGISTRY_SOURCE_UNREADABLE:" + name);
+                    continue;
+                }
+                int before = found.size();
                 if (name.endsWith(".xml")) {
                     extractXml(name, text, found);
                 } else {
                     extractJava(name, text, found);
                 }
+                if (found.size() - before >= MAX_PER_FILE) debts.add("REGISTRY_PER_FILE_LIMIT:" + name);
             }
+            if (en.hasMoreElements() || found.size() >= MAX_REGISTRATIONS) debts.add("REGISTRY_TOTAL_LIMIT");
+            if (scanned >= MAX_SCAN_ENTRIES || remaining <= 0) debts.add("REGISTRY_SCAN_LIMIT");
         } catch (Exception e) {
+            debts.add("REGISTRY_READ_FAILED");
             log.warn("鉴权控制注册表提取异常（ZipFile 通道，返回已提取部分）: {}", e.getMessage());
         }
-        return cap(found);
+        return cap(found, debts);
     }
 
-    private static AuthzControlRegistry cap(List<Registration> found) {
+    private static AuthzControlRegistry cap(List<Registration> found, List<String> debts) {
         if (found.size() > MAX_REGISTRATIONS) {
             return new AuthzControlRegistry(
-                    new ArrayList<Registration>(found.subList(0, MAX_REGISTRATIONS)));
+                    new ArrayList<Registration>(found.subList(0, MAX_REGISTRATIONS)), debts);
         }
-        return new AuthzControlRegistry(found);
+        return new AuthzControlRegistry(found, debts);
+    }
+
+    private static boolean validSourceName(String name) {
+        if (name.length() > 2048 || name.startsWith("/") || name.contains("\\") || name.indexOf(':') >= 0) return false;
+        for (String part : name.split("/", -1)) if (part.isEmpty() || ".".equals(part) || "..".equals(part)) return false;
+        return true;
     }
 
     private static String readZipEntryText(java.util.zip.ZipFile zipFile, String name) {

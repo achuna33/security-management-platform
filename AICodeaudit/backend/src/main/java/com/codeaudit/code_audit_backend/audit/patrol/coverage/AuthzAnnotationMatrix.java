@@ -16,7 +16,7 @@ import java.util.regex.Pattern;
  *
  * <p>行级检测器（AuthzConsistencyDetector）只看单文件；本矩阵按入口清单聚合全项目标注，
  * 产出「同控制器/同资源」对照段注入巡检 prompt（contrast_ref 结构化供给——LLM 不再自己
- * 碰运气找对照入口，对照即证据、不一致即候选）。</p>
+ * 获得可定位的声明对照，不把差异当作漏洞或政策结论）。</p>
  *
  * <p>提取面：@PreAuthorize/@Secured/@RolesAllowed/@SaCheckPermission/@SaCheckRole/
  * @RequiresPermissions（角色限定）与 @PermitAll（显式放行）；类级注解视为覆盖全类方法。
@@ -38,6 +38,9 @@ public final class AuthzAnnotationMatrix {
 
     /** 单入口标注行。 */
     public static final class EntryLabel {
+        public final String entryIdentity;
+        public final String sourceFile;
+        public final String assemblyScope;
         public final String logicalId;
         public final String route;
         public final String httpMethod;
@@ -47,9 +50,12 @@ public final class AuthzAnnotationMatrix {
         public final boolean permitAll;
         public final boolean known;
 
-        EntryLabel(String logicalId, String route, String httpMethod, String className,
+        EntryLabel(EntryRecord entry, String logicalId, String route, String httpMethod, String className,
                    String annotationLabel, boolean annotated, boolean permitAll, boolean known) {
             this.logicalId = logicalId;
+            this.entryIdentity = LegacyEntryIdentity.key(entry);
+            this.sourceFile = entry.getFilePath();
+            this.assemblyScope = LegacyEntryIdentity.assemblyScope(entry);
             this.route = route;
             this.httpMethod = httpMethod;
             this.className = className;
@@ -84,7 +90,7 @@ public final class AuthzAnnotationMatrix {
         };
         int count = 0;
         for (EntryRecord entry : entries) {
-            if (count++ > MAX_ENTRIES) {
+            if (count++ >= MAX_ENTRIES) {
                 break;
             }
             out.add(labelOf(session, entry, lineCache));
@@ -111,7 +117,7 @@ public final class AuthzAnnotationMatrix {
                 return labelFromLines(entry, lines);
             }
         }
-        return new EntryLabel(entry.getLogicalId(), entry.getRoute(), entry.getHttpMethod(),
+        return new EntryLabel(entry, entry.getLogicalId(), entry.getRoute(), entry.getHttpMethod(),
                 entry.getClassName(), "未知", false, false, false);
     }
 
@@ -132,7 +138,7 @@ public final class AuthzAnnotationMatrix {
             }
         }
         if (best < 0) {
-            return new EntryLabel(entry.getLogicalId(), entry.getRoute(), entry.getHttpMethod(),
+            return new EntryLabel(entry, entry.getLogicalId(), entry.getRoute(), entry.getHttpMethod(),
                     entry.getClassName(), "未知", false, false, false);
         }
         // 类级注解：类声明行之前的注解段
@@ -177,7 +183,7 @@ public final class AuthzAnnotationMatrix {
             label = "无";
             annotated = false;
         }
-        return new EntryLabel(entry.getLogicalId(), entry.getRoute(), entry.getHttpMethod(),
+        return new EntryLabel(entry, entry.getLogicalId(), entry.getRoute(), entry.getHttpMethod(),
                 entry.getClassName(), label, annotated, permitAll, true);
     }
 
@@ -194,6 +200,14 @@ public final class AuthzAnnotationMatrix {
      * 全类统一（全有/全无/全类级）不产对照（无信号价值）。
      */
     public static Map<String, String> contrastFacts(AuthzAnnotationMatrix matrix) {
+        return contrastFacts(matrix, false);
+    }
+
+    public static Map<String, String> variantContrastFacts(AuthzAnnotationMatrix matrix) {
+        return contrastFacts(matrix, true);
+    }
+
+    private static Map<String, String> contrastFacts(AuthzAnnotationMatrix matrix, boolean variants) {
         Map<String, String> facts = new LinkedHashMap<String, String>();
         if (matrix == null) {
             return facts;
@@ -203,8 +217,8 @@ public final class AuthzAnnotationMatrix {
             if (!label.known) {
                 continue;
             }
-            String key = label.className != null && !label.className.isEmpty()
-                    ? label.className : String.valueOf(label.route);
+            String key = com.codeaudit.code_audit_backend.audit.ai.evidence.AuditRunContext.digest(
+                    java.util.Arrays.asList(label.sourceFile, label.className, label.assemblyScope));
             List<EntryLabel> group = byClass.get(key);
             if (group == null) {
                 group = new ArrayList<EntryLabel>();
@@ -218,10 +232,11 @@ public final class AuthzAnnotationMatrix {
             }
             String listing = listing(group);
             for (EntryLabel member : group) {
-                facts.put(member.logicalId, "【同控制器鉴权标注对照（服务端确定性提取——对照即证据，"
-                        + "不一致即候选信号）】" + listing
-                        + "\n对照口径的不一致本身是高危信号，但不是结论：结合拦截器覆盖事实与你的追链"
-                        + "（Service 层属主校验/拦截器实现）独立裁决，并对照最严口径入口评估本入口。");
+                String key = variants ? member.entryIdentity : member.logicalId;
+                String text = "【同源标注文本对照（不证明运行时适用性或业务许可）】" + listing
+                        + "\n标注差异仅为实现观察；不同入口可能有不同适用政策。请核对声明、装配、实际路径与政策后独立判断。";
+                String previous = facts.get(key);
+                facts.put(key, previous == null || previous.equals(text) ? text : previous + "\n" + text);
             }
         }
         return facts;
@@ -246,13 +261,19 @@ public final class AuthzAnnotationMatrix {
 
     private static String listing(List<EntryLabel> group) {
         StringBuilder sb = new StringBuilder();
+        int shown = 0;
         for (EntryLabel label : group) {
+            if (sb.length() > 12000) {
+                sb.append(" ｜ PRESENTATION_PARTIAL omittedEntryCount=").append(group.size() - shown);
+                break;
+            }
             if (sb.length() > 0) {
                 sb.append(" ｜ ");
             }
             sb.append(label.httpMethod != null ? label.httpMethod : "?").append(' ')
                     .append(label.route != null ? label.route : "(无路由)").append(' ')
                     .append(label.annotationLabel);
+            shown++;
         }
         return sb.toString();
     }

@@ -1,0 +1,870 @@
+{
+  "analysisRunId": "node-values-reassigned",
+  "state": "COMPLETED",
+  "engine": "NODE_SAST",
+  "businessRelationFacts": {
+    "schemaVersion": "node-express-prisma-facts/3",
+    "adapterVersion": "node-express-prisma/3",
+    "completeness": "PARTIAL",
+    "resources": [
+      {
+        "resourceId": "node-prisma:89cd0e1433ed89b9023227f68671803e2cb60a3ebe20e4f1b3b784a999938259",
+        "clientName": "db",
+        "delegate": "order",
+        "clientSource": {
+          "file": "orders.ts",
+          "sourceSha256": "faf2ed5405ae096ccb3d3f02df052a314f0c36c71de9256bd04e67d5707b4fca",
+          "byteStart": 103,
+          "byteEndExclusive": 124,
+          "line": 4,
+          "column": 7,
+          "endLine": 4,
+          "endColumnExclusive": 28,
+          "nodeKind": "VariableDeclaration"
+        },
+        "importSource": {
+          "file": "orders.ts",
+          "sourceSha256": "faf2ed5405ae096ccb3d3f02df052a314f0c36c71de9256bd04e67d5707b4fca",
+          "byteStart": 31,
+          "byteEndExclusive": 75,
+          "line": 2,
+          "column": 1,
+          "endLine": 2,
+          "endColumnExclusive": 45,
+          "nodeKind": "ImportDeclaration"
+        }
+      }
+    ],
+    "operations": [
+      {
+        "operationId": "node-prisma-op:7fe8be33ca26cf8fc5a5955f9ea59f96cafcb3cc1485186fb059b4ffcd732991",
+        "resourceId": "node-prisma:89cd0e1433ed89b9023227f68671803e2cb60a3ebe20e4f1b3b784a999938259",
+        "api": "findMany",
+        "handlerRef": "js:orders.ts#read",
+        "handlerName": "read",
+        "handlerLine": 5,
+        "handlerSource": {
+          "file": "orders.ts",
+          "sourceSha256": "faf2ed5405ae096ccb3d3f02df052a314f0c36c71de9256bd04e67d5707b4fca",
+          "byteStart": 126,
+          "byteEndExclusive": 296,
+          "line": 5,
+          "column": 1,
+          "endLine": 7,
+          "endColumnExclusive": 2,
+          "nodeKind": "FunctionDeclaration"
+        },
+        "source": {
+          "file": "orders.ts",
+          "sourceSha256": "faf2ed5405ae096ccb3d3f02df052a314f0c36c71de9256bd04e67d5707b4fca",
+          "byteStart": 231,
+          "byteEndExclusive": 292,
+          "line": 6,
+          "column": 76,
+          "endLine": 6,
+          "endColumnExclusive": 137,
+          "nodeKind": "CallExpression"
+        },
+        "argumentSource": {
+          "file": "orders.ts",
+          "sourceSha256": "faf2ed5405ae096ccb3d3f02df052a314f0c36c71de9256bd04e67d5707b4fca",
+          "byteStart": 249,
+          "byteEndExclusive": 291,
+          "line": 6,
+          "column": 94,
+          "endLine": 6,
+          "endColumnExclusive": 136,
+          "nodeKind": "ObjectLiteralExpression"
+        },
+        "whereSource": {
+          "file": "orders.ts",
+          "sourceSha256": "faf2ed5405ae096ccb3d3f02df052a314f0c36c71de9256bd04e67d5707b4fca",
+          "byteStart": 256,
+          "byteEndExclusive": 290,
+          "line": 6,
+          "column": 101,
+          "endLine": 6,
+          "endColumnExclusive": 135,
+          "nodeKind": "ObjectLiteralExpression"
+        },
+        "dataSource": null,
+        "queryConstraints": {
+          "schemaVersion": "prisma-query-constraints/1",
+          "argumentSource": {
+            "file": "orders.ts",
+            "sourceSha256": "faf2ed5405ae096ccb3d3f02df052a314f0c36c71de9256bd04e67d5707b4fca",
+            "byteStart": 249,
+            "byteEndExclusive": 291,
+            "line": 6,
+            "column": 94,
+            "endLine": 6,
+            "endColumnExclusive": 136,
+            "nodeKind": "ObjectLiteralExpression"
+          },
+          "resolution": "WORKER_REPORTED_LITERAL_STRUCTURE_NOT_RUNTIME_QUERY_PROOF",
+          "rootRef": "q0",
+          "nodes": [
+            {
+              "nodeId": "q0",
+              "kind": "OBJECT",
+              "source": {
+                "file": "orders.ts",
+                "sourceSha256": "faf2ed5405ae096ccb3d3f02df052a314f0c36c71de9256bd04e67d5707b4fca",
+                "byteStart": 249,
+                "byteEndExclusive": 291,
+                "line": 6,
+                "column": 94,
+                "endLine": 6,
+                "endColumnExclusive": 136,
+                "nodeKind": "ObjectLiteralExpression"
+              },
+              "children": [
+                "q1"
+              ]
+            },
+            {
+              "nodeId": "q1",
+              "kind": "PROPERTY",
+              "source": {
+                "file": "orders.ts",
+                "sourceSha256": "faf2ed5405ae096ccb3d3f02df052a314f0c36c71de9256bd04e67d5707b4fca",
+                "byteStart": 250,
+                "byteEndExclusive": 290,
+                "line": 6,
+                "column": 95,
+                "endLine": 6,
+                "endColumnExclusive": 135,
+                "nodeKind": "PropertyAssignment"
+              },
+              "children": [
+                "q2"
+              ],
+              "key": "where",
+              "keySource": {
+                "file": "orders.ts",
+                "sourceSha256": "faf2ed5405ae096ccb3d3f02df052a314f0c36c71de9256bd04e67d5707b4fca",
+                "byteStart": 250,
+                "byteEndExclusive": 255,
+                "line": 6,
+                "column": 95,
+                "endLine": 6,
+                "endColumnExclusive": 100,
+                "nodeKind": "Identifier"
+              }
+            },
+            {
+              "nodeId": "q2",
+              "kind": "OBJECT",
+              "source": {
+                "file": "orders.ts",
+                "sourceSha256": "faf2ed5405ae096ccb3d3f02df052a314f0c36c71de9256bd04e67d5707b4fca",
+                "byteStart": 256,
+                "byteEndExclusive": 290,
+                "line": 6,
+                "column": 101,
+                "endLine": 6,
+                "endColumnExclusive": 135,
+                "nodeKind": "ObjectLiteralExpression"
+              },
+              "children": [
+                "q3",
+                "q5"
+              ]
+            },
+            {
+              "nodeId": "q3",
+              "kind": "PROPERTY",
+              "source": {
+                "file": "orders.ts",
+                "sourceSha256": "faf2ed5405ae096ccb3d3f02df052a314f0c36c71de9256bd04e67d5707b4fca",
+                "byteStart": 257,
+                "byteEndExclusive": 272,
+                "line": 6,
+                "column": 102,
+                "endLine": 6,
+                "endColumnExclusive": 117,
+                "nodeKind": "PropertyAssignment"
+              },
+              "children": [
+                "q4"
+              ],
+              "key": "tenantId",
+              "keySource": {
+                "file": "orders.ts",
+                "sourceSha256": "faf2ed5405ae096ccb3d3f02df052a314f0c36c71de9256bd04e67d5707b4fca",
+                "byteStart": 257,
+                "byteEndExclusive": 265,
+                "line": 6,
+                "column": 102,
+                "endLine": 6,
+                "endColumnExclusive": 110,
+                "nodeKind": "Identifier"
+              }
+            },
+            {
+              "nodeId": "q4",
+              "kind": "EXPRESSION",
+              "source": {
+                "file": "orders.ts",
+                "sourceSha256": "faf2ed5405ae096ccb3d3f02df052a314f0c36c71de9256bd04e67d5707b4fca",
+                "byteStart": 266,
+                "byteEndExclusive": 272,
+                "line": 6,
+                "column": 111,
+                "endLine": 6,
+                "endColumnExclusive": 117,
+                "nodeKind": "Identifier"
+              },
+              "children": [],
+              "valueForm": "SOURCE_PROPERTY_PATH_NOT_VALUE_OR_TRUST_PROOF",
+              "path": [
+                "tenant"
+              ]
+            },
+            {
+              "nodeId": "q5",
+              "kind": "PROPERTY",
+              "source": {
+                "file": "orders.ts",
+                "sourceSha256": "faf2ed5405ae096ccb3d3f02df052a314f0c36c71de9256bd04e67d5707b4fca",
+                "byteStart": 273,
+                "byteEndExclusive": 289,
+                "line": 6,
+                "column": 118,
+                "endLine": 6,
+                "endColumnExclusive": 134,
+                "nodeKind": "PropertyAssignment"
+              },
+              "children": [
+                "q6"
+              ],
+              "key": "id",
+              "keySource": {
+                "file": "orders.ts",
+                "sourceSha256": "faf2ed5405ae096ccb3d3f02df052a314f0c36c71de9256bd04e67d5707b4fca",
+                "byteStart": 273,
+                "byteEndExclusive": 275,
+                "line": 6,
+                "column": 118,
+                "endLine": 6,
+                "endColumnExclusive": 120,
+                "nodeKind": "Identifier"
+              }
+            },
+            {
+              "nodeId": "q6",
+              "kind": "EXPRESSION",
+              "source": {
+                "file": "orders.ts",
+                "sourceSha256": "faf2ed5405ae096ccb3d3f02df052a314f0c36c71de9256bd04e67d5707b4fca",
+                "byteStart": 276,
+                "byteEndExclusive": 289,
+                "line": 6,
+                "column": 121,
+                "endLine": 6,
+                "endColumnExclusive": 134,
+                "nodeKind": "PropertyAccessExpression"
+              },
+              "children": [],
+              "valueForm": "SOURCE_PROPERTY_PATH_NOT_VALUE_OR_TRUST_PROOF",
+              "path": [
+                "req",
+                "params",
+                "id"
+              ]
+            }
+          ],
+          "slots": [
+            {
+              "role": "where",
+              "propertyRefs": [
+                "q1"
+              ],
+              "effectivePropertyRef": "q1",
+              "resolution": "SOURCE_LAST_LITERAL_PROPERTY"
+            },
+            {
+              "role": "data",
+              "propertyRefs": [],
+              "effectivePropertyRef": null,
+              "resolution": "NO_LITERAL_PROPERTY_NOT_RUNTIME_ABSENCE_PROOF"
+            },
+            {
+              "role": "create",
+              "propertyRefs": [],
+              "effectivePropertyRef": null,
+              "resolution": "NO_LITERAL_PROPERTY_NOT_RUNTIME_ABSENCE_PROOF"
+            },
+            {
+              "role": "update",
+              "propertyRefs": [],
+              "effectivePropertyRef": null,
+              "resolution": "NO_LITERAL_PROPERTY_NOT_RUNTIME_ABSENCE_PROOF"
+            }
+          ],
+          "policyAndPrincipalTrust": "UNRESOLVED",
+          "runtimeQueryEffect": "UNRESOLVED"
+        },
+        "valueRelations": {
+          "schemaVersion": "audit-value-relations/1",
+          "handlerSource": {
+            "file": "orders.ts",
+            "sourceSha256": "faf2ed5405ae096ccb3d3f02df052a314f0c36c71de9256bd04e67d5707b4fca",
+            "byteStart": 126,
+            "byteEndExclusive": 296,
+            "line": 5,
+            "column": 1,
+            "endLine": 7,
+            "endColumnExclusive": 2,
+            "nodeKind": "FunctionDeclaration"
+          },
+          "operationSource": {
+            "file": "orders.ts",
+            "sourceSha256": "faf2ed5405ae096ccb3d3f02df052a314f0c36c71de9256bd04e67d5707b4fca",
+            "byteStart": 231,
+            "byteEndExclusive": 292,
+            "line": 6,
+            "column": 76,
+            "endLine": 6,
+            "endColumnExclusive": 137,
+            "nodeKind": "CallExpression"
+          },
+          "argumentSource": {
+            "file": "orders.ts",
+            "sourceSha256": "faf2ed5405ae096ccb3d3f02df052a314f0c36c71de9256bd04e67d5707b4fca",
+            "byteStart": 249,
+            "byteEndExclusive": 291,
+            "line": 6,
+            "column": 94,
+            "endLine": 6,
+            "endColumnExclusive": 136,
+            "nodeKind": "ObjectLiteralExpression"
+          },
+          "resolution": "WORKER_REPORTED_LEXICAL_CANDIDATES_NOT_RUNTIME_PROOF",
+          "nodes": [
+            {
+              "nodeId": "v0",
+              "kind": "PARAMETER",
+              "source": {
+                "file": "orders.ts",
+                "sourceSha256": "faf2ed5405ae096ccb3d3f02df052a314f0c36c71de9256bd04e67d5707b4fca",
+                "byteStart": 146,
+                "byteEndExclusive": 149,
+                "line": 5,
+                "column": 21,
+                "endLine": 5,
+                "endColumnExclusive": 24,
+                "nodeKind": "Parameter"
+              },
+              "symbolRef": "s146",
+              "name": "req",
+              "declarationSource": {
+                "file": "orders.ts",
+                "sourceSha256": "faf2ed5405ae096ccb3d3f02df052a314f0c36c71de9256bd04e67d5707b4fca",
+                "byteStart": 146,
+                "byteEndExclusive": 149,
+                "line": 5,
+                "column": 21,
+                "endLine": 5,
+                "endColumnExclusive": 24,
+                "nodeKind": "Identifier"
+              },
+              "inputRefs": [],
+              "path": [],
+              "resolution": "SOURCE_PARAMETER_BINDING_ONLY"
+            },
+            {
+              "nodeId": "v1",
+              "kind": "PARAMETER",
+              "source": {
+                "file": "orders.ts",
+                "sourceSha256": "faf2ed5405ae096ccb3d3f02df052a314f0c36c71de9256bd04e67d5707b4fca",
+                "byteStart": 150,
+                "byteEndExclusive": 153,
+                "line": 5,
+                "column": 25,
+                "endLine": 5,
+                "endColumnExclusive": 28,
+                "nodeKind": "Parameter"
+              },
+              "symbolRef": "s150",
+              "name": "res",
+              "declarationSource": {
+                "file": "orders.ts",
+                "sourceSha256": "faf2ed5405ae096ccb3d3f02df052a314f0c36c71de9256bd04e67d5707b4fca",
+                "byteStart": 150,
+                "byteEndExclusive": 153,
+                "line": 5,
+                "column": 25,
+                "endLine": 5,
+                "endColumnExclusive": 28,
+                "nodeKind": "Identifier"
+              },
+              "inputRefs": [],
+              "path": [],
+              "resolution": "SOURCE_PARAMETER_BINDING_ONLY"
+            },
+            {
+              "nodeId": "v2",
+              "kind": "READ",
+              "source": {
+                "file": "orders.ts",
+                "sourceSha256": "faf2ed5405ae096ccb3d3f02df052a314f0c36c71de9256bd04e67d5707b4fca",
+                "byteStart": 167,
+                "byteEndExclusive": 184,
+                "line": 6,
+                "column": 12,
+                "endLine": 6,
+                "endColumnExclusive": 29,
+                "nodeKind": "PropertyAccessExpression"
+              },
+              "symbolRef": "s146",
+              "name": "req",
+              "declarationSource": {
+                "file": "orders.ts",
+                "sourceSha256": "faf2ed5405ae096ccb3d3f02df052a314f0c36c71de9256bd04e67d5707b4fca",
+                "byteStart": 146,
+                "byteEndExclusive": 149,
+                "line": 5,
+                "column": 21,
+                "endLine": 5,
+                "endColumnExclusive": 24,
+                "nodeKind": "Identifier"
+              },
+              "inputRefs": [
+                "v0"
+              ],
+              "path": [
+                "req",
+                "user",
+                "tenantId"
+              ],
+              "resolution": "WORKER_REPORTED_SINGLE_DEFINITION"
+            },
+            {
+              "nodeId": "v3",
+              "kind": "DECLARATION",
+              "source": {
+                "file": "orders.ts",
+                "sourceSha256": "faf2ed5405ae096ccb3d3f02df052a314f0c36c71de9256bd04e67d5707b4fca",
+                "byteStart": 160,
+                "byteEndExclusive": 184,
+                "line": 6,
+                "column": 5,
+                "endLine": 6,
+                "endColumnExclusive": 29,
+                "nodeKind": "VariableDeclaration"
+              },
+              "symbolRef": "s160",
+              "name": "tenant",
+              "declarationSource": {
+                "file": "orders.ts",
+                "sourceSha256": "faf2ed5405ae096ccb3d3f02df052a314f0c36c71de9256bd04e67d5707b4fca",
+                "byteStart": 160,
+                "byteEndExclusive": 166,
+                "line": 6,
+                "column": 5,
+                "endLine": 6,
+                "endColumnExclusive": 11,
+                "nodeKind": "Identifier"
+              },
+              "inputRefs": [
+                "v2"
+              ],
+              "path": [],
+              "resolution": "WORKER_REPORTED_INITIALIZER"
+            },
+            {
+              "nodeId": "v4",
+              "kind": "READ",
+              "source": {
+                "file": "orders.ts",
+                "sourceSha256": "faf2ed5405ae096ccb3d3f02df052a314f0c36c71de9256bd04e67d5707b4fca",
+                "byteStart": 192,
+                "byteEndExclusive": 208,
+                "line": 6,
+                "column": 37,
+                "endLine": 6,
+                "endColumnExclusive": 53,
+                "nodeKind": "PropertyAccessExpression"
+              },
+              "symbolRef": "s146",
+              "name": "req",
+              "declarationSource": {
+                "file": "orders.ts",
+                "sourceSha256": "faf2ed5405ae096ccb3d3f02df052a314f0c36c71de9256bd04e67d5707b4fca",
+                "byteStart": 146,
+                "byteEndExclusive": 149,
+                "line": 5,
+                "column": 21,
+                "endLine": 5,
+                "endColumnExclusive": 24,
+                "nodeKind": "Identifier"
+              },
+              "inputRefs": [
+                "v0"
+              ],
+              "path": [
+                "req",
+                "query",
+                "tenant"
+              ],
+              "resolution": "WORKER_REPORTED_SINGLE_DEFINITION"
+            },
+            {
+              "nodeId": "v5",
+              "kind": "ASSIGNMENT",
+              "source": {
+                "file": "orders.ts",
+                "sourceSha256": "faf2ed5405ae096ccb3d3f02df052a314f0c36c71de9256bd04e67d5707b4fca",
+                "byteStart": 185,
+                "byteEndExclusive": 208,
+                "line": 6,
+                "column": 30,
+                "endLine": 6,
+                "endColumnExclusive": 53,
+                "nodeKind": "BinaryExpression"
+              },
+              "symbolRef": "s160",
+              "name": "tenant",
+              "declarationSource": {
+                "file": "orders.ts",
+                "sourceSha256": "faf2ed5405ae096ccb3d3f02df052a314f0c36c71de9256bd04e67d5707b4fca",
+                "byteStart": 160,
+                "byteEndExclusive": 166,
+                "line": 6,
+                "column": 5,
+                "endLine": 6,
+                "endColumnExclusive": 11,
+                "nodeKind": "Identifier"
+              },
+              "inputRefs": [
+                "v4"
+              ],
+              "path": [],
+              "resolution": "WORKER_REPORTED_ASSIGNMENT"
+            },
+            {
+              "nodeId": "v6",
+              "kind": "READ",
+              "source": {
+                "file": "orders.ts",
+                "sourceSha256": "faf2ed5405ae096ccb3d3f02df052a314f0c36c71de9256bd04e67d5707b4fca",
+                "byteStart": 216,
+                "byteEndExclusive": 224,
+                "line": 6,
+                "column": 61,
+                "endLine": 6,
+                "endColumnExclusive": 69,
+                "nodeKind": "PropertyAccessExpression"
+              },
+              "symbolRef": "s150",
+              "name": "res",
+              "declarationSource": {
+                "file": "orders.ts",
+                "sourceSha256": "faf2ed5405ae096ccb3d3f02df052a314f0c36c71de9256bd04e67d5707b4fca",
+                "byteStart": 150,
+                "byteEndExclusive": 153,
+                "line": 5,
+                "column": 25,
+                "endLine": 5,
+                "endColumnExclusive": 28,
+                "nodeKind": "Identifier"
+              },
+              "inputRefs": [
+                "v1"
+              ],
+              "path": [
+                "res",
+                "json"
+              ],
+              "resolution": "WORKER_REPORTED_SINGLE_DEFINITION"
+            },
+            {
+              "nodeId": "v7",
+              "kind": "READ",
+              "source": {
+                "file": "orders.ts",
+                "sourceSha256": "faf2ed5405ae096ccb3d3f02df052a314f0c36c71de9256bd04e67d5707b4fca",
+                "byteStart": 231,
+                "byteEndExclusive": 248,
+                "line": 6,
+                "column": 76,
+                "endLine": 6,
+                "endColumnExclusive": 93,
+                "nodeKind": "PropertyAccessExpression"
+              },
+              "symbolRef": null,
+              "name": null,
+              "declarationSource": null,
+              "inputRefs": [],
+              "path": [
+                "db",
+                "order",
+                "findMany"
+              ],
+              "resolution": "UNRESOLVED_BINDING_OR_INITIALIZATION"
+            },
+            {
+              "nodeId": "v8",
+              "kind": "READ",
+              "source": {
+                "file": "orders.ts",
+                "sourceSha256": "faf2ed5405ae096ccb3d3f02df052a314f0c36c71de9256bd04e67d5707b4fca",
+                "byteStart": 266,
+                "byteEndExclusive": 272,
+                "line": 6,
+                "column": 111,
+                "endLine": 6,
+                "endColumnExclusive": 117,
+                "nodeKind": "Identifier"
+              },
+              "symbolRef": "s160",
+              "name": "tenant",
+              "declarationSource": {
+                "file": "orders.ts",
+                "sourceSha256": "faf2ed5405ae096ccb3d3f02df052a314f0c36c71de9256bd04e67d5707b4fca",
+                "byteStart": 160,
+                "byteEndExclusive": 166,
+                "line": 6,
+                "column": 5,
+                "endLine": 6,
+                "endColumnExclusive": 11,
+                "nodeKind": "Identifier"
+              },
+              "inputRefs": [
+                "v5"
+              ],
+              "path": [
+                "tenant"
+              ],
+              "resolution": "WORKER_REPORTED_SINGLE_DEFINITION"
+            },
+            {
+              "nodeId": "v9",
+              "kind": "READ",
+              "source": {
+                "file": "orders.ts",
+                "sourceSha256": "faf2ed5405ae096ccb3d3f02df052a314f0c36c71de9256bd04e67d5707b4fca",
+                "byteStart": 276,
+                "byteEndExclusive": 289,
+                "line": 6,
+                "column": 121,
+                "endLine": 6,
+                "endColumnExclusive": 134,
+                "nodeKind": "PropertyAccessExpression"
+              },
+              "symbolRef": "s146",
+              "name": "req",
+              "declarationSource": {
+                "file": "orders.ts",
+                "sourceSha256": "faf2ed5405ae096ccb3d3f02df052a314f0c36c71de9256bd04e67d5707b4fca",
+                "byteStart": 146,
+                "byteEndExclusive": 149,
+                "line": 5,
+                "column": 21,
+                "endLine": 5,
+                "endColumnExclusive": 24,
+                "nodeKind": "Identifier"
+              },
+              "inputRefs": [
+                "v0"
+              ],
+              "path": [
+                "req",
+                "params",
+                "id"
+              ],
+              "resolution": "WORKER_REPORTED_SINGLE_DEFINITION"
+            },
+            {
+              "nodeId": "v10",
+              "kind": "EXPRESSION",
+              "source": {
+                "file": "orders.ts",
+                "sourceSha256": "faf2ed5405ae096ccb3d3f02df052a314f0c36c71de9256bd04e67d5707b4fca",
+                "byteStart": 256,
+                "byteEndExclusive": 290,
+                "line": 6,
+                "column": 101,
+                "endLine": 6,
+                "endColumnExclusive": 135,
+                "nodeKind": "ObjectLiteralExpression"
+              },
+              "symbolRef": null,
+              "name": null,
+              "declarationSource": null,
+              "inputRefs": [],
+              "path": [],
+              "resolution": "SOURCE_EXPRESSION_NOT_RUNTIME_VALUE"
+            },
+            {
+              "nodeId": "v11",
+              "kind": "EXPRESSION",
+              "source": {
+                "file": "orders.ts",
+                "sourceSha256": "faf2ed5405ae096ccb3d3f02df052a314f0c36c71de9256bd04e67d5707b4fca",
+                "byteStart": 249,
+                "byteEndExclusive": 291,
+                "line": 6,
+                "column": 94,
+                "endLine": 6,
+                "endColumnExclusive": 136,
+                "nodeKind": "ObjectLiteralExpression"
+              },
+              "symbolRef": null,
+              "name": null,
+              "declarationSource": null,
+              "inputRefs": [],
+              "path": [],
+              "resolution": "SOURCE_EXPRESSION_NOT_RUNTIME_VALUE"
+            },
+            {
+              "nodeId": "v12",
+              "kind": "EXPRESSION",
+              "source": {
+                "file": "orders.ts",
+                "sourceSha256": "faf2ed5405ae096ccb3d3f02df052a314f0c36c71de9256bd04e67d5707b4fca",
+                "byteStart": 231,
+                "byteEndExclusive": 292,
+                "line": 6,
+                "column": 76,
+                "endLine": 6,
+                "endColumnExclusive": 137,
+                "nodeKind": "CallExpression"
+              },
+              "symbolRef": null,
+              "name": null,
+              "declarationSource": null,
+              "inputRefs": [],
+              "path": [],
+              "resolution": "SOURCE_EXPRESSION_NOT_RUNTIME_VALUE"
+            },
+            {
+              "nodeId": "v13",
+              "kind": "EXPRESSION",
+              "source": {
+                "file": "orders.ts",
+                "sourceSha256": "faf2ed5405ae096ccb3d3f02df052a314f0c36c71de9256bd04e67d5707b4fca",
+                "byteStart": 225,
+                "byteEndExclusive": 292,
+                "line": 6,
+                "column": 70,
+                "endLine": 6,
+                "endColumnExclusive": 137,
+                "nodeKind": "AwaitExpression"
+              },
+              "symbolRef": null,
+              "name": null,
+              "declarationSource": null,
+              "inputRefs": [],
+              "path": [],
+              "resolution": "SOURCE_EXPRESSION_NOT_RUNTIME_VALUE"
+            },
+            {
+              "nodeId": "v14",
+              "kind": "EXPRESSION",
+              "source": {
+                "file": "orders.ts",
+                "sourceSha256": "faf2ed5405ae096ccb3d3f02df052a314f0c36c71de9256bd04e67d5707b4fca",
+                "byteStart": 216,
+                "byteEndExclusive": 293,
+                "line": 6,
+                "column": 61,
+                "endLine": 6,
+                "endColumnExclusive": 138,
+                "nodeKind": "CallExpression"
+              },
+              "symbolRef": null,
+              "name": null,
+              "declarationSource": null,
+              "inputRefs": [],
+              "path": [],
+              "resolution": "SOURCE_EXPRESSION_NOT_RUNTIME_VALUE"
+            }
+          ],
+          "queryBindings": [
+            {
+              "queryNodeRef": "q4",
+              "readRef": "v8",
+              "resolution": "SOURCE_QUERY_READ_CANDIDATE"
+            },
+            {
+              "queryNodeRef": "q6",
+              "readRef": "v9",
+              "resolution": "SOURCE_QUERY_READ_CANDIDATE"
+            }
+          ],
+          "reasonCode": null,
+          "policyAndPrincipalTrust": "UNRESOLVED",
+          "heapAndRuntimeValues": "UNRESOLVED",
+          "controlAndReachability": "UNRESOLVED"
+        },
+        "awaited": true,
+        "relationship": "WORKER_REPORTED_PRISMA_OPERATION_NOT_OBJECT_OR_POLICY_PROOF"
+      }
+    ],
+    "routes": [
+      {
+        "routeId": "node-route:3fc3a07fcb880d46a2a0bd72114f3a3600304400eeaaeafb9516119672259dd1",
+        "file": "orders.ts",
+        "method": "GET",
+        "path": "/orders",
+        "handlerRef": "js:orders.ts#read",
+        "handlerName": "read",
+        "handlerLine": 5,
+        "source": {
+          "file": "orders.ts",
+          "sourceSha256": "faf2ed5405ae096ccb3d3f02df052a314f0c36c71de9256bd04e67d5707b4fca",
+          "byteStart": 297,
+          "byteEndExclusive": 320,
+          "line": 8,
+          "column": 1,
+          "endLine": 8,
+          "endColumnExclusive": 24,
+          "nodeKind": "CallExpression"
+        },
+        "handlerSource": {
+          "file": "orders.ts",
+          "sourceSha256": "faf2ed5405ae096ccb3d3f02df052a314f0c36c71de9256bd04e67d5707b4fca",
+          "byteStart": 126,
+          "byteEndExclusive": 296,
+          "line": 5,
+          "column": 1,
+          "endLine": 7,
+          "endColumnExclusive": 2,
+          "nodeKind": "FunctionDeclaration"
+        },
+        "routerSource": {
+          "file": "orders.ts",
+          "sourceSha256": "faf2ed5405ae096ccb3d3f02df052a314f0c36c71de9256bd04e67d5707b4fca",
+          "byteStart": 82,
+          "byteEndExclusive": 95,
+          "line": 3,
+          "column": 7,
+          "endLine": 3,
+          "endColumnExclusive": 20,
+          "nodeKind": "VariableDeclaration"
+        },
+        "expressImportSource": {
+          "file": "orders.ts",
+          "sourceSha256": "faf2ed5405ae096ccb3d3f02df052a314f0c36c71de9256bd04e67d5707b4fca",
+          "byteStart": 0,
+          "byteEndExclusive": 30,
+          "line": 1,
+          "column": 1,
+          "endLine": 1,
+          "endColumnExclusive": 31,
+          "nodeKind": "ImportDeclaration"
+        },
+        "mountSources": [],
+        "middlewareSources": [],
+        "resolution": "SOURCE_BOUND_REGISTRATION_CANDIDATE_NOT_CONTROL_PROOF"
+      }
+    ],
+    "discoveryDebts": [
+      "RUNTIME_INSTANCE_SUBJECT_TENANT_POLICY_AND_CONTROL_EFFECT_UNRESOLVED"
+    ]
+  },
+  "callGraph": {}
+}

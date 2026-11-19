@@ -104,6 +104,24 @@ class CsharpStaticAnalysisEngineTest {
     }
 
     @Test
+    void submitCarriesStrictNativeBusinessFactsThroughTheActualEngine() throws Exception {
+        com.fasterxml.jackson.databind.ObjectMapper mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        Path fixture = java.nio.file.Paths.get(System.getProperty("contract.dir", "../contracts/worker-v1/fixtures"), "analysis-result.csharp-authorization.json");
+        Map<String, Object> envelope = mapper.readValue(Files.readAllBytes(fixture), Map.class);
+        Map<String, Object> facts = new HashMap<String, Object>(); facts.put("schemaVersion", "csharp-facts-v1");
+        facts.put("businessRelationFacts", envelope.get("businessRelationFacts")); facts.put("symbols", Collections.emptyList()); facts.put("calls", Collections.emptyList());
+        CsharpAnalysisWorkerClient client = mock(CsharpAnalysisWorkerClient.class); when(client.localAvailable()).thenReturn(true);
+        when(client.analyze(any(Path.class), any(AnalysisRequest.class))).thenReturn(facts);
+        CsharpWorkerProperties properties = new CsharpWorkerProperties();
+        CsharpFindingPersistenceService persist = mock(CsharpFindingPersistenceService.class);
+        CsharpGraphCandidateService candidates = mock(CsharpGraphCandidateService.class); when(candidates.collectCandidateSinkMethods(any())).thenReturn(Collections.emptyList());
+        CsharpStaticAnalysisEngine engine = new CsharpStaticAnalysisEngine(client, properties, persist,
+                new CsharpCallGraphPersistenceService(null), candidates, mock(AnalysisRunService.class));
+        engine.submit(AnalysisRequest.builder().analysisRunId("authz-engine").language("csharp").artifactPath(tempDir.toString()).build());
+        assertEquals(mapper.valueToTree(envelope.get("businessRelationFacts")), mapper.valueToTree(engine.collect("authz-engine").getBusinessRelationFacts()));
+    }
+
+    @Test
     void submitRejectsNonCsharpLanguage() {
         CsharpAnalysisWorkerClient client = mock(CsharpAnalysisWorkerClient.class);
         when(client.localAvailable()).thenReturn(true);

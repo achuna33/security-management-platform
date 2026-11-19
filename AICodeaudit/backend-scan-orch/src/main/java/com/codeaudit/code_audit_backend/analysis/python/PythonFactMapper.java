@@ -43,6 +43,14 @@ public final class PythonFactMapper {
                 throw new java.io.IOException("PYTHON worker top-level findings disagree with facts.findings");
             }
         }
+        if (facts != null && envelopeOrFacts.get("businessRelationFacts") != null
+                && !envelopeOrFacts.get("businessRelationFacts").equals(facts.get("businessRelationFacts"))) {
+            throw new java.io.IOException("PYTHON worker top-level business facts disagree with facts.businessRelationFacts");
+        }
+        if (facts != null && envelopeOrFacts.get("businessRelationFacts") != null
+                && !envelopeOrFacts.get("businessRelationFacts").equals(facts.get("businessRelationFacts"))) {
+            throw new java.io.IOException("PYTHON worker top-level business facts disagree with facts.businessRelationFacts");
+        }
         return facts != null ? facts : envelopeOrFacts;
     }
 
@@ -108,6 +116,8 @@ public final class PythonFactMapper {
                 .analyzerVersion("python-analysis-worker/1")
                 .findings(findings)
                 .callGraph(callGraph)
+                .businessRelationFacts(facts.get("businessRelationFacts") instanceof Map ? (Map<String, Object>) facts.get("businessRelationFacts") : null)
+                .businessRelationFacts(facts.get("businessRelationFacts") instanceof Map ? (Map<String, Object>) facts.get("businessRelationFacts") : null)
                 .warnings(warnings)
                 .build();
     }

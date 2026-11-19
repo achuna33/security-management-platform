@@ -63,6 +63,9 @@ public class ProjectConfigDTO {
     /** 入口巡检轨道开关（TODO-191，缺省视为关闭）。 */
     private Boolean aiAuditEntryPatrolEnabled;
 
+    private String aiAuditContractMode;
+    private Long aiAuditShadowTokenBudget;
+
     /** 项目级 AI 审计模型覆盖；null/空 = 跟随系统 AUDIT_LLM 绑定 */
     private String aiAuditModel;
 

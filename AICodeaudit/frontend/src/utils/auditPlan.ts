@@ -14,6 +14,7 @@ export type AuditPlanOrigin =
 export interface AuditPlanSummary {
   id: number;
   projectId: number;
+  contractVersion?: number;
   scene?: string | null;
   mode?: string | null;
   status?: string | null;

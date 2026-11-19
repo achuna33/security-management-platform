@@ -42,6 +42,18 @@ import java.util.concurrent.atomic.AtomicLong;
 @RequiredArgsConstructor
 public class SupplementSourceRouter {
 
+    public com.codeaudit.code_audit_backend.audit.ai.evidence.SourceEvidenceBundle loadMethodEvidence(Long projectId,
+            ProjectArchiveSession session, com.codeaudit.code_audit_backend.audit.ai.CallChainFrame frame) {
+        com.codeaudit.code_audit_backend.audit.ai.evidence.SourceEvidenceBundle verified = callChainCodeExtractor.loadMethodEvidence(session, frame);
+        if (verified != null && "FOUND".equals(verified.getResolution())) return verified;
+        String block = loadMethodBlock(projectId, session, frame.getLogicalSignature(), frame.getClassName());
+        if ((block == null || block.isEmpty()) && frame.getNormalizedSignature() != null) {
+            block = loadMethodBlock(projectId, session, frame.getNormalizedSignature(), frame.getClassName());
+        }
+        return com.codeaudit.code_audit_backend.audit.ai.evidence.SourceEvidenceBundle.unverifiedContent(
+                session == null ? null : session.getFileUuid(), frame.getFile(), block);
+    }
+
     private final CodeStoreMethodBlockRepository methodBlockRepository;
     private final CodeStoreSourceFileRepository sourceFileRepository;
     private final CodeStoreImportStateRepository importStateRepository;

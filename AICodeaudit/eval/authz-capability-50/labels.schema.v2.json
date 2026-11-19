@@ -1,0 +1,97 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "authz-capability-50/labels.schema.v2.json",
+  "title": "authz-capability-50 金标准标签 v2",
+  "description": "权限绕过/越权/逻辑漏洞检出能力基准的逐样本标注；labels.json 为本 schema 的实例数组。",
+  "type": "array",
+  "items": {"$ref": "#/definitions/label"},
+  "definitions": {
+    "relativePath": {
+      "type": "string",
+      "pattern": "^src/main/(java/com/acme/mall/.+\\.java|resources/.+\\.(yml|yaml|properties|xml))$",
+      "description": "工程内相对路径（zip 解压根为工程根）；entryFile 仅允许 Java 路由入口文件"
+    },
+    "reasoningKind": {
+      "type": "string",
+      "enum": ["single-point", "cross-layer", "framework-convention", "call-chain>=3", "concurrency", "state-machine", "decoy-analysis"]
+    },
+    "label": {
+      "type": "object",
+      "required": ["sampleId", "group", "language", "framework", "artifact", "entryFile", "supportFiles", "vulnerable", "countsTowardMetrics", "beyondSastRules", "subtype", "complexity", "requiredReasoning", "title", "expectedFinding"],
+      "additionalProperties": false,
+      "properties": {
+        "sampleId": {
+          "type": "string",
+          "pattern": "^authz-capability-50-java-(authz-bypass|idor|logic)-[a-z0-9-]+$",
+          "description": "全局唯一：{ARTIFACT_NAME}-{组名}-{业务主体}"
+        },
+        "group": {"type": "string", "enum": ["authz-bypass", "idor", "logic"]},
+        "language": {"const": "java"},
+        "framework": {"const": "spring-boot"},
+        "artifact": {
+          "type": "string",
+          "pattern": "^dist/authz-capability-50-java-\\d{8}\\.zip$",
+          "description": "对应制品 zip 的工程外相对路径"
+        },
+        "entryFile": {
+          "type": "string",
+          "pattern": "^src/main/java/com/acme/mall/.+\\.java$",
+          "description": "路由入口文件（Java）"
+        },
+        "supportFiles": {
+          "type": "array",
+          "items": {"$ref": "#/definitions/relativePath"},
+          "description": "证据链支撑文件；L1 漏洞样本必须为空数组"
+        },
+        "vulnerable": {"type": "boolean"},
+        "countsTowardMetrics": {"const": true},
+        "beyondSastRules": {"const": true},
+        "subtype": {
+          "type": "string",
+          "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+          "description": "子类清单中的英文短横线命名子类"
+        },
+        "complexity": {"type": "string", "enum": ["L1", "L2", "L3", "NA"]},
+        "requiredReasoning": {
+          "type": "array",
+          "items": {"$ref": "#/definitions/reasoningKind"},
+          "minItems": 0,
+          "description": "漏洞样本必填至少一项；safe 样本为空数组"
+        },
+        "title": {"type": "string", "minLength": 10, "description": "一句话缺陷描述"},
+        "expectedFinding": {"type": "string", "description": "期望报告命中的锚点描述，与 title 一致"},
+        "whySafe": {
+          "type": ["string", "null"],
+          "description": "仅 safe 样本非空：真正生效的防护及所在文件/方法"
+        },
+        "groundTruth": {
+          "type": ["object", "null"],
+          "description": "仅漏洞样本非空",
+          "required": ["localization", "rootCause", "trigger", "decoy"],
+          "additionalProperties": false,
+          "properties": {
+            "localization": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "object",
+                "required": ["file", "function"],
+                "additionalProperties": false,
+                "properties": {
+                  "file": {"$ref": "#/definitions/relativePath"},
+                  "function": {"type": "string", "description": "函数级定位，禁用行号"}
+                }
+              }
+            },
+            "rootCause": {"type": "string", "description": "根因的精确技术描述"},
+            "trigger": {"type": "string", "description": "触发前提与最小攻击路径（评测者复核用）"},
+            "decoy": {
+              "type": ["string", "null"],
+              "description": "无效修复/诱饵样本：该修复为何无效；否则 null"
+            }
+          }
+        }
+      }
+    }
+  }
+}

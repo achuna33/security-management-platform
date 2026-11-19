@@ -17,6 +17,22 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * 属性访问器排除、各框架 handler 形态、多语言 routes 归一。
  */
 class AnnotationRouteEntryExtractorTest {
+    @org.junit.jupiter.api.Test
+    void springMappingArraysKeepAllVerbsAndAliases() {
+        String source = "@RequestMapping({\"/v1\",\"/v2\"}) class Orders { "
+                + "@RequestMapping(path={\"/Orders\",\"/orders/\"}, method={RequestMethod.GET,RequestMethod.HEAD}, headers=\"X-Mode=admin\") "
+                + "public void load() {} }";
+        java.util.List<EntryRecord> entries = AnnotationRouteEntryExtractor.extract(source, "Orders.java");
+        org.junit.jupiter.api.Assertions.assertEquals(8, entries.size());
+        java.util.Set<String> bindings = new java.util.HashSet<String>();
+        for (EntryRecord entry : entries) {
+            bindings.add(entry.getHttpMethod() + " " + entry.getRoute());
+            org.junit.jupiter.api.Assertions.assertTrue(entry.getTransportBinding().containsKey("method:headers"));
+        }
+        org.junit.jupiter.api.Assertions.assertEquals(8, bindings.size());
+        org.junit.jupiter.api.Assertions.assertTrue(bindings.contains("HEAD /v2/orders/"));
+        org.junit.jupiter.api.Assertions.assertTrue(bindings.contains("GET /v1/Orders"));
+    }
 
     private static EntryRecord first(List<EntryRecord> records, String method) {
         for (EntryRecord record : records) {

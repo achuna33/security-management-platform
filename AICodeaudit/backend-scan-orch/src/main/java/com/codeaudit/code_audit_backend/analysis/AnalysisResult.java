@@ -33,6 +33,8 @@ public class AnalysisResult {
     private AnalysisMetrics metrics;
     private AnalysisArtifactRefs artifacts;
     private Map<String, Object> callGraph;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Map<String, Object> businessRelationFacts;
     private List<AnalysisWarning> warnings;
     private Map<Long, List<Map<String, Object>>> legacyRuleResults;
 

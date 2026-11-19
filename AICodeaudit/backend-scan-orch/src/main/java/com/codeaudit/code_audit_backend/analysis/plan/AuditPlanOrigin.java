@@ -9,6 +9,7 @@ import java.util.List;
 public enum AuditPlanOrigin {
     SAST_FINDING,
     ENTRYPOINT,
+    BUSINESS_FLOW,
     TRUST_BOUNDARY,
     CALLGRAPH_NEIGHBORHOOD,
     HIGH_RISK_HEURISTIC,

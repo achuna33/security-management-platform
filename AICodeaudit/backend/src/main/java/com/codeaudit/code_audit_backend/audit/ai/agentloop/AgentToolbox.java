@@ -159,6 +159,44 @@ public class AgentToolbox {
         if (output == null || maxChars <= 0 || output.length() <= maxChars) {
             return output;
         }
+        if (output.trim().startsWith("{")) {
+            try {
+                JSONObject root = JSONObject.parseObject(output);
+                if (com.codeaudit.code_audit_backend.audit.ai.evidence.SourceEvidenceBatch.KIND.equals(root.getString("kind"))
+                        && root.getIntValue("contractVersion") == 2) {
+                    com.codeaudit.code_audit_backend.audit.ai.evidence.SourceEvidenceBatch batch = JSONObject.parseObject(output,
+                            com.codeaudit.code_audit_backend.audit.ai.evidence.SourceEvidenceBatch.class);
+                    if (batch.getSources() != null) return batch.encodeWithin(maxChars);
+                    String failure = "{\"contractVersion\":2,\"resolution\":\"ERROR\",\"reasonCode\":\"DELIVERY_INVALID\"}";
+                    return failure.length() <= maxChars ? failure : maxChars >= 2 ? "{}" : "0";
+                }
+                if ("source_evidence".equals(root.getString("kind")) && root.getIntValue("contractVersion") == 2) {
+                    int lower = 0;
+                    int upper = root.getString("content") == null ? 0 : root.getString("content").length();
+                    String best = null;
+                    while (lower <= upper) {
+                        int middle = lower + (upper - lower) / 2;
+                        com.codeaudit.code_audit_backend.audit.ai.evidence.SourceEvidenceBundle bundle =
+                                JSONObject.parseObject(output,
+                                        com.codeaudit.code_audit_backend.audit.ai.evidence.SourceEvidenceBundle.class);
+                        bundle.limitContent(middle);
+                        String encoded = JSONObject.toJSONString(bundle);
+                        if (encoded.length() <= maxChars) {
+                            best = encoded;
+                            lower = middle + 1;
+                        } else {
+                            upper = middle - 1;
+                        }
+                    }
+                    if (best != null) {
+                        return best;
+                    }
+                    String failure = "{\"contractVersion\":2,\"resolution\":\"ERROR\",\"reasonCode\":\"DELIVERY_LIMIT\"}";
+                    return failure.length() <= maxChars ? failure : maxChars >= 2 ? "{}" : "0";
+                }
+            } catch (RuntimeException ignored) {
+            }
+        }
         if (mode == ClipMode.HEAD_TAIL) {
             String marker = "\n[...已截断 " + (output.length() - maxChars)
                     + " 字符（保留头尾两段，中部省略）...]\n";

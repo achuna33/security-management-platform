@@ -18,6 +18,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Enumeration;
 import java.util.HashMap;
@@ -64,6 +65,20 @@ public class ProjectArchiveSession implements AutoCloseable {
      * 模型猜错包路径导致精确 FQN/文件路径未命中时，按类名 basename 模糊回退用。
      */
     private volatile Map<String, List<String>> classBasenameIndex;
+    private String boundArtifactRef;
+    @Getter
+    private Long boundProjectId;
+    @Getter
+    private Long boundSnapshotId;
+    @Getter
+    private String boundFactsDigest;
+    @Getter
+    private String boundInventoryVersion;
+    @Getter
+    private String boundExtractorVersion;
+    private ArchiveSourceIdentity sourceIdentity;
+    private volatile boolean closed;
+    private List<com.codeaudit.code_audit_backend.audit.ai.evidence.SourceMethodBoundary> methodBoundaries = java.util.Collections.emptyList();
 
     private ProjectArchiveSession(String fileUuid, ArchiveReadHandle archiveHandle, ZipFile zipFile, CodeParser parser) {
         this.fileUuid = fileUuid;
@@ -84,15 +99,97 @@ public class ProjectArchiveSession implements AutoCloseable {
             return new ProjectArchiveSession(fileUuid, null, null, parser != null ? parser : new DefaultCodeParser());
         }
         CodeParser effectiveParser = parser != null ? parser : new DefaultCodeParser();
+        ArchiveReadHandle openedHandle = null;
         try {
+            ArchiveSourceIdentity.FileState original = null;
+            try {
+                original = ArchiveSourceIdentity.captureFile(resolvedPath);
+            } catch (IOException ignored) {
+            }
             ArchiveReadHandle handle = ArchiveResolver.resolveForRead(resolvedPath);
+            openedHandle = handle;
+            ArchiveSourceIdentity identity = null;
+            try {
+                identity = ArchiveSourceIdentity.capture(handle, original);
+            } catch (IOException ignored) {
+            }
             ZipFile zip = new ZipFile(handle.getEffectivePath().toFile());
             log.info("ProjectArchiveSession 已打开 fileUuid={} path={}", fileUuid, handle.getEffectivePath());
-            return new ProjectArchiveSession(fileUuid, handle, zip, effectiveParser);
+            ProjectArchiveSession session = new ProjectArchiveSession(fileUuid, handle, zip, effectiveParser);
+            session.sourceIdentity = identity;
+            return session;
         } catch (Exception e) {
+            if (openedHandle != null) {
+                try { openedHandle.close(); } catch (IOException ignored) { }
+            }
             log.warn("ProjectArchiveSession 打开失败 fileUuid={}: {}", fileUuid, e.getMessage());
             return new ProjectArchiveSession(fileUuid, null, null, effectiveParser);
         }
+    }
+
+    public static ProjectArchiveSession openSnapshot(
+            com.codeaudit.code_audit_backend.audit.ai.evidence.AuditRunContext context, CodeParser parser)
+            throws IOException {
+        return openSnapshot(context, parser, java.util.Collections.emptyList());
+    }
+
+    public static ProjectArchiveSession openSnapshot(
+            com.codeaudit.code_audit_backend.audit.ai.evidence.AuditRunContext context, CodeParser parser,
+            List<com.codeaudit.code_audit_backend.audit.ai.evidence.SourceMethodBoundary> boundaries) throws IOException {
+        context.fingerprint();
+        Path path = Paths.get(context.getArtifactRef()).toAbsolutePath().normalize();
+        if (Files.isSymbolicLink(path) || !Files.isRegularFile(path, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                || Files.size(path) > 256L * 1024 * 1024) {
+            throw new IOException("SNAPSHOT_INTEGRITY_ERROR");
+        }
+        java.security.MessageDigest digest;
+        try {
+            digest = java.security.MessageDigest.getInstance("SHA-256");
+        } catch (java.security.NoSuchAlgorithmException exception) {
+            throw new IllegalStateException(exception);
+        }
+        try (InputStream input = Files.newInputStream(path, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            byte[] buffer = new byte[8192];
+            int count;
+            long total = 0;
+            while ((count = input.read(buffer)) != -1) {
+                total += count;
+                if (total > 256L * 1024 * 1024) {
+                    throw new IOException("SNAPSHOT_SIZE_LIMIT");
+                }
+                digest.update(buffer, 0, count);
+            }
+        }
+        StringBuilder hex = new StringBuilder();
+        for (byte value : digest.digest()) {
+            hex.append(String.format(Locale.ROOT, "%02x", value & 0xff));
+        }
+        if (!hex.toString().equals(context.getArtifactSha256())) {
+            throw new IOException("SNAPSHOT_INTEGRITY_ERROR");
+        }
+        ProjectArchiveSession session = open(path.getParent().toString(), path.getFileName().toString(), parser);
+        if (!session.isZipReady()) {
+            session.close();
+            throw new IOException("SNAPSHOT_ARCHIVE_UNAVAILABLE");
+        }
+        try {
+            ArchiveSourceIdentity identity = session.verifySourceIdentity();
+            if (!path.toString().equals(identity.getArtifactRef())
+                    || !context.getArtifactSha256().equals(identity.getArtifactSha256())) {
+                throw new IOException("SNAPSHOT_INTEGRITY_ERROR");
+            }
+        } catch (IOException exception) {
+            session.close();
+            throw exception;
+        }
+        session.boundArtifactRef = context.getArtifactRef();
+        session.boundProjectId = context.getProjectId();
+        session.boundSnapshotId = context.getSnapshotId();
+        session.boundFactsDigest = context.getFactsDigest();
+        session.boundInventoryVersion = context.getInventoryVersion();
+        session.boundExtractorVersion = context.getExtractorVersion();
+        session.methodBoundaries = java.util.Collections.unmodifiableList(new java.util.ArrayList<>(boundaries));
+        return session;
     }
 
     /**
@@ -134,6 +231,12 @@ public class ProjectArchiveSession implements AutoCloseable {
 
     public boolean isZipReady() {
         return zipFile != null;
+    }
+
+    public ArchiveSourceIdentity verifySourceIdentity() throws IOException {
+        if (closed || sourceIdentity == null || zipFile == null) throw new IOException("ARCHIVE_SOURCE_UNBOUND");
+        sourceIdentity.verify();
+        return sourceIdentity;
     }
 
     /**
@@ -1745,6 +1848,75 @@ public class ProjectArchiveSession implements AutoCloseable {
     /**
      * 读取文本条目全文(UTF-8);条目缺失、超 {@code maxBytes} 或会话不可用返回 null。
      */
+    public com.codeaudit.code_audit_backend.audit.ai.evidence.SourceEvidenceBundle readEntryRange(
+            String entryName, int startLine, int startColumn, int endLine, int maxChars) {
+        return readEvidence(entryName, startLine, startColumn, endLine, maxChars, null, null);
+    }
+
+    public com.codeaudit.code_audit_backend.audit.ai.evidence.SourceEvidenceBundle readEntryMethod(
+            String entryName, String methodName, Integer anchorLine, int maxChars) {
+        return readEvidence(entryName, 1, 1, Integer.MAX_VALUE, maxChars, methodName, anchorLine);
+    }
+
+    public com.codeaudit.code_audit_backend.audit.ai.evidence.SourceEvidenceBundle readEntryByteRange(
+            String entryName, int byteStart, int byteEndExclusive, int maxChars) {
+        return readEvidence(entryName, 1, 1, Integer.MAX_VALUE, maxChars, null, null, byteStart, byteEndExclusive);
+    }
+
+    public long sourceEntrySize(String entryName) {
+        if (!isZipReady() || entryName == null || entryName.startsWith("/") || entryName.contains("\\")
+                || Arrays.asList(entryName.split("/")).contains("..")) return -1;
+        synchronized (zipLock) {
+            ZipEntry entry = zipFile.getEntry(entryName);
+            return entry == null || entry.isDirectory() ? -1 : entry.getSize();
+        }
+    }
+
+    private com.codeaudit.code_audit_backend.audit.ai.evidence.SourceEvidenceBundle readEvidence(
+            String entryName, int startLine, int startColumn, int endLine, int maxChars,
+            String methodName, Integer anchorLine) {
+        return readEvidence(entryName, startLine, startColumn, endLine, maxChars, methodName, anchorLine, null, null);
+    }
+
+    private com.codeaudit.code_audit_backend.audit.ai.evidence.SourceEvidenceBundle readEvidence(
+            String entryName, int startLine, int startColumn, int endLine, int maxChars,
+            String methodName, Integer anchorLine, Integer byteStart, Integer byteEndExclusive) {
+        String artifactRef = boundArtifactRef == null ? fileUuid : boundArtifactRef;
+        if (entryName == null || entryName.startsWith("/") || entryName.contains("\\")
+                || Arrays.asList(entryName.split("/")).contains("..")) {
+            return com.codeaudit.code_audit_backend.audit.ai.evidence.SourceEvidenceBundle.failure(
+                    artifactRef, entryName, "ERROR", "INVALID_PATH");
+        }
+        if (!isZipReady()) {
+            return com.codeaudit.code_audit_backend.audit.ai.evidence.SourceEvidenceBundle.failure(
+                    artifactRef, entryName, "ERROR", "ARCHIVE_UNAVAILABLE");
+        }
+        synchronized (zipLock) {
+            ZipEntry entry = zipFile.getEntry(entryName);
+            if (entry == null || entry.isDirectory()) {
+                return com.codeaudit.code_audit_backend.audit.ai.evidence.SourceEvidenceBundle.failure(
+                        artifactRef, entryName, "NOT_FOUND", "ENTRY_NOT_FOUND");
+            }
+            try (InputStream input = zipFile.getInputStream(entry)) {
+                byte[] bytes = readEntryBytes(input, 16 * 1024 * 1024);
+                com.codeaudit.code_audit_backend.audit.ai.evidence.SourceEvidenceBundle result = byteStart != null
+                        ? com.codeaudit.code_audit_backend.audit.ai.evidence.SourceEvidenceBundle.fromByteRange(
+                                artifactRef, entryName, bytes, byteStart, byteEndExclusive, Math.max(1, Math.min(maxChars, 24000)))
+                        : methodName == null
+                        ? com.codeaudit.code_audit_backend.audit.ai.evidence.SourceEvidenceBundle.fromSource(
+                                artifactRef, entryName, bytes, startLine, startColumn, endLine,
+                                Math.max(1, Math.min(maxChars, 24000)))
+                        : com.codeaudit.code_audit_backend.audit.ai.evidence.SourceMethodResolver.resolve(
+                                artifactRef, entryName, bytes, methodName, anchorLine, maxChars, methodBoundaries);
+                result.setSnapshotId(boundSnapshotId);
+                return result;
+            } catch (Exception exception) {
+                return com.codeaudit.code_audit_backend.audit.ai.evidence.SourceEvidenceBundle.failure(
+                        artifactRef, entryName, "ERROR", "SOURCE_READ_FAILED_OR_LIMITED");
+            }
+        }
+    }
+
     public String readEntryText(String entryName, long maxBytes) {
         if (!isZipReady() || entryName == null || entryName.trim().isEmpty()) {
             return null;
@@ -1990,6 +2162,7 @@ public class ProjectArchiveSession implements AutoCloseable {
 
     @Override
     public void close() {
+        closed = true;
         if (zipFile != null) {
             try {
                 zipFile.close();

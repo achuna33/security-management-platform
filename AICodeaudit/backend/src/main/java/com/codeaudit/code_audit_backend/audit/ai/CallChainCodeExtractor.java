@@ -142,6 +142,15 @@ public class CallChainCodeExtractor {
                 discoverCallerFrames(vulnerability, controlFrames, session);
             }
             List<CallChainFrame> chainFrames = mergeFrames(controlFrames, relatedFrames);
+            for (CallChainFrame frame : chainFrames) {
+                com.codeaudit.code_audit_backend.audit.ai.evidence.SourceEvidenceBundle evidence = loadMethodEvidence(session, frame);
+                if (evidence != null && "FOUND".equals(evidence.getResolution())) {
+                    frame.setMethodBlock(evidence.getContent());
+                    frame.setFullCode(true);
+                    evidence.setContent(null);
+                    frame.setSourceEvidence(evidence);
+                }
+            }
             boolean hasEvidence = evidenceContext != null && evidenceContext.isAvailable();
             if (chainFrames.isEmpty() && !hasEvidence) {
                 return null;
@@ -344,6 +353,8 @@ public class CallChainCodeExtractor {
                 .role(frame.getRole())
                 .codeSource(frame.getCodeSource())
                 .fullCode(frame.isFullCode())
+                .codeExtent(frame.getCodeExtent())
+                .sourceEvidence(frame.getSourceEvidence())
                 .methodBlock(frame.getMethodBlock())
                 .index(index)
                 .build();
@@ -1081,7 +1092,7 @@ public class CallChainCodeExtractor {
             String block = src.getMethodBlock();
             int remaining = maxCodeChars;
             for (int j = 0; j < i; j++) {
-                if (includeFull.contains(j) && result.get(j).isFullCode()) {
+                if (includeFull.contains(j) && result.get(j).getMethodBlock() != null) {
                     remaining -= result.get(j).getMethodBlock().length();
                 }
             }
@@ -1101,7 +1112,10 @@ public class CallChainCodeExtractor {
                     .line(src.getLine())
                     .role(src.getRole())
                     .codeSource(src.getCodeSource())
-                    .fullCode(true)
+                    .fullCode(src.isFullCode() && block.equals(trimmed))
+                    .codeExtent(block.equals(trimmed) ? src.getCodeExtent() : "WINDOW")
+                    .sourceEvidence(src.getSourceEvidence() == null ? null : block.equals(trimmed)
+                            ? src.getSourceEvidence() : src.getSourceEvidence().withoutDelivery())
                     .methodBlock(trimmed)
                     .index(i)
                     .build());
@@ -1173,7 +1187,10 @@ public class CallChainCodeExtractor {
                     .line(src.getLine())
                     .role(src.getRole())
                     .codeSource(src.getCodeSource())
-                    .fullCode(true)
+                    .fullCode(src.isFullCode() && block.equals(trimmed))
+                    .codeExtent(block.equals(trimmed) ? src.getCodeExtent() : "WINDOW")
+                    .sourceEvidence(src.getSourceEvidence() == null ? null : block.equals(trimmed)
+                            ? src.getSourceEvidence() : src.getSourceEvidence().withoutDelivery())
                     .methodBlock(trimmed)
                     .index(i)
                     .build());
@@ -1224,9 +1241,16 @@ public class CallChainCodeExtractor {
                 sb.append(" — ").append(loc);
             }
             sb.append("\n签名: ").append(frame.getLogicalSignature()).append("\n");
+            sb.append("取码范围: ").append(frame.getCodeExtent()).append("；完整方法交付: ").append(frame.isFullCode()).append("\n");
+            if (frame.getSourceEvidence() != null) {
+                sb.append("源码证据: ").append(JSON.toJSONString(frame.getSourceEvidence())).append("\n");
+            }
             if (isSameFrame(frame, omitBodyFrame)) {
-                sb.append("（完整代码见上方『审计代码』，此处从略）\n");
-            } else if (frame.isFullCode() && frame.getMethodBlock() != null && !frame.getMethodBlock().isEmpty()) {
+                sb.append("（已取得代码见上方『审计代码』，完整性以范围证据为准，此处从略）\n");
+            } else if (frame.getMethodBlock() != null && !frame.getMethodBlock().isEmpty()) {
+                if (!frame.isFullCode()) {
+                    sb.append("（以下为已取得片段，方法边界或交付范围尚未证明完整）\n");
+                }
                 sb.append(frame.getMethodBlock()).append("\n");
             } else if (frame.getCodeSource() == CallChainFrame.CodeSource.MISSING) {
                 sb.append("（项目内未找到实现；method 请填完整签名: ")
@@ -1267,7 +1291,9 @@ public class CallChainCodeExtractor {
                         .line(frame.getLine())
                         .role(frame.getRole())
                         .codeSource(frame.getCodeSource())
-                        .fullCode(true)
+                        .fullCode(frame.isFullCode())
+                        .codeExtent(frame.getCodeExtent())
+                        .sourceEvidence(frame.getSourceEvidence())
                         .methodBlock(frame.getMethodBlock())
                         .index(frame.getIndex())
                         .build()));
@@ -1484,6 +1510,32 @@ public class CallChainCodeExtractor {
             return resolveMethodBlockForNode(session, normalized);
         }
         return null;
+    }
+
+    public com.codeaudit.code_audit_backend.audit.ai.evidence.SourceEvidenceBundle loadMethodEvidence(
+            ProjectArchiveSession session, CallChainFrame frame) {
+        if (session == null || frame == null || !session.isZipReady()) return null;
+        String requestedFile = frame.getFile();
+        String ownerPath = frame.getClassName() == null ? null : frame.getClassName().split("\\$")[0].replace('.', '/') + ".java";
+        List<String> candidates = new ArrayList<>();
+        for (ProjectArchiveSession.EntrySummary entry : session.listEntrySummaries()) {
+            if (entry.isDirectory()) continue;
+            String name = entry.getName();
+            if (requestedFile != null && (name.equals(requestedFile) || name.endsWith("/" + requestedFile))) candidates.add(name);
+        }
+        if (candidates.isEmpty() && (requestedFile == null || requestedFile.isEmpty()) && ownerPath != null) {
+            for (ProjectArchiveSession.EntrySummary entry : session.listEntrySummaries()) {
+                if (!entry.isDirectory() && (entry.getName().equals(ownerPath) || entry.getName().endsWith("/" + ownerPath))) {
+                    candidates.add(entry.getName());
+                }
+            }
+        }
+        if (candidates.size() != 1) return null;
+        Integer anchor = null;
+        if (frame.getLine() != null && frame.getLine().matches("[1-9][0-9]{0,8}")) anchor = Integer.valueOf(frame.getLine());
+        String method = frame.getMethodName() != null ? frame.getMethodName()
+                : CallChainSignatureNormalizer.effectiveMethodName(frame.getLogicalSignature());
+        return session.readEntryMethod(candidates.get(0), method, anchor, 24000);
     }
 
     private List<CallChainFrame> extractFramesFromArchiveLegacy(String fileUuid, List<String> stainClassTrack) {

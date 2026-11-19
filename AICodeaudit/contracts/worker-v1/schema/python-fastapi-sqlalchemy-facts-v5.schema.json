@@ -1,0 +1,535 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "worker-v1/python-fastapi-sqlalchemy-facts-v5.schema.json",
+  "title": "Python write field/value source candidates; not effective SQL or policy proof",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "adapterVersion",
+    "completeness",
+    "resources",
+    "operations",
+    "routes",
+    "discoveryDebts"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": "python-fastapi-sqlalchemy-facts/5"
+    },
+    "adapterVersion": {
+      "const": "python-fastapi-sqlalchemy/5"
+    },
+    "completeness": {
+      "const": "PARTIAL"
+    },
+    "resources": {
+      "$ref": "python-fastapi-sqlalchemy-facts-v1.schema.json#/properties/resources"
+    },
+    "routes": {
+      "type": "array",
+      "maxItems": 5000,
+      "items": {
+        "$ref": "#/definitions/route"
+      }
+    },
+    "discoveryDebts": {
+      "$ref": "python-fastapi-sqlalchemy-facts-v1.schema.json#/properties/discoveryDebts"
+    },
+    "operations": {
+      "type": "array",
+      "maxItems": 10000,
+      "items": {
+        "$ref": "#/definitions/operation"
+      }
+    }
+  },
+  "definitions": {
+    "source": {
+      "$ref": "python-fastapi-sqlalchemy-facts-v1.schema.json#/definitions/source"
+    },
+    "identifier": {
+      "type": "string",
+      "pattern": "^[A-Za-z_][A-Za-z_0-9]{0,255}$"
+    },
+    "path": {
+      "type": "array",
+      "maxItems": 16,
+      "items": {
+        "$ref": "#/definitions/identifier"
+      }
+    },
+    "operation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "operationId",
+        "resourceId",
+        "api",
+        "handlerRef",
+        "handlerName",
+        "handlerLine",
+        "handlerSource",
+        "source",
+        "querySource",
+        "whereSource",
+        "dataSource",
+        "supportSources",
+        "predicates",
+        "predicateRoots",
+        "valueUses",
+        "relationship",
+        "dependencyGraph",
+        "writeBindings"
+      ],
+      "properties": {
+        "operationId": {
+          "$ref": "python-fastapi-sqlalchemy-facts-v1.schema.json#/definitions/operation/properties/operationId"
+        },
+        "resourceId": {
+          "$ref": "python-fastapi-sqlalchemy-facts-v1.schema.json#/definitions/operation/properties/resourceId"
+        },
+        "api": {
+          "$ref": "python-fastapi-sqlalchemy-facts-v1.schema.json#/definitions/operation/properties/api"
+        },
+        "handlerRef": {
+          "$ref": "python-fastapi-sqlalchemy-facts-v1.schema.json#/definitions/operation/properties/handlerRef"
+        },
+        "handlerName": {
+          "$ref": "python-fastapi-sqlalchemy-facts-v1.schema.json#/definitions/operation/properties/handlerName"
+        },
+        "handlerLine": {
+          "$ref": "python-fastapi-sqlalchemy-facts-v1.schema.json#/definitions/operation/properties/handlerLine"
+        },
+        "handlerSource": {
+          "$ref": "#/definitions/source"
+        },
+        "source": {
+          "$ref": "#/definitions/source"
+        },
+        "querySource": {
+          "$ref": "#/definitions/source"
+        },
+        "whereSource": {
+          "$ref": "python-fastapi-sqlalchemy-facts-v1.schema.json#/definitions/operation/properties/whereSource"
+        },
+        "dataSource": {
+          "$ref": "python-fastapi-sqlalchemy-facts-v1.schema.json#/definitions/operation/properties/dataSource"
+        },
+        "supportSources": {
+          "$ref": "python-fastapi-sqlalchemy-facts-v1.schema.json#/definitions/operation/properties/supportSources"
+        },
+        "predicates": {
+          "$ref": "python-fastapi-sqlalchemy-facts-v1.schema.json#/definitions/operation/properties/predicates"
+        },
+        "predicateRoots": {
+          "$ref": "python-fastapi-sqlalchemy-facts-v1.schema.json#/definitions/operation/properties/predicateRoots"
+        },
+        "valueUses": {
+          "type": "array",
+          "maxItems": 256,
+          "items": {
+            "$ref": "#/definitions/valueUse"
+          }
+        },
+        "relationship": {
+          "const": "WORKER_REPORTED_SQLALCHEMY_OPERATION_NOT_OBJECT_OR_POLICY_PROOF"
+        },
+        "dependencyGraph": {
+          "$ref": "python-dependency-bindings-v1.schema.json"
+        },
+        "writeBindings": {
+          "$ref": "python-write-bindings-v1.schema.json"
+        }
+      }
+    },
+    "valueUse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "source",
+        "parameterSource",
+        "dependencySource",
+        "providerSource",
+        "resolution",
+        "valueOrigin"
+      ],
+      "properties": {
+        "source": {
+          "$ref": "#/definitions/source"
+        },
+        "parameterSource": {
+          "$ref": "python-fastapi-sqlalchemy-facts-v1.schema.json#/definitions/valueUse/properties/parameterSource"
+        },
+        "dependencySource": {
+          "$ref": "python-fastapi-sqlalchemy-facts-v1.schema.json#/definitions/valueUse/properties/dependencySource"
+        },
+        "providerSource": {
+          "$ref": "python-fastapi-sqlalchemy-facts-v1.schema.json#/definitions/valueUse/properties/providerSource"
+        },
+        "resolution": {
+          "enum": [
+            "PARAMETER",
+            "DEPENDENCY_RESULT",
+            "UNRESOLVED"
+          ]
+        },
+        "valueOrigin": {
+          "$ref": "#/definitions/origin"
+        }
+      }
+    },
+    "origin": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "resolution",
+        "reasonCode",
+        "rootName",
+        "accessPath",
+        "parameterName",
+        "parameterPath",
+        "bindings",
+        "relationship"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "python-value-origins/1"
+        },
+        "resolution": {
+          "enum": [
+            "PARAMETER_PATH",
+            "LOCAL_ALIAS_CHAIN",
+            "UNRESOLVED"
+          ]
+        },
+        "reasonCode": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "enum": [
+                "DYNAMIC_SCOPE_EFFECT_UNRESOLVED",
+                "VALUE_EXPRESSION_NOT_NAME_ATTRIBUTE_PATH",
+                "ALIAS_CYCLE",
+                "PARAMETER_VALUE_REASSIGNED",
+                "ALIAS_VALUE_REASSIGNED",
+                "LOCAL_DEFINITION_NOT_SUPPORTED",
+                "NON_PARAMETER_ROOT",
+                "ALIAS_DEPTH_LIMIT",
+                "DEFINITION_NOT_BEFORE_READ",
+                "ALIAS_INPUT_NOT_NAME_ATTRIBUTE_PATH",
+                "ATTRIBUTE_PATH_LIMIT",
+                "VALUE_PATH_SOURCE_LIMIT",
+                "ALIAS_DECLARATION_SOURCE_LIMIT"
+              ]
+            }
+          ]
+        },
+        "rootName": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/definitions/identifier"
+            }
+          ]
+        },
+        "accessPath": {
+          "$ref": "#/definitions/path"
+        },
+        "parameterName": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/definitions/identifier"
+            }
+          ]
+        },
+        "parameterPath": {
+          "$ref": "#/definitions/path"
+        },
+        "bindings": {
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "$ref": "#/definitions/binding"
+          }
+        },
+        "relationship": {
+          "const": "WORKER_REPORTED_BINDINGS_NOT_IDENTITY_OBJECT_OR_POLICY_PROOF"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "resolution": {
+                "const": "UNRESOLVED"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "reasonCode": {
+                "type": "string"
+              },
+              "rootName": {
+                "type": "null"
+              },
+              "parameterName": {
+                "type": "null"
+              },
+              "accessPath": {
+                "maxItems": 0
+              },
+              "parameterPath": {
+                "maxItems": 0
+              },
+              "bindings": {
+                "maxItems": 0
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "reasonCode": {
+                "type": "null"
+              },
+              "rootName": {
+                "type": "string"
+              },
+              "parameterName": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "resolution": {
+                "const": "PARAMETER_PATH"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "bindings": {
+                "maxItems": 0
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "resolution": {
+                "const": "LOCAL_ALIAS_CHAIN"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "bindings": {
+                "minItems": 1
+              }
+            }
+          }
+        }
+      ]
+    },
+    "binding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "inputName",
+        "inputPath",
+        "source",
+        "targetSource",
+        "valueSource"
+      ],
+      "properties": {
+        "name": {
+          "$ref": "#/definitions/identifier"
+        },
+        "inputName": {
+          "$ref": "#/definitions/identifier"
+        },
+        "inputPath": {
+          "$ref": "#/definitions/path"
+        },
+        "source": {
+          "$ref": "#/definitions/source"
+        },
+        "targetSource": {
+          "$ref": "#/definitions/source"
+        },
+        "valueSource": {
+          "$ref": "#/definitions/source"
+        }
+      }
+    },
+    "route": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "routeId",
+        "file",
+        "method",
+        "path",
+        "handlerRef",
+        "handlerName",
+        "handlerLine",
+        "handlerSource",
+        "source",
+        "routerSource",
+        "fastapiImportSource",
+        "mountSources",
+        "dependencySources",
+        "resolution",
+        "assemblyBinding"
+      ],
+      "properties": {
+        "routeId": {
+          "type": "string",
+          "pattern": "^python-route:[0-9a-f]{64}$"
+        },
+        "file": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "method": {
+          "enum": [
+            "GET",
+            "POST",
+            "PUT",
+            "PATCH",
+            "DELETE",
+            "HEAD",
+            "OPTIONS"
+          ]
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048,
+          "pattern": "^/"
+        },
+        "handlerRef": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        },
+        "handlerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "handlerLine": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        },
+        "handlerSource": {
+          "$ref": "#/definitions/source"
+        },
+        "source": {
+          "$ref": "#/definitions/source"
+        },
+        "routerSource": {
+          "$ref": "#/definitions/source"
+        },
+        "fastapiImportSource": {
+          "$ref": "#/definitions/source"
+        },
+        "mountSources": {
+          "type": "array",
+          "maxItems": 8,
+          "items": {
+            "$ref": "#/definitions/source"
+          }
+        },
+        "dependencySources": {
+          "type": "array",
+          "maxItems": 128,
+          "items": {
+            "$ref": "#/definitions/source"
+          }
+        },
+        "resolution": {
+          "const": "SOURCE_BOUND_ASSEMBLY_ENTRY_CANDIDATE_NOT_EFFECTIVE_EXPOSURE"
+        },
+        "assemblyBinding": {
+          "$ref": "#/definitions/assemblyBinding"
+        }
+      }
+    },
+    "assemblyBinding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "applicationSource",
+        "mountSources",
+        "orderRelations",
+        "sourceOrderCompatibility",
+        "executionConditionsUnresolved"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "MOUNT_CANDIDATE",
+            "HANDLER_DECLARATION"
+          ]
+        },
+        "applicationSource": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/source"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "mountSources": {
+          "type": "array",
+          "maxItems": 8,
+          "items": {
+            "$ref": "#/definitions/source"
+          }
+        },
+        "orderRelations": {
+          "type": "array",
+          "maxItems": 8,
+          "items": {
+            "enum": [
+              "REGISTRATION_BEFORE_SAME_MODULE_INCLUDE",
+              "REGISTRATION_AFTER_SAME_MODULE_INCLUDE",
+              "CROSS_MODULE_INITIALIZATION_ORDER_UNRESOLVED",
+              "DEFERRED_OR_CONDITIONAL_ORDER_UNRESOLVED"
+            ]
+          }
+        },
+        "sourceOrderCompatibility": {
+          "enum": [
+            "FINITE_SAME_MODULE_ORDER_ONLY",
+            "CROSS_MODULE_OR_RUNTIME_ORDER_UNRESOLVED",
+            "EXPOSURE_UNRESOLVED"
+          ]
+        },
+        "executionConditionsUnresolved": {
+          "type": "boolean"
+        }
+      }
+    }
+  }
+}

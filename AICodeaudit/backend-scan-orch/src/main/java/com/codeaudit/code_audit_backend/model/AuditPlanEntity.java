@@ -10,6 +10,7 @@ import javax.persistence.Id;
 import javax.persistence.Index;
 import javax.persistence.PrePersist;
 import javax.persistence.Table;
+import javax.persistence.UniqueConstraint;
 import java.time.LocalDateTime;
 
 /**
@@ -18,7 +19,10 @@ import java.time.LocalDateTime;
  */
 @Data
 @Entity
-@Table(name = "audit_plan", indexes = {
+@Table(name = "audit_plan", uniqueConstraints = {
+        @UniqueConstraint(name = "uk_audit_plan_owner_v2", columnNames = {
+                "project_id", "owner_kind", "owner_id", "contract_version"})
+}, indexes = {
         @Index(name = "idx_audit_plan_project", columnList = "project_id,scene")
 })
 public class AuditPlanEntity {
@@ -40,6 +44,21 @@ public class AuditPlanEntity {
     /** RUNNING / COMPLETED。 */
     @Column(name = "status", length = 32)
     private String status;
+
+    @Column(name = "contract_version")
+    private Integer contractVersion;
+    @Column(name = "snapshot_id")
+    private Long snapshotId;
+    @Column(name = "owner_kind", length = 64)
+    private String ownerKind;
+    @Column(name = "owner_id")
+    private Long ownerId;
+    @Column(name = "run_fingerprint", length = 64)
+    private String runFingerprint;
+    @Column(name = "manifest_json", columnDefinition = "LONGTEXT")
+    private String manifestJson;
+    @Column(name = "budget_json", columnDefinition = "LONGTEXT")
+    private String budgetJson;
 
     @Column(name = "total_before_cap")
     private Integer totalBeforeCap;

@@ -108,6 +108,172 @@ func TestContractAnalysisResultFull(t *testing.T) {
 	}
 }
 
+func TestContractBusinessRelationFactsAreOptionalDeclarationCandidates(t *testing.T) {
+	var result AnalysisResult
+	strictDecode(t, "analysis-result.business-relations.json", &result)
+	if result.BusinessRelationFacts["schemaVersion"] != "business-relation-graph/1" || result.BusinessRelationFacts["completeness"] != "PARTIAL" {
+		t.Fatalf("unexpected business relation contract: %#v", result.BusinessRelationFacts)
+	}
+	var legacy AnalysisResult
+	strictDecode(t, "analysis-result.minimal.json", &legacy)
+	if legacy.BusinessRelationFacts != nil {
+		t.Fatal("legacy result must not acquire relation facts")
+	}
+	var values AnalysisResult
+	strictDecode(t, "analysis-result.business-values.json", &values)
+	if values.BusinessRelationFacts["schemaVersion"] != "business-relation-graph/2" || values.BusinessRelationFacts["completeness"] != "PARTIAL" {
+		t.Fatalf("unexpected value relation contract: %#v", values.BusinessRelationFacts)
+	}
+	var controls AnalysisResult
+	strictDecode(t, "analysis-result.business-controls.json", &controls)
+	if controls.BusinessRelationFacts["schemaVersion"] != "business-relation-graph/3" || controls.BusinessRelationFacts["completeness"] != "PARTIAL" {
+		t.Fatalf("unexpected control relation contract: %#v", controls.BusinessRelationFacts)
+	}
+	var inputs AnalysisResult
+	strictDecode(t, "analysis-result.business-inputs.json", &inputs)
+	if inputs.BusinessRelationFacts["schemaVersion"] != "business-relation-graph/4" || inputs.BusinessRelationFacts["completeness"] != "PARTIAL" {
+		t.Fatalf("unexpected input relation contract: %#v", inputs.BusinessRelationFacts)
+	}
+}
+
+func TestContractGoSQLResourcesRemainIndependentSourceCandidates(t *testing.T) {
+	var result AnalysisResult
+	strictDecode(t, "analysis-result.go-sql-resources.json", &result)
+	facts := result.BusinessRelationFacts
+	if result.Engine != "GO_DEEP" || result.AnalyzerVersion != "go-deep-ast/0.4.0" || facts["schemaVersion"] != "go-sql-resource-facts/1" || facts["adapterVersion"] != "go-database-sql/1" || facts["completeness"] != "PARTIAL" {
+		t.Fatalf("unexpected Go SQL contract: %#v", result)
+	}
+	if len(facts["operations"].([]any)) != 2 || len(facts["resources"].([]any)) != 1 {
+		t.Fatalf("actual SQL candidates lost: %#v", facts)
+	}
+}
+
+func TestContractNodeAuthorizationFactsRemainIndependentSourceCandidates(testingContext *testing.T) {
+	var result AnalysisResult
+	strictDecode(testingContext, "analysis-result.node-authorization.json", &result)
+	facts := result.BusinessRelationFacts
+	if result.Engine != "NODE_SAST" || facts["schemaVersion"] != "node-express-prisma-facts/1" || facts["adapterVersion"] != "node-express-prisma/1" || facts["completeness"] != "PARTIAL" {
+		testingContext.Fatalf("unexpected Node authorization contract: %#v", result)
+	}
+	if len(facts["operations"].([]any)) != 1 || len(facts["routes"].([]any)) != 1 || len(facts["resources"].([]any)) != 1 {
+		testingContext.Fatalf("actual Node candidates lost: %#v", facts)
+	}
+}
+
+func TestContractNodeQueryFactsRemainIndependentSourceCandidates(testingContext *testing.T) {
+	var result AnalysisResult
+	strictDecode(testingContext, "analysis-result.node-query-constraints.json", &result)
+	facts := result.BusinessRelationFacts
+	if result.Engine != "NODE_SAST" || facts["schemaVersion"] != "node-express-prisma-facts/2" || facts["adapterVersion"] != "node-express-prisma/2" {
+		testingContext.Fatalf("unexpected Node query contract: %#v", result)
+	}
+	query := facts["operations"].([]any)[0].(map[string]any)["queryConstraints"].(map[string]any)
+	if query["schemaVersion"] != "prisma-query-constraints/1" || query["policyAndPrincipalTrust"] != "UNRESOLVED" || query["runtimeQueryEffect"] != "UNRESOLVED" {
+		testingContext.Fatalf("unexpected Node query semantics: %#v", query)
+	}
+}
+
+func TestContractNodeValueRelationsRemainWorkerReported(testingContext *testing.T) {
+	var result AnalysisResult
+	strictDecode(testingContext, "analysis-result.node-value-relations.json", &result)
+	facts := result.BusinessRelationFacts
+	if result.Engine != "NODE_SAST" || facts["schemaVersion"] != "node-express-prisma-facts/3" || facts["adapterVersion"] != "node-express-prisma/3" {
+		testingContext.Fatalf("unexpected Node value contract: %#v", result)
+	}
+	graph := facts["operations"].([]any)[0].(map[string]any)["valueRelations"].(map[string]any)
+	if graph["schemaVersion"] != "audit-value-relations/1" || graph["heapAndRuntimeValues"] != "UNRESOLVED" || graph["controlAndReachability"] != "UNRESOLVED" {
+		testingContext.Fatalf("unexpected Node value semantics: %#v", graph)
+	}
+}
+
+func TestContractPythonAuthorizationFactsRetainNativePredicates(testingContext *testing.T) {
+	var result AnalysisResult
+	strictDecode(testingContext, "analysis-result.python-authorization.json", &result)
+	facts := result.BusinessRelationFacts
+	if result.Engine != "PYTHON_SAST" || facts["schemaVersion"] != "python-fastapi-sqlalchemy-facts/1" || facts["completeness"] != "PARTIAL" {
+		testingContext.Fatalf("unexpected Python authorization contract: %#v", result)
+	}
+	operations := facts["operations"].([]any)
+	if len(operations) != 1 || len(facts["routes"].([]any)) != 1 || len(operations[0].(map[string]any)["predicates"].([]any)) != 1 {
+		testingContext.Fatalf("actual Python predicates lost: %#v", facts)
+	}
+}
+
+func TestContractPythonValueOriginsRetainUntrustedNativeSources(testingContext *testing.T) {
+	var result AnalysisResult
+	strictDecode(testingContext, "analysis-result.python-value-origins.json", &result)
+	facts := result.BusinessRelationFacts
+	if result.Engine != "PYTHON_SAST" || facts["schemaVersion"] != "python-fastapi-sqlalchemy-facts/2" || facts["adapterVersion"] != "python-fastapi-sqlalchemy/2" {
+		testingContext.Fatalf("unexpected Python value-origin contract: %#v", result)
+	}
+	operation := facts["operations"].([]any)[0].(map[string]any)
+	origin := operation["valueUses"].([]any)[3].(map[string]any)["valueOrigin"].(map[string]any)
+	if origin["schemaVersion"] != "python-value-origins/1" || origin["resolution"] != "LOCAL_ALIAS_CHAIN" || len(origin["bindings"].([]any)) != 2 || origin["relationship"] != "WORKER_REPORTED_BINDINGS_NOT_IDENTITY_OBJECT_OR_POLICY_PROOF" {
+		testingContext.Fatalf("Python source bindings changed meaning: %#v", origin)
+	}
+}
+
+func TestContractPythonDependenciesRetainProviderExitCandidates(testingContext *testing.T) {
+	var result AnalysisResult
+	strictDecode(testingContext, "analysis-result.python-dependencies.json", &result)
+	facts := result.BusinessRelationFacts
+	if result.Engine != "PYTHON_SAST" || facts["schemaVersion"] != "python-fastapi-sqlalchemy-facts/3" || facts["adapterVersion"] != "python-fastapi-sqlalchemy/3" {
+		testingContext.Fatalf("unexpected Python dependency contract: %#v", result)
+	}
+	graph := facts["operations"].([]any)[0].(map[string]any)["dependencyGraph"].(map[string]any)
+	if graph["schemaVersion"] != "python-dependency-bindings/1" || len(graph["bindings"].([]any)) != 3 || len(graph["roots"].([]any)) != 2 || graph["relationship"] != "WORKER_REPORTED_DEPENDENCY_AND_EXIT_SOURCES_NOT_IDENTITY_POLICY_OR_CONTROL_PROOF" {
+		testingContext.Fatalf("Python dependencies gained unsupported trust: %#v", graph)
+	}
+}
+
+func TestContractPythonWritesRetainOrderedSourceCandidates(testingContext *testing.T) {
+	var result AnalysisResult
+	strictDecode(testingContext, "analysis-result.python-writes.json", &result)
+	facts := result.BusinessRelationFacts
+	if result.Engine != "PYTHON_SAST" || facts["schemaVersion"] != "python-fastapi-sqlalchemy-facts/4" {
+		testingContext.Fatalf("unexpected Python write contract: %#v", result)
+	}
+	graph := facts["operations"].([]any)[0].(map[string]any)["writeBindings"].(map[string]any)
+	if graph["schemaVersion"] != "python-write-bindings/1" || len(graph["calls"].([]any)) != 2 || len(graph["writes"].([]any)) != 2 || graph["relationship"] != "WORKER_REPORTED_FIELD_WRITES_NOT_EFFECTIVE_SQL_TRANSACTION_OR_POLICY_PROOF" {
+		testingContext.Fatalf("Python write candidates changed meaning: %#v", graph)
+	}
+}
+
+func TestContractPhpAuthorizationFactsPreserveCrossFileNativeSources(testingContext *testing.T) {
+	var result AnalysisResult
+	strictDecode(testingContext, "analysis-result.php-authorization.json", &result)
+	facts := result.BusinessRelationFacts
+	if result.Engine != "PHP_SAST" || facts["schemaVersion"] != "php-laravel-eloquent-facts/1" || facts["completeness"] != "PARTIAL" {
+		testingContext.Fatalf("unexpected PHP authorization contract: %#v", result)
+	}
+	operations := facts["operations"].([]any)
+	routes := facts["routes"].([]any)
+	if len(operations) != 2 || len(routes) != 1 || len(facts["resources"].([]any)) != 1 {
+		testingContext.Fatalf("actual PHP candidates lost: %#v", facts)
+	}
+	route := routes[0].(map[string]any)
+	if route["file"] != "app/Http/Controllers/Orders.php" || route["source"].(map[string]any)["file"] != "routes/web.php" {
+		testingContext.Fatalf("cross-file PHP sources lost: %#v", route)
+	}
+}
+
+func TestContractCsharpAuthorizationFactsRemainNativeSourceCandidates(testingContext *testing.T) {
+	var result AnalysisResult
+	strictDecode(testingContext, "analysis-result.csharp-authorization.json", &result)
+	facts := result.BusinessRelationFacts
+	if result.Engine != "CSHARP_SAST" || facts["schemaVersion"] != "csharp-aspnet-ef-facts/1" || facts["completeness"] != "PARTIAL" {
+		testingContext.Fatalf("unexpected C# authorization contract: %#v", result)
+	}
+	resources := facts["resources"].([]any)
+	if len(facts["operations"].([]any)) != 2 || len(facts["routes"].([]any)) != 1 || len(resources) != 1 {
+		testingContext.Fatalf("native C# candidates lost: %#v", facts)
+	}
+	resource := resources[0].(map[string]any)
+	if resource["declarationSource"].(map[string]any)["file"] != "Data/AppDb.cs" || resource["entitySource"].(map[string]any)["file"] != "Models/Order.cs" {
+		testingContext.Fatalf("cross-file C# sources lost: %#v", resource)
+	}
+}
+
 func TestContractAnalysisResultMinimal(t *testing.T) {
 	var result AnalysisResult
 	strictDecode(t, "analysis-result.minimal.json", &result)

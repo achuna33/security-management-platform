@@ -56,9 +56,9 @@ class EntryPatrolDeepAuditPromptsTest {
         String prompt = EntryPatrolDeepAuditPrompts.buildDeepUserPrompt(
                 row, "// 入口源码\nboolean ok = verifyToken(request);", "// ── a/f.java ──\nreturn true;");
         assertTrue(prompt.contains("JimuReportTokenInterceptor"));
-        assertTrue(prompt.contains("review"));
-        assertTrue(prompt.contains("AUTH_BYPASS"));
-        assertTrue(prompt.contains("[\"INTERCEPTOR\"]"));
+        assertFalse(prompt.contains("巡检判定"));
+        assertFalse(prompt.contains("AUTH_BYPASS"));
+        assertFalse(prompt.contains("疑似可伪造"));
         assertTrue(prompt.contains("入口源码"));
         assertTrue(prompt.contains("a/f.java"));
         assertTrue(prompt.contains("return true;"));
@@ -66,7 +66,7 @@ class EntryPatrolDeepAuditPromptsTest {
     }
 
     @Test
-    void longUpstreamEvidenceIsTruncated() {
+    void upstreamConclusionsAreExcludedFromIndependentReview() {
         EntryPatrolResult row = new EntryPatrolResult();
         row.setClassName("C");
         row.setMethodName("m");
@@ -79,7 +79,9 @@ class EntryPatrolDeepAuditPromptsTest {
         }
         row.setRiskEvidence(huge.toString());
         String prompt = EntryPatrolDeepAuditPrompts.buildDeepUserPrompt(row, "src", null);
-        assertTrue(prompt.contains("…(截断)"));
+        assertFalse(prompt.contains("风险论证长文本段"));
+        assertFalse(prompt.contains("confirmed"));
+        assertFalse(prompt.contains("IDOR"));
         assertTrue(prompt.length() < huge.length() + 2000);
     }
 

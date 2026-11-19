@@ -160,6 +160,10 @@ public class ProjectConfigServiceImpl implements ProjectConfigService {
         // 巡检三态开关直传（NULL=继承 aiAuditEnabled，判定在 EntryPatrolAutoListener.patrolEnabledFor）——
         // 此处若把 NULL 归一成 FALSE 会让「默认自动巡检」的继承语义失效
         dto.setAiAuditEntryPatrolEnabled(projectConfig.getAiAuditEntryPatrolEnabled());
+        dto.setAiAuditContractMode(com.codeaudit.code_audit_backend.audit.ai.evidence.AuditContractMode.parse(
+                projectConfig.getAiAuditContractMode()).name());
+        dto.setAiAuditShadowTokenBudget(com.codeaudit.code_audit_backend.audit.ai.evidence.AuditContractMode.shadowBudget(
+                projectConfig.getAiAuditShadowTokenBudget()));
         dto.setAiAuditModel(projectConfig.getAiAuditModel());
         dto.setAiRagModel(projectConfig.getAiRagModel());
         dto.setAiEmbeddingModel(projectConfig.getAiEmbeddingModel());
@@ -318,6 +322,14 @@ public class ProjectConfigServiceImpl implements ProjectConfigService {
         if (projectConfigDTO.getAiAuditEntryPatrolEnabled() != null) {
             projectConfig.setAiAuditEntryPatrolEnabled(
                     Boolean.TRUE.equals(projectConfigDTO.getAiAuditEntryPatrolEnabled()));
+        }
+        if (projectConfigDTO.getAiAuditContractMode() != null) {
+            projectConfig.setAiAuditContractMode(com.codeaudit.code_audit_backend.audit.ai.evidence.AuditContractMode.parse(
+                    projectConfigDTO.getAiAuditContractMode()).name());
+        }
+        if (projectConfigDTO.getAiAuditShadowTokenBudget() != null) {
+            projectConfig.setAiAuditShadowTokenBudget(com.codeaudit.code_audit_backend.audit.ai.evidence.AuditContractMode.shadowBudget(
+                    projectConfigDTO.getAiAuditShadowTokenBudget()));
         }
         // null = 请求未携带该字段（不重置）；空串 = 显式清除覆盖（回到跟随系统）
         if (projectConfigDTO.getAiAuditModel() != null) {

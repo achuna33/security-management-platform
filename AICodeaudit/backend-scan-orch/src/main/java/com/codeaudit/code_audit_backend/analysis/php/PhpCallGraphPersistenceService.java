@@ -63,6 +63,7 @@ public class PhpCallGraphPersistenceService {
             node.put("file", text(symbol.get("file")));
             node.put("startLine", symbol.get("startLine"));
             node.put("endLine", symbol.get("endLine"));
+            node.put("sourceBoundary", symbol.get("sourceBoundary"));
             node.put("framework", index.getFramework());
             nodes.add(node);
         }
@@ -71,6 +72,7 @@ public class PhpCallGraphPersistenceService {
         nodes.addAll(edgeResult.extraNodes);
         graph.put("nodes", nodes);
         graph.put("edges", edgeResult.edges);
+        graph.put("routes", index.getRoutes() == null ? Collections.emptyList() : index.getRoutes());
         return graph;
     }
 

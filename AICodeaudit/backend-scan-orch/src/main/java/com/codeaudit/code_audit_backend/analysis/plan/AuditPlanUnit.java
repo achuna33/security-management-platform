@@ -22,6 +22,7 @@ public class AuditPlanUnit {
     private DepthSuggestion depthSuggestion;
     private List<String> evidenceRefs;
     private UnitStatus status;
+    private com.codeaudit.code_audit_backend.audit.ai.evidence.AuditScopeDefinition scopeDefinition;
 
     public enum DepthSuggestion { DEEP, SAMPLE, DIFF_ONLY }
 

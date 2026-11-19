@@ -1,0 +1,76 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "worker-v1/csharp-aspnet-ef-facts-v1.schema.json",
+  "title": "Source-bound ASP.NET Controller and declared EF DbSet candidates",
+  "type": "object", "additionalProperties": false,
+  "required": ["schemaVersion", "adapterVersion", "completeness", "resources", "operations", "routes", "discoveryDebts"],
+  "properties": {
+    "schemaVersion": {"const": "csharp-aspnet-ef-facts/1"}, "adapterVersion": {"const": "csharp-aspnet-ef/1"},
+    "completeness": {"const": "PARTIAL"},
+    "resources": {"type": "array", "maxItems": 4096, "items": {"$ref": "#/definitions/resource"}},
+    "operations": {"type": "array", "maxItems": 10000, "items": {"$ref": "#/definitions/operation"}},
+    "routes": {"type": "array", "maxItems": 5000, "items": {"$ref": "#/definitions/route"}},
+    "discoveryDebts": {"type": "array", "maxItems": 500, "items": {"type": "string", "minLength": 1, "maxLength": 512}}
+  },
+  "definitions": {
+    "text": {"type": "string", "minLength": 1, "maxLength": 2048, "pattern": "\\S"},
+    "positiveInteger": {"type": "integer", "minimum": 1, "maximum": 2147483647},
+    "source": {
+      "type": "object", "additionalProperties": false,
+      "required": ["file", "sourceSha256", "byteStart", "byteEndExclusive", "line", "column", "endLine", "endColumnExclusive", "nodeKind"],
+      "properties": {
+        "file": {"type": "string", "minLength": 1, "maxLength": 1024, "pattern": "\\.cs$"},
+        "sourceSha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "byteStart": {"type": "integer", "minimum": 0, "maximum": 2147483647}, "byteEndExclusive": {"$ref": "#/definitions/positiveInteger"},
+        "line": {"$ref": "#/definitions/positiveInteger"}, "column": {"$ref": "#/definitions/positiveInteger"},
+        "endLine": {"$ref": "#/definitions/positiveInteger"}, "endColumnExclusive": {"$ref": "#/definitions/positiveInteger"},
+        "nodeKind": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9]{0,63}$"}
+      }
+    },
+    "sourceList": {"type": "array", "maxItems": 128, "items": {"$ref": "#/definitions/source"}},
+    "resource": {
+      "type": "object", "additionalProperties": false,
+      "required": ["resourceId", "contextFqcn", "entityFqcn", "dbSetName", "declarationSource", "dbSetSource", "entitySource", "frameworkImportSource", "contextImportSources", "relationship"],
+      "properties": {
+        "resourceId": {"type": "string", "pattern": "^csharp-dbset:[0-9a-f]{64}$"},
+        "contextFqcn": {"$ref": "#/definitions/text"}, "entityFqcn": {"$ref": "#/definitions/text"},
+        "dbSetName": {"type": "string", "minLength": 1, "maxLength": 256, "pattern": "\\S"},
+        "declarationSource": {"$ref": "#/definitions/source"}, "dbSetSource": {"$ref": "#/definitions/source"},
+        "entitySource": {"$ref": "#/definitions/source"}, "frameworkImportSource": {"$ref": "#/definitions/source"},
+        "contextImportSources": {"$ref": "#/definitions/sourceList"},
+        "relationship": {"const": "WORKER_REPORTED_DECLARED_DBSET_NOT_RUNTIME_ENTITY_OR_TABLE_PROOF"}
+      }
+    },
+    "predicate": {
+      "type": "object", "additionalProperties": false, "required": ["operator", "source", "arguments"],
+      "properties": {"operator": {"const": "Where"}, "source": {"$ref": "#/definitions/source"},
+        "arguments": {"type": "array", "minItems": 1, "maxItems": 128, "items": {"$ref": "#/definitions/source"}}}
+    },
+    "operation": {
+      "type": "object", "additionalProperties": false,
+      "required": ["operationId", "resourceId", "api", "handlerRef", "handlerName", "handlerLine", "handlerSource", "source", "receiverSource", "handlerImportSources", "argumentSources", "predicates", "scopeSources", "saveSources", "relationship"],
+      "properties": {
+        "operationId": {"type": "string", "pattern": "^csharp-ef-op:[0-9a-f]{64}$"}, "resourceId": {"type": "string", "pattern": "^csharp-dbset:[0-9a-f]{64}$"},
+        "api": {"enum": ["ToList", "ToListAsync", "First", "FirstAsync", "FirstOrDefault", "FirstOrDefaultAsync", "Single", "SingleAsync", "SingleOrDefault", "SingleOrDefaultAsync", "Any", "AnyAsync", "Count", "CountAsync", "Find", "FindAsync", "Add", "AddAsync", "AddRange", "Update", "UpdateRange", "Remove", "RemoveRange", "ExecuteUpdateAsync", "ExecuteDeleteAsync"]},
+        "handlerRef": {"$ref": "#/definitions/text"}, "handlerName": {"$ref": "#/definitions/text"}, "handlerLine": {"$ref": "#/definitions/positiveInteger"},
+        "handlerSource": {"$ref": "#/definitions/source"}, "source": {"$ref": "#/definitions/source"}, "receiverSource": {"$ref": "#/definitions/source"},
+        "handlerImportSources": {"$ref": "#/definitions/sourceList"}, "argumentSources": {"$ref": "#/definitions/sourceList"},
+        "predicates": {"type": "array", "maxItems": 128, "items": {"$ref": "#/definitions/predicate"}},
+        "scopeSources": {"$ref": "#/definitions/sourceList"}, "saveSources": {"$ref": "#/definitions/sourceList"},
+        "relationship": {"const": "WORKER_REPORTED_EF_CHAIN_NOT_OBJECT_POLICY_OR_EXECUTION_PROOF"}
+      }
+    },
+    "route": {
+      "type": "object", "additionalProperties": false,
+      "required": ["routeId", "file", "method", "path", "handlerRef", "handlerName", "handlerLine", "handlerSource", "source", "controllerSource", "mvcImportSource", "prefixSources", "authorizationSources", "resolution"],
+      "properties": {
+        "routeId": {"type": "string", "pattern": "^csharp-route:[0-9a-f]{64}$"}, "file": {"type": "string", "minLength": 1, "maxLength": 1024},
+        "method": {"enum": ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]}, "path": {"$ref": "#/definitions/text"},
+        "handlerRef": {"$ref": "#/definitions/text"}, "handlerName": {"$ref": "#/definitions/text"}, "handlerLine": {"$ref": "#/definitions/positiveInteger"},
+        "handlerSource": {"$ref": "#/definitions/source"}, "source": {"$ref": "#/definitions/source"}, "controllerSource": {"$ref": "#/definitions/source"},
+        "mvcImportSource": {"$ref": "#/definitions/source"}, "prefixSources": {"$ref": "#/definitions/sourceList"}, "authorizationSources": {"$ref": "#/definitions/sourceList"},
+        "resolution": {"const": "WORKER_REPORTED_ATTRIBUTE_ROUTE_NOT_AUTHORIZATION_PIPELINE_PROOF"}
+      }
+    }
+  }
+}

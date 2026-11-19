@@ -37,6 +37,15 @@ public final class NativeAgentOutcome {
     private boolean turnBudgetExhausted;
     /** W2/TODO-167：本 run 上下文压缩次数（治理关闭时为 0；观测/成本口径）。 */
     private int contextCompactions;
+    private com.codeaudit.code_audit_backend.audit.ai.evidence.EvidenceDeliveryReport evidenceDelivery;
+
+    public com.codeaudit.code_audit_backend.audit.ai.evidence.EvidenceDeliveryReport getEvidenceDelivery() {
+        return evidenceDelivery;
+    }
+
+    public void setEvidenceDelivery(com.codeaudit.code_audit_backend.audit.ai.evidence.EvidenceDeliveryReport evidenceDelivery) {
+        this.evidenceDelivery = evidenceDelivery;
+    }
 
     /** 模型点名方法但链路未取到码（补码链路失败信号）。 */
     public static final String SUPPLEMENT_OUTCOME_UNRESOLVED = "UNRESOLVED";
@@ -54,6 +63,7 @@ public final class NativeAgentOutcome {
         outcome.error = source.getError();
         outcome.errorCode = source.getErrorCode();
         outcome.model = source.getModel();
+        outcome.evidenceDelivery = source.getEvidenceDelivery();
         outcome.llmCalls = 1;
         return outcome;
     }

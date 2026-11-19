@@ -27,6 +27,60 @@ public final class NativeAgentAuditContext {
     private int turnsOverride;
     private ChunkResolver chunkResolver;
     private boolean innerSupplementEnabled;
+    private com.codeaudit.code_audit_backend.audit.ai.evidence.AuditRunContext evidenceContext;
+    private final com.codeaudit.code_audit_backend.audit.ai.evidence.EvidenceDeliveryLedger evidenceLedger =
+            new com.codeaudit.code_audit_backend.audit.ai.evidence.EvidenceDeliveryLedger();
+    private final java.util.Map<String, com.codeaudit.code_audit_backend.audit.ai.evidence.SourceEvidenceBundle> additionalSources =
+            new java.util.LinkedHashMap<String, com.codeaudit.code_audit_backend.audit.ai.evidence.SourceEvidenceBundle>();
+
+    public com.codeaudit.code_audit_backend.audit.ai.evidence.AuditRunContext getEvidenceContext() { return evidenceContext; }
+
+    public void setEvidenceContext(com.codeaudit.code_audit_backend.audit.ai.evidence.AuditRunContext context) {
+        evidenceContext = context;
+        if (context != null) evidenceLedger.bind(context);
+    }
+
+    public com.codeaudit.code_audit_backend.audit.ai.evidence.EvidenceDeliveryLedger getEvidenceLedger() { return evidenceLedger; }
+
+    public void registerSourceEvidence(com.codeaudit.code_audit_backend.audit.ai.evidence.SourceEvidenceBundle source) {
+        if (source != null && source.getDeliveryReceiptId() != null) additionalSources.put(source.getDeliveryReceiptId(), source);
+    }
+
+    public void registerSupplementOutput(String output) {
+        if (output == null || !output.trim().startsWith("{")) return;
+        try {
+            com.alibaba.fastjson2.JSONObject root = com.alibaba.fastjson2.JSON.parseObject(output);
+            if (root.getIntValue("contractVersion") == 2
+                    && com.codeaudit.code_audit_backend.audit.ai.evidence.SourceEvidenceBatch.KIND.equals(root.getString("kind"))) {
+                com.codeaudit.code_audit_backend.audit.ai.evidence.SourceEvidenceBatch batch =
+                        com.alibaba.fastjson2.JSON.parseObject(output,
+                                com.codeaudit.code_audit_backend.audit.ai.evidence.SourceEvidenceBatch.class);
+                if (batch.getSources() != null) for (com.codeaudit.code_audit_backend.audit.ai.evidence.SourceEvidenceBundle source : batch.getSources()) {
+                    registerSourceEvidence(source);
+                }
+            }
+        } catch (RuntimeException ignored) { }
+    }
+
+    public java.util.List<com.codeaudit.code_audit_backend.audit.ai.evidence.SourceEvidenceBundle> sourceEvidence() {
+        java.util.List<com.codeaudit.code_audit_backend.audit.ai.evidence.SourceEvidenceBundle> sources =
+                new java.util.ArrayList<com.codeaudit.code_audit_backend.audit.ai.evidence.SourceEvidenceBundle>(additionalSources.values());
+        if (callChain != null) {
+            for (java.util.List<com.codeaudit.code_audit_backend.audit.ai.CallChainFrame> frames :
+                    java.util.Arrays.asList(callChain.getFrames(), callChain.getChainFrames(), callChain.getRelatedFrames())) {
+                if (frames != null) for (com.codeaudit.code_audit_backend.audit.ai.CallChainFrame frame : frames) {
+                    if (frame != null && frame.getSourceEvidence() != null) {
+                        com.codeaudit.code_audit_backend.audit.ai.evidence.SourceEvidenceBundle source =
+                                com.alibaba.fastjson2.JSON.parseObject(com.alibaba.fastjson2.JSON.toJSONString(frame.getSourceEvidence()),
+                                        com.codeaudit.code_audit_backend.audit.ai.evidence.SourceEvidenceBundle.class);
+                        source.setContent(frame.getMethodBlock());
+                        sources.add(source);
+                    }
+                }
+            }
+        }
+        return sources;
+    }
 
     /**
      * TODO-212/PR-A（TODO-213）：控制范式标记——缺陷类型属「控制缺失型」
@@ -146,4 +200,3 @@ public final class NativeAgentAuditContext {
         this.cancelled = cancelled;
     }
 }
-

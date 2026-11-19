@@ -9,6 +9,7 @@ import com.alibaba.fastjson2.JSONArray;
 import com.codeaudit.code_audit_backend.entity.SkillEngineConfig;
 import com.codeaudit.code_audit_backend.utils.StreamThinkAnswerSplitter;
 import com.codeaudit.code_audit_backend.audit.ai.nativeagent.NativeAgentMetrics;
+import com.codeaudit.code_audit_backend.audit.ai.evidence.EvidenceDeliveryLedger;
 import lombok.Data;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -123,6 +124,69 @@ public class SkillEngineInvoker {
         }
     }
 
+    public FrozenAuditModel freezeAuditModel(String model, String provider, String binding) {
+        SkillEngineConfig configured = configService.get();
+        SharedModelConfig resolved = modelConfigResolver != null
+                ? modelConfigResolver.resolve(model, provider, binding) : legacyDedicatedResolve(configured);
+        if (resolved == null || !resolved.isOk() || resolved.getProtocol() == null
+                || configured.getSkillMaxTokens() == null || configured.getSkillMaxTokens() <= 0) {
+            throw new IllegalStateException("FROZEN_MODEL_REQUIRES_VALID_CONFIG_AND_OUTPUT_CAP");
+        }
+        SharedModelConfig frozen = new SharedModelConfig();
+        frozen.setOk(true);
+        frozen.setProtocol(resolved.getProtocol());
+        frozen.setProviderId(resolved.getProviderId());
+        frozen.setProviderBinding(resolved.getProviderBinding());
+        frozen.setModel(resolved.getModel());
+        frozen.setEndpoint(resolved.getEndpoint());
+        frozen.setApiKey(resolved.getApiKey());
+        SkillEngineConfig parameters = new SkillEngineConfig();
+        parameters.setSkillTemperature(configured.getSkillTemperature());
+        parameters.setSkillMaxTokens(configured.getSkillMaxTokens());
+        return new FrozenAuditModel(frozen, parameters);
+    }
+
+    public AuditLlmResult completeFrozenTurn(FrozenAuditModel frozen, List<AuditLlmMessage> messages,
+            JSONArray tools, StreamDeltaListener listener) {
+        if (frozen == null) {
+            throw new IllegalArgumentException("FROZEN_MODEL_REQUIRED");
+        }
+        return completeTurnWithRetry(clientFor(frozen.resolved.getProtocol()), messages, tools,
+                frozen.resolved, frozen.parameters, false, listener, new RetryProfile(0, 0, 0, false));
+    }
+
+    public static final class FrozenAuditModel {
+        private final SharedModelConfig resolved;
+        private final SkillEngineConfig parameters;
+
+        private FrozenAuditModel(SharedModelConfig resolved, SkillEngineConfig parameters) {
+            this.resolved = resolved;
+            this.parameters = parameters;
+        }
+
+        public java.util.Map<String, Object> descriptor() {
+            java.util.Map<String, Object> descriptor = new java.util.TreeMap<String, Object>();
+            descriptor.put("provider", resolved.getProviderId());
+            descriptor.put("protocol", resolved.getProtocol().name());
+            descriptor.put("binding", resolved.getProviderBinding());
+            descriptor.put("model", resolved.getModel());
+            descriptor.put("endpointDigest", com.codeaudit.code_audit_backend.audit.ai.evidence.AuditRunContext.digest(resolved.getEndpoint()));
+            descriptor.put("temperature", parameters.getSkillTemperature());
+            descriptor.put("maxOutputTokens", parameters.getSkillMaxTokens());
+            descriptor.put("modelRevision", "unknown");
+            descriptor.put("hiddenRetries", 0);
+            return java.util.Collections.unmodifiableMap(descriptor);
+        }
+
+        public String fingerprint() {
+            return com.codeaudit.code_audit_backend.audit.ai.evidence.AuditRunContext.digest(descriptor());
+        }
+
+        public int maxOutputTokens() {
+            return parameters.getSkillMaxTokens();
+        }
+    }
+
     /** 与编排层 LlmStreamOutcome 字段语义对齐的结果（conversationId 恒为 null：无服务端会话）。 */
     @Data
     public static class EngineStreamOutcome {
@@ -145,6 +209,7 @@ public class SkillEngineInvoker {
         /** provider 返回的用量（未返回为 null） */
         private Long promptTokens;
         private Long completionTokens;
+        private com.codeaudit.code_audit_backend.audit.ai.evidence.EvidenceDeliveryReport evidenceDelivery;
 
         public boolean hasPartial() {
             return fullAnswer != null && !fullAnswer.trim().isEmpty();
@@ -191,6 +256,15 @@ public class SkillEngineInvoker {
                                       StreamDeltaListener listener,
                                       boolean requireIntactContextChain,
                                       boolean chatModelScope) {
+        return streamWithEvidence(sessionId, prompt, snapshotModel, snapshotProvider, snapshotBinding,
+                listener, requireIntactContextChain, chatModelScope, null);
+    }
+
+    public EngineStreamOutcome streamWithEvidence(Long sessionId, String prompt, String snapshotModel,
+                                      String snapshotProvider, String snapshotBinding,
+                                      StreamDeltaListener listener, boolean requireIntactContextChain,
+                                      boolean chatModelScope, EvidenceDeliveryLedger evidenceLedger) {
+        if (evidenceLedger != null) evidenceLedger.beforeSend(java.util.Collections.<AuditLlmMessage>emptyList());
         SkillEngineConfig config = configService.get();
         SharedModelConfig resolved = modelConfigResolver != null
                 ? (chatModelScope
@@ -203,6 +277,7 @@ public class SkillEngineInvoker {
             failed.setErrorCode(resolved.getErrorCode() != null ? resolved.getErrorCode()
                     : ErrorCode.ENGINE_NOT_CONFIGURED.getCode());
             failed.setModelSource(resolved.getSource());
+            if (evidenceLedger != null) failed.setEvidenceDelivery(evidenceLedger.report());
             return failed;
         }
         // §4.2：多轮续跑前校验上下文链完整性；破链（版本回退/调用链载体被裁剪）快速失败，
@@ -216,6 +291,7 @@ public class SkillEngineInvoker {
                         + "），已终止本轮以防基于残缺调用链推理；请重新发起审计以 FULL_ONCE 重建完整上下文");
                 failed.setErrorCode(ErrorCode.AUDIT_CONTEXT_INCOMPLETE.getCode());
                 failed.setModelSource(resolved.getSource());
+                if (evidenceLedger != null) failed.setEvidenceDelivery(evidenceLedger.report());
                 log.warn("SKILL 上下文链不完整，快速失败 sessionId={} reason={}", sessionId, chain.getReason());
                 return failed;
             }
@@ -229,7 +305,7 @@ public class SkillEngineInvoker {
                 chatModelScope && chatModelCallGate != null
                         ? chatModelCallGate.acquire("chat-single-shot") : null;
         try {
-            return sendWithRetry(client, messages, resolved, config, chatModelScope, listener);
+            return sendWithRetry(client, messages, resolved, config, chatModelScope, listener, evidenceLedger);
         } finally {
             if (chatGateLease != null) {
                 chatGateLease.close();
@@ -240,7 +316,8 @@ public class SkillEngineInvoker {
     /** stream() 的发送+重试主体（chat 场景在闸门租约内执行）。 */
     private EngineStreamOutcome sendWithRetry(AuditLlmClient client, List<AuditLlmMessage> messages,
                                               SharedModelConfig resolved, SkillEngineConfig config,
-                                              boolean chatModelScope, StreamDeltaListener listener) {
+                                              boolean chatModelScope, StreamDeltaListener listener,
+                                              EvidenceDeliveryLedger evidenceLedger) {
         AuditLlmRequest request = AuditLlmRequest.builder()
                 .messages(messages)
                 .model(resolved.getModel())
@@ -280,8 +357,10 @@ public class SkillEngineInvoker {
                     }
                 }
             };
+            if (evidenceLedger != null) evidenceLedger.beforeSend(request.getMessages());
             AuditLlmResult result = client.sendBlocking(request, streamCallback);
             EngineStreamOutcome outcome = toOutcome(result);
+            if (evidenceLedger != null) outcome.setEvidenceDelivery(evidenceLedger.report());
             boolean rateLimited = result.getError() != null
                     && LlmErrorClassifier.isRateLimit(String.valueOf(result.getError()));
             boolean transientError = result.getError() != null
@@ -339,6 +418,20 @@ public class SkillEngineInvoker {
     public AuditLlmResult completeTurn(List<AuditLlmMessage> messages, JSONArray tools,
                                        StreamDeltaListener listener, boolean chatModelScope,
                                        String snapshotModel, String snapshotProvider, String snapshotBinding) {
+        return completeTurnWithEvidence(messages, tools, listener, chatModelScope,
+                snapshotModel, snapshotProvider, snapshotBinding, null);
+    }
+
+    public AuditLlmResult completeTurnWithEvidence(List<AuditLlmMessage> messages, JSONArray tools,
+                                       StreamDeltaListener listener, EvidenceDeliveryLedger.Continuation continuation) {
+        return completeTurnWithEvidence(messages, tools, listener, false, null, null, null, continuation);
+    }
+
+    private AuditLlmResult completeTurnWithEvidence(List<AuditLlmMessage> messages, JSONArray tools,
+                                       StreamDeltaListener listener, boolean chatModelScope,
+                                       String snapshotModel, String snapshotProvider, String snapshotBinding,
+                                       EvidenceDeliveryLedger.Continuation continuation) {
+        if (continuation != null) continuation.beforeSend(java.util.Collections.<AuditLlmMessage>emptyList());
         SkillEngineConfig config = configService.get();
         SharedModelConfig resolved = modelConfigResolver != null
                 ? (chatModelScope
@@ -350,6 +443,7 @@ public class SkillEngineInvoker {
             failed.setError(resolved.getMessage());
             failed.setErrorCode(resolved.getErrorCode() != null ? resolved.getErrorCode()
                     : ErrorCode.ENGINE_NOT_CONFIGURED.getCode());
+            if (continuation != null) failed.setEvidenceDelivery(continuation.report());
             return failed;
         }
         AuditLlmClient client = clientFor(resolved.getProtocol());
@@ -359,7 +453,8 @@ public class SkillEngineInvoker {
                 chatModelScope && chatModelCallGate != null
                         ? chatModelCallGate.acquire("chat-agent-turn") : null;
         try {
-            return completeTurnWithRetry(client, messages, tools, resolved, config, chatModelScope, listener);
+            return completeTurnWithRetry(client, messages, tools, resolved, config, chatModelScope, listener,
+                    retryProfileFor(chatModelScope), continuation);
         } finally {
             if (chatGateLease != null) {
                 chatGateLease.close();
@@ -372,6 +467,19 @@ public class SkillEngineInvoker {
                                                  JSONArray tools, SharedModelConfig resolved,
                                                  SkillEngineConfig config, boolean chatModelScope,
                                                  StreamDeltaListener listener) {
+        return completeTurnWithRetry(client, messages, tools, resolved, config, chatModelScope, listener,
+                retryProfileFor(chatModelScope));
+    }
+
+    private AuditLlmResult completeTurnWithRetry(AuditLlmClient client, List<AuditLlmMessage> messages,
+            JSONArray tools, SharedModelConfig resolved, SkillEngineConfig config, boolean chatModelScope,
+            StreamDeltaListener listener, RetryProfile retryProfile) {
+        return completeTurnWithRetry(client, messages, tools, resolved, config, chatModelScope, listener, retryProfile, null);
+    }
+
+    private AuditLlmResult completeTurnWithRetry(AuditLlmClient client, List<AuditLlmMessage> messages,
+            JSONArray tools, SharedModelConfig resolved, SkillEngineConfig config, boolean chatModelScope,
+            StreamDeltaListener listener, RetryProfile retryProfile, EvidenceDeliveryLedger.Continuation continuation) {
         AuditLlmRequest request = AuditLlmRequest.builder()
                 .messages(messages)
                 .tools(tools)
@@ -384,7 +492,6 @@ public class SkillEngineInvoker {
                 .apiKey(resolved.getApiKey())
                 .userId("pi-agent")
                 .build();
-        RetryProfile retryProfile = retryProfileFor(chatModelScope);
         int attemptLimit = retryProfile.getMaxRetries();
         for (int attempt = 0; ; attempt++) {
             StreamThinkAnswerSplitter splitter = new StreamThinkAnswerSplitter();
@@ -410,7 +517,9 @@ public class SkillEngineInvoker {
                     }
                 }
             };
+            if (continuation != null) continuation.beforeSend(request.getMessages());
             AuditLlmResult result = client.sendBlocking(request, streamCallback);
+            if (continuation != null && result != null) result.setEvidenceDelivery(continuation.report());
             boolean rateLimited = result.getError() != null
                     && LlmErrorClassifier.isRateLimit(String.valueOf(result.getError()));
             boolean transientError = result.getError() != null

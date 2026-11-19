@@ -75,7 +75,7 @@ class SupplementMethodServiceTest {
     }
 
     @Test
-    void foundFromFrameMethodBlock_withoutArchiveLoad() {
+    void existingSnippetIsRetainedWhenArchiveCannotProveBoundary() {
         CallChainFrame f = frame("com.example.Svc.helper(Ljava/lang/String;)Ljava/lang/String;",
                 "com.example.Svc", "helper", "String helper(String s){ return s; }");
         CallChainAuditContext ctx = baseCtx(f);
@@ -89,7 +89,8 @@ class SupplementMethodServiceTest {
 
         assertEquals(SupplementMethodStatus.FOUND, result.getItems().get(0).getStatus());
         assertEquals("CHUNK_HELPER", result.getSupplementText());
-        verify(extractor, never()).loadFullMethodBlock(any(ProjectArchiveSession.class), any());
+        assertEquals("WINDOW", result.getItems().get(0).getSourceEvidence().getExtent());
+        assertFalse(f.isFullCode());
     }
 
     @Test
@@ -110,11 +111,12 @@ class SupplementMethodServiceTest {
     }
 
     @Test
-    void alreadySent_skipped() {
+    void previouslySentUnprovenSnippetCanBeRequestedAgain() {
         CallChainFrame f = frame("com.example.Foo.bar()V", "com.example.Foo", "bar", "code");
         CallChainAuditContext ctx = baseCtx(f);
         Set<String> already = new LinkedHashSet<>();
         already.add("com.example.Foo.bar()V");
+        when(extractor.buildSupplementCodeBlocks(any())).thenReturn("UNPROVEN_SNIPPET");
 
         SupplementMethodResult result = service.resolve(ctx, archiveSession,
                 SupplementMethodRequest.builder()
@@ -122,11 +124,11 @@ class SupplementMethodServiceTest {
                         .alreadySupplemented(already)
                         .build());
 
-        assertEquals(SupplementMethodStatus.ALREADY_SENT, result.getItems().get(0).getStatus());
-        // 全部已提供时不再静默空补码：返回引导文案让模型基于已有代码收束
-        assertEquals(AuditPromptDefaults.DUPLICATE_REQUESTED_METHODS_GUIDANCE,
-                result.getSupplementText());
-        assertEquals(0, result.getSentThisRound());
+        assertEquals(SupplementMethodStatus.FOUND, result.getItems().get(0).getStatus());
+        assertEquals("UNPROVEN_SNIPPET", result.getSupplementText());
+        assertEquals(1, result.getSentThisRound());
+        assertEquals("WINDOW", result.getItems().get(0).getSourceEvidence().getExtent());
+        assertFalse(f.isFullCode());
     }
 
     /**

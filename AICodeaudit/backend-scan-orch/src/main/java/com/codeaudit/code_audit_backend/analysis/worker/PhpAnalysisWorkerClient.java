@@ -450,6 +450,9 @@ public class PhpAnalysisWorkerClient {
             if (shard == null) {
                 throw new IllegalArgumentException("PHP Worker 分片为空: " + i);
             }
+            if (shard.containsKey("businessRelationFacts") && (i != 0 || !(shard.get("businessRelationFacts") instanceof Map))) {
+                throw new IllegalArgumentException("PHP Worker 业务事实只能由片0提供");
+            }
             Object rawIndex = shard.get("shardIndex");
             Object shardCount = shard.get("shardCount");
             if (!(rawIndex instanceof Number) || ((Number) rawIndex).intValue() != i
@@ -469,6 +472,7 @@ public class PhpAnalysisWorkerClient {
         }
         merged.put("schemaVersion", head.getOrDefault("schemaVersion", "php-facts-v1"));
         merged.put("project", project);
+        if (head.containsKey("businessRelationFacts")) merged.put("businessRelationFacts", head.get("businessRelationFacts"));
         if (head.containsKey("incremental")) {
             merged.put("incremental", head.get("incremental"));
         }

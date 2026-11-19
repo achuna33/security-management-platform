@@ -46,6 +46,13 @@ public class SkillEngineStreamingTurnRunner implements PiAgentLoop.TurnRunner {
     private final String snapshotModel;
     private final String snapshotProvider;
     private final String snapshotBinding;
+    private final SkillEngineInvoker.FrozenAuditModel frozenModel;
+    private long deadlineMillis;
+
+    public SkillEngineStreamingTurnRunner setDeadlineMillis(long deadlineMillis) {
+        this.deadlineMillis = deadlineMillis;
+        return this;
+    }
 
     /** 帽下执行线程池（守护线程——等待方持有全部语义，池只承载被帽住的阻塞调用）。 */
     private static final AtomicInteger THREAD_SEQ = new AtomicInteger();
@@ -69,6 +76,19 @@ public class SkillEngineStreamingTurnRunner implements PiAgentLoop.TurnRunner {
         this.snapshotModel = snapshotModel;
         this.snapshotProvider = snapshotProvider;
         this.snapshotBinding = snapshotBinding;
+        this.frozenModel = null;
+    }
+
+    public SkillEngineStreamingTurnRunner(SkillEngineInvoker invoker, SkillEngineInvoker.FrozenAuditModel frozenModel) {
+        if (frozenModel == null) {
+            throw new IllegalArgumentException("FROZEN_MODEL_REQUIRED");
+        }
+        this.skillEngineInvoker = invoker;
+        this.frozenModel = frozenModel;
+        this.chatModelScope = false;
+        this.snapshotModel = null;
+        this.snapshotProvider = null;
+        this.snapshotBinding = null;
     }
 
     /** 非流式轮次（listener=null，与既有 TurnRunner 行为一致）。 */
@@ -92,9 +112,18 @@ public class SkillEngineStreamingTurnRunner implements PiAgentLoop.TurnRunner {
                                            StreamDeltaListener listener) {
         int turnTimeoutSeconds = skillEngineInvoker != null
                 ? skillEngineInvoker.getAgentTurnTimeoutSeconds() : 0;
-        Callable<AuditLlmResult> call = () -> skillEngineInvoker.completeTurn(
-                messages, toolDefs, listener, chatModelScope,
-                snapshotModel, snapshotProvider, snapshotBinding);
+        if (deadlineMillis > 0) {
+            long remaining = deadlineMillis - System.currentTimeMillis();
+            if (remaining <= 0) {
+                return turnTimeoutResult(0);
+            }
+            int remainingSeconds = (int) Math.max(1, (remaining + 999L) / 1000L);
+            turnTimeoutSeconds = turnTimeoutSeconds > 0 ? Math.min(turnTimeoutSeconds, remainingSeconds) : remainingSeconds;
+        }
+        Callable<AuditLlmResult> call = () -> frozenModel != null
+                ? skillEngineInvoker.completeFrozenTurn(frozenModel, messages, toolDefs, listener)
+                : skillEngineInvoker.completeTurn(messages, toolDefs, listener, chatModelScope,
+                        snapshotModel, snapshotProvider, snapshotBinding);
         if (turnTimeoutSeconds <= 0) {
             try {
                 return call.call();

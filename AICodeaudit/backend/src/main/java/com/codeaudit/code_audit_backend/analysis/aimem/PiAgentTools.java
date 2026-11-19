@@ -29,6 +29,8 @@ import java.util.Set;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 import java.util.zip.ZipInputStream;
+import com.codeaudit.code_audit_backend.audit.ai.evidence.SourceEvidenceBundle;
+import com.codeaudit.code_audit_backend.audit.ai.evidence.EvidenceDeliveryReport;
 
 /**
  * Pi 风格只读工具：read / grep / find / submit_findings。无 bash、无写盘。
@@ -140,6 +142,53 @@ public final class PiAgentTools {
     private int decompileInvocations;
     private boolean submissionNeedsContinuation;
     private boolean finalTurn;
+    private boolean evidenceDeliveryTracking;
+    private String lastRenderedRead;
+    private SourceEvidenceBundle lastReadEvidence;
+
+    public void enableEvidenceDeliveryTracking() { evidenceDeliveryTracking = true; }
+
+    public List<SourceEvidenceBundle> sourceEvidenceForOutput(String output) {
+        return output != null && output.equals(lastRenderedRead) && lastReadEvidence != null
+                ? Collections.singletonList(lastReadEvidence) : Collections.<SourceEvidenceBundle>emptyList();
+    }
+
+    public void applyEvidenceDelivery(EvidenceDeliveryReport report) {
+        if (!evidenceDeliveryTracking) return;
+        for (ToolReceipt receipt : toolReceipts.values()) {
+            if (READ.equals(receipt.kind)) {
+                receipt.deliveryRetained = receipt.sourceReceiptId != null && report != null
+                        && report.getFinalInputReceiptIds().contains(receipt.sourceReceiptId)
+                        && report.getReceipts().containsKey(receipt.sourceReceiptId);
+            }
+        }
+    }
+
+    public Map<String, Object> summaryWithEvidenceDelivery(Map<String, Object> raw, EvidenceDeliveryReport report) {
+        applyEvidenceDelivery(report);
+        Map<String, Object> summary = reconcileSummaryForRuntime(raw == null
+                ? AuditSummaryValidator.forcePartial(null, "Agent has not submitted a complete audit summary") : raw);
+        summary.put("evidenceDelivery", com.alibaba.fastjson2.JSON.toJSON(report));
+        if (auditSummary != null) auditSummary = summary;
+        return summary;
+    }
+
+    private boolean passDeliveryRetained(PassReceipt pass) {
+        if (!evidenceDeliveryTracking) return true;
+        for (String receiptId : pass.receiptIds) {
+            ToolReceipt receipt = toolReceipts.get(receiptId);
+            if (receipt == null || !receipt.deliveryRetained) return false;
+        }
+        return true;
+    }
+
+    private boolean hasSourceDeliveryDebt() {
+        if (!evidenceDeliveryTracking) return false;
+        for (ToolReceipt receipt : toolReceipts.values()) {
+            if (READ.equals(receipt.kind) && !receipt.deliveryRetained) return true;
+        }
+        return false;
+    }
 
     PiAgentTools(Path artifactPath, PiSkillCatalog catalog, int maxFileChars, int maxFindings) {
         this(artifactPath, catalog, maxFileChars, maxFindings, DEFAULT_WALK_CACHE_BYTES);
@@ -347,6 +396,7 @@ public final class PiAgentTools {
     }
 
     private String read(String path, JSONObject args) {
+        lastRenderedRead = null; lastReadEvidence = null;
         if (PiSkillCatalog.isSkillPath(path)) {
             String body = catalog.readVirtual(path);
             return body == null ? "error: skill path not found: " + path : clip(body, MAX_SKILL_CHARS);
@@ -424,7 +474,33 @@ public final class PiAgentTools {
                     Collections.singletonList(relative), completeRead,
                     "lines=" + slice.startLine + "-" + slice.endLine
                             + "/" + slice.totalLines);
-            return addReceiptMarker(result, receiptId);
+            SourceEvidenceBundle source = null;
+            if (!classFile && !artifact.truncated && !slice.body.isEmpty()) {
+                int byteStart = text.substring(0, slice.startOffset).getBytes(StandardCharsets.UTF_8).length;
+                int byteEnd = byteStart + slice.body.getBytes(StandardCharsets.UTF_8).length;
+                SourceEvidenceBundle candidate = SourceEvidenceBundle.fromByteRange(
+                        artifactPath.toAbsolutePath().normalize().toString(), relative, artifact.bytes,
+                        byteStart, byteEnd, Math.max(1, slice.body.length()));
+                if ("FOUND".equals(candidate.getResolution()) && slice.body.equals(candidate.getContent())) {
+                    candidate.setExtent(slice.startOffset == 0 && slice.body.length() == text.length() ? "FILE_COMPLETE" : "WINDOW");
+                    source = candidate;
+                }
+            } else if (!classFile && !artifact.truncated && artifact.bytes.length == 0) {
+                source = SourceEvidenceBundle.fromSource(artifactPath.toAbsolutePath().normalize().toString(), relative,
+                        artifact.bytes, 1, 1, Integer.MAX_VALUE, 1);
+            }
+            ToolReceipt receipt = toolReceipts.get(receiptId);
+            receipt.sourceReceiptId = source == null ? null : source.getDeliveryReceiptId();
+            receipt.deliveryRetained = !evidenceDeliveryTracking;
+            String rendered = addReceiptMarker(result, receiptId);
+            if (source != null) {
+                int newline = rendered.indexOf('\n');
+                String marker = " sourceReceiptId=" + source.getDeliveryReceiptId();
+                rendered = newline < 0 ? rendered + marker
+                        : rendered.substring(0, newline) + marker + rendered.substring(newline);
+            }
+            lastRenderedRead = rendered; lastReadEvidence = source;
+            return rendered;
         } catch (IOException e) {
             unreadFiles.add(relative);
             if (relative.contains("!/")) {
@@ -692,7 +768,7 @@ public final class PiAgentTools {
                 receiptIds.add(receiptId);
             }
             kinds.add(receipt.kind);
-            allComplete = allComplete && receipt.complete;
+            allComplete = allComplete && receipt.complete && receipt.deliveryRetained;
             for (String path : receipt.paths) {
                 if (!discoveredFiles.contains(path)) {
                     return "error: audit_pass receipt " + receiptId
@@ -1378,7 +1454,7 @@ public final class PiAgentTools {
             PassReceipt pass = passReceipts.get(passId);
             JSONObject row = new JSONObject();
             row.put("passId", passId);
-            boolean complete = pass != null && pass.complete;
+            boolean complete = pass != null && pass.complete && passDeliveryRetained(pass);
             row.put("status", complete ? "COMPLETE" : "PARTIAL");
             JSONArray receiptIds = new JSONArray();
             JSONArray paths = new JSONArray();
@@ -1413,6 +1489,8 @@ public final class PiAgentTools {
                     detailPaths.addAll(receipt.paths);
                     detail.put("paths", detailPaths);
                     detail.put("complete", receipt.complete);
+                    detail.put("deliveryRetained", receipt.deliveryRetained);
+                    detail.put("sourceReceiptId", receipt.sourceReceiptId);
                     detail.put("detail", receipt.detail);
                     receiptDetails.add(detail);
                 }
@@ -1490,7 +1568,7 @@ public final class PiAgentTools {
     private boolean allPassesComplete() {
         for (String passId : AUDIT_PASS_IDS) {
             PassReceipt pass = passReceipts.get(passId);
-            if (pass == null || !pass.complete || pass.receiptIds.isEmpty()) {
+            if (pass == null || !pass.complete || pass.receiptIds.isEmpty() || !passDeliveryRetained(pass)) {
                 return false;
             }
         }
@@ -1501,7 +1579,7 @@ public final class PiAgentTools {
         List<String> missing = new ArrayList<String>();
         for (String passId : AUDIT_PASS_IDS) {
             PassReceipt pass = passReceipts.get(passId);
-            if (pass == null || !pass.complete || pass.receiptIds.isEmpty()) {
+            if (pass == null || !pass.complete || pass.receiptIds.isEmpty() || !passDeliveryRetained(pass)) {
                 missing.add(passId);
             }
         }
@@ -1547,6 +1625,11 @@ public final class PiAgentTools {
             return;
         }
         appendArtifactCoverageDebts(summary);
+        if (hasSourceDeliveryDebt()) {
+            summary.put("status", "PARTIAL");
+            addUnresolvedDebt(summary, "source-delivery", "source ranges were not retained in the final model input",
+                    "read the required source ranges again and retain their output before adjudication");
+        }
         if (!"COMPLETE".equalsIgnoreCase(summary.getString("status"))) {
             return;
         }
@@ -1572,6 +1655,7 @@ public final class PiAgentTools {
         return findCalled && rootFindComplete && findCursors.isEmpty() && grepCursors.isEmpty()
                 && !traversalTruncated && !coverageTruncated
                 && artifactCoverageDebts.isEmpty()
+                && !hasSourceDeliveryDebt()
                 && (reviewableFiles.isEmpty() || fullyReadFiles.containsAll(reviewableFiles))
                 && allPassesComplete() && findingEvidenceComplete && semanticScopeComplete;
     }
@@ -2634,14 +2718,15 @@ public final class PiAgentTools {
             int from = i == startIndex ? Math.min(intraLineOffset, line.length()) : 0;
             int available = line.length() - from;
             int newlineLength = i < totalLines - 1 ? 1 : 0;
-            int extra = available + newlineLength + (body.length() == 0 ? 0 : 1);
-            if (body.length() > 0 && body.length() + extra > charLimit) {
+            int extra = available + (i == startIndex ? 0 : 1);
+            if (i > startIndex && body.length() + extra > charLimit) {
                 break;
             }
-            if (body.length() == 0 && (available > charLimit || from > 0)) {
+            if (i == startIndex && (available > charLimit || from > 0)) {
                 // Split (or resume inside) the line and expose a cursor.  This
                 // is a resumable chunk, not an unresolved/dead-end read.
                 int chunkLength = Math.min(available, charLimit);
+                if (chunkLength > 0 && Character.isHighSurrogate(line.charAt(from + chunkLength - 1))) chunkLength--;
                 body.append(line, from, from + chunkLength);
                 actualEnd = i + 1;
                 cursorOffset = globalStartOffset + chunkLength;
@@ -2652,7 +2737,7 @@ public final class PiAgentTools {
                 longLineLength = line.length();
                 break;
             }
-            if (body.length() > 0) {
+            if (i > startIndex) {
                 body.append('\n');
             }
             if (available > 0) {
@@ -2674,7 +2759,8 @@ public final class PiAgentTools {
             out.append("\n[NEXT startLine=").append(actualEnd + 1).append("]\n");
         }
         return new ReadSlice(out.toString(), startIndex + 1, actualEnd, totalLines,
-                longLineChunk, longLineNumber, longLineStart, longLineEnd, longLineLength);
+                longLineChunk, longLineNumber, longLineStart, longLineEnd, longLineLength,
+                body.toString(), globalStartOffset);
     }
 
     private static int lineStartOffset(String[] lines, int lineIndex) {
@@ -3219,10 +3305,12 @@ public final class PiAgentTools {
         private final int longLineStart;
         private final int longLineEnd;
         private final int longLineLength;
+        private final String body;
+        private final int startOffset;
 
         private ReadSlice(String output, int startLine, int endLine, int totalLines,
                           boolean longLineChunk, int longLineNumber, int longLineStart,
-                          int longLineEnd, int longLineLength) {
+                          int longLineEnd, int longLineLength, String body, int startOffset) {
             this.output = output;
             this.startLine = startLine;
             this.endLine = endLine;
@@ -3232,6 +3320,8 @@ public final class PiAgentTools {
             this.longLineStart = longLineStart;
             this.longLineEnd = longLineEnd;
             this.longLineLength = longLineLength;
+            this.body = body;
+            this.startOffset = startOffset;
         }
     }
 
@@ -3362,6 +3452,8 @@ public final class PiAgentTools {
         private final String detail;
         private final List<String> paths = new ArrayList<String>();
         private boolean global;
+        private String sourceReceiptId;
+        private boolean deliveryRetained = true;
 
         private ToolReceipt(String id, String kind, String operationPath,
                             boolean complete, String detail) {

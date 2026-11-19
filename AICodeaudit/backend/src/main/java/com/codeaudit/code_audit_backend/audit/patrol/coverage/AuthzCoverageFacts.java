@@ -8,13 +8,13 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * TODO-212/PR-C（TODO-215）：覆盖事实的 prompt 呈现层——把确定性判定翻译成
- * 「LLM 该做什么」的指令（COVERED=只论证有效性；UNKNOWN=仍须检索自证）。
+ * 同源注册路径观察的呈现层，路径候选不授予运行时适用或有效性资格。
  *
  * <p>纪律：事实注入不裁决——UNKNOWN 文案显式禁止「把矩阵没有当无防护」；
- * COVERED 文案禁止「把注册存在当有效」（control_effective 仍是 LLM 的论证责任）。</p>
+ * control_effective 与实际入口作用域仍须独立核验。</p>
  */
 public final class AuthzCoverageFacts {
+    public static final String VERSION = "legacy-control-observation/2";
 
     private AuthzCoverageFacts() {
     }
@@ -29,7 +29,8 @@ public final class AuthzCoverageFacts {
         for (com.codeaudit.code_audit_backend.scan.inventory.EntryRecord entry : entries) {
             String fact = entryFact(entry, registry);
             if (fact != null) {
-                facts.put(entry.getLogicalId(), fact);
+                String previous = facts.get(entry.getLogicalId());
+                facts.put(entry.getLogicalId(), previous == null ? fact : previous + "\n" + fact);
             }
         }
         return facts;
@@ -43,24 +44,14 @@ public final class AuthzCoverageFacts {
         }
         AuthzCoverageComputer.Verdict verdict =
                 AuthzCoverageComputer.coverageOf(entry.getRoute(), registry);
-        if (verdict.coverage() == AuthzCoverageComputer.Coverage.UNKNOWN) {
-            if (registry.isEmpty() || entry.getRoute() == null || entry.getRoute().trim().isEmpty()) {
-                return null; // 无注册表/无路由：不注入（与未开启时行为一致）
-            }
-            return "【鉴权控制覆盖事实（服务端确定性计算）】coverage=UNKNOWN：提取面"
-                    + "（Spring addInterceptors/@WebFilter/web.xml filter-mapping/security-constraint）"
-                    + "内无覆盖路由 " + entry.getRoute() + " 的注册——这是「提取面内未见」，不是「无防护」；"
-                    + "仍必须用 search_security_config 检索自证（提取面外的框架形态如 sa-token 路由拦截/"
-                    + "自研网关不在矩阵内），按证据裁决。";
-        }
-        StringBuilder sb = new StringBuilder("【鉴权控制覆盖事实（服务端确定性计算，非 LLM 推断）】");
-        sb.append("coverage=").append(verdict.coverage());
-        sb.append("：路由 ").append(entry.getRoute()).append(" 命中注册——");
-        if (verdict.coverage() == AuthzCoverageComputer.Coverage.EXCLUDED) {
-            sb.append("但被显式 exclude 排除（该注册不生效）。覆盖存在性由你用检索证据另行论证"
-                    + "（可能存在提取面外的其他控制层）。");
-            return sb.toString();
-        }
+        if (registry == null) return null;
+        StringBuilder sb = new StringBuilder("【同源控制注册观察（路径候选，不是控制存在性或有效性证明）】");
+        sb.append("observedEntry=").append(LegacyEntryIdentity.key(entry));
+        sb.append(" pathCandidate=").append(verdict.coverage());
+        sb.append(" route=").append(entry.getRoute()).append(" httpMethod=").append(entry.getHttpMethod());
+        sb.append(" extractionState=").append(registry.extractionState());
+        sb.append(" extractionDebts=").append(registry.extractionDebts());
+        sb.append(" applicability=UNRESOLVED control_effective=UNRESOLVED");
         for (AuthzControlRegistry.Registration reg : verdict.matched()) {
             sb.append("\n  - ").append(reg.kind())
                     .append(" include=").append(reg.includePatterns())
@@ -68,9 +59,9 @@ public final class AuthzCoverageFacts {
                             ? "[]" : reg.excludePatterns())
                     .append(" src=").append(reg.sourceRef());
         }
-        sb.append("\n鉴权控制的「存在性与层级」已由上述注册事实确定——你的剩余论证责任是 control_effective：")
-                .append("该拦截器/过滤器是否真正执行鉴权（可被伪造/可选未注入默认放行/顺序错误/仅记录不拦截），")
-                .append("须读取其实现源码（read_source_file）后裁决，不得仅凭注册存在判「不是漏洞」。");
+        sb.append("\n提取面限于有界Java/Spring与Servlet XML文本；UNKNOWN或空表不代表无防护，")
+                .append("EXCLUDED只描述候选模式的排除，不否定其他层。应用初始化、实际作用域、框架匹配语义、")
+                .append("实现路径与适用政策须分别以源码核验，可用search_security_config/read_source_file补证后独立判断。");
         return sb.toString();
     }
 }

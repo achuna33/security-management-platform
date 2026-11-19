@@ -26,6 +26,7 @@ import com.codeaudit.code_audit_backend.repository.EntryPatrolResultRepository;
 import com.codeaudit.code_audit_backend.repository.VulnerabilityRepository;
 import com.codeaudit.code_audit_backend.scan.inventory.EntryInventoryService;
 import com.codeaudit.code_audit_backend.scan.inventory.EntryRecord;
+import com.codeaudit.code_audit_backend.audit.patrol.coverage.LegacyEntryIdentity;
 import com.codeaudit.code_audit_backend.service.ProjectConfigService;
 import com.codeaudit.code_audit_backend.vulnintel.VulnIntelQueryService;
 import lombok.Builder;
@@ -336,8 +337,8 @@ public class EntryPatrolOrchestrator {
         // TODO-212/PR-C/PR-D（TODO-215/216）：批次级辅助事实预计算（单次会话产出覆盖矩阵 +
         // 注解对照两张表，全批次共享；失败=空表——不注入，走现行为）
         BatchAuxFacts auxFacts = computeAuxFacts(projectId, config, entries);
-        java.util.Map<String, String> coverageFacts = auxFacts.coverage;
-        java.util.Map<String, String> contrastFacts = auxFacts.contrast;
+        java.util.Map<String, Integer> logicalMultiplicity = new java.util.HashMap<String, Integer>();
+        for (EntryRecord entry : entries) logicalMultiplicity.merge(entry.getLogicalId(), 1, Integer::sum);
         int concurrency = Math.max(1, Math.min(
                 options.getConcurrency() != null ? options.getConcurrency() : defaultConcurrency,
                 entries.size()));
@@ -414,7 +415,7 @@ public class EntryPatrolOrchestrator {
                     }
                     PatrolEntryResult result;
                     try {
-                        result = patrolOne(parser, config, projectId, entry, systemPrompt, coverageFacts, contrastFacts);
+                        result = patrolOne(parser, config, projectId, entry, systemPrompt, auxFacts);
                     } catch (Exception e) {
                         log.warn("[EntryPatrol] 单入口巡检异常 projectId={} entry={} reason={}",
                                 projectId, entry.getLogicalId(), e.getMessage());
@@ -422,12 +423,12 @@ public class EntryPatrolOrchestrator {
                     }
                     tokensUsed.addAndGet(result.tokens);
                     if ("failed".equals(result.verdict)) {
-                        failedEntries.put(entry.getLogicalId(), entry);
+                        failedEntries.put(LegacyEntryIdentity.key(entry), entry);
                     }
                     // TODO-212/PR-I（TODO-221）：已验证防护论证记忆——rejected（safe）或
                     // sustain（对抗通过）且控制存在且有效时，为覆盖该入口的控制条目记录论证
                     if (patrolMemoryService != null && patrolMemoryService.isEnabled()
-                            && result.parsed != null && auxFacts.controlsByEntry.containsKey(entry.getLogicalId())
+                            && result.parsed != null && auxFacts.controlsByEntry.containsKey(LegacyEntryIdentity.key(entry))
                             && "是".equals(result.parsed.getAuthzPresent())
                             && "是".equals(result.parsed.getControlEffective())
                             && ("rejected".equals(result.verdict)
@@ -435,7 +436,7 @@ public class EntryPatrolOrchestrator {
                                             && result.detail != null && result.detail.contains("对抗复核通过")))) {
                         String summary = result.parsed.getAuthzDetail() != null
                                 ? result.parsed.getAuthzDetail() : result.parsed.getRiskEvidence();
-                        for (AuxControl control : auxFacts.controlsByEntry.get(entry.getLogicalId())) {
+                        for (AuxControl control : auxFacts.controlsByEntry.get(LegacyEntryIdentity.key(entry))) {
                             patrolMemoryService.record(projectId, control.controlKey, control.sourceRef,
                                     control.fileHash, summary, entry.getLogicalId());
                         }
@@ -491,7 +492,7 @@ public class EntryPatrolOrchestrator {
                         }
                         PatrolEntryResult result;
                         try {
-                            result = patrolOne(parser, config, projectId, entry, systemPrompt, coverageFacts, contrastFacts);
+                            result = patrolOne(parser, config, projectId, entry, systemPrompt, auxFacts);
                         } catch (Exception e) {
                             log.warn("[EntryPatrol] 补跑仍异常 entry={} reason={}",
                                     entry.getLogicalId(), e.getMessage());
@@ -501,7 +502,7 @@ public class EntryPatrolOrchestrator {
                         if ("failed".equals(result.verdict)) {
                             return;
                         }
-                        failedEntries.remove(entry.getLogicalId());
+                        failedEntries.remove(LegacyEntryIdentity.key(entry));
                         failed.decrementAndGet();
                         if ("confirmed".equals(result.verdict)) {
                             confirmed.incrementAndGet();
@@ -513,7 +514,8 @@ public class EntryPatrolOrchestrator {
                             skipped.incrementAndGet();
                         }
                         // 补跑成功：落新行成功后顺手清掉首轮 failed 旧行（写端自清理）
-                        if (persistResult(options.getJobId(), projectId, entry, result)) {
+                        if (persistResult(options.getJobId(), projectId, entry, result)
+                                && logicalMultiplicity.get(entry.getLogicalId()) == 1) {
                             cleanupSupersededRows(options.getJobId(), entry);
                         }
                         reporter.onEntryDone(result.logicalId, result.verdict, "补跑: " + result.detail);
@@ -535,18 +537,28 @@ public class EntryPatrolOrchestrator {
 
         // TODO-212/PR-G（TODO-219）：业务流（FLOW）审计单元——批次尾部串行派发（成本闸：
         // max-flows-per-batch + token 预算复用；结论走同一 conclude 链：证据护栏+persistFinding）
+        List<String> flowDebts = new ArrayList<String>();
         if (flowInventoryEnabled && !options.getCancelFlag().get()) {
             int dispatched = 0;
             try (ProjectArchiveSession flowSession = ProjectArchiveSession.open(
                     uploadFilePath, config.getFileUuid(), parser)) {
-                List<com.codeaudit.code_audit_backend.audit.patrol.coverage.EntryFlowExtractor.FlowUnit> flows =
+                com.codeaudit.code_audit_backend.audit.patrol.coverage.EntryFlowExtractor.Extraction flowExtraction =
                         com.codeaudit.code_audit_backend.audit.patrol.coverage.EntryFlowExtractor
-                                .extract(flowSession, entries);
+                                .extractWithDebts(flowSession, entries);
+                flowDebts.addAll(flowExtraction.debts);
+                List<com.codeaudit.code_audit_backend.audit.patrol.coverage.EntryFlowExtractor.FlowUnit> flows = flowExtraction.flows;
                 for (com.codeaudit.code_audit_backend.audit.patrol.coverage.EntryFlowExtractor.FlowUnit flow : flows) {
-                    if (dispatched++ >= maxFlowsPerBatch
+                    if (dispatched >= maxFlowsPerBatch || options.getCancelFlag().get()
                             || tokenBudgetExceeded(options.getTokenBudget(), tokensUsed.get())) {
-                        break;
+                        String reason = options.getCancelFlag().get() ? "FLOW_CANCELLED"
+                                : tokenBudgetExceeded(options.getTokenBudget(), tokensUsed.get())
+                                        ? TOKEN_BUDGET_CIRCUIT_BREAK : "FLOW_DISPATCH_LIMIT";
+                        flowDebts.add(reason + ":" + flow.logicalId);
+                        markSkipped(options, syntheticFlowEntry(flow), reason, skipped, processed,
+                                reporter, entries.size() + flows.size());
+                        continue;
                     }
+                    dispatched++;
                     PatrolEntryResult result = patrolFlow(config, projectId, flow);
                     tokensUsed.addAndGet(result.tokens);
                     persistResult(options.getJobId(), projectId, syntheticFlowEntry(flow), result);
@@ -566,6 +578,7 @@ public class EntryPatrolOrchestrator {
                 log.info("[EntryPatrol] FLOW 单元派发 {} / 提取 {} jobId={}",
                         dispatched, flows.size(), options.getJobId());
             } catch (Exception e) {
+                flowDebts.add("FLOW_EXTRACTION_OR_EXECUTION_ERROR");
                 log.warn("[EntryPatrol] FLOW 单元批次异常（跳过流程巡检）: {}", e.getMessage());
             }
         }
@@ -576,7 +589,10 @@ public class EntryPatrolOrchestrator {
                         : (tokenBudgetExceeded(options.getTokenBudget(), tokensUsed.get())
                                 ? "token 预算熔断收尾" : "完成"),
                 tokensUsed.get(), options.getTokenBudget());
-        reporter.onComplete(summary);
+        JSONObject summaryView = JSONObject.parseObject(summary);
+        summaryView.put("flowDebts", flowDebts);
+        summaryView.put("flowSemanticCoverage", "NOT_MEASURED");
+        reporter.onComplete(summaryView.toJSONString());
     }
 
     /**
@@ -618,6 +634,8 @@ public class EntryPatrolOrchestrator {
             }
             AgentToolbox toolbox = new AgentToolbox()
                     .register(ArchiveSearchTools.searchSecurityConfig(session))
+                    .register(ArchiveSearchTools.grepSource(session))
+                    .register(ArchiveSearchTools.discoverSource(session))
                     .register(ArchiveSearchTools.readSourceFile(session));
             AgentGraphRunner runner = new AgentGraphRunner(
                     new SkillEngineStreamingTurnRunner(skillEngineInvoker), toolbox);
@@ -635,7 +653,7 @@ public class EntryPatrolOrchestrator {
             }
             return conclude(projectId, syntheticFlowEntry(flow), outcome,
                     System.currentTimeMillis() - startedAt, config,
-                    java.util.Collections.<String, String>emptyMap(), null);
+                    null, null);
         } catch (Exception e) {
             return new PatrolEntryResult(flow.logicalId, "failed", e.getMessage(), 0);
         }
@@ -667,13 +685,29 @@ public class EntryPatrolOrchestrator {
         final java.util.Map<String, String> contrast;
         /** logicalId → 覆盖该入口的控制条目（key/sourceRef/fileHash）——记忆记录侧。 */
         final java.util.Map<String, java.util.List<AuxControl>> controlsByEntry;
+        final String sourceFingerprint;
+        final String failureReason;
 
         BatchAuxFacts(java.util.Map<String, String> coverage, java.util.Map<String, String> contrast,
                       java.util.Map<String, java.util.List<AuxControl>> controlsByEntry) {
+            this(coverage, contrast, controlsByEntry, null, null);
+        }
+
+        BatchAuxFacts(java.util.Map<String, String> coverage, java.util.Map<String, String> contrast,
+                      java.util.Map<String, java.util.List<AuxControl>> controlsByEntry,
+                      String sourceFingerprint, String failureReason) {
             this.coverage = coverage != null ? coverage : java.util.Collections.<String, String>emptyMap();
             this.contrast = contrast != null ? contrast : java.util.Collections.<String, String>emptyMap();
             this.controlsByEntry = controlsByEntry != null
                     ? controlsByEntry : java.util.Collections.<String, java.util.List<AuxControl>>emptyMap();
+            this.sourceFingerprint = sourceFingerprint;
+            this.failureReason = failureReason;
+        }
+
+        void requireSource(ProjectArchiveSession session) throws java.io.IOException {
+            if (failureReason != null) throw new java.io.IOException(failureReason);
+            if (sourceFingerprint != null && !sourceFingerprint.equals(session.verifySourceIdentity().fingerprint()))
+                throw new java.io.IOException("LEGACY_AUX_SOURCE_CHANGED");
         }
     }
 
@@ -704,34 +738,39 @@ public class EntryPatrolOrchestrator {
         if (!coverageFactsInjectionEnabled && !contrastInjectionEnabled && !memoryEnabled) {
             return new BatchAuxFacts(null, null, null);
         }
-        java.util.Map<String, String> coverage = java.util.Collections.emptyMap();
+        java.util.Map<String, String> coverage = new java.util.LinkedHashMap<String, String>();
         java.util.Map<String, String> contrast = java.util.Collections.emptyMap();
         java.util.Map<String, java.util.List<AuxControl>> controlsByEntry =
                 new java.util.LinkedHashMap<String, java.util.List<AuxControl>>();
         try (ProjectArchiveSession session = ProjectArchiveSession.open(
                 uploadFilePath, config.getFileUuid(), new DefaultCodeParser())) {
+            String fingerprint = session.verifySourceIdentity().fingerprint();
             com.codeaudit.code_audit_backend.scan.inventory.AuthzControlRegistry registry =
                     coverageFactsInjectionEnabled || memoryEnabled
                             ? com.codeaudit.code_audit_backend.scan.inventory.AuthzControlRegistry.extract(session)
                             : com.codeaudit.code_audit_backend.scan.inventory.AuthzControlRegistry.empty();
-            if (coverageFactsInjectionEnabled && !registry.isEmpty()) {
-                coverage = com.codeaudit.code_audit_backend.audit.patrol.coverage.AuthzCoverageFacts
-                        .batchFacts(entries, registry);
-                log.info("[EntryPatrol] 覆盖事实：注册 {} 条，可判定入口 {} / {}",
+            if (coverageFactsInjectionEnabled) {
+                for (EntryRecord entry : entries) coverage.put(LegacyEntryIdentity.key(entry),
+                        "sourceBinding=SOURCE_ONLY sourceFingerprint=" + fingerprint + "\n"
+                                + com.codeaudit.code_audit_backend.audit.patrol.coverage.AuthzCoverageFacts.entryFact(entry, registry));
+                log.info("[EntryPatrol] 注册路径观察：注册 {} 条，已呈现观察入口 {} / {}",
                         registry.registrations().size(), coverage.size(), entries.size());
             }
             if (memoryEnabled && !registry.isEmpty()) {
-                coverage = foldMemoryHints(projectId, session, registry, entries, coverage, controlsByEntry);
+                coverage = foldMemoryHints(projectId, session, registry, entries, coverage, controlsByEntry, fingerprint);
             }
             if (contrastInjectionEnabled) {
                 contrast = com.codeaudit.code_audit_backend.audit.patrol.coverage.AuthzAnnotationMatrix
-                        .extractContrastFacts(session, entries);
+                        .variantContrastFacts(com.codeaudit.code_audit_backend.audit.patrol.coverage.AuthzAnnotationMatrix.extract(session, entries));
                 log.info("[EntryPatrol] 标注对照：不一致组入口 {} / {}", contrast.size(), entries.size());
             }
+            if (!fingerprint.equals(session.verifySourceIdentity().fingerprint()))
+                throw new java.io.IOException("LEGACY_AUX_SOURCE_CHANGED");
+            return new BatchAuxFacts(coverage, contrast, controlsByEntry, fingerprint, null);
         } catch (Exception e) {
-            log.warn("[EntryPatrol] 批次辅助事实计算失败（跳过注入，走现行为）: {}", e.getMessage());
+            log.warn("[EntryPatrol] 批次辅助事实来源不可验证（保留失败，不沿用旧材料）: {}", e.getMessage());
+            return new BatchAuxFacts(null, null, null, null, "LEGACY_AUX_SOURCE_UNAVAILABLE");
         }
-        return new BatchAuxFacts(coverage, contrast, controlsByEntry);
     }
 
     /** PR-I：记忆提示折叠进覆盖事实（无覆盖事实时提示独立成段），并产出记录侧控制映射。 */
@@ -739,7 +778,7 @@ public class EntryPatrolOrchestrator {
             Long projectId, ProjectArchiveSession session,
             com.codeaudit.code_audit_backend.scan.inventory.AuthzControlRegistry registry,
             List<EntryRecord> entries, java.util.Map<String, String> coverage,
-            java.util.Map<String, java.util.List<AuxControl>> controlsByEntry) {
+            java.util.Map<String, java.util.List<AuxControl>> controlsByEntry, String sourceFingerprint) {
         // 注册条目源文件指纹（失效锚）：文件不可读=无指纹（记忆恒不失效也不命中——保守）
         java.util.Map<String, String> hashByControl = new java.util.LinkedHashMap<String, String>();
         java.util.Map<String, String> hashByFile = new java.util.LinkedHashMap<String, String>();
@@ -751,8 +790,9 @@ public class EntryPatrolOrchestrator {
                     ? reg.sourceRef().substring(0, reg.sourceRef().lastIndexOf(":L")) : reg.sourceRef();
             String hash = hashByFile.get(file);
             if (hash == null && file != null) {
-                String text = session.readEntryText(file, 64 * 1024);
-                hash = text != null ? Integer.toHexString(text.hashCode()) : null;
+                String text = session.readEntryText(file, 512 * 1024);
+                hash = text != null ? com.codeaudit.code_audit_backend.audit.ai.evidence.SourceEvidenceBundle.sha256(
+                        text.getBytes(java.nio.charset.StandardCharsets.UTF_8)) : null;
                 hashByFile.put(file, hash);
             }
             hashByControl.put(key, hash);
@@ -770,22 +810,25 @@ public class EntryPatrolOrchestrator {
             String hint = null;
             for (com.codeaudit.code_audit_backend.scan.inventory.AuthzControlRegistry.Registration reg
                     : verdict.matched()) {
+                String legacyKey = com.codeaudit.code_audit_backend.audit.patrol.coverage.PatrolMemoryService.controlKey(reg);
                 String key = com.codeaudit.code_audit_backend.audit.patrol.coverage.PatrolMemoryService
-                        .controlKey(reg);
-                controls.add(new AuxControl(key, reg.sourceRef(), hashByControl.get(key)));
+                        .scopedControlKey(sourceFingerprint, LegacyEntryIdentity.key(entry), reg);
+                String hash = hashByControl.get(legacyKey);
+                if (hash == null) continue;
+                controls.add(new AuxControl(key, reg.sourceRef(), hash));
                 if (hint == null) {
                     com.codeaudit.code_audit_backend.audit.patrol.coverage.PatrolMemoryService.MemoryEntry hit =
-                            patrolMemoryService.validHit(projectId, key, hashByControl.get(key));
+                            patrolMemoryService.validHit(projectId, key, hash);
                     if (hit != null) {
                         hint = com.codeaudit.code_audit_backend.audit.patrol.coverage.PatrolMemoryService
                                 .hintText(hit);
                     }
                 }
             }
-            controlsByEntry.put(entry.getLogicalId(), controls);
+            controlsByEntry.put(LegacyEntryIdentity.key(entry), controls);
             if (hint != null) {
-                String base = merged.get(entry.getLogicalId());
-                merged.put(entry.getLogicalId(), base != null ? base + "\n" + hint : hint);
+                String base = merged.get(LegacyEntryIdentity.key(entry));
+                merged.put(LegacyEntryIdentity.key(entry), base != null ? base + "\n" + hint : hint);
             }
         }
         log.info("[EntryPatrol] 防护记忆：命中提示入口 {}，可记录控制映射入口 {}",
@@ -837,11 +880,12 @@ public class EntryPatrolOrchestrator {
     /** 单入口巡检：独立归档会话（ZipFile 读取串行化）→ Agent 循环 → 守门 → 落库。 */
     private PatrolEntryResult patrolOne(CodeParser parser, ProjectConfigDTO config,
                                         Long projectId, EntryRecord entry, String systemPrompt,
-                                        java.util.Map<String, String> coverageFacts,
-                                        java.util.Map<String, String> contrastFacts) {
+                                        BatchAuxFacts auxFacts) {
         long startedAt = System.currentTimeMillis();
         try (ProjectArchiveSession session = ProjectArchiveSession.open(
                 uploadFilePath, config.getFileUuid(), parser)) {
+            auxFacts.requireSource(session);
+            String coverageFact = auxFacts.coverage.get(LegacyEntryIdentity.key(entry));
             String source = session.readEntryText(entry.getFilePath(), MAX_ENTRY_SOURCE_CHARS);
             if (source == null) {
                 // round2 修复（miss-analysis 杠杆 3）：大文件超限→按入口锚点行窗口化读取，
@@ -874,6 +918,8 @@ public class EntryPatrolOrchestrator {
                             .resolveForSkill(skillId, patternOverridesEnabled);
             AgentToolbox toolbox = new AgentToolbox()
                     .register(ArchiveSearchTools.searchSecurityConfig(session, patternLibrary))
+                    .register(ArchiveSearchTools.grepSource(session))
+                    .register(ArchiveSearchTools.discoverSource(session))
                     .register(ArchiveSearchTools.readSourceFile(session))
                     .register(SastSensorTools.runSastRules(vulnerabilityRepository, projectId,
                             unitScopeFiles, sensorBudget))
@@ -885,11 +931,11 @@ public class EntryPatrolOrchestrator {
             NativeAgentOutcome outcome = null;
             for (int attempt = 0; attempt < 3 && outcome == null; attempt++) {
                 try {
+                    auxFacts.requireSource(session);
                     outcome = runner.run(systemPrompt,
                             EntryPatrolPrompts.projectMetaLine(config)
                                     + EntryPatrolPrompts.buildUserPrompt(entry, source, serviceText,
-                                    coverageFacts != null ? coverageFacts.get(entry.getLogicalId()) : null,
-                                    contrastFacts != null ? contrastFacts.get(entry.getLogicalId()) : null),
+                                    coverageFact, auxFacts.contrast.get(LegacyEntryIdentity.key(entry))),
                             PiScenePolicy.forInspection(effectiveMaxTurns), null, null, null);
                 } catch (Exception llmEx) {
                     if (attempt == 0) {
@@ -907,8 +953,9 @@ public class EntryPatrolOrchestrator {
                     }
                 }
             }
+            auxFacts.requireSource(session);
             return conclude(projectId, entry, outcome, System.currentTimeMillis() - startedAt,
-                    config, coverageFacts, session);
+                    config, coverageFact, session);
         } catch (Exception e) {
             return new PatrolEntryResult(entry.getLogicalId(), "failed", e.getMessage(), 0);
         }
@@ -998,7 +1045,7 @@ public class EntryPatrolOrchestrator {
 
     private PatrolEntryResult conclude(Long projectId, EntryRecord entry, NativeAgentOutcome outcome,
                                        long durationMs, ProjectConfigDTO config,
-                                       java.util.Map<String, String> coverageFacts,
+                                       String coverageFact,
                                        ProjectArchiveSession session) {
         long tokens = outcome != null ? Math.max(0, outcome.getTokensIn()) + Math.max(0, outcome.getTokensOut()) : 0;
         if (outcome == null || !outcome.hasAnswer() || outcome.getFullAnswer() == null) {
@@ -1033,7 +1080,7 @@ public class EntryPatrolOrchestrator {
             AdversarialRecheckService.RecheckResult recheck = adversarialRecheckService.recheck(
                     config, entry, conclusionSummary(parsed),
                     parsed.getEvidenceRefs().isEmpty() ? null : JSON.toJSONString(parsed.getEvidenceRefs()),
-                    coverageFacts != null ? coverageFacts.get(entry.getLogicalId()) : null);
+                    coverageFact, session == null ? null : sourceFingerprint(session));
             tokens += recheck.tokens;
             if (recheck.isOverturn()) {
                 log.info("[EntryPatrol] 对抗复核推翻一审（降级复核不落库）entry={} missedControl={}",
@@ -1046,12 +1093,23 @@ public class EntryPatrolOrchestrator {
                 adversarialNote = "[对抗复核通过] ";
             }
         }
+        if (session != null) {
+            try { session.verifySourceIdentity(); }
+            catch (java.io.IOException exception) {
+                return new PatrolEntryResult(entry.getLogicalId(), "review", "LEGACY_SOURCE_CHANGED_BEFORE_PUBLICATION", tokens, durationMs, parsed, null);
+            }
+        }
         Long vulnerabilityId = persistFinding(session, projectId, entry, parsed);
         return new PatrolEntryResult(entry.getLogicalId(), "confirmed",
                 adversarialNote != null ? adversarialNote + parsed.getCategory()
                         + " " + firstLine(parsed.getRiskEvidence())
                         : parsed.getCategory() + " " + firstLine(parsed.getRiskEvidence()),
                 tokens, durationMs, parsed, vulnerabilityId);
+    }
+
+    private static String sourceFingerprint(ProjectArchiveSession session) {
+        try { return session.verifySourceIdentity().fingerprint(); }
+        catch (java.io.IOException exception) { return "SOURCE_UNAVAILABLE"; }
     }
 
     /** 对抗复核喂给反驳者的一审结论摘要（不含思考过程——防锚定）。 */

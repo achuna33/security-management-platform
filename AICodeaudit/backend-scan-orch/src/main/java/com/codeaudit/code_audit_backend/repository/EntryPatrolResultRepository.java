@@ -79,8 +79,7 @@ public interface EntryPatrolResultRepository extends JpaRepository<EntryPatrolRe
             + "AND r.verdict IN :verdicts AND r.category IN :categories "
             + "AND r.deepVerdict IS NULL "
             + "AND r.id = (SELECT MAX(r2.id) FROM EntryPatrolResult r2 "
-            + "WHERE r2.projectId = :projectId AND r2.logicalId = r.logicalId "
-            + "AND r2.verdict IN :verdicts AND r2.category IN :categories) "
+            + "WHERE r2.projectId = :projectId AND r2.logicalId = r.logicalId) "
             + "ORDER BY r.id ASC")
     List<EntryPatrolResult> findDeepAuditCandidates(@Param("projectId") Long projectId,
                                                     @Param("verdicts") List<String> verdicts,

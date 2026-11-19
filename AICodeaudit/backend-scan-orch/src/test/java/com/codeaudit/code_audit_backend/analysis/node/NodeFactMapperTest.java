@@ -10,8 +10,21 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class NodeFactMapperTest {
+
+    @Test
+    void sourceBoundBusinessFactsSurviveProductionResultMappingAndSnapshotCombination() throws Exception {
+        Map<String, Object> business = new HashMap<String, Object>(); business.put("schemaVersion", "node-express-prisma-facts/1");
+        Map<String, Object> facts = new HashMap<String, Object>(); facts.put("schemaVersion", "node-facts-v1"); facts.put("businessRelationFacts", business);
+        Map<String, Object> envelope = new HashMap<String, Object>(); envelope.put("facts", facts);
+        AnalysisResult result = NodeFactMapper.toResult("node-run", NodeFactMapper.extractFacts(envelope));
+        assertEquals(business, result.getBusinessRelationFacts());
+        assertEquals(business, com.codeaudit.code_audit_backend.audit.ai.evidence.AuditWorkerFacts.combine(result.getCallGraph(), result.getBusinessRelationFacts()).get("businessRelationFacts"));
+        envelope.put("businessRelationFacts", Collections.singletonMap("schemaVersion", "different/1"));
+        assertThrows(java.io.IOException.class, () -> NodeFactMapper.extractFacts(envelope));
+    }
 
     @Test
     void copiesStaticScoreBreakdownWithoutBasePercent() {

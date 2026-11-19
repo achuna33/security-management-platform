@@ -42,6 +42,10 @@ public final class NodeFactMapper {
                 throw new java.io.IOException("NODE worker top-level findings disagree with facts.findings");
             }
         }
+        if (facts != null && envelopeOrFacts.get("businessRelationFacts") != null
+                && !envelopeOrFacts.get("businessRelationFacts").equals(facts.get("businessRelationFacts"))) {
+            throw new java.io.IOException("NODE worker top-level business facts disagree with facts.businessRelationFacts");
+        }
         return facts != null ? facts : envelopeOrFacts;
     }
 
@@ -104,6 +108,7 @@ public final class NodeFactMapper {
                 .analyzerVersion("node-analysis-worker/1")
                 .findings(findings)
                 .callGraph(callGraph)
+                .businessRelationFacts(facts.get("businessRelationFacts") instanceof Map ? (Map<String, Object>) facts.get("businessRelationFacts") : null)
                 .warnings(warnings)
                 .build();
     }

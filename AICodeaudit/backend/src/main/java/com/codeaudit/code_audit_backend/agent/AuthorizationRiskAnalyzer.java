@@ -193,22 +193,22 @@ public class AuthorizationRiskAnalyzer implements SecurityAgentAnalyzer {
             boolean sensitiveEndpoint = isSensitiveEndpoint(signature, methodName);
             String mapping = mappingType(line);
 
-            if (StringUtils.hasText(idParameter) && resourceAccess
-                    && !strongAuthorization && !accessCheck) {
+            if (StringUtils.hasText(idParameter) && resourceAccess) {
                 int sinkLine = resourceLocation.lineOr(i + 1);
                 Map<String, Object> evidence = SecurityAgentCandidateSupport.evidence(
                         "resource-id-without-scope-check", sinkLine);
                 addLocationEvidence(evidence, i + 1, sinkLine, signatureEnd + 1,
                         bodyEnd + 1, methodName, mapping, authorization);
                 evidence.put("resourceParameter", idParameter);
+                evidence.put("authorizationObserved", strongAuthorization || accessCheck);
+                evidence.put("requiredDimensions", java.util.Arrays.asList("OBJECT", "TENANT"));
                 addSinkEvidence(evidence, resourceLocation);
                 add(findings, SecurityAgentCandidateSupport.candidate(
                         context, module(), "AUTHZ_OBJECT_SCOPE_NOT_ENFORCED",
                         source.getPath(), sinkLine, methodName + "|" + idParameter,
-                        "资源标识直接进入业务操作但未观察到对象级授权",
-                        "HIGH", 0.92D,
-                        "接口接收资源 ID 并据此查询、修改或删除数据，但方法或类上未观察到"
-                                + "足够的授权约束，方法体中也未识别到所有者、租户或权限校验。",
+                        "资源操作的主体、对象与租户范围核查",
+                        "HIGH", strongAuthorization || accessCheck ? 0.75D : 0.92D,
+                        "接口接收资源标识并调用业务操作；控制标记与实际资源范围的绑定需结合实现独立核查。",
                         "在解析最终资源后，使用当前登录主体执行项目、租户或所有者范围校验；"
                                 + "不要仅依赖资源 ID 难以猜测或仅验证已登录。",
                         evidence));
@@ -216,8 +216,7 @@ public class AuthorizationRiskAnalyzer implements SecurityAgentAnalyzer {
             }
 
             String controlledIdentity = resolveControlledIdentity(signature, body);
-            if (StringUtils.hasText(controlledIdentity)
-                    && !strongAuthorization && !accessCheck) {
+            if (StringUtils.hasText(controlledIdentity)) {
                 AuthzLocation identityLocation = findControlledIdentityLine(
                         lines, signatureEnd, bodyEnd, controlledIdentity);
                 int sinkLine = identityLocation.lineOr(i + 1);
@@ -226,6 +225,7 @@ public class AuthorizationRiskAnalyzer implements SecurityAgentAnalyzer {
                 addLocationEvidence(evidence, i + 1, sinkLine, signatureEnd + 1,
                         bodyEnd + 1, methodName, mapping, authorization);
                 evidence.put("identityParameter", controlledIdentity);
+                evidence.put("authorizationObserved", strongAuthorization || accessCheck);
                 addSinkEvidence(evidence, identityLocation);
                 add(findings, SecurityAgentCandidateSupport.candidate(
                         context, module(), "AUTHZ_CLIENT_CONTROLLED_IDENTITY",

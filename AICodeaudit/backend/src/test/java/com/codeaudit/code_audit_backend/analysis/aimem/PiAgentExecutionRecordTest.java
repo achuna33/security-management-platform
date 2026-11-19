@@ -194,6 +194,26 @@ class PiAgentExecutionRecordTest {
         assertEquals("AGENT_NOT_SUBMITTED", ofType("RUN_END").get(0).getPayload().get("errorCode"));
     }
 
+    @Test
+    void realAuditorHandoffIncludesContentFreeCommonReceiptInPersistableSummary() throws Exception {
+        java.nio.file.Files.write(artifact.resolve("Policy.py"),
+                "check(用户)\r\n".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        when(invoker.completeTurn(anyList(), any(), isNull())).thenReturn(
+                response("source-read", "read", "{\"path\":\"/target/Policy.py\"}"), submit());
+        PiAgentAuditor.AiMemAgentOutcome outcome = auditor.runOutcome(request, artifact, null, context,
+                new ArrayList<AuditLlmMessage>());
+        assertTrue(outcome.isSubmitted());
+        com.alibaba.fastjson2.JSONObject persisted = com.alibaba.fastjson2.JSON.parseObject(
+                com.alibaba.fastjson2.JSON.toJSONString(outcome.getAuditSummary()));
+        com.alibaba.fastjson2.JSONObject report = persisted.getJSONObject("evidenceDelivery");
+        assertNotNull(report);
+        assertEquals(1, report.getJSONObject("receipts").size());
+        assertEquals(1, report.getJSONArray("finalInputReceiptIds").size());
+        assertFalse(report.getBooleanValue("snapshotBound"));
+        assertFalse(report.toJSONString().contains("check(用户)"));
+        assertTrue(report.getJSONArray("limitations").contains("SOURCE_SNAPSHOT_UNBOUND"));
+    }
+
     private List<AgentExecutionEventRecord> ofType(String type) {
         return events.stream().filter(event -> type.equals(event.getEventType())).collect(Collectors.toList());
     }

@@ -79,18 +79,19 @@ type AnalysisResult struct {
 	AnalyzerVersion string        `json:"analyzerVersion"`
 	// AnalysisLevel 能力分级（GO-003）：AST_HEURISTIC / TYPE_AWARE / SSA_AWARE，
 	// 结果与 UI 按该级别解读，未实现能力不得宣称高精度。
-	AnalysisLevel     string                      `json:"analysisLevel,omitempty"`
-	ModelPackVersion  string                      `json:"modelPackVersion"`
-	Profile           string                      `json:"profile"`
-	RequestedEngine   string                      `json:"requestedEngine"`
-	EffectiveEngine   string                      `json:"effectiveEngine"`
-	DegradedReason    string                      `json:"degradedReason,omitempty"`
-	Findings          []UnifiedFinding            `json:"findings"`
-	Metrics           AnalysisMetrics             `json:"metrics"`
-	Artifacts         map[string]any              `json:"artifacts,omitempty"`
-	CallGraph         map[string]any              `json:"callGraph"`
-	Warnings          []AnalysisWarning           `json:"warnings"`
-	LegacyRuleResults map[string][]map[string]any `json:"legacyRuleResults"`
+	AnalysisLevel         string                      `json:"analysisLevel,omitempty"`
+	ModelPackVersion      string                      `json:"modelPackVersion"`
+	Profile               string                      `json:"profile"`
+	RequestedEngine       string                      `json:"requestedEngine"`
+	EffectiveEngine       string                      `json:"effectiveEngine"`
+	DegradedReason        string                      `json:"degradedReason,omitempty"`
+	Findings              []UnifiedFinding            `json:"findings"`
+	Metrics               AnalysisMetrics             `json:"metrics"`
+	Artifacts             map[string]any              `json:"artifacts,omitempty"`
+	CallGraph             map[string]any              `json:"callGraph"`
+	BusinessRelationFacts map[string]any              `json:"businessRelationFacts,omitempty"`
+	Warnings              []AnalysisWarning           `json:"warnings"`
+	LegacyRuleResults     map[string][]map[string]any `json:"legacyRuleResults"`
 }
 
 type AnalysisMetrics struct {
@@ -170,19 +171,34 @@ type EvidenceStep struct {
 }
 
 type GraphNode struct {
-	ID              string `json:"id"`
-	LogicalID       string `json:"logicalId"`
-	Name            string `json:"name"`
-	ClassName       string `json:"className"`
-	Signature       string `json:"signature"`
-	Language        string `json:"language"`
-	File            string `json:"file"`
-	StartLine       int    `json:"startLine"`
-	EndLine         int    `json:"endLine"`
-	PackageName     string `json:"packageName"`
-	ReceiverType    string `json:"receiverType,omitempty"`
-	ModulePath      string `json:"modulePath"`
-	SyntheticReason string `json:"syntheticReason,omitempty"`
+	SourceBoundary  *SourceMethodBoundary `json:"sourceBoundary,omitempty"`
+	ID              string                `json:"id"`
+	LogicalID       string                `json:"logicalId"`
+	Name            string                `json:"name"`
+	ClassName       string                `json:"className"`
+	Signature       string                `json:"signature"`
+	Language        string                `json:"language"`
+	File            string                `json:"file"`
+	StartLine       int                   `json:"startLine"`
+	EndLine         int                   `json:"endLine"`
+	PackageName     string                `json:"packageName"`
+	ReceiverType    string                `json:"receiverType,omitempty"`
+	ModulePath      string                `json:"modulePath"`
+	SyntheticReason string                `json:"syntheticReason,omitempty"`
+}
+
+type SourceMethodBoundary struct {
+	ContractVersion  int    `json:"contractVersion"`
+	File             string `json:"file"`
+	MethodName       string `json:"methodName"`
+	QualifiedName    string `json:"qualifiedName"`
+	SourceSha256     string `json:"sourceSha256"`
+	ByteStart        int    `json:"byteStart"`
+	ByteEndExclusive int    `json:"byteEndExclusive"`
+	Parser           string `json:"parser"`
+	ParserVersion    string `json:"parserVersion"`
+	ParseStatus      string `json:"parseStatus"`
+	BodyState        string `json:"bodyState"`
 }
 
 type GraphEdge struct {

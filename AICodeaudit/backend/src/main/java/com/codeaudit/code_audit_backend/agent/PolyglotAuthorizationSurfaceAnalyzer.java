@@ -90,9 +90,7 @@ public class PolyglotAuthorizationSurfaceAnalyzer implements SecurityAgentAnalyz
                 continue;
             }
             String window = join(lines, Math.max(0, i - 8), Math.min(lines.size() - 1, i + 16));
-            if (hasAuthGuard(window)) {
-                continue;
-            }
+            boolean guardObserved = hasAuthGuard(window);
             int sinkLine = findSinkLine(lines, i, route);
             boolean stateChanging = isStateChanging(route.method);
             boolean sensitive = isSensitive(route.path, window);
@@ -112,18 +110,18 @@ public class PolyglotAuthorizationSurfaceAnalyzer implements SecurityAgentAnalyz
             evidence.put("mapping", route.path);
             evidence.put("entryLine", i + 1);
             evidence.put("sinkLine", sinkLine);
-            evidence.put("authorizationGuard", "not-observed");
+            evidence.put("authorizationGuard", guardObserved ? "observed" : "not-observed");
+            evidence.put("requiredDimensions", java.util.Arrays.asList("ACTION", "OBJECT", "TENANT"));
             evidence.put("detectedSink", stateChanging ? "state-changing-route" : "sensitive-route");
             evidence.put("routeWindowLineCount", 25);
             evidence.put("evidenceLevel", SecurityAgentEvidenceLevel.E2.value());
             add(findings, SecurityAgentCandidateSupport.candidate(
                     context, module(), ruleKey, source.getPath(), sinkLine,
                     route.framework + "|" + route.method + "|" + route.path,
-                    stateChanging ? "多语言写接口缺少明显授权约束" : "多语言敏感接口缺少明显授权约束",
+                    stateChanging ? "多语言写入口控制与资源范围核查" : "多语言入口控制作用域核查",
                     stateChanging ? "HIGH" : "MEDIUM",
                     stateChanging ? 0.78D : 0.72D,
-                    "在 " + route.framework + " 路由入口附近未观察到认证、角色、权限或资源范围 Guard，"
-                            + "可能导致非 Java 服务中的越权访问。",
+                    "在 " + route.framework + " 中定位到路由与业务窗口；控制标记是否存在不能单独判定资源范围，需核查实现与挂载。",
                     "为该路由配置认证中间件/装饰器，并在业务处理函数内按当前主体执行角色、租户或对象级授权。",
                     evidence));
         }

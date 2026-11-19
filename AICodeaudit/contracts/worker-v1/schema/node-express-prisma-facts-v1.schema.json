@@ -1,0 +1,70 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "worker-v1/node-express-prisma-facts-v1.schema.json",
+  "title": "Source-bound Express registration and Prisma operation candidates",
+  "type": "object", "additionalProperties": false,
+  "required": ["schemaVersion", "adapterVersion", "completeness", "resources", "operations", "routes", "discoveryDebts"],
+  "properties": {
+    "schemaVersion": {"const": "node-express-prisma-facts/1"},
+    "adapterVersion": {"const": "node-express-prisma/1"},
+    "completeness": {"const": "PARTIAL"},
+    "resources": {"type": "array", "maxItems": 4096, "items": {"$ref": "#/definitions/resource"}},
+    "operations": {"type": "array", "maxItems": 10000, "items": {"$ref": "#/definitions/operation"}},
+    "routes": {"type": "array", "maxItems": 5000, "items": {"$ref": "#/definitions/route"}},
+    "discoveryDebts": {"type": "array", "maxItems": 500, "items": {"type": "string", "minLength": 1, "maxLength": 512}}
+  },
+  "definitions": {
+    "source": {
+      "type": "object", "additionalProperties": false,
+      "required": ["file", "sourceSha256", "byteStart", "byteEndExclusive", "line", "column", "endLine", "endColumnExclusive", "nodeKind"],
+      "properties": {
+        "file": {"type": "string", "minLength": 1, "maxLength": 1024},
+        "sourceSha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "byteStart": {"type": "integer", "minimum": 0}, "byteEndExclusive": {"type": "integer", "minimum": 1},
+        "line": {"type": "integer", "minimum": 1}, "column": {"type": "integer", "minimum": 1},
+        "endLine": {"type": "integer", "minimum": 1}, "endColumnExclusive": {"type": "integer", "minimum": 1},
+        "nodeKind": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9]{0,63}$"}
+      }
+    },
+    "nullableSource": {"anyOf": [{"$ref": "#/definitions/source"}, {"type": "null"}]},
+    "identifier": {"type": "string", "minLength": 1, "maxLength": 256},
+    "handlerRef": {"type": "string", "minLength": 1, "maxLength": 2048},
+    "resource": {
+      "type": "object", "additionalProperties": false,
+      "required": ["resourceId", "clientName", "delegate", "clientSource", "importSource"],
+      "properties": {
+        "resourceId": {"type": "string", "pattern": "^node-prisma:[0-9a-f]{64}$"},
+        "clientName": {"$ref": "#/definitions/identifier"}, "delegate": {"$ref": "#/definitions/identifier"},
+        "clientSource": {"$ref": "#/definitions/source"}, "importSource": {"$ref": "#/definitions/source"}
+      }
+    },
+    "operation": {
+      "type": "object", "additionalProperties": false,
+      "required": ["operationId", "resourceId", "api", "handlerRef", "handlerName", "handlerLine", "handlerSource", "source", "argumentSource", "whereSource", "dataSource", "awaited", "relationship"],
+      "properties": {
+        "operationId": {"type": "string", "pattern": "^node-prisma-op:[0-9a-f]{64}$"},
+        "resourceId": {"type": "string", "pattern": "^node-prisma:[0-9a-f]{64}$"},
+        "api": {"enum": ["findUnique", "findUniqueOrThrow", "findFirst", "findFirstOrThrow", "findMany", "update", "updateMany", "delete", "deleteMany", "create", "createMany", "upsert", "count"]},
+        "handlerRef": {"$ref": "#/definitions/handlerRef"}, "handlerName": {"$ref": "#/definitions/identifier"}, "handlerLine": {"type": "integer", "minimum": 1},
+        "handlerSource": {"$ref": "#/definitions/source"}, "source": {"$ref": "#/definitions/source"}, "argumentSource": {"$ref": "#/definitions/source"},
+        "whereSource": {"$ref": "#/definitions/nullableSource"}, "dataSource": {"$ref": "#/definitions/nullableSource"},
+        "awaited": {"type": "boolean"}, "relationship": {"const": "WORKER_REPORTED_PRISMA_OPERATION_NOT_OBJECT_OR_POLICY_PROOF"}
+      }
+    },
+    "route": {
+      "type": "object", "additionalProperties": false,
+      "required": ["routeId", "file", "method", "path", "handlerRef", "handlerName", "handlerLine", "source", "handlerSource", "routerSource", "expressImportSource", "mountSources", "middlewareSources", "resolution"],
+      "properties": {
+        "routeId": {"type": "string", "pattern": "^node-route:[0-9a-f]{64}$"},
+        "file": {"type": "string", "minLength": 1, "maxLength": 1024},
+        "method": {"enum": ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "ALL"]},
+        "path": {"type": "string", "minLength": 1, "maxLength": 2048},
+        "handlerRef": {"$ref": "#/definitions/handlerRef"}, "handlerName": {"$ref": "#/definitions/identifier"}, "handlerLine": {"type": "integer", "minimum": 1},
+        "source": {"$ref": "#/definitions/source"}, "handlerSource": {"$ref": "#/definitions/source"}, "routerSource": {"$ref": "#/definitions/source"}, "expressImportSource": {"$ref": "#/definitions/source"},
+        "mountSources": {"type": "array", "maxItems": 6, "items": {"$ref": "#/definitions/source"}},
+        "middlewareSources": {"type": "array", "maxItems": 128, "items": {"$ref": "#/definitions/source"}},
+        "resolution": {"const": "SOURCE_BOUND_REGISTRATION_CANDIDATE_NOT_CONTROL_PROOF"}
+      }
+    }
+  }
+}

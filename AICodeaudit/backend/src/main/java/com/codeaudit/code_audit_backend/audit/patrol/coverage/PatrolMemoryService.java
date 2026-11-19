@@ -96,7 +96,7 @@ public class PatrolMemoryService {
 
     /** 命中查询：键在且源文件指纹一致才有效（指纹变化=实现可能已改，记忆失效）。 */
     public MemoryEntry validHit(Long projectId, String controlKey, String currentFileHash) {
-        if (!enabled || projectId == null || controlKey == null) {
+        if (!enabled || projectId == null || controlKey == null || currentFileHash == null || currentFileHash.trim().isEmpty()) {
             return null;
         }
         LinkedHashMap<String, MemoryEntry> map = load(projectId);
@@ -105,8 +105,7 @@ public class PatrolMemoryService {
             if (entry == null) {
                 return null;
             }
-            if (entry.fileHash != null && currentFileHash != null
-                    && !entry.fileHash.equals(currentFileHash)) {
+            if (entry.fileHash == null || !entry.fileHash.equals(currentFileHash)) {
                 return null; // 失效纪律：源文件变更即失效
             }
             return entry;
@@ -115,11 +114,17 @@ public class PatrolMemoryService {
 
     /** 命中提示文案（记忆只加速不裁决——差量论证纪律写进提示）。 */
     public static String hintText(MemoryEntry entry) {
-        return "【已验证防护论证记忆（项目级复用）】控制 " + entry.sourceRef
-                + " 已被入口 " + entry.entryLogicalId + " 论证有效（" + entry.recordedAt
-                + " 摘要: " + entry.summary + "）。记忆只加速不裁决：你仍须完成差量论证——"
-                + "①本入口路由确在该控制的 pattern 内且未被 exclude；②该控制实现源码与论证时一致"
-                + "（读实现确认 control_effective）；不得仅凭记忆判「不是漏洞」。";
+        return "【历史控制调查线索（不是当前控制或政策证明）】来源 " + entry.sourceRef
+                + "，原观察入口 " + entry.entryLogicalId + "，记录时间 " + entry.recordedAt
+                + "，历史摘要: " + entry.summary + "。记忆只加速不裁决；差量论证须重新核对当前入口、"
+                + "应用装配、控制实现与适用政策，control_effective仍未决，不得仅凭记忆取得判定资格。";
+    }
+
+    public static String scopedControlKey(String sourceFingerprint, String entryIdentity,
+            AuthzControlRegistry.Registration registration) {
+        return "patrol-memory/2:" + com.codeaudit.code_audit_backend.audit.ai.evidence.AuditRunContext.digest(
+                java.util.Arrays.asList(LegacyEntryIdentity.VERSION, sourceFingerprint, entryIdentity,
+                        registration.kind().name(), controlKey(registration)));
     }
 
     private LinkedHashMap<String, MemoryEntry> load(Long projectId) {

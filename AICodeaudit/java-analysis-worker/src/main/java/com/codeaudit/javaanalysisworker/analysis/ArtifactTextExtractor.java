@@ -51,6 +51,9 @@ public class ArtifactTextExtractor {
     @Value("${java-analysis-worker.max-text-files:5000}")
     private int maxTextFiles = 5000;
 
+    @Value("${java-analysis-worker.max-retained-source-bytes:33554432}")
+    private long maxRetainedSourceBytes = 33554432L;
+
     @Value("${java-analysis-worker.max-class-file-bytes:8388608}")
     private int maxClassFileBytes = 8388608;
 
@@ -255,9 +258,7 @@ public class ArtifactTextExtractor {
                     "MATERIALIZE_ARTIFACT",
                     logicalPath);
         }
-        result.addTextArtifact(new TextArtifact(
-                logicalPath,
-                splitLines(new String(content.bytes, StandardCharsets.UTF_8))));
+        result.addTextArtifact(sourceArtifact(logicalPath, content.bytes, !content.truncated, result, context));
     }
 
     private void inspectClassFile(Path file,
@@ -347,7 +348,7 @@ public class ArtifactTextExtractor {
                 }
                 String logicalPath = archiveId + "!/" + entryName;
                 if (collectText && isTextEntry(entryName)) {
-                    addTextEntry(entryName, logicalPath, zip, result, context, cancellationSignal);
+                    addTextEntry(entryName, logicalPath, depth == 0, zip, result, context, cancellationSignal);
                 } else if (isClassEntry(entryName)) {
                     addClassEntry(entryName, logicalPath, archiveId, zip, result, context, cancellationSignal);
                 } else if (isArchive(entryName) && context.includeDependencyCode) {
@@ -360,6 +361,7 @@ public class ArtifactTextExtractor {
 
     private void addTextEntry(String entryName,
                               String logicalPath,
+                              boolean sourceAddressable,
                               ZipInputStream zip,
                               ArtifactExtractionResult result,
                               ScanContext context,
@@ -377,9 +379,24 @@ public class ArtifactTextExtractor {
                     "MATERIALIZE_ARTIFACT",
                     logicalPath);
         }
-        result.addTextArtifact(new TextArtifact(
-                entryName,
-                splitLines(new String(content.bytes, StandardCharsets.UTF_8))));
+        result.addTextArtifact(sourceArtifact(entryName, content.bytes, !content.truncated && sourceAddressable, result, context));
+    }
+
+    private TextArtifact sourceArtifact(String path, byte[] bytes, boolean complete,
+                                        ArtifactExtractionResult result, ScanContext context) {
+        if (complete && path.endsWith(".java")) {
+            long limit = Math.min(33554432L, Math.max(0, maxRetainedSourceBytes));
+            if (context.retainedSourceBytes + bytes.length <= limit) {
+                context.retainedSourceBytes += bytes.length;
+                return new TextArtifact(path, bytes, true);
+            }
+            if (!context.sourceRetentionWarningAdded) {
+                result.addWarning("JAVA_SOURCE_BYTES_RETENTION_LIMIT", "原始源码字节保留达到上限，规则行视图仍保留",
+                        "SOURCE_CALL_GRAPH", null);
+                context.sourceRetentionWarningAdded = true;
+            }
+        }
+        return new TextArtifact(path, splitLines(new String(bytes, StandardCharsets.UTF_8)));
     }
 
     private void addClassEntry(String entryName,
@@ -950,6 +967,8 @@ public class ArtifactTextExtractor {
     }
 
     private static final class ScanContext {
+        private long retainedSourceBytes;
+        private boolean sourceRetentionWarningAdded;
         private boolean includeDependencyCode;
         private boolean textFileLimitWarningAdded;
         private boolean classFileLimitWarningAdded;

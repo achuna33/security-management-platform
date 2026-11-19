@@ -358,6 +358,7 @@ public class NativeAgentRuntime {
                     "本会话 token 预算已用尽（" + chatSessionBudget.maxTokens()
                             + "），请新建会话继续", "CHAT_BUDGET_EXCEEDED");
         }
+        if (request.getAuditContext() != null) request.getAuditContext().getEvidenceLedger().reset();
         NativeAgentOutcome outcome = runInternal(request, listener, chatListener);
         if (request.getScene() == NativeAgentRequest.Scene.CHAT) {
             chatSessionBudget.record(request.getSessionId(),
@@ -536,6 +537,8 @@ public class NativeAgentRuntime {
     private void wireToolContext(AgentGraphRunner runner, NativeAgentAuditContext ctx) {
         if (ctx != null) {
             runner.setMaxToolOutputChars(ctx.getMaxCharsPerRound());
+            runner.setInitialSourceEvidence(ctx.sourceEvidence());
+            if (ctx.getEvidenceContext() != null) runner.getEvidenceDeliveryLedger().bind(ctx.getEvidenceContext());
         }
         runner.setToolContextEnricher((toolName, modelArgs, latestParsed) -> {
             Map<String, Object> enriched = new java.util.LinkedHashMap<String, Object>(modelArgs);
@@ -705,6 +708,7 @@ public class NativeAgentRuntime {
             return outcome;
         }
         chunk = applyCharCap(chunk, ctx.getMaxCharsPerRound());
+        ctx.registerSupplementOutput(chunk);
         String delta = deltaPrompt(1, chunk);
         persistUserDelta(request.getSessionId(), delta);
         if (metrics != null) {
@@ -728,6 +732,7 @@ public class NativeAgentRuntime {
         }
         // 复审调用失败（超时/异常）：保留原答案并标记已取码
         outcome.setSupplementOutcome(NativeAgentOutcome.SUPPLEMENT_OUTCOME_EXHAUSTED);
+        outcome.setEvidenceDelivery(next != null ? next.getEvidenceDelivery() : null);
         return outcome;
     }
 
@@ -794,6 +799,7 @@ public class NativeAgentRuntime {
                 consecutiveGuidance = 0;
             }
             chunk = applyCharCap(chunk, ctx.getMaxCharsPerRound());
+            ctx.registerSupplementOutput(chunk);
             inner++;
             if (metrics != null) {
                 metrics.supplementRound();
@@ -803,12 +809,14 @@ public class NativeAgentRuntime {
             last = streamOnce(request, delta, listener);
             llmCalls++;
             NativeAgentOutcome next = NativeAgentOutcome.from(last);
+            outcome.setEvidenceDelivery(next.getEvidenceDelivery());
             if (next.hasAnswer()) {
                 outcome = next;
                 parsed = AiAuditAnswerParser.parse(next.getFullAnswer());
             } else if (next.getError() != null) {
                 outcome.setError(next.getError());
                 outcome.setErrorCode(next.getErrorCode());
+                outcome.setEvidenceDelivery(next.getEvidenceDelivery());
                 break;
             }
         }
@@ -1028,7 +1036,18 @@ public class NativeAgentRuntime {
         long t0 = System.currentTimeMillis();
         // 聊天场景按 RAG_LLM 绑定的完整配置调用（跨 Provider 支持：模型/端点/密钥一起切换）
         boolean chatModelScope = request.getScene() == NativeAgentRequest.Scene.CHAT;
-        SkillEngineInvoker.EngineStreamOutcome outcome = skillEngineInvoker.stream(
+        NativeAgentAuditContext auditContext = request.getAuditContext();
+        com.codeaudit.code_audit_backend.audit.ai.evidence.EvidenceDeliveryLedger ledger = null;
+        if (auditContext != null) {
+            ledger = auditContext.getEvidenceLedger();
+            ledger.registerInitialSources(auditContext.sourceEvidence());
+        }
+        SkillEngineInvoker.EngineStreamOutcome outcome = ledger != null
+                && (!ledger.getTrustedReceipts().isEmpty() || auditContext.getEvidenceContext() != null)
+                ? skillEngineInvoker.streamWithEvidence(
+                request.getSessionId(), prompt, request.getSnapshotModel(), request.getSnapshotProvider(),
+                request.getSnapshotBinding(), listener, request.requireIntactContextChain(), chatModelScope, ledger)
+                : skillEngineInvoker.stream(
                 request.getSessionId(),
                 prompt,
                 request.getSnapshotModel(),
@@ -1063,6 +1082,15 @@ public class NativeAgentRuntime {
     static String applyCharCap(String chunk, int maxChars) {
         if (chunk == null || maxChars <= 0 || chunk.length() <= maxChars) {
             return chunk;
+        }
+        if (chunk.trim().startsWith("{")) {
+            try {
+                com.alibaba.fastjson2.JSONObject root = com.alibaba.fastjson2.JSONObject.parseObject(chunk);
+                if ("source_evidence".equals(root.getString("kind"))
+                        || com.codeaudit.code_audit_backend.audit.ai.evidence.SourceEvidenceBatch.KIND.equals(root.getString("kind"))) {
+                    return com.codeaudit.code_audit_backend.audit.ai.agentloop.AgentToolbox.capOutput(chunk, maxChars);
+                }
+            } catch (RuntimeException ignored) { }
         }
         String notice = "\n\n【本轮增量补码已达字符上限（" + maxChars
                 + "），其余方法请在下一轮 requested_methods 中继续请求】";

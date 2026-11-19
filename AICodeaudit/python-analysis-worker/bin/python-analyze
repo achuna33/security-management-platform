@@ -21,6 +21,7 @@ def run_cli(args):
         'changedFiles': opts['changedFiles'] or None,
         'maxCallDepth': opts['maxCallDepth'],
         'candidateSinkMethods': opts['candidateSinks'],
+        'authorizationFactsVersion': opts['authorizationFactsVersion'],
     }
     facts = analyze_project(opts['project'], options)
     if opts['output']:

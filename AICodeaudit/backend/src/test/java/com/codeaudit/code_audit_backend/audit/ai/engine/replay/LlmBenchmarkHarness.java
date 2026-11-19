@@ -27,7 +27,7 @@ import java.util.Map;
  *
  * <p>预检结论（2026-10-23，基准方案 §5 注记）：glm-4.5 无字节级确定性，INV-A3 裁决为
  * <b>结构等价（结论级）</b>——本 harness 的 ×3 遍语义即"结论级稳定性验证"：3 遍结论
- * 多数一致才计入，不稳定样本计入 variance 台账（不静默取多数）。</p>
+ * 全部采样的结构化结论一致才完成，不稳定或未决样本保留状态与台账，不取多数伪装完成。</p>
  *
  * <p>用法（经 {@code LlmBenchmarkHarnessTest} 驱动）：
  * record 模式真调 glm-4.5（Key 读 {@code config/llm-benchmark.key}，经
@@ -265,24 +265,19 @@ public final class LlmBenchmarkHarness {
     }
 
     // ------------------------------------------------------------------
-    // 主流程：seeds × modes × runs（结论级多数一致；不稳定计 variance）
+    // 主流程：seeds × modes × runs（结构化稳定性诊断，不是独立语义验收）
     // ------------------------------------------------------------------
 
     public static JSONObject run(AuditLlmClient client, int runs, Integer seedLimit, String[] languages)
             throws Exception {
         List<JSONObject> seeds = loadSeeds(languages);
-        if (seedLimit != null && seeds.size() > seedLimit) {
-            seeds = seeds.subList(0, seedLimit);
-        }
         BenchmarkMetrics.ModeRun gatekeeper = new BenchmarkMetrics.ModeRun();
         gatekeeper.setMode("GATEKEEPER");
         BenchmarkMetrics.ModeRun planRoam = new BenchmarkMetrics.ModeRun();
         planRoam.setMode("PLAN_ROAM");
         List<String> varianceLog = new ArrayList<String>();
 
-        for (JSONObject seed : seeds) {
-            auditOneSeed(client, seed, gatekeeper, planRoam, runs, varianceLog);
-        }
+        JSONObject outcomes = auditSeeds(client, seeds, gatekeeper, planRoam, runs, seedLimit, varianceLog);
 
         BenchmarkMetrics.Summary gkSummary = BenchmarkMetrics.summarize(gatekeeper);
         BenchmarkMetrics.Summary roamSummary = BenchmarkMetrics.summarize(planRoam);
@@ -301,7 +296,7 @@ public final class LlmBenchmarkHarness {
         byMode.put("recallDelta_G5", BenchmarkMetrics.recallDelta(roamSummary, gkSummary));
         root.put("modes", byMode);
         root.put("scope", buildScope());
-        return new JSONObject(root);
+        return LlmBenchmarkDiagnosticScoring.finish(root, selectedCount(seeds, seedLimit), gatekeeper, planRoam, outcomes);
     }
 
     private static Map<String, Object> buildScope() {
@@ -312,59 +307,96 @@ public final class LlmBenchmarkHarness {
         return scope;
     }
 
+    static JSONObject auditSeeds(AuditLlmClient client, List<JSONObject> seeds,
+                                 BenchmarkMetrics.ModeRun gatekeeper, BenchmarkMetrics.ModeRun planRoam,
+                                 int runs, Integer limit, List<String> varianceLog) {
+        if (runs < 1 || limit != null && limit < 0) {
+            throw new IllegalArgumentException("invalid sampling count or execution limit");
+        }
+        JSONObject outcomes = new JSONObject();
+        outcomes.put("GATEKEEPER", new JSONArray());
+        outcomes.put("PLAN_ROAM", new JSONArray());
+        for (int index = 0; index < seeds.size(); index++) {
+            JSONObject seed = seeds.get(index);
+            if (index < selectedCount(seeds, limit)) {
+                auditOneSeed(client, seed, gatekeeper, planRoam, runs, varianceLog, outcomes);
+            } else {
+                for (BenchmarkMetrics.ModeRun run : new BenchmarkMetrics.ModeRun[]{gatekeeper, planRoam}) {
+                    JSONObject outcome = LlmBenchmarkDiagnosticScoring.aggregate(seed.getString("sampleId"), java.util.Collections.<JSONObject>emptyList());
+                    outcome.put("disposition", "NOT_EXECUTED");
+                    outcome.put("reasonCode", "EXECUTION_LIMIT");
+                    appendSeed(run, seed, outcome, outcomes);
+                }
+            }
+        }
+        return outcomes;
+    }
+
+    private static int selectedCount(List<JSONObject> seeds, Integer limit) {
+        return limit == null ? seeds.size() : Math.min(limit, seeds.size());
+    }
+
     private static void auditOneSeed(AuditLlmClient client, JSONObject seed,
                                      BenchmarkMetrics.ModeRun gatekeeper, BenchmarkMetrics.ModeRun planRoam,
-                                     int runs, List<String> varianceLog) throws Exception {
+                                     int runs, List<String> varianceLog, JSONObject outcomes) {
         String sampleId = seed.getString("sampleId");
         String lang = seed.getString("language");
-        boolean vulnerable = Boolean.TRUE.equals(seed.getBoolean("vulnerable"));
-        boolean beyond = Boolean.TRUE.equals(seed.getBoolean("beyondSastRules"));
-        String category = seed.getString("category");
         // caseFile 存在 = realworld 语料（路径已由 loader 解析为相对 backend/ 工作目录）；
         // 否则走 seeds 原路径——seeds60 行为保持逐字节不变（夹具按请求哈希键控）
         File caseFile = seed.getString("caseFile") != null
                 ? new File(seed.getString("caseFile"))
                 : new File(SEEDS_DIR, lang + "/cases/" + seed.getString("entryFile"));
-        String code = new String(Files.readAllBytes(caseFile.toPath()), StandardCharsets.UTF_8);
+        String code;
+        try {
+            code = new String(Files.readAllBytes(caseFile.toPath()), StandardCharsets.UTF_8);
+        } catch (java.io.IOException missingSource) {
+            for (BenchmarkMetrics.ModeRun run : new BenchmarkMetrics.ModeRun[]{gatekeeper, planRoam}) {
+                JSONObject outcome = LlmBenchmarkDiagnosticScoring.aggregate(sampleId, java.util.Collections.singletonList(
+                        LlmBenchmarkDiagnosticScoring.unavailable("FAILED", "SOURCE_UNAVAILABLE")));
+                appendSeed(run, seed, outcome, outcomes);
+            }
+            return;
+        }
         boolean realworld = seed.getString("caseFile") != null;
 
-        // GATEKEEPER：候选复核（候选 = 标注缺陷声明；safe 种子给同类错误候选——守门人应否决）
-        boolean[] gkVerdicts = new boolean[runs];
-        boolean[] roamVerdicts = new boolean[runs];
-        long gkIn = 0;
-        long gkOut = 0;
-        long roamIn = 0;
-        long roamOut = 0;
+        List<JSONObject> gkObservations = new ArrayList<JSONObject>();
+        List<JSONObject> roamObservations = new ArrayList<JSONObject>();
         for (int i = 0; i < runs; i++) {
+            if (realworld && Boolean.FALSE.equals(seed.getBoolean("vulnerable"))
+                    && (seed.getString("gatekeeperCandidate") == null || seed.getString("gatekeeperCandidate").trim().isEmpty())) {
+                gkObservations.add(LlmBenchmarkDiagnosticScoring.unavailable("FAILED", "CANDIDATE_UNAVAILABLE"));
+                continue;
+            }
             String gkPrompt = realworld ? gatekeeperPromptRealworld(seed, code) : gatekeeperPrompt(seed, code);
             AuditLlmResult gk = call(client, "GATEKEEPER", sampleId, i, gkPrompt);
-            gkVerdicts[i] = concludeVulnerable(gk.getFullAnswer());
-            gkIn += gk.getPromptTokens() != null ? gk.getPromptTokens() : 0;
-            gkOut += gk.getCompletionTokens() != null ? gk.getCompletionTokens() : 0;
+            gkObservations.add(LlmBenchmarkDiagnosticScoring.observe(gk, seed.getString("expectedFinding"), true));
+            addUsage(gatekeeper, gk);
         }
         for (int i = 0; i < runs; i++) {
             AuditLlmResult roam = call(client, "PLAN_ROAM", sampleId, i, planRoamPrompt(lang, code));
-            // 巡检命中 = 判漏洞 且（有锚点时）锚点命中；safe 种子判漏洞即误报
-            roamVerdicts[i] = concludeVulnerable(roam.getFullAnswer())
-                    && (vulnerable ? anchorHit(seed.getString("expectedFinding"), roam.getFullAnswer()) : true);
-            roamIn += roam.getPromptTokens() != null ? roam.getPromptTokens() : 0;
-            roamOut += roam.getCompletionTokens() != null ? roam.getCompletionTokens() : 0;
+            roamObservations.add(LlmBenchmarkDiagnosticScoring.observe(roam, seed.getString("expectedFinding"), false));
+            addUsage(planRoam, roam);
         }
-        gatekeeper.setTokensIn(gatekeeper.getTokensIn() + gkIn);
-        gatekeeper.setTokensOut(gatekeeper.getTokensOut() + gkOut);
-        planRoam.setTokensIn(planRoam.getTokensIn() + roamIn);
-        planRoam.setTokensOut(planRoam.getTokensOut() + roamOut);
-        boolean gk = majority(gkVerdicts);
-        boolean roam = majority(roamVerdicts);
-        if (!stable(gkVerdicts)) {
-            varianceLog.add("GATEKEEPER/" + sampleId + ":" + Arrays.toString(gkVerdicts));
+        JSONObject gkOutcome = LlmBenchmarkDiagnosticScoring.aggregate(sampleId, gkObservations);
+        JSONObject roamOutcome = LlmBenchmarkDiagnosticScoring.aggregate(sampleId, roamObservations);
+        for (JSONObject outcome : new JSONObject[]{gkOutcome, roamOutcome}) {
+            outcome.put("sourceSha256", LlmBenchmarkDiagnosticScoring.digest(code));
         }
-        if (!stable(roamVerdicts)) {
-            varianceLog.add("PLAN_ROAM/" + sampleId + ":" + Arrays.toString(roamVerdicts));
+        if ("REVIEW".equals(gkOutcome.getString("disposition"))) {
+            varianceLog.add("GATEKEEPER/" + sampleId + ":UNRESOLVED_OR_UNSTABLE");
         }
+        if ("REVIEW".equals(roamOutcome.getString("disposition"))) {
+            varianceLog.add("PLAN_ROAM/" + sampleId + ":UNRESOLVED_OR_UNSTABLE");
+        }
+        appendSeed(gatekeeper, seed, gkOutcome, outcomes);
+        appendSeed(planRoam, seed, roamOutcome, outcomes);
+    }
 
-        appendSeed(gatekeeper, sampleId, category, beyond, gk, vulnerable);
-        appendSeed(planRoam, sampleId, category, beyond, roam, vulnerable);
+    private static void addUsage(BenchmarkMetrics.ModeRun run, AuditLlmResult result) {
+        if (result != null) {
+            run.setTokensIn(run.getTokensIn() + (result.getPromptTokens() == null ? 0 : result.getPromptTokens()));
+            run.setTokensOut(run.getTokensOut() + (result.getCompletionTokens() == null ? 0 : result.getCompletionTokens()));
+        }
     }
 
     private static AuditLlmResult call(AuditLlmClient client, String mode, String sampleId, int run, String prompt) {
@@ -380,49 +412,18 @@ public final class LlmBenchmarkHarness {
                 .maxTokens(4096)
                 .timeoutSeconds(180)
                 .build();
-        AuditLlmResult result = client.sendBlocking(request, null);
-        if (result == null || result.getFullAnswer() == null || result.getError() != null) {
-            throw new IllegalStateException("LLM 调用失败 " + mode + "/" + sampleId + "#" + run + ": "
-                    + (result != null ? result.getError() : "null"));
-        }
-        return result;
-    }
-
-    private static void appendSeed(BenchmarkMetrics.ModeRun run, String sampleId, String category,
-                                   boolean beyond, boolean found, boolean vulnerable) {
-        BenchmarkMetrics.SeedResult seed = new BenchmarkMetrics.SeedResult();
-        seed.setSeedId(sampleId);
-        seed.setCategory(category);
-        seed.setBeyondSastRules(beyond);
-        seed.setFound(found);
-        seed.setTruePositive(found && vulnerable);
-        run.getSeedResults().add(seed);
-        if (found) {
-            run.setTotalFindings(run.getTotalFindings() + 1);
-            if (!vulnerable) {
-                run.setFalsePositives(run.getFalsePositives() + 1);
-            }
+        try {
+            return client.sendBlocking(request, null);
+        } catch (RuntimeException clientFailure) {
+            AuditLlmResult failed = new AuditLlmResult();
+            failed.setError("BENCHMARK_CLIENT_EXCEPTION");
+            return failed;
         }
     }
 
-    private static boolean majority(boolean[] verdicts) {
-        int t = 0;
-        for (boolean v : verdicts) {
-            if (v) {
-                t++;
-            }
-        }
-        return t * 2 > verdicts.length;
-    }
-
-    private static boolean stable(boolean[] verdicts) {
-        boolean first = verdicts[0];
-        for (boolean v : verdicts) {
-            if (v != first) {
-                return false;
-            }
-        }
-        return true;
+    private static void appendSeed(BenchmarkMetrics.ModeRun run, JSONObject label, JSONObject outcome, JSONObject outcomes) {
+        run.getSeedResults().add(LlmBenchmarkDiagnosticScoring.seed(label, outcome));
+        outcomes.getJSONArray(run.getMode()).add(outcome);
     }
 
     static List<JSONObject> loadSeeds(String[] languages) throws Exception {
@@ -483,7 +484,7 @@ public final class LlmBenchmarkHarness {
         return out;
     }
 
-    /** realworld 四指标主流程：与 seeds 的 run() 同核（auditOneSeed/多数一致/variance），报告独立产出。 */
+    /** realworld历史诊断：与seeds共用稳定性、未知及完整分母处理，报告独立产出。 */
     public static JSONObject runRealworld(AuditLlmClient client, int runs, Integer limit) throws Exception {
         return runRealworld(client, runs, limit, null);
     }
@@ -495,6 +496,7 @@ public final class LlmBenchmarkHarness {
     public static JSONObject runRealworld(AuditLlmClient client, int runs, Integer limit, String onlyFilter)
             throws Exception {
         List<JSONObject> seeds = loadRealworldSeeds();
+        int unfilteredCount = seeds.size();
         if (onlyFilter != null && !onlyFilter.trim().isEmpty()) {
             List<JSONObject> filtered = new ArrayList<JSONObject>();
             for (JSONObject seed : seeds) {
@@ -504,18 +506,13 @@ public final class LlmBenchmarkHarness {
             }
             seeds = filtered;
         }
-        if (limit != null && seeds.size() > limit) {
-            seeds = seeds.subList(0, limit);
-        }
         BenchmarkMetrics.ModeRun gatekeeper = new BenchmarkMetrics.ModeRun();
         gatekeeper.setMode("GATEKEEPER");
         BenchmarkMetrics.ModeRun planRoam = new BenchmarkMetrics.ModeRun();
         planRoam.setMode("PLAN_ROAM");
         List<String> varianceLog = new ArrayList<String>();
 
-        for (JSONObject seed : seeds) {
-            auditOneSeed(client, seed, gatekeeper, planRoam, runs, varianceLog);
-        }
+        JSONObject outcomes = auditSeeds(client, seeds, gatekeeper, planRoam, runs, limit, varianceLog);
 
         BenchmarkMetrics.Summary gkSummary = BenchmarkMetrics.summarize(gatekeeper);
         BenchmarkMetrics.Summary roamSummary = BenchmarkMetrics.summarize(planRoam);
@@ -528,6 +525,8 @@ public final class LlmBenchmarkHarness {
         }
         Map<String, Object> root = new LinkedHashMap<String, Object>();
         root.put("schema", "llm-benchmark-realworld/1");
+        root.put("unfilteredSeedCount", unfilteredCount);
+        root.put("selectionFilter", onlyFilter);
         root.put("mode", "llm-record-replay@v1");
         root.put("corpus", "realworld（TODO-173：jimureport-2.1.3 反编译整文件 + lilishop 上游 commit 818b7cca）");
         root.put("sampleVersion", "realworld" + seeds.size() + "@" + MODEL);
@@ -547,48 +546,41 @@ public final class LlmBenchmarkHarness {
         byProject.put("PLAN_ROAM", projectBreakdown(seeds, planRoam));
         root.put("byProject", byProject);
         root.put("scope", buildRealworldScope());
-        return new JSONObject(root);
+        return LlmBenchmarkDiagnosticScoring.finish(root, selectedCount(seeds, limit), gatekeeper, planRoam, outcomes);
     }
 
     /** 按项目聚合（seeds 与 ModeRun.seedResults 同序追加，按下标对齐）。 */
     private static JSONObject projectBreakdown(List<JSONObject> seeds, BenchmarkMetrics.ModeRun run) {
-        Map<String, JSONObject> acc = new LinkedHashMap<String, JSONObject>();
+        Map<String, BenchmarkMetrics.ModeRun> acc = new LinkedHashMap<String, BenchmarkMetrics.ModeRun>();
         List<BenchmarkMetrics.SeedResult> results = run.getSeedResults();
         for (int i = 0; i < seeds.size() && i < results.size(); i++) {
             JSONObject seed = seeds.get(i);
             BenchmarkMetrics.SeedResult r = results.get(i);
             String project = seed.getString("project") != null ? seed.getString("project")
                     : (seed.getString("sampleId").startsWith("rw-jimureport-") ? "jimureport" : "lilishop");
-            JSONObject p = acc.get(project);
-            if (p == null) {
-                p = new JSONObject(new LinkedHashMap<String, Object>());
-                p.put("vulnSeeds", 0);
-                p.put("safeSeeds", 0);
-                p.put("tp", 0);
-                p.put("fn", 0);
-                p.put("fp", 0);
-                p.put("tn", 0);
-                acc.put(project, p);
+            BenchmarkMetrics.ModeRun group = acc.get(project);
+            if (group == null) {
+                group = new BenchmarkMetrics.ModeRun();
+                acc.put(project, group);
             }
-            if (Boolean.TRUE.equals(seed.getBoolean("vulnerable"))) {
-                p.put("vulnSeeds", p.getIntValue("vulnSeeds") + 1);
-                if (r.isFound()) {
-                    p.put("tp", p.getIntValue("tp") + 1);
-                } else {
-                    p.put("fn", p.getIntValue("fn") + 1);
-                }
-            } else {
-                p.put("safeSeeds", p.getIntValue("safeSeeds") + 1);
-                if (r.isFound()) {
-                    p.put("fp", p.getIntValue("fp") + 1);
-                } else {
-                    p.put("tn", p.getIntValue("tn") + 1);
-                }
-            }
+            group.getSeedResults().add(r);
         }
         JSONObject out = new JSONObject(new LinkedHashMap<String, Object>());
-        for (Map.Entry<String, JSONObject> e : acc.entrySet()) {
-            out.put(e.getKey(), e.getValue());
+        for (Map.Entry<String, BenchmarkMetrics.ModeRun> entry : acc.entrySet()) {
+            BenchmarkMetrics.Summary summary = BenchmarkMetrics.summarize(entry.getValue());
+            JSONObject group = new JSONObject();
+            group.put("vulnSeeds", summary.getPositiveCases());
+            group.put("safeSeeds", summary.getSafeCases());
+            group.put("tp", summary.getTruePositiveCases());
+            group.put("fn", summary.getFalseNegativeCases());
+            group.put("fp", summary.getFalsePositiveCases());
+            group.put("tn", summary.getTrueNegativeCases());
+            group.put("unresolvedSafe", summary.getUnresolvedSafeCases());
+            group.put("unlabeled", summary.getUnlabeledCases());
+            group.put("dispositions", summary.getDispositions());
+            group.put("overallRecall", summary.getOverallRecall());
+            group.put("falsePositiveRate", summary.getFalsePositiveRate());
+            out.put(entry.getKey(), group);
         }
         return out;
     }
@@ -641,18 +633,13 @@ public final class LlmBenchmarkHarness {
     public static JSONObject runJavaFrameworks(AuditLlmClient client, int runs, Integer limit)
             throws Exception {
         List<JSONObject> seeds = loadJavaFrameworkSeeds();
-        if (limit != null && seeds.size() > limit) {
-            seeds = seeds.subList(0, limit);
-        }
         BenchmarkMetrics.ModeRun gatekeeper = new BenchmarkMetrics.ModeRun();
         gatekeeper.setMode("GATEKEEPER");
         BenchmarkMetrics.ModeRun planRoam = new BenchmarkMetrics.ModeRun();
         planRoam.setMode("PLAN_ROAM");
         List<String> varianceLog = new ArrayList<String>();
 
-        for (JSONObject seed : seeds) {
-            auditOneSeed(client, seed, gatekeeper, planRoam, runs, varianceLog);
-        }
+        JSONObject outcomes = auditSeeds(client, seeds, gatekeeper, planRoam, runs, limit, varianceLog);
 
         BenchmarkMetrics.Summary gkSummary = BenchmarkMetrics.summarize(gatekeeper);
         BenchmarkMetrics.Summary roamSummary = BenchmarkMetrics.summarize(planRoam);
@@ -692,7 +679,7 @@ public final class LlmBenchmarkHarness {
                 + "Dubbo XML 入口形态的判断；GATEKEEPER safe 样本走 gatekeeperCandidate"
                 + "错误候选（防标注泄漏）");
         root.put("scope", scope);
-        return new JSONObject(root);
+        return LlmBenchmarkDiagnosticScoring.finish(root, selectedCount(seeds, limit), gatekeeper, planRoam, outcomes);
     }
 
     // ------------------------------------------------------------------
@@ -733,18 +720,13 @@ public final class LlmBenchmarkHarness {
     public static JSONObject runAuthz(AuditLlmClient client, int runs, Integer limit)
             throws Exception {
         List<JSONObject> seeds = loadAuthzSeeds();
-        if (limit != null && seeds.size() > limit) {
-            seeds = seeds.subList(0, limit);
-        }
         BenchmarkMetrics.ModeRun gatekeeper = new BenchmarkMetrics.ModeRun();
         gatekeeper.setMode("GATEKEEPER");
         BenchmarkMetrics.ModeRun planRoam = new BenchmarkMetrics.ModeRun();
         planRoam.setMode("PLAN_ROAM");
         List<String> varianceLog = new ArrayList<String>();
 
-        for (JSONObject seed : seeds) {
-            auditOneSeed(client, seed, gatekeeper, planRoam, runs, varianceLog);
-        }
+        JSONObject outcomes = auditSeeds(client, seeds, gatekeeper, planRoam, runs, limit, varianceLog);
 
         BenchmarkMetrics.Summary gkSummary = BenchmarkMetrics.summarize(gatekeeper);
         BenchmarkMetrics.Summary roamSummary = BenchmarkMetrics.summarize(planRoam);
@@ -783,7 +765,7 @@ public final class LlmBenchmarkHarness {
                 + "衡量 LLM 对缺失型控制漏洞的自主判断（G5 口径：自由巡检 − 守门人召回差，"
                 + "负结果也落档）；与 SAST 行级门禁（authz-logic-stat golden）双口径互补");
         root.put("scope", scope);
-        return new JSONObject(root);
+        return LlmBenchmarkDiagnosticScoring.finish(root, selectedCount(seeds, limit), gatekeeper, planRoam, outcomes);
     }
 
     static void writeOutput(JSONObject report) throws Exception {

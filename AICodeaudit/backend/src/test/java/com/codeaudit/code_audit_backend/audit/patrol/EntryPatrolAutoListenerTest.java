@@ -150,6 +150,48 @@ class EntryPatrolAutoListenerTest {
     }
 
     @Test
+    void shadowModeDoesNotLetEmptyLegacyRowsSuppressFrozenSourceInvestigation() {
+        v2DispatchWithoutLegacyInventory("SHADOW_V2");
+    }
+
+    @Test
+    void enforceModeDoesNotLetEmptyLegacyRowsSuppressFrozenSourceInvestigation() {
+        v2DispatchWithoutLegacyInventory("ENFORCE_V2");
+    }
+
+    private void v2DispatchWithoutLegacyInventory(String mode) {
+        ProjectConfigDTO configuration = config(null, Boolean.TRUE); configuration.setAiAuditContractMode(mode);
+        when(projectConfigService.getProjectConfigByProjectId(68L)).thenReturn(configuration);
+        when(entryPatrolJobRepository.findTop3ByProjectIdOrderByCreatedAtDesc(68L)).thenReturn(Collections.emptyList());
+        when(entryPatrolJobService.createAndStart(eq(68L), any(), any(), any()))
+                .thenReturn(new EntryPatrolJobService.PatrolJobStartResult(8803L, null));
+        listener.onScanTaskSucceeded(event());
+        verify(entryInventoryService, never()).loadEntries(anyLong());
+        verify(entryPatrolJobService).createAndStart(eq(68L), any(), any(), any());
+    }
+
+    @Test
+    void invalidModeDoesNotFallBackToLegacyDispatch() {
+        ProjectConfigDTO configuration = config(null, Boolean.TRUE); configuration.setAiAuditContractMode("UNSUPPORTED");
+        when(projectConfigService.getProjectConfigByProjectId(68L)).thenReturn(configuration);
+        when(entryPatrolJobRepository.findTop3ByProjectIdOrderByCreatedAtDesc(68L)).thenReturn(Collections.emptyList());
+        assertDoesNotThrow(() -> listener.onScanTaskSucceeded(event()));
+        verify(entryInventoryService, never()).loadEntries(anyLong());
+        verify(entryPatrolJobService, never()).createAndStart(anyLong(), any(), any(), any());
+    }
+
+    @Test
+    void missingReadyOrBudgetCreationFailureDoesNotReadOrFallBackToLegacy() {
+        ProjectConfigDTO configuration = config(null, Boolean.TRUE); configuration.setAiAuditContractMode("SHADOW_V2");
+        when(projectConfigService.getProjectConfigByProjectId(68L)).thenReturn(configuration);
+        when(entryPatrolJobRepository.findTop3ByProjectIdOrderByCreatedAtDesc(68L)).thenReturn(Collections.emptyList());
+        when(entryPatrolJobService.createAndStart(eq(68L), any(), any(), any())).thenThrow(new IllegalStateException("READY_SNAPSHOT_REQUIRED"));
+        assertDoesNotThrow(() -> listener.onScanTaskSucceeded(event()));
+        verify(entryInventoryService, never()).loadEntries(anyLong());
+        verify(entryPatrolJobService).createAndStart(eq(68L), any(), any(), any());
+    }
+
+    @Test
     void 全局旁路开关关闭_零查询不派发() {
         ReflectionTestUtils.setField(listener, "autoStartPatrolAfterScan", false);
 

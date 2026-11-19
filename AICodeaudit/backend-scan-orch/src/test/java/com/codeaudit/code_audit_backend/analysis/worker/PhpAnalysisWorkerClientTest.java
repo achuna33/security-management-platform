@@ -256,6 +256,8 @@ class PhpAnalysisWorkerClientTest {
         java.util.Map<String, Object> project = new java.util.LinkedHashMap<String, Object>();
         project.put("framework", "LARAVEL");
         s0.put("project", project);
+        java.util.Map<String, Object> business = java.util.Collections.<String, Object>singletonMap("schemaVersion", "php-laravel-eloquent-facts/1");
+        s0.put("businessRelationFacts", business);
         s0.put("shardIndex", 0);
         s0.put("shardCount", 2);
         s0.put("symbols", java.util.Arrays.asList(
@@ -280,6 +282,12 @@ class PhpAnalysisWorkerClientTest {
         org.junit.jupiter.api.Assertions.assertEquals(2,
                 ((java.util.List<?>) merged.get("findings")).size());
         org.junit.jupiter.api.Assertions.assertSame(project, merged.get("project"));
+        org.junit.jupiter.api.Assertions.assertSame(business, merged.get("businessRelationFacts"));
+        s1.put("businessRelationFacts", business);
+        assertThrows(IllegalArgumentException.class, () -> PhpAnalysisWorkerClient.mergeShards(java.util.Arrays.asList(s0, s1)));
+        s1.remove("businessRelationFacts");
+        s0.put("businessRelationFacts", "invalid");
+        assertThrows(IllegalArgumentException.class, () -> PhpAnalysisWorkerClient.mergeShards(java.util.Arrays.asList(s0, s1)));
     }
 
     @org.junit.jupiter.api.Test

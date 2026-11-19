@@ -7,6 +7,7 @@ import {
   Checkbox,
   Divider,
   Input,
+  InputNumber,
   Modal,
   Popover,
   Radio,
@@ -107,6 +108,8 @@ interface ProjectConfigResponse {
   aiAuditConfidenceThreshold?: number;
   /** AI 审计总开关：LLM 增强判定层；关闭时 SAST 结论直接入台账（缺省视为开启） */
   aiAuditEnabled?: boolean;
+  aiAuditContractMode?: 'LEGACY' | 'SHADOW_V2' | 'ENFORCE_V2';
+  aiAuditShadowTokenBudget?: number;
   /** 项目级代码审计模型覆盖；空 = 跟随系统绑定（设置→模型与密钥） */
   aiAuditModel?: string | null;
   /** 项目级 RAG 生成模型覆盖；空 = 跟随系统绑定 */
@@ -240,6 +243,8 @@ const ProjectConfig: React.FC = () => {
     dependencyCustomPatterns: '',
     aiAuditConfidenceThreshold: 0.5,
     aiAuditEnabled: true,
+    aiAuditContractMode: 'LEGACY' as 'LEGACY' | 'SHADOW_V2' | 'ENFORCE_V2',
+    aiAuditShadowTokenBudget: 0,
     aiAuditModel: '',
     aiRagModel: '',
     aiEmbeddingModel: '',
@@ -489,6 +494,8 @@ const ProjectConfig: React.FC = () => {
           dependencyCustomPatterns: '',
           aiAuditConfidenceThreshold: 0.5,
           aiAuditEnabled: true,
+          aiAuditContractMode: 'LEGACY',
+          aiAuditShadowTokenBudget: 0,
           aiAuditModel: '',
           aiRagModel: '',
           aiEmbeddingModel: '',
@@ -551,6 +558,8 @@ const ProjectConfig: React.FC = () => {
                 ? configData.aiAuditConfidenceThreshold
                 : 0.5,
               aiAuditEnabled: configData.aiAuditEnabled !== false,
+              aiAuditContractMode: configData.aiAuditContractMode ?? 'LEGACY',
+              aiAuditShadowTokenBudget: configData.aiAuditShadowTokenBudget ?? 0,
               aiAuditModel: configData.aiAuditModel || '',
               aiRagModel: configData.aiRagModel || '',
               aiEmbeddingModel: configData.aiEmbeddingModel || '',
@@ -630,6 +639,8 @@ const ProjectConfig: React.FC = () => {
               dependencyCustomPatterns: '',
               aiAuditConfidenceThreshold: 0.5,
           aiAuditEnabled: true,
+          aiAuditContractMode: 'LEGACY',
+          aiAuditShadowTokenBudget: 0,
           aiAuditModel: '',
           aiRagModel: '',
           aiEmbeddingModel: '',
@@ -674,6 +685,8 @@ const ProjectConfig: React.FC = () => {
             dependencyCustomPatterns: '',
             aiAuditConfidenceThreshold: 0.5,
           aiAuditEnabled: true,
+          aiAuditContractMode: 'LEGACY',
+          aiAuditShadowTokenBudget: 0,
           aiAuditModel: '',
           aiRagModel: '',
           aiEmbeddingModel: '',
@@ -726,6 +739,8 @@ const ProjectConfig: React.FC = () => {
         dependencyCustomPatterns: '',
         aiAuditConfidenceThreshold: 0.5,
         aiAuditEnabled: true,
+        aiAuditContractMode: 'LEGACY',
+        aiAuditShadowTokenBudget: 0,
         aiAuditModel: '',
         aiRagModel: '',
         aiEmbeddingModel: '',
@@ -980,6 +995,8 @@ const ProjectConfig: React.FC = () => {
         dependencyCustomPatterns: formData.dependencyCustomPatterns || '',
         aiAuditConfidenceThreshold: formData.aiAuditConfidenceThreshold,
         aiAuditEnabled: formData.aiAuditEnabled,
+        aiAuditContractMode: formData.aiAuditContractMode,
+        aiAuditShadowTokenBudget: formData.aiAuditShadowTokenBudget,
         aiAuditModel: formData.aiAuditModel || '',
         aiRagModel: formData.aiRagModel || '',
         aiEmbeddingModel: formData.aiEmbeddingModel || '',
@@ -1251,6 +1268,43 @@ const ProjectConfig: React.FC = () => {
                 </Text>
                 {formData.aiAuditEnabled && (
                   <>
+                    <Space wrap>
+                      <Text>入口审计契约</Text>
+                      <Select
+                        aria-label="入口审计契约"
+                        style={{ width: 250 }}
+                        value={formData.aiAuditContractMode}
+                        options={[
+                          { value: 'LEGACY', label: 'LEGACY · 原链路' },
+                          { value: 'SHADOW_V2', label: 'SHADOW_V2 · 影子评估，不发布' },
+                          { value: 'ENFORCE_V2', label: 'ENFORCE_V2 · 新契约权威结果' },
+                        ]}
+                        onChange={(value: 'LEGACY' | 'SHADOW_V2' | 'ENFORCE_V2') => setFormData((previous) => ({
+                          ...previous, aiAuditContractMode: value,
+                        }))}
+                      />
+                      {formData.aiAuditContractMode === 'SHADOW_V2' && (
+                        <InputNumber
+                          aria-label="每任务影子 Token 上限"
+                          min={0}
+                          max={1000000000}
+                          precision={0}
+                          value={formData.aiAuditShadowTokenBudget}
+                          addonBefore="影子 Token 上限"
+                          onChange={(value) => setFormData((previous) => ({ ...previous, aiAuditShadowTokenBudget: value ?? 0 }))}
+                        />
+                      )}
+                    </Space>
+                    {formData.aiAuditContractMode !== 'LEGACY' && (
+                      <Alert
+                        type="warning"
+                        showIcon
+                        message="v2 按任务冻结源码快照、模型、预算和发布模式"
+                        description={formData.aiAuditContractMode === 'SHADOW_V2'
+                          ? 'v1 保持权威结果。额外模型调用必须设置独立正数上限；0 不表示不限量，任务将拒绝派发。'
+                          : '需要 READY 快照与巡检设置中的正数 Token 上限。独立复核未执行或有分歧时保留缺口，未经复核的发现不发布。当前为灰度实现，不代表已通过真实模型召回评测。'}
+                      />
+                    )}
                     <Text type="secondary" style={{ fontSize: 12 }}>
                       入场券由引擎按内置策略决定（污点贯通确认、Web 入口基准可信度等）；手动勾选的漏洞不受限制，可随时进入审计。
                     </Text>

@@ -113,5 +113,60 @@ file-backed (runId whitelisted to `[A-Za-z0-9._-]`, 1h TTL).
 composer test
 ```
 
-The current Codex development machine does not have PHP or Composer installed,
-so tests are provided for the deployment/runtime environment.
+Tests require PHP, Composer dependencies and the extensions declared in `composer.json`.
+
+## Restricted Laravel authorization source candidates
+
+The worker additionally emits `businessRelationFacts` with schema
+`php-laravel-eloquent-facts/1`, adapter `php-laravel-eloquent/1` and fixed
+`completeness=PARTIAL`. This payload is independent of Java/JPA facts and does
+not prove authorization or a vulnerability.
+
+- The same nikic AST pass collects explicit imports, Eloquent models with an
+  explicit `$table` (and optional string `$connection`), direct static query
+  chains in named controller methods, predicate argument sources and terminal
+  read/write argument sources. Supported terminal names are `get`, `first`,
+  `firstOrFail`, `find`, `findOrFail`, `count`, `update`, `delete` and `create`.
+- Explicitly imported Laravel Route facade calls support static paths,
+  `[Controller::class, 'method']` actions and restricted static groups. Prefix,
+  middleware, `can`, binding and scope-bypass syntax is recorded as source,
+  not as proof that controls execute or bind the right subject/object.
+- Sources retain original UTF-8 SHA-256, half-open byte ranges, UTF-16 line
+  columns and nikic node kinds. Cross-file model/controller/registration
+  sources remain distinct. Supported routes add exact handler fields to the
+  legacy inventory without deleting unsupported routes from its denominator.
+- Cache candidates use engine version
+  `php-facts-engine-v8-laravel-authorization-budgets`. CLI, asynchronous HTTP
+  and sharded HTTP retain the same payload; only authoritative shard zero
+  carries it. Both PHP and Java merge reject a duplicate payload on later shards.
+- Producer limits include 20,000 candidate files, 2,000,000 AST-work steps,
+  2,000,000 cumulative cached-candidate values / 64 MiB of candidate strings,
+  100,000 symbols, 4,096 resources, 10,000 operations, 5,000 routes and
+  100,000 emitted source references. Individual source files are limited to
+  2 MiB, cumulative coordinate scanning to 64 MiB, query chains to 128 calls,
+  group nesting to six, source lists to 128 and debt kinds to 500. Budget
+  exhaustion remains explicit; a candidate-scope overflow discards the partial
+  candidate scope rather than presenting it as unique or complete.
+- Incremental facts are explicitly incomplete and do not enable executable
+  PHP business scopes in the consumer. Dynamic paths/actions, query aliases,
+  grouped imports, nested operations, trait effects, implicit tables and
+  ambiguous symbols are not upgraded to resolved semantics. This source
+  contract currently accepts lowercase `.php` filenames; other scanned casing
+  is retained in the legacy inventory but leaves an explicit extension debt.
+
+The Java consumer (`php-laravel-eloquent-source-consumer/1`) verifies frozen
+artifact identity, unique method boundaries, source hashes, bytes and coordinates
+before creating source obligations. It does not independently parse PHP or prove
+database instance, principal, tenant, object, policy, global-scope, middleware or
+model-binding behavior. Reading all required sources is not semantic closure.
+The deployed framework version/bootstrap remains unresolved: fixture
+`composer.json` constraints do not imply that Laravel was installed or executed.
+
+Reproducible native fixtures are generated with
+`python3 ../eval/generate-php-authorization-fixtures.py --output NEW_DIRECTORY`.
+The generator retains raw worker output and only normalizes `project.root` in
+the comparison facts. Fixture mutation names are not independent vulnerability
+labels or recall measurements. PHPUnit covers AST coordinates, cache parity,
+real TCP HTTP/shards, ambiguity, unsupported cases and budget behavior;
+backend tests separately cover freezing, Native source delivery, independent
+review sessions and H2 persistence/recovery with a scripted provider.

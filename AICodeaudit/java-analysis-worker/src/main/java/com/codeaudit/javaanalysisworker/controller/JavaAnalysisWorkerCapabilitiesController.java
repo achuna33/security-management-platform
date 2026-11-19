@@ -19,7 +19,7 @@ import java.util.Map;
 public class JavaAnalysisWorkerCapabilitiesController {
 
     /** 与 JavaDeepAnalyzer.analyzerVersion 及 contracts fixture 对齐。 */
-    public static final String ENGINE_VERSION = "java-analysis-worker-0.15.0";
+    public static final String ENGINE_VERSION = "java-analysis-worker-0.21.0";
 
     @GetMapping
     public ResponseEntity<Map<String, Object>> capabilities() {

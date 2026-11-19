@@ -1,0 +1,1312 @@
+{
+  "analysisRunId": "python-authz-annotated-security",
+  "state": "COMPLETED",
+  "engine": "PYTHON_SAST",
+  "businessRelationFacts": {
+    "schemaVersion": "python-fastapi-sqlalchemy-facts/3",
+    "adapterVersion": "python-fastapi-sqlalchemy/3",
+    "completeness": "PARTIAL",
+    "resources": [
+      {
+        "resourceId": "python-sa:83785ea68a9806da179767667bac876bd24529bbc933d74e431931536931e892",
+        "bindingName": "orders",
+        "tableName": "orders",
+        "declarationSource": {
+          "file": "orders.py",
+          "sourceSha256": "15274a43af49ea6baca489115695adf63fee5b384fa4c4fd597945f32f546574",
+          "byteStart": 347,
+          "byteEndExclusive": 480,
+          "line": 9,
+          "column": 1,
+          "endLine": 9,
+          "endColumnExclusive": 134,
+          "nodeKind": "Assign"
+        },
+        "importSource": {
+          "file": "orders.py",
+          "sourceSha256": "15274a43af49ea6baca489115695adf63fee5b384fa4c4fd597945f32f546574",
+          "byteStart": 143,
+          "byteEndExclusive": 225,
+          "line": 4,
+          "column": 1,
+          "endLine": 4,
+          "endColumnExclusive": 83,
+          "nodeKind": "ImportFrom"
+        }
+      }
+    ],
+    "operations": [
+      {
+        "operationId": "python-sa-op:170b0b657096920b683e8d6d2512236844f3632ac2470120bfc22225f5f38951",
+        "resourceId": "python-sa:83785ea68a9806da179767667bac876bd24529bbc933d74e431931536931e892",
+        "api": "SELECT",
+        "handlerRef": "python:orders.py#read",
+        "handlerName": "read",
+        "handlerLine": 27,
+        "handlerSource": {
+          "file": "orders.py",
+          "sourceSha256": "15274a43af49ea6baca489115695adf63fee5b384fa4c4fd597945f32f546574",
+          "byteStart": 1381,
+          "byteEndExclusive": 1727,
+          "line": 26,
+          "column": 1,
+          "endLine": 30,
+          "endColumnExclusive": 121,
+          "nodeKind": "FunctionDef"
+        },
+        "source": {
+          "file": "orders.py",
+          "sourceSha256": "15274a43af49ea6baca489115695adf63fee5b384fa4c4fd597945f32f546574",
+          "byteStart": 1618,
+          "byteEndExclusive": 1708,
+          "line": 30,
+          "column": 12,
+          "endLine": 30,
+          "endColumnExclusive": 102,
+          "nodeKind": "Call"
+        },
+        "querySource": {
+          "file": "orders.py",
+          "sourceSha256": "15274a43af49ea6baca489115695adf63fee5b384fa4c4fd597945f32f546574",
+          "byteStart": 1634,
+          "byteEndExclusive": 1707,
+          "line": 30,
+          "column": 28,
+          "endLine": 30,
+          "endColumnExclusive": 101,
+          "nodeKind": "Call"
+        },
+        "whereSource": {
+          "file": "orders.py",
+          "sourceSha256": "15274a43af49ea6baca489115695adf63fee5b384fa4c4fd597945f32f546574",
+          "byteStart": 1634,
+          "byteEndExclusive": 1707,
+          "line": 30,
+          "column": 28,
+          "endLine": 30,
+          "endColumnExclusive": 101,
+          "nodeKind": "Call"
+        },
+        "dataSource": null,
+        "supportSources": [
+          {
+            "file": "orders.py",
+            "sourceSha256": "15274a43af49ea6baca489115695adf63fee5b384fa4c4fd597945f32f546574",
+            "byteStart": 1436,
+            "byteEndExclusive": 1485,
+            "line": 27,
+            "column": 25,
+            "endLine": 27,
+            "endColumnExclusive": 74,
+            "nodeKind": "arg"
+          },
+          {
+            "file": "orders.py",
+            "sourceSha256": "15274a43af49ea6baca489115695adf63fee5b384fa4c4fd597945f32f546574",
+            "byteStart": 226,
+            "byteEndExclusive": 260,
+            "line": 5,
+            "column": 1,
+            "endLine": 5,
+            "endColumnExclusive": 35,
+            "nodeKind": "ImportFrom"
+          },
+          {
+            "file": "orders.py",
+            "sourceSha256": "15274a43af49ea6baca489115695adf63fee5b384fa4c4fd597945f32f546574",
+            "byteStart": 1464,
+            "byteEndExclusive": 1484,
+            "line": 27,
+            "column": 53,
+            "endLine": 27,
+            "endColumnExclusive": 73,
+            "nodeKind": "Call"
+          },
+          {
+            "file": "orders.py",
+            "sourceSha256": "15274a43af49ea6baca489115695adf63fee5b384fa4c4fd597945f32f546574",
+            "byteStart": 29,
+            "byteEndExclusive": 98,
+            "line": 2,
+            "column": 1,
+            "endLine": 2,
+            "endColumnExclusive": 70,
+            "nodeKind": "ImportFrom"
+          },
+          {
+            "file": "orders.py",
+            "sourceSha256": "15274a43af49ea6baca489115695adf63fee5b384fa4c4fd597945f32f546574",
+            "byteStart": 0,
+            "byteEndExclusive": 28,
+            "line": 1,
+            "column": 1,
+            "endLine": 1,
+            "endColumnExclusive": 29,
+            "nodeKind": "ImportFrom"
+          },
+          {
+            "file": "orders.py",
+            "sourceSha256": "15274a43af49ea6baca489115695adf63fee5b384fa4c4fd597945f32f546574",
+            "byteStart": 481,
+            "byteEndExclusive": 526,
+            "line": 10,
+            "column": 1,
+            "endLine": 11,
+            "endColumnExclusive": 27,
+            "nodeKind": "FunctionDef"
+          },
+          {
+            "file": "orders.py",
+            "sourceSha256": "15274a43af49ea6baca489115695adf63fee5b384fa4c4fd597945f32f546574",
+            "byteStart": 143,
+            "byteEndExclusive": 225,
+            "line": 4,
+            "column": 1,
+            "endLine": 4,
+            "endColumnExclusive": 83,
+            "nodeKind": "ImportFrom"
+          }
+        ],
+        "predicates": [
+          {
+            "kind": "COMPARE",
+            "operator": "Eq",
+            "source": {
+              "file": "orders.py",
+              "sourceSha256": "15274a43af49ea6baca489115695adf63fee5b384fa4c4fd597945f32f546574",
+              "byteStart": 1655,
+              "byteEndExclusive": 1678,
+              "line": 30,
+              "column": 49,
+              "endLine": 30,
+              "endColumnExclusive": 72,
+              "nodeKind": "Compare"
+            },
+            "leftSource": {
+              "file": "orders.py",
+              "sourceSha256": "15274a43af49ea6baca489115695adf63fee5b384fa4c4fd597945f32f546574",
+              "byteStart": 1655,
+              "byteEndExclusive": 1666,
+              "line": 30,
+              "column": 49,
+              "endLine": 30,
+              "endColumnExclusive": 60,
+              "nodeKind": "Attribute"
+            },
+            "rightSource": {
+              "file": "orders.py",
+              "sourceSha256": "15274a43af49ea6baca489115695adf63fee5b384fa4c4fd597945f32f546574",
+              "byteStart": 1670,
+              "byteEndExclusive": 1678,
+              "line": 30,
+              "column": 64,
+              "endLine": 30,
+              "endColumnExclusive": 72,
+              "nodeKind": "Name"
+            },
+            "children": []
+          },
+          {
+            "kind": "COMPARE",
+            "operator": "Eq",
+            "source": {
+              "file": "orders.py",
+              "sourceSha256": "15274a43af49ea6baca489115695adf63fee5b384fa4c4fd597945f32f546574",
+              "byteStart": 1680,
+              "byteEndExclusive": 1706,
+              "line": 30,
+              "column": 74,
+              "endLine": 30,
+              "endColumnExclusive": 100,
+              "nodeKind": "Compare"
+            },
+            "leftSource": {
+              "file": "orders.py",
+              "sourceSha256": "15274a43af49ea6baca489115695adf63fee5b384fa4c4fd597945f32f546574",
+              "byteStart": 1680,
+              "byteEndExclusive": 1697,
+              "line": 30,
+              "column": 74,
+              "endLine": 30,
+              "endColumnExclusive": 91,
+              "nodeKind": "Attribute"
+            },
+            "rightSource": {
+              "file": "orders.py",
+              "sourceSha256": "15274a43af49ea6baca489115695adf63fee5b384fa4c4fd597945f32f546574",
+              "byteStart": 1701,
+              "byteEndExclusive": 1706,
+              "line": 30,
+              "column": 95,
+              "endLine": 30,
+              "endColumnExclusive": 100,
+              "nodeKind": "Name"
+            },
+            "children": []
+          }
+        ],
+        "predicateRoots": [
+          0,
+          1
+        ],
+        "valueUses": [
+          {
+            "source": {
+              "file": "orders.py",
+              "sourceSha256": "15274a43af49ea6baca489115695adf63fee5b384fa4c4fd597945f32f546574",
+              "byteStart": 1655,
+              "byteEndExclusive": 1666,
+              "line": 30,
+              "column": 49,
+              "endLine": 30,
+              "endColumnExclusive": 60,
+              "nodeKind": "Attribute"
+            },
+            "parameterSource": null,
+            "dependencySource": null,
+            "providerSource": null,
+            "resolution": "UNRESOLVED",
+            "valueOrigin": {
+              "schemaVersion": "python-value-origins/1",
+              "resolution": "UNRESOLVED",
+              "reasonCode": "NON_PARAMETER_ROOT",
+              "rootName": null,
+              "accessPath": [],
+              "parameterName": null,
+              "parameterPath": [],
+              "bindings": [],
+              "relationship": "WORKER_REPORTED_BINDINGS_NOT_IDENTITY_OBJECT_OR_POLICY_PROOF"
+            }
+          },
+          {
+            "source": {
+              "file": "orders.py",
+              "sourceSha256": "15274a43af49ea6baca489115695adf63fee5b384fa4c4fd597945f32f546574",
+              "byteStart": 1670,
+              "byteEndExclusive": 1678,
+              "line": 30,
+              "column": 64,
+              "endLine": 30,
+              "endColumnExclusive": 72,
+              "nodeKind": "Name"
+            },
+            "parameterSource": {
+              "file": "orders.py",
+              "sourceSha256": "15274a43af49ea6baca489115695adf63fee5b384fa4c4fd597945f32f546574",
+              "byteStart": 1421,
+              "byteEndExclusive": 1434,
+              "line": 27,
+              "column": 10,
+              "endLine": 27,
+              "endColumnExclusive": 23,
+              "nodeKind": "arg"
+            },
+            "dependencySource": null,
+            "providerSource": null,
+            "resolution": "PARAMETER",
+            "valueOrigin": {
+              "schemaVersion": "python-value-origins/1",
+              "resolution": "PARAMETER_PATH",
+              "reasonCode": null,
+              "rootName": "order_id",
+              "accessPath": [],
+              "parameterName": "order_id",
+              "parameterPath": [],
+              "bindings": [],
+              "relationship": "WORKER_REPORTED_BINDINGS_NOT_IDENTITY_OBJECT_OR_POLICY_PROOF"
+            }
+          },
+          {
+            "source": {
+              "file": "orders.py",
+              "sourceSha256": "15274a43af49ea6baca489115695adf63fee5b384fa4c4fd597945f32f546574",
+              "byteStart": 1680,
+              "byteEndExclusive": 1697,
+              "line": 30,
+              "column": 74,
+              "endLine": 30,
+              "endColumnExclusive": 91,
+              "nodeKind": "Attribute"
+            },
+            "parameterSource": null,
+            "dependencySource": null,
+            "providerSource": null,
+            "resolution": "UNRESOLVED",
+            "valueOrigin": {
+              "schemaVersion": "python-value-origins/1",
+              "resolution": "UNRESOLVED",
+              "reasonCode": "NON_PARAMETER_ROOT",
+              "rootName": null,
+              "accessPath": [],
+              "parameterName": null,
+              "parameterPath": [],
+              "bindings": [],
+              "relationship": "WORKER_REPORTED_BINDINGS_NOT_IDENTITY_OBJECT_OR_POLICY_PROOF"
+            }
+          },
+          {
+            "source": {
+              "file": "orders.py",
+              "sourceSha256": "15274a43af49ea6baca489115695adf63fee5b384fa4c4fd597945f32f546574",
+              "byteStart": 1701,
+              "byteEndExclusive": 1706,
+              "line": 30,
+              "column": 95,
+              "endLine": 30,
+              "endColumnExclusive": 100,
+              "nodeKind": "Name"
+            },
+            "parameterSource": {
+              "file": "orders.py",
+              "sourceSha256": "15274a43af49ea6baca489115695adf63fee5b384fa4c4fd597945f32f546574",
+              "byteStart": 1487,
+              "byteEndExclusive": 1566,
+              "line": 27,
+              "column": 76,
+              "endLine": 27,
+              "endColumnExclusive": 155,
+              "nodeKind": "arg"
+            },
+            "dependencySource": {
+              "file": "orders.py",
+              "sourceSha256": "15274a43af49ea6baca489115695adf63fee5b384fa4c4fd597945f32f546574",
+              "byteStart": 1520,
+              "byteEndExclusive": 1565,
+              "line": 27,
+              "column": 109,
+              "endLine": 27,
+              "endColumnExclusive": 154,
+              "nodeKind": "Call"
+            },
+            "providerSource": {
+              "file": "orders.py",
+              "sourceSha256": "15274a43af49ea6baca489115695adf63fee5b384fa4c4fd597945f32f546574",
+              "byteStart": 777,
+              "byteEndExclusive": 1380,
+              "line": 16,
+              "column": 1,
+              "endLine": 25,
+              "endColumnExclusive": 19,
+              "nodeKind": "FunctionDef"
+            },
+            "resolution": "DEPENDENCY_RESULT",
+            "valueOrigin": {
+              "schemaVersion": "python-value-origins/1",
+              "resolution": "LOCAL_ALIAS_CHAIN",
+              "reasonCode": null,
+              "rootName": "owner",
+              "accessPath": [],
+              "parameterName": "user",
+              "parameterPath": [
+                "id"
+              ],
+              "bindings": [
+                {
+                  "name": "owner",
+                  "inputName": "actor",
+                  "inputPath": [
+                    "id"
+                  ],
+                  "source": {
+                    "file": "orders.py",
+                    "sourceSha256": "15274a43af49ea6baca489115695adf63fee5b384fa4c4fd597945f32f546574",
+                    "byteStart": 1590,
+                    "byteEndExclusive": 1606,
+                    "line": 29,
+                    "column": 5,
+                    "endLine": 29,
+                    "endColumnExclusive": 21,
+                    "nodeKind": "Assign"
+                  },
+                  "targetSource": {
+                    "file": "orders.py",
+                    "sourceSha256": "15274a43af49ea6baca489115695adf63fee5b384fa4c4fd597945f32f546574",
+                    "byteStart": 1590,
+                    "byteEndExclusive": 1595,
+                    "line": 29,
+                    "column": 5,
+                    "endLine": 29,
+                    "endColumnExclusive": 10,
+                    "nodeKind": "Name"
+                  },
+                  "valueSource": {
+                    "file": "orders.py",
+                    "sourceSha256": "15274a43af49ea6baca489115695adf63fee5b384fa4c4fd597945f32f546574",
+                    "byteStart": 1598,
+                    "byteEndExclusive": 1606,
+                    "line": 29,
+                    "column": 13,
+                    "endLine": 29,
+                    "endColumnExclusive": 21,
+                    "nodeKind": "Attribute"
+                  }
+                },
+                {
+                  "name": "actor",
+                  "inputName": "user",
+                  "inputPath": [],
+                  "source": {
+                    "file": "orders.py",
+                    "sourceSha256": "15274a43af49ea6baca489115695adf63fee5b384fa4c4fd597945f32f546574",
+                    "byteStart": 1573,
+                    "byteEndExclusive": 1585,
+                    "line": 28,
+                    "column": 5,
+                    "endLine": 28,
+                    "endColumnExclusive": 17,
+                    "nodeKind": "Assign"
+                  },
+                  "targetSource": {
+                    "file": "orders.py",
+                    "sourceSha256": "15274a43af49ea6baca489115695adf63fee5b384fa4c4fd597945f32f546574",
+                    "byteStart": 1573,
+                    "byteEndExclusive": 1578,
+                    "line": 28,
+                    "column": 5,
+                    "endLine": 28,
+                    "endColumnExclusive": 10,
+                    "nodeKind": "Name"
+                  },
+                  "valueSource": {
+                    "file": "orders.py",
+                    "sourceSha256": "15274a43af49ea6baca489115695adf63fee5b384fa4c4fd597945f32f546574",
+                    "byteStart": 1581,
+                    "byteEndExclusive": 1585,
+                    "line": 28,
+                    "column": 13,
+                    "endLine": 28,
+                    "endColumnExclusive": 17,
+                    "nodeKind": "Name"
+                  }
+                }
+              ],
+              "relationship": "WORKER_REPORTED_BINDINGS_NOT_IDENTITY_OBJECT_OR_POLICY_PROOF"
+            }
+          }
+        ],
+        "dependencyGraph": {
+          "schemaVersion": "python-dependency-bindings/1",
+          "resolution": "SOURCE_BOUND_DEPENDENCY_CANDIDATES",
+          "reasonCodes": [],
+          "roots": [
+            {
+              "parameterName": "session",
+              "parameterSource": {
+                "file": "orders.py",
+                "sourceSha256": "15274a43af49ea6baca489115695adf63fee5b384fa4c4fd597945f32f546574",
+                "byteStart": 1436,
+                "byteEndExclusive": 1485,
+                "line": 27,
+                "column": 25,
+                "endLine": 27,
+                "endColumnExclusive": 74,
+                "nodeKind": "arg"
+              },
+              "bindingRef": "python-dependency:8414e1fa874828d2a7016623c638e3070830ff929062140d9c23522142b92092"
+            },
+            {
+              "parameterName": "user",
+              "parameterSource": {
+                "file": "orders.py",
+                "sourceSha256": "15274a43af49ea6baca489115695adf63fee5b384fa4c4fd597945f32f546574",
+                "byteStart": 1487,
+                "byteEndExclusive": 1566,
+                "line": 27,
+                "column": 76,
+                "endLine": 27,
+                "endColumnExclusive": 155,
+                "nodeKind": "arg"
+              },
+              "bindingRef": "python-dependency:76eae7b121b5c19744c29ccff92a579a561ec5c5e8719a15f4259d181daa3fd2"
+            }
+          ],
+          "bindings": [
+            {
+              "bindingRef": "python-dependency:8414e1fa874828d2a7016623c638e3070830ff929062140d9c23522142b92092",
+              "parameterName": "session",
+              "parameterSource": {
+                "file": "orders.py",
+                "sourceSha256": "15274a43af49ea6baca489115695adf63fee5b384fa4c4fd597945f32f546574",
+                "byteStart": 1436,
+                "byteEndExclusive": 1485,
+                "line": 27,
+                "column": 25,
+                "endLine": 27,
+                "endColumnExclusive": 74,
+                "nodeKind": "arg"
+              },
+              "ownerSource": {
+                "file": "orders.py",
+                "sourceSha256": "15274a43af49ea6baca489115695adf63fee5b384fa4c4fd597945f32f546574",
+                "byteStart": 1381,
+                "byteEndExclusive": 1727,
+                "line": 26,
+                "column": 1,
+                "endLine": 30,
+                "endColumnExclusive": 121,
+                "nodeKind": "FunctionDef"
+              },
+              "declarationKind": "ANNOTATED",
+              "annotationSource": {
+                "file": "orders.py",
+                "sourceSha256": "15274a43af49ea6baca489115695adf63fee5b384fa4c4fd597945f32f546574",
+                "byteStart": 1445,
+                "byteEndExclusive": 1485,
+                "line": 27,
+                "column": 34,
+                "endLine": 27,
+                "endColumnExclusive": 74,
+                "nodeKind": "Subscript"
+              },
+              "annotationImportSource": {
+                "file": "orders.py",
+                "sourceSha256": "15274a43af49ea6baca489115695adf63fee5b384fa4c4fd597945f32f546574",
+                "byteStart": 0,
+                "byteEndExclusive": 28,
+                "line": 1,
+                "column": 1,
+                "endLine": 1,
+                "endColumnExclusive": 29,
+                "nodeKind": "ImportFrom"
+              },
+              "typeSource": {
+                "file": "orders.py",
+                "sourceSha256": "15274a43af49ea6baca489115695adf63fee5b384fa4c4fd597945f32f546574",
+                "byteStart": 1455,
+                "byteEndExclusive": 1462,
+                "line": 27,
+                "column": 44,
+                "endLine": 27,
+                "endColumnExclusive": 51,
+                "nodeKind": "Name"
+              },
+              "dependencySource": {
+                "file": "orders.py",
+                "sourceSha256": "15274a43af49ea6baca489115695adf63fee5b384fa4c4fd597945f32f546574",
+                "byteStart": 1464,
+                "byteEndExclusive": 1484,
+                "line": 27,
+                "column": 53,
+                "endLine": 27,
+                "endColumnExclusive": 73,
+                "nodeKind": "Call"
+              },
+              "dependencyImportSource": {
+                "file": "orders.py",
+                "sourceSha256": "15274a43af49ea6baca489115695adf63fee5b384fa4c4fd597945f32f546574",
+                "byteStart": 29,
+                "byteEndExclusive": 98,
+                "line": 2,
+                "column": 1,
+                "endLine": 2,
+                "endColumnExclusive": 70,
+                "nodeKind": "ImportFrom"
+              },
+              "api": "Depends",
+              "providerExpressionSource": {
+                "file": "orders.py",
+                "sourceSha256": "15274a43af49ea6baca489115695adf63fee5b384fa4c4fd597945f32f546574",
+                "byteStart": 1472,
+                "byteEndExclusive": 1483,
+                "line": 27,
+                "column": 61,
+                "endLine": 27,
+                "endColumnExclusive": 72,
+                "nodeKind": "Name"
+              },
+              "providerName": "get_session",
+              "providerSource": {
+                "file": "orders.py",
+                "sourceSha256": "15274a43af49ea6baca489115695adf63fee5b384fa4c4fd597945f32f546574",
+                "byteStart": 481,
+                "byteEndExclusive": 526,
+                "line": 10,
+                "column": 1,
+                "endLine": 11,
+                "endColumnExclusive": 27,
+                "nodeKind": "FunctionDef"
+              },
+              "providerImportSources": [
+                {
+                  "file": "orders.py",
+                  "sourceSha256": "15274a43af49ea6baca489115695adf63fee5b384fa4c4fd597945f32f546574",
+                  "byteStart": 226,
+                  "byteEndExclusive": 260,
+                  "line": 5,
+                  "column": 1,
+                  "endLine": 5,
+                  "endColumnExclusive": 35,
+                  "nodeKind": "ImportFrom"
+                }
+              ],
+              "options": [],
+              "dependencyRefs": [],
+              "providerFlow": {
+                "resolution": "SOURCE_BOUND_RETURN_RAISE_CANDIDATES",
+                "reasonCode": null,
+                "exits": [
+                  {
+                    "kind": "RETURN",
+                    "source": {
+                      "file": "orders.py",
+                      "sourceSha256": "15274a43af49ea6baca489115695adf63fee5b384fa4c4fd597945f32f546574",
+                      "byteStart": 504,
+                      "byteEndExclusive": 526,
+                      "line": 11,
+                      "column": 5,
+                      "endLine": 11,
+                      "endColumnExclusive": 27,
+                      "nodeKind": "Return"
+                    },
+                    "valueSource": {
+                      "file": "orders.py",
+                      "sourceSha256": "15274a43af49ea6baca489115695adf63fee5b384fa4c4fd597945f32f546574",
+                      "byteStart": 511,
+                      "byteEndExclusive": 526,
+                      "line": 11,
+                      "column": 12,
+                      "endLine": 11,
+                      "endColumnExclusive": 27,
+                      "nodeKind": "Call"
+                    },
+                    "guards": []
+                  }
+                ]
+              },
+              "resolution": "LOCAL_PROVIDER_CANDIDATE",
+              "reasonCode": null
+            },
+            {
+              "bindingRef": "python-dependency:76eae7b121b5c19744c29ccff92a579a561ec5c5e8719a15f4259d181daa3fd2",
+              "parameterName": "user",
+              "parameterSource": {
+                "file": "orders.py",
+                "sourceSha256": "15274a43af49ea6baca489115695adf63fee5b384fa4c4fd597945f32f546574",
+                "byteStart": 1487,
+                "byteEndExclusive": 1566,
+                "line": 27,
+                "column": 76,
+                "endLine": 27,
+                "endColumnExclusive": 155,
+                "nodeKind": "arg"
+              },
+              "ownerSource": {
+                "file": "orders.py",
+                "sourceSha256": "15274a43af49ea6baca489115695adf63fee5b384fa4c4fd597945f32f546574",
+                "byteStart": 1381,
+                "byteEndExclusive": 1727,
+                "line": 26,
+                "column": 1,
+                "endLine": 30,
+                "endColumnExclusive": 121,
+                "nodeKind": "FunctionDef"
+              },
+              "declarationKind": "ANNOTATED",
+              "annotationSource": {
+                "file": "orders.py",
+                "sourceSha256": "15274a43af49ea6baca489115695adf63fee5b384fa4c4fd597945f32f546574",
+                "byteStart": 1493,
+                "byteEndExclusive": 1566,
+                "line": 27,
+                "column": 82,
+                "endLine": 27,
+                "endColumnExclusive": 155,
+                "nodeKind": "Subscript"
+              },
+              "annotationImportSource": {
+                "file": "orders.py",
+                "sourceSha256": "15274a43af49ea6baca489115695adf63fee5b384fa4c4fd597945f32f546574",
+                "byteStart": 0,
+                "byteEndExclusive": 28,
+                "line": 1,
+                "column": 1,
+                "endLine": 1,
+                "endColumnExclusive": 29,
+                "nodeKind": "ImportFrom"
+              },
+              "typeSource": {
+                "file": "orders.py",
+                "sourceSha256": "15274a43af49ea6baca489115695adf63fee5b384fa4c4fd597945f32f546574",
+                "byteStart": 1503,
+                "byteEndExclusive": 1518,
+                "line": 27,
+                "column": 92,
+                "endLine": 27,
+                "endColumnExclusive": 107,
+                "nodeKind": "Name"
+              },
+              "dependencySource": {
+                "file": "orders.py",
+                "sourceSha256": "15274a43af49ea6baca489115695adf63fee5b384fa4c4fd597945f32f546574",
+                "byteStart": 1520,
+                "byteEndExclusive": 1565,
+                "line": 27,
+                "column": 109,
+                "endLine": 27,
+                "endColumnExclusive": 154,
+                "nodeKind": "Call"
+              },
+              "dependencyImportSource": {
+                "file": "orders.py",
+                "sourceSha256": "15274a43af49ea6baca489115695adf63fee5b384fa4c4fd597945f32f546574",
+                "byteStart": 29,
+                "byteEndExclusive": 98,
+                "line": 2,
+                "column": 1,
+                "endLine": 2,
+                "endColumnExclusive": 70,
+                "nodeKind": "ImportFrom"
+              },
+              "api": "Security",
+              "providerExpressionSource": {
+                "file": "orders.py",
+                "sourceSha256": "15274a43af49ea6baca489115695adf63fee5b384fa4c4fd597945f32f546574",
+                "byteStart": 1529,
+                "byteEndExclusive": 1540,
+                "line": 27,
+                "column": 118,
+                "endLine": 27,
+                "endColumnExclusive": 129,
+                "nodeKind": "Name"
+              },
+              "providerName": "get_subject",
+              "providerSource": {
+                "file": "orders.py",
+                "sourceSha256": "15274a43af49ea6baca489115695adf63fee5b384fa4c4fd597945f32f546574",
+                "byteStart": 777,
+                "byteEndExclusive": 1380,
+                "line": 16,
+                "column": 1,
+                "endLine": 25,
+                "endColumnExclusive": 19,
+                "nodeKind": "FunctionDef"
+              },
+              "providerImportSources": [
+                {
+                  "file": "orders.py",
+                  "sourceSha256": "15274a43af49ea6baca489115695adf63fee5b384fa4c4fd597945f32f546574",
+                  "byteStart": 99,
+                  "byteEndExclusive": 142,
+                  "line": 3,
+                  "column": 1,
+                  "endLine": 3,
+                  "endColumnExclusive": 44,
+                  "nodeKind": "ImportFrom"
+                },
+                {
+                  "file": "orders.py",
+                  "sourceSha256": "15274a43af49ea6baca489115695adf63fee5b384fa4c4fd597945f32f546574",
+                  "byteStart": 0,
+                  "byteEndExclusive": 28,
+                  "line": 1,
+                  "column": 1,
+                  "endLine": 1,
+                  "endColumnExclusive": 29,
+                  "nodeKind": "ImportFrom"
+                },
+                {
+                  "file": "orders.py",
+                  "sourceSha256": "15274a43af49ea6baca489115695adf63fee5b384fa4c4fd597945f32f546574",
+                  "byteStart": 261,
+                  "byteEndExclusive": 294,
+                  "line": 6,
+                  "column": 1,
+                  "endLine": 6,
+                  "endColumnExclusive": 34,
+                  "nodeKind": "ImportFrom"
+                },
+                {
+                  "file": "orders.py",
+                  "sourceSha256": "15274a43af49ea6baca489115695adf63fee5b384fa4c4fd597945f32f546574",
+                  "byteStart": 29,
+                  "byteEndExclusive": 98,
+                  "line": 2,
+                  "column": 1,
+                  "endLine": 2,
+                  "endColumnExclusive": 70,
+                  "nodeKind": "ImportFrom"
+                }
+              ],
+              "options": [
+                {
+                  "name": "scopes",
+                  "source": {
+                    "file": "orders.py",
+                    "sourceSha256": "15274a43af49ea6baca489115695adf63fee5b384fa4c4fd597945f32f546574",
+                    "byteStart": 1549,
+                    "byteEndExclusive": 1564,
+                    "line": 27,
+                    "column": 138,
+                    "endLine": 27,
+                    "endColumnExclusive": 153,
+                    "nodeKind": "List"
+                  }
+                }
+              ],
+              "dependencyRefs": [
+                "python-dependency:787281554286e70f8d0d077ba2abbcac74f0a2ec4b2907f9fb8c8c3528141d4b"
+              ],
+              "providerFlow": {
+                "resolution": "SOURCE_BOUND_RETURN_RAISE_CANDIDATES",
+                "reasonCode": null,
+                "exits": [
+                  {
+                    "kind": "RAISE",
+                    "source": {
+                      "file": "orders.py",
+                      "sourceSha256": "15274a43af49ea6baca489115695adf63fee5b384fa4c4fd597945f32f546574",
+                      "byteStart": 1300,
+                      "byteEndExclusive": 1361,
+                      "line": 24,
+                      "column": 9,
+                      "endLine": 24,
+                      "endColumnExclusive": 70,
+                      "nodeKind": "Raise"
+                    },
+                    "valueSource": {
+                      "file": "orders.py",
+                      "sourceSha256": "15274a43af49ea6baca489115695adf63fee5b384fa4c4fd597945f32f546574",
+                      "byteStart": 1306,
+                      "byteEndExclusive": 1361,
+                      "line": 24,
+                      "column": 15,
+                      "endLine": 24,
+                      "endColumnExclusive": 70,
+                      "nodeKind": "Call"
+                    },
+                    "guards": [
+                      {
+                        "source": {
+                          "file": "orders.py",
+                          "sourceSha256": "15274a43af49ea6baca489115695adf63fee5b384fa4c4fd597945f32f546574",
+                          "byteStart": 1219,
+                          "byteEndExclusive": 1361,
+                          "line": 23,
+                          "column": 5,
+                          "endLine": 24,
+                          "endColumnExclusive": 70,
+                          "nodeKind": "If"
+                        },
+                        "testSource": {
+                          "file": "orders.py",
+                          "sourceSha256": "15274a43af49ea6baca489115695adf63fee5b384fa4c4fd597945f32f546574",
+                          "byteStart": 1222,
+                          "byteEndExclusive": 1290,
+                          "line": 23,
+                          "column": 8,
+                          "endLine": 23,
+                          "endColumnExclusive": 76,
+                          "nodeKind": "Call"
+                        },
+                        "branch": "BODY"
+                      }
+                    ]
+                  },
+                  {
+                    "kind": "RETURN",
+                    "source": {
+                      "file": "orders.py",
+                      "sourceSha256": "15274a43af49ea6baca489115695adf63fee5b384fa4c4fd597945f32f546574",
+                      "byteStart": 1366,
+                      "byteEndExclusive": 1380,
+                      "line": 25,
+                      "column": 5,
+                      "endLine": 25,
+                      "endColumnExclusive": 19,
+                      "nodeKind": "Return"
+                    },
+                    "valueSource": {
+                      "file": "orders.py",
+                      "sourceSha256": "15274a43af49ea6baca489115695adf63fee5b384fa4c4fd597945f32f546574",
+                      "byteStart": 1373,
+                      "byteEndExclusive": 1380,
+                      "line": 25,
+                      "column": 12,
+                      "endLine": 25,
+                      "endColumnExclusive": 19,
+                      "nodeKind": "Name"
+                    },
+                    "guards": []
+                  }
+                ]
+              },
+              "resolution": "LOCAL_PROVIDER_CANDIDATE",
+              "reasonCode": null
+            },
+            {
+              "bindingRef": "python-dependency:787281554286e70f8d0d077ba2abbcac74f0a2ec4b2907f9fb8c8c3528141d4b",
+              "parameterName": "token",
+              "parameterSource": {
+                "file": "orders.py",
+                "sourceSha256": "15274a43af49ea6baca489115695adf63fee5b384fa4c4fd597945f32f546574",
+                "byteStart": 826,
+                "byteEndExclusive": 867,
+                "line": 16,
+                "column": 50,
+                "endLine": 16,
+                "endColumnExclusive": 91,
+                "nodeKind": "arg"
+              },
+              "ownerSource": {
+                "file": "orders.py",
+                "sourceSha256": "15274a43af49ea6baca489115695adf63fee5b384fa4c4fd597945f32f546574",
+                "byteStart": 777,
+                "byteEndExclusive": 1380,
+                "line": 16,
+                "column": 1,
+                "endLine": 25,
+                "endColumnExclusive": 19,
+                "nodeKind": "FunctionDef"
+              },
+              "declarationKind": "ANNOTATED",
+              "annotationSource": {
+                "file": "orders.py",
+                "sourceSha256": "15274a43af49ea6baca489115695adf63fee5b384fa4c4fd597945f32f546574",
+                "byteStart": 833,
+                "byteEndExclusive": 867,
+                "line": 16,
+                "column": 57,
+                "endLine": 16,
+                "endColumnExclusive": 91,
+                "nodeKind": "Subscript"
+              },
+              "annotationImportSource": {
+                "file": "orders.py",
+                "sourceSha256": "15274a43af49ea6baca489115695adf63fee5b384fa4c4fd597945f32f546574",
+                "byteStart": 0,
+                "byteEndExclusive": 28,
+                "line": 1,
+                "column": 1,
+                "endLine": 1,
+                "endColumnExclusive": 29,
+                "nodeKind": "ImportFrom"
+              },
+              "typeSource": {
+                "file": "orders.py",
+                "sourceSha256": "15274a43af49ea6baca489115695adf63fee5b384fa4c4fd597945f32f546574",
+                "byteStart": 843,
+                "byteEndExclusive": 846,
+                "line": 16,
+                "column": 67,
+                "endLine": 16,
+                "endColumnExclusive": 70,
+                "nodeKind": "Name"
+              },
+              "dependencySource": {
+                "file": "orders.py",
+                "sourceSha256": "15274a43af49ea6baca489115695adf63fee5b384fa4c4fd597945f32f546574",
+                "byteStart": 848,
+                "byteEndExclusive": 866,
+                "line": 16,
+                "column": 72,
+                "endLine": 16,
+                "endColumnExclusive": 90,
+                "nodeKind": "Call"
+              },
+              "dependencyImportSource": {
+                "file": "orders.py",
+                "sourceSha256": "15274a43af49ea6baca489115695adf63fee5b384fa4c4fd597945f32f546574",
+                "byteStart": 29,
+                "byteEndExclusive": 98,
+                "line": 2,
+                "column": 1,
+                "endLine": 2,
+                "endColumnExclusive": 70,
+                "nodeKind": "ImportFrom"
+              },
+              "api": "Depends",
+              "providerExpressionSource": {
+                "file": "orders.py",
+                "sourceSha256": "15274a43af49ea6baca489115695adf63fee5b384fa4c4fd597945f32f546574",
+                "byteStart": 856,
+                "byteEndExclusive": 865,
+                "line": 16,
+                "column": 80,
+                "endLine": 16,
+                "endColumnExclusive": 89,
+                "nodeKind": "Name"
+              },
+              "providerName": "get_token",
+              "providerSource": {
+                "file": "orders.py",
+                "sourceSha256": "15274a43af49ea6baca489115695adf63fee5b384fa4c4fd597945f32f546574",
+                "byteStart": 527,
+                "byteEndExclusive": 776,
+                "line": 12,
+                "column": 1,
+                "endLine": 15,
+                "endColumnExclusive": 25,
+                "nodeKind": "FunctionDef"
+              },
+              "providerImportSources": [
+                {
+                  "file": "orders.py",
+                  "sourceSha256": "15274a43af49ea6baca489115695adf63fee5b384fa4c4fd597945f32f546574",
+                  "byteStart": 0,
+                  "byteEndExclusive": 28,
+                  "line": 1,
+                  "column": 1,
+                  "endLine": 1,
+                  "endColumnExclusive": 29,
+                  "nodeKind": "ImportFrom"
+                },
+                {
+                  "file": "orders.py",
+                  "sourceSha256": "15274a43af49ea6baca489115695adf63fee5b384fa4c4fd597945f32f546574",
+                  "byteStart": 29,
+                  "byteEndExclusive": 98,
+                  "line": 2,
+                  "column": 1,
+                  "endLine": 2,
+                  "endColumnExclusive": 70,
+                  "nodeKind": "ImportFrom"
+                }
+              ],
+              "options": [],
+              "dependencyRefs": [],
+              "providerFlow": {
+                "resolution": "SOURCE_BOUND_RETURN_RAISE_CANDIDATES",
+                "reasonCode": null,
+                "exits": [
+                  {
+                    "kind": "RAISE",
+                    "source": {
+                      "file": "orders.py",
+                      "sourceSha256": "15274a43af49ea6baca489115695adf63fee5b384fa4c4fd597945f32f546574",
+                      "byteStart": 685,
+                      "byteEndExclusive": 751,
+                      "line": 14,
+                      "column": 9,
+                      "endLine": 14,
+                      "endColumnExclusive": 75,
+                      "nodeKind": "Raise"
+                    },
+                    "valueSource": {
+                      "file": "orders.py",
+                      "sourceSha256": "15274a43af49ea6baca489115695adf63fee5b384fa4c4fd597945f32f546574",
+                      "byteStart": 691,
+                      "byteEndExclusive": 751,
+                      "line": 14,
+                      "column": 15,
+                      "endLine": 14,
+                      "endColumnExclusive": 75,
+                      "nodeKind": "Call"
+                    },
+                    "guards": [
+                      {
+                        "source": {
+                          "file": "orders.py",
+                          "sourceSha256": "15274a43af49ea6baca489115695adf63fee5b384fa4c4fd597945f32f546574",
+                          "byteStart": 601,
+                          "byteEndExclusive": 751,
+                          "line": 13,
+                          "column": 5,
+                          "endLine": 14,
+                          "endColumnExclusive": 75,
+                          "nodeKind": "If"
+                        },
+                        "testSource": {
+                          "file": "orders.py",
+                          "sourceSha256": "15274a43af49ea6baca489115695adf63fee5b384fa4c4fd597945f32f546574",
+                          "byteStart": 604,
+                          "byteEndExclusive": 675,
+                          "line": 13,
+                          "column": 8,
+                          "endLine": 13,
+                          "endColumnExclusive": 79,
+                          "nodeKind": "Compare"
+                        },
+                        "branch": "BODY"
+                      }
+                    ]
+                  },
+                  {
+                    "kind": "RETURN",
+                    "source": {
+                      "file": "orders.py",
+                      "sourceSha256": "15274a43af49ea6baca489115695adf63fee5b384fa4c4fd597945f32f546574",
+                      "byteStart": 756,
+                      "byteEndExclusive": 776,
+                      "line": 15,
+                      "column": 5,
+                      "endLine": 15,
+                      "endColumnExclusive": 25,
+                      "nodeKind": "Return"
+                    },
+                    "valueSource": {
+                      "file": "orders.py",
+                      "sourceSha256": "15274a43af49ea6baca489115695adf63fee5b384fa4c4fd597945f32f546574",
+                      "byteStart": 763,
+                      "byteEndExclusive": 776,
+                      "line": 15,
+                      "column": 12,
+                      "endLine": 15,
+                      "endColumnExclusive": 25,
+                      "nodeKind": "Name"
+                    },
+                    "guards": []
+                  }
+                ]
+              },
+              "resolution": "LOCAL_PROVIDER_CANDIDATE",
+              "reasonCode": null
+            }
+          ],
+          "relationship": "WORKER_REPORTED_DEPENDENCY_AND_EXIT_SOURCES_NOT_IDENTITY_POLICY_OR_CONTROL_PROOF"
+        },
+        "relationship": "WORKER_REPORTED_SQLALCHEMY_OPERATION_NOT_OBJECT_OR_POLICY_PROOF"
+      }
+    ],
+    "routes": [
+      {
+        "routeId": "python-route:c3cda5a6ec1656c8d3cb084e0ad6796f83dbcc4c4b3bb4b52b65bb9ff1c41434",
+        "file": "orders.py",
+        "method": "GET",
+        "path": "/orders/{order_id}",
+        "handlerRef": "python:orders.py#read",
+        "handlerName": "read",
+        "handlerLine": 27,
+        "source": {
+          "file": "orders.py",
+          "sourceSha256": "15274a43af49ea6baca489115695adf63fee5b384fa4c4fd597945f32f546574",
+          "byteStart": 1382,
+          "byteEndExclusive": 1411,
+          "line": 26,
+          "column": 2,
+          "endLine": 26,
+          "endColumnExclusive": 31,
+          "nodeKind": "Call"
+        },
+        "handlerSource": {
+          "file": "orders.py",
+          "sourceSha256": "15274a43af49ea6baca489115695adf63fee5b384fa4c4fd597945f32f546574",
+          "byteStart": 1381,
+          "byteEndExclusive": 1727,
+          "line": 26,
+          "column": 1,
+          "endLine": 30,
+          "endColumnExclusive": 121,
+          "nodeKind": "FunctionDef"
+        },
+        "routerSource": {
+          "file": "orders.py",
+          "sourceSha256": "15274a43af49ea6baca489115695adf63fee5b384fa4c4fd597945f32f546574",
+          "byteStart": 295,
+          "byteEndExclusive": 310,
+          "line": 7,
+          "column": 1,
+          "endLine": 7,
+          "endColumnExclusive": 16,
+          "nodeKind": "Assign"
+        },
+        "fastapiImportSource": {
+          "file": "orders.py",
+          "sourceSha256": "15274a43af49ea6baca489115695adf63fee5b384fa4c4fd597945f32f546574",
+          "byteStart": 29,
+          "byteEndExclusive": 98,
+          "line": 2,
+          "column": 1,
+          "endLine": 2,
+          "endColumnExclusive": 70,
+          "nodeKind": "ImportFrom"
+        },
+        "mountSources": [],
+        "dependencySources": [
+          {
+            "file": "orders.py",
+            "sourceSha256": "15274a43af49ea6baca489115695adf63fee5b384fa4c4fd597945f32f546574",
+            "byteStart": 1464,
+            "byteEndExclusive": 1484,
+            "line": 27,
+            "column": 53,
+            "endLine": 27,
+            "endColumnExclusive": 73,
+            "nodeKind": "Call"
+          },
+          {
+            "file": "orders.py",
+            "sourceSha256": "15274a43af49ea6baca489115695adf63fee5b384fa4c4fd597945f32f546574",
+            "byteStart": 29,
+            "byteEndExclusive": 98,
+            "line": 2,
+            "column": 1,
+            "endLine": 2,
+            "endColumnExclusive": 70,
+            "nodeKind": "ImportFrom"
+          },
+          {
+            "file": "orders.py",
+            "sourceSha256": "15274a43af49ea6baca489115695adf63fee5b384fa4c4fd597945f32f546574",
+            "byteStart": 0,
+            "byteEndExclusive": 28,
+            "line": 1,
+            "column": 1,
+            "endLine": 1,
+            "endColumnExclusive": 29,
+            "nodeKind": "ImportFrom"
+          },
+          {
+            "file": "orders.py",
+            "sourceSha256": "15274a43af49ea6baca489115695adf63fee5b384fa4c4fd597945f32f546574",
+            "byteStart": 481,
+            "byteEndExclusive": 526,
+            "line": 10,
+            "column": 1,
+            "endLine": 11,
+            "endColumnExclusive": 27,
+            "nodeKind": "FunctionDef"
+          },
+          {
+            "file": "orders.py",
+            "sourceSha256": "15274a43af49ea6baca489115695adf63fee5b384fa4c4fd597945f32f546574",
+            "byteStart": 1520,
+            "byteEndExclusive": 1565,
+            "line": 27,
+            "column": 109,
+            "endLine": 27,
+            "endColumnExclusive": 154,
+            "nodeKind": "Call"
+          },
+          {
+            "file": "orders.py",
+            "sourceSha256": "15274a43af49ea6baca489115695adf63fee5b384fa4c4fd597945f32f546574",
+            "byteStart": 29,
+            "byteEndExclusive": 98,
+            "line": 2,
+            "column": 1,
+            "endLine": 2,
+            "endColumnExclusive": 70,
+            "nodeKind": "ImportFrom"
+          },
+          {
+            "file": "orders.py",
+            "sourceSha256": "15274a43af49ea6baca489115695adf63fee5b384fa4c4fd597945f32f546574",
+            "byteStart": 0,
+            "byteEndExclusive": 28,
+            "line": 1,
+            "column": 1,
+            "endLine": 1,
+            "endColumnExclusive": 29,
+            "nodeKind": "ImportFrom"
+          },
+          {
+            "file": "orders.py",
+            "sourceSha256": "15274a43af49ea6baca489115695adf63fee5b384fa4c4fd597945f32f546574",
+            "byteStart": 777,
+            "byteEndExclusive": 1380,
+            "line": 16,
+            "column": 1,
+            "endLine": 25,
+            "endColumnExclusive": 19,
+            "nodeKind": "FunctionDef"
+          }
+        ],
+        "resolution": "SOURCE_BOUND_REGISTRATION_CANDIDATE_NOT_CONTROL_PROOF"
+      }
+    ],
+    "discoveryDebts": [
+      "EXCLUDED_DIRECTORIES_NOT_AUDITED",
+      "RUNTIME_SESSION_SUBJECT_TENANT_POLICY_CONTROL_AND_EXECUTION_UNRESOLVED"
+    ]
+  }
+}

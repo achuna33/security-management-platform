@@ -25,6 +25,7 @@ import {
 import { SafetyOutlined, SettingOutlined } from '@ant-design/icons';
 import { useSearchParams } from 'react-router-dom';
 import { get } from '../utils/api';
+import AuditPlanV2Panel from '../components/entryPatrol/AuditPlanV2Panel';
 import {
   allCaliberRate,
   coverageText,
@@ -99,6 +100,12 @@ const AuditPlan: React.FC = () => {
   const fetchUnits = useCallback(async (planId: number) => {
     setUnitsLoading(true);
     setSelectedPlanId(planId);
+    if (plans?.find((plan) => plan.id === planId)?.contractVersion === 2) {
+      setUnits(null);
+      setCoverageData(null);
+      setUnitsLoading(false);
+      return;
+    }
     try {
       const data = await get<PlanUnitsResponse>(`/api/ai-audit/plans/${planId}/units`);
       setUnits(data?.units?.length ? data.units : []);
@@ -117,7 +124,7 @@ const AuditPlan: React.FC = () => {
     } finally {
       setCoverageLoading(false);
     }
-  }, []);
+  }, [plans]);
 
   useEffect(() => {
     if (plans && plans.length > 0 && plans[0]?.id != null && selectedPlanId == null) {
@@ -180,7 +187,7 @@ const AuditPlan: React.FC = () => {
     );
   }
 
-  const latestPlan = plans[0];
+  const latestPlan = plans.find((plan) => plan.id === selectedPlanId) ?? plans[0];
   const gapText = mandatoryGapText(latestPlan?.mandatoryMissing ?? 0);
 
   const uncoveredCount = coverageData?.uncoveredUnits?.length ?? 0;
@@ -189,7 +196,7 @@ const AuditPlan: React.FC = () => {
   return (
     <div style={{ padding: '0 4px' }}>
       {/* INV-1 守门告警 */}
-      {gapText && (
+      {latestPlan.contractVersion !== 2 && gapText && (
         <Alert
           type="error"
           showIcon
@@ -251,6 +258,9 @@ const AuditPlan: React.FC = () => {
         </Row>
       </Card>
 
+      {latestPlan.contractVersion === 2 ? (
+        <AuditPlanV2Panel key={latestPlan.id} planId={latestPlan.id} />
+      ) : <>
       {/* 单元表 */}
       <Card size="small">
         <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 8 }}>
@@ -455,6 +465,7 @@ const AuditPlan: React.FC = () => {
         />
       </Card>
 
+      </>}
       {/* S7：未覆盖单元清单抽屉（响亮失败的前端形态） */}
       <Drawer
         title={`未覆盖单元（${uncoveredCount} 项）——响亮失败`}

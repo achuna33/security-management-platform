@@ -53,7 +53,7 @@ class InProcessSecurityAgentReviewerTest {
     }
 
     @Test
-    void heuristicAcceptsAboveThresholdAndRejectsBelow() {
+    void heuristicPreservesBelowThresholdAsUnreviewed() {
         List<SecurityAgentCandidate> candidates = new ArrayList<SecurityAgentCandidate>();
         candidates.add(candidate("fp-high", 0.9));
         candidates.add(candidate("fp-low", 0.3));
@@ -61,11 +61,11 @@ class InProcessSecurityAgentReviewerTest {
                 reviewer.heuristicReview(candidates, 0.75);
         SecurityAgentReviewResult result = reviewer.toResult(candidates, payload, "heuristic");
         assertEquals(2, result.getDecisions().size());
-        assertEquals(1, result.getCandidates().size(), "REJECTED 候选不应保留");
+        assertEquals(2, result.getCandidates().size());
         assertEquals("fp-high", result.getCandidates().get(0).getFingerprint());
-        assertEquals("ACCEPTED", result.getDecisions().get(0).getStatus());
-        assertEquals("CONFIDENCE_THRESHOLD_MET", result.getDecisions().get(0).getReasonCode());
-        assertEquals("REJECTED", result.getDecisions().get(1).getStatus());
+        assertEquals("UNREVIEWED", result.getDecisions().get(0).getStatus());
+        assertEquals("EVIDENCE_REVIEW_REQUIRED", result.getDecisions().get(0).getReasonCode());
+        assertEquals("UNREVIEWED", result.getDecisions().get(1).getStatus());
         assertEquals("CONFIDENCE_BELOW_THRESHOLD", result.getDecisions().get(1).getReasonCode());
     }
 
@@ -99,7 +99,8 @@ class InProcessSecurityAgentReviewerTest {
         assertEquals(Double.valueOf(1.0D), payload.getDecisions().get(0).getConfidence(),
                 "置信度需钳制到 [0,1]");
         SecurityAgentReviewResult result = reviewer.toResult(candidates, payload, "default");
-        assertEquals(1, result.getCandidates().size(), "REJECTED 不保留");
+        assertEquals(2, result.getCandidates().size());
+        assertEquals("UNREVIEWED", result.getDecisions().get(1).getStatus());
         assertEquals("fp-1", result.getCandidates().get(0).getFingerprint());
     }
 
@@ -172,7 +173,7 @@ class InProcessSecurityAgentReviewerTest {
     void systemPromptKeepsJsonOnlyContract() {
         String prompt = reviewer.systemPrompt();
         assertTrue(prompt.contains("只输出 JSON"));
-        assertTrue(prompt.contains("ACCEPTED 或 REJECTED"));
-        assertEquals("2026.07.3", InProcessSecurityAgentReviewer.PROMPT_VERSION);
+        assertTrue(prompt.contains("UNREVIEWED"));
+        assertEquals("2026.11.17.1", InProcessSecurityAgentReviewer.PROMPT_VERSION);
     }
 }

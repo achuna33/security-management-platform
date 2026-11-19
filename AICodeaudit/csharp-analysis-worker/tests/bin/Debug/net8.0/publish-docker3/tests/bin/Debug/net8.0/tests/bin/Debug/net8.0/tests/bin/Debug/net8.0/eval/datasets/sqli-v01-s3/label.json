@@ -1,0 +1,9 @@
+{
+  "sampleId": "sqli-v01-s3",
+  "countsTowardMetrics": true,
+  "category": "sqli",
+  "vulnerable": true,
+  "expectedRule": "csharp-sql-injection",
+  "expectedFinding": "csharp-sql-injection",
+  "generatedBy": "csharp-generate-datasets@v1"
+}

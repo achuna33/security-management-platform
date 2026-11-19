@@ -2,8 +2,10 @@
 
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const { extractIfArchive } = require('./zip');
 const { matchGadgets } = require('./gadgets');
+const { AuthorizationFacts } = require('./authorization-facts');
 
 // 多语言链证据 P1（事实包 node.md §4）：补 .jsx/.tsx 扫描覆盖（React/Next 主体面）；
 // .vue/.svelte 需 SFC 解析器，专项处理，不在此列
@@ -245,6 +247,9 @@ function analyzeProject(projectPath, options) {
   //（.find() 全被拦死，NoSQL 检测整体失效）
   const pkgImportsByFile = {};
   const fileTextsForContext = {};
+  const authorization = new AuthorizationFacts(ts, options);
+  if (options.changedFiles && options.changedFiles.length) authorization.debt('CHANGED_FILES_ONLY');
+  if (files.length >= MAX_FILES) authorization.debt('SOURCE_FILE_LIMIT');
 
   for (let i = 0; i < files.length; i++) {
     const file = files[i];
@@ -252,10 +257,12 @@ function analyzeProject(projectPath, options) {
     try {
       stat = fs.statSync(file);
     } catch (e) {
+      authorization.debt('SOURCE_STAT_UNRESOLVED:' + relFile(root, file));
       continue;
     }
     if (stat.size > MAX_FILE_BYTES) {
       parseErrors.push({ file: relFile(root, file), message: 'file too large' });
+      authorization.debt('SOURCE_FILE_TOO_LARGE:' + relFile(root, file));
       continue;
     }
     const text = fs.readFileSync(file, 'utf8');
@@ -264,10 +271,11 @@ function analyzeProject(projectPath, options) {
     fileTextsForContext[rel] = text;
     if (isLikelyMinifiedText(text)) {
       skippedStats.minified++;
+      authorization.debt('MINIFIED_SOURCE_SKIPPED:' + rel);
       continue;
     }
     if (ts) {
-      extractWithTs(ts, root, file, rel, text, symbols, calls, functions, parseErrors, importsByFile);
+      extractWithTs(ts, root, file, rel, text, symbols, calls, functions, parseErrors, importsByFile, authorization);
     } else {
       extractWithText(root, file, rel, text, symbols, calls, functions, importsByFile);
     }
@@ -279,8 +287,14 @@ function analyzeProject(projectPath, options) {
   MONGO_FILES = computeMongoFiles(pkgImportsByFile);
   SQL_FILES = computeSqlFiles(pkgImportsByFile, fileTextsForContext);
   try {
-    return analyzeProjectWithFiles(projectPath, root, files, options, ts, skippedStats,
+    const result = analyzeProjectWithFiles(projectPath, root, files, options, ts, skippedStats,
       symbols, calls, functions, findings, importsByFile, parseErrors);
+    const business = authorization.finish();
+    result.businessRelationFacts = business;
+    const legacy = result.routes.filter(route => !authorization.expressFiles.has((symbols.find(symbol => symbol.logicalId === route.handlerLogicalId) || {}).file));
+    result.routes = legacy.concat(business.routes.map(route => ({ method: route.method, path: route.path, handlerLogicalId: route.handlerRef, file: route.file, line: route.handlerLine,
+      mountChain: route.mountSources.map(source => ({ kind: 'EXPRESS_MOUNT_CANDIDATE', source })) })));
+    return result;
   } finally {
     MONGO_FILES = null;
     SQL_FILES = null;
@@ -486,7 +500,7 @@ function detectFramework(root, functions) {
   return 'NONE';
 }
 
-function extractWithTs(ts, root, file, rel, text, symbols, calls, functions, parseErrors, importsByFile) {
+function extractWithTs(ts, root, file, rel, text, symbols, calls, functions, parseErrors, importsByFile, authorization) {
   // N1：本文件内待认领的匿名回调路由（app.get('/x', (req,res)=>{})）
   const pendingRoutes = [];
   const kind = file.endsWith('.tsx')
@@ -497,6 +511,9 @@ function extractWithTs(ts, root, file, rel, text, symbols, calls, functions, par
         ? ts.ScriptKind.TS
         : ts.ScriptKind.JS;
   const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, kind);
+  const sourceSha256 = crypto.createHash('sha256').update(text, 'utf8').digest('hex');
+  const parsedCleanly = sf.parseDiagnostics.length === 0;
+  if (authorization) authorization.collect(sf, rel, text);
   collectTsImports(ts, sf, rel, importsByFile);
   function visit(node, owner) {
     if (ts.isFunctionDeclaration(node) || ts.isFunctionExpression(node)
@@ -531,6 +548,14 @@ function extractWithTs(ts, root, file, rel, text, symbols, calls, functions, par
         logicalId: logicalId,
         file: rel,
         startLine: start,
+        sourceBoundary: parsedCleanly ? {
+          contractVersion: 2, file: rel, methodName: name, qualifiedName: name,
+          sourceSha256: sourceSha256,
+          byteStart: Buffer.byteLength(text.slice(0, node.getStart(sf)), 'utf8'),
+          byteEndExclusive: Buffer.byteLength(text.slice(0, node.end), 'utf8'),
+          parser: 'typescript-api', parserVersion: ts.version, parseStatus: 'PARSED',
+          bodyState: node.body ? 'BODY_PRESENT' : 'SIGNATURE_ONLY',
+        } : null,
       });
       owner = fn;
     }

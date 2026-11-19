@@ -1,0 +1,73 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "worker-v1/business-relation-facts-v1.schema.json",
+  "title": "BusinessRelationFactsV1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "adapterVersion", "completeness", "resources", "operations", "discoveryDebts"],
+  "properties": {
+    "schemaVersion": { "const": "business-relation-graph/1" },
+    "adapterVersion": { "const": "java-business-relations/1" },
+    "completeness": { "const": "PARTIAL" },
+    "resources": { "type": "array", "maxItems": 4096, "items": { "$ref": "#/definitions/resource" } },
+    "operations": { "type": "array", "maxItems": 10000, "items": { "$ref": "#/definitions/operation" } },
+    "discoveryDebts": { "type": "array", "maxItems": 500, "items": { "type": "string", "minLength": 1, "maxLength": 1024 } }
+  },
+  "definitions": {
+    "source": {
+      "type": "object", "additionalProperties": false,
+      "required": ["file", "sourceSha256", "byteStart", "byteEndExclusive", "line", "column", "endLine", "endColumnExclusive", "nodeKind"],
+      "properties": {
+        "file": { "type": "string", "minLength": 1, "maxLength": 1024 },
+        "sourceSha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "byteStart": { "type": "integer", "minimum": 0 },
+        "byteEndExclusive": { "type": "integer", "minimum": 1 },
+        "line": { "type": "integer", "minimum": 1 },
+        "column": { "type": "integer", "minimum": 1 },
+        "endLine": { "type": "integer", "minimum": 1 },
+        "endColumnExclusive": { "type": "integer", "minimum": 1 },
+        "nodeKind": { "type": "string", "minLength": 1, "maxLength": 128 }
+      }
+    },
+    "key": {
+      "type": "object", "additionalProperties": false,
+      "required": ["field", "declaredType", "kind", "source"],
+      "properties": {
+        "field": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "declaredType": { "type": "string", "minLength": 1, "maxLength": 512 },
+        "kind": { "enum": ["ID", "EMBEDDED_ID"] },
+        "source": { "$ref": "#/definitions/source" }
+      }
+    },
+    "resource": {
+      "type": "object", "additionalProperties": false,
+      "required": ["resourceId", "entitySymbol", "connectionResolution", "source", "keys"],
+      "properties": {
+        "resourceId": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "entitySymbol": { "type": "string", "minLength": 1, "maxLength": 512 },
+        "table": { "type": ["string", "null"], "maxLength": 256 },
+        "schema": { "type": ["string", "null"], "maxLength": 256 },
+        "catalog": { "type": ["string", "null"], "maxLength": 256 },
+        "connectionResolution": { "const": "UNRESOLVED" },
+        "source": { "$ref": "#/definitions/source" },
+        "keys": { "type": "array", "maxItems": 32, "items": { "$ref": "#/definitions/key" } }
+      }
+    },
+    "operation": {
+      "type": "object", "additionalProperties": false,
+      "required": ["operationId", "resourceId", "repositorySymbol", "kind", "methodName", "methodLine", "source", "repositorySource", "arguments", "relationship"],
+      "properties": {
+        "operationId": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "resourceId": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "repositorySymbol": { "type": "string", "minLength": 1, "maxLength": 512 },
+        "kind": { "enum": ["READ", "WRITE", "DELETE"] },
+        "methodName": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "methodLine": { "type": "integer", "minimum": 1 },
+        "source": { "$ref": "#/definitions/source" },
+        "repositorySource": { "$ref": "#/definitions/source" },
+        "arguments": { "type": "array", "maxItems": 16, "items": { "type": "string", "minLength": 1, "maxLength": 256 } },
+        "relationship": { "const": "DECLARED_REPOSITORY_ENTITY_CANDIDATE" }
+      }
+    }
+  }
+}

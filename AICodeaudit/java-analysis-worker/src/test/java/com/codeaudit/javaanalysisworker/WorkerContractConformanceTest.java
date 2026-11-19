@@ -74,6 +74,100 @@ class WorkerContractConformanceTest {
     }
 
     @Test
+    void independentBusinessFactsStrictParseWithoutBecomingCompleteProof() throws Exception {
+        JsonNode fixture = readFixture("analysis-result.business-relations.json");
+        AnalysisResult result = STRICT.readValue(fixture.toString(), AnalysisResult.class);
+        assertEquals("business-relation-graph/1", result.getBusinessRelationFacts().get("schemaVersion"));
+        assertEquals("PARTIAL", result.getBusinessRelationFacts().get("completeness"));
+        assertEquals(fixture, LENIENT.readTree(LENIENT.writeValueAsString(result)));
+        JsonNode values = readFixture("analysis-result.business-values.json");
+        AnalysisResult valueResult = STRICT.readValue(values.toString(), AnalysisResult.class);
+        assertEquals("business-relation-graph/2", valueResult.getBusinessRelationFacts().get("schemaVersion"));
+        assertEquals(values, LENIENT.readTree(LENIENT.writeValueAsString(valueResult)));
+        JsonNode controls = readFixture("analysis-result.business-controls.json");
+        AnalysisResult controlResult = STRICT.readValue(controls.toString(), AnalysisResult.class);
+        assertEquals("business-relation-graph/3", controlResult.getBusinessRelationFacts().get("schemaVersion"));
+        assertEquals("PARTIAL", controlResult.getBusinessRelationFacts().get("completeness"));
+        assertEquals(controls, LENIENT.readTree(LENIENT.writeValueAsString(controlResult)));
+        JsonNode inputs = readFixture("analysis-result.business-inputs.json");
+        AnalysisResult inputResult = STRICT.readValue(inputs.toString(), AnalysisResult.class);
+        assertEquals("business-relation-graph/4", inputResult.getBusinessRelationFacts().get("schemaVersion"));
+        assertEquals(inputs, LENIENT.readTree(LENIENT.writeValueAsString(inputResult)));
+    }
+
+    @Test
+    void independentGoSqlFactsStrictParseWithoutAcquiringJavaSemantics() throws Exception {
+        JsonNode fixture = readFixture("analysis-result.go-sql-resources.json");
+        AnalysisResult result = STRICT.readValue(fixture.toString(), AnalysisResult.class);
+        assertEquals("GO_DEEP", result.getEngine());
+        assertEquals("go-deep-ast/0.4.0", result.getAnalyzerVersion());
+        assertEquals("go-sql-resource-facts/1", result.getBusinessRelationFacts().get("schemaVersion"));
+        assertEquals("PARTIAL", result.getBusinessRelationFacts().get("completeness"));
+        assertEquals(fixture.path("businessRelationFacts"), LENIENT.valueToTree(result.getBusinessRelationFacts()));
+        assertEquals(fixture.path("callGraph"), LENIENT.valueToTree(result.getCallGraph()));
+    }
+
+    @Test
+    void independentNodeAuthorizationFactsStrictParseWithoutAcquiringJavaSemantics() throws Exception {
+        JsonNode fixture = readFixture("analysis-result.node-authorization.json");
+        AnalysisResult result = STRICT.readValue(fixture.toString(), AnalysisResult.class);
+        assertEquals("NODE_SAST", result.getEngine());
+        assertEquals("node-express-prisma-facts/1", result.getBusinessRelationFacts().get("schemaVersion"));
+        assertEquals("PARTIAL", result.getBusinessRelationFacts().get("completeness"));
+        assertEquals(fixture.path("businessRelationFacts"), LENIENT.valueToTree(result.getBusinessRelationFacts()));
+        assertEquals(fixture.path("callGraph"), LENIENT.valueToTree(result.getCallGraph()));
+    }
+
+    @Test
+    void orderedPrismaQueryFactsStrictParseWithoutAcquiringJavaSemantics() throws Exception {
+        JsonNode fixture = readFixture("analysis-result.node-query-constraints.json");
+        AnalysisResult result = STRICT.readValue(fixture.toString(), AnalysisResult.class);
+        assertEquals("node-express-prisma-facts/2", result.getBusinessRelationFacts().get("schemaVersion"));
+        assertEquals(fixture.path("businessRelationFacts"), LENIENT.valueToTree(result.getBusinessRelationFacts()));
+        assertEquals("UNRESOLVED", fixture.path("businessRelationFacts").path("operations").get(0).path("queryConstraints").path("runtimeQueryEffect").asText());
+    }
+
+    @Test
+    void lexicalNodeValuesStrictParseWithoutAcquiringIndependentSemantics() throws Exception {
+        JsonNode fixture = readFixture("analysis-result.node-value-relations.json");
+        AnalysisResult result = STRICT.readValue(fixture.toString(), AnalysisResult.class);
+        assertEquals("node-express-prisma-facts/3", result.getBusinessRelationFacts().get("schemaVersion"));
+        assertEquals(fixture.path("businessRelationFacts"), LENIENT.valueToTree(result.getBusinessRelationFacts()));
+        assertEquals("UNRESOLVED", fixture.path("businessRelationFacts").path("operations").get(0).path("valueRelations").path("controlAndReachability").asText());
+    }
+
+    @Test
+    void independentCsharpAuthorizationFactsStrictParseWithoutAcquiringJavaSemantics() throws Exception {
+        JsonNode fixture = readFixture("analysis-result.csharp-authorization.json");
+        AnalysisResult result = STRICT.readValue(fixture.toString(), AnalysisResult.class);
+        assertEquals("CSHARP_SAST", result.getEngine());
+        assertEquals("csharp-aspnet-ef-facts/1", result.getBusinessRelationFacts().get("schemaVersion"));
+        assertEquals("PARTIAL", result.getBusinessRelationFacts().get("completeness"));
+        assertEquals(fixture.path("businessRelationFacts"), LENIENT.valueToTree(result.getBusinessRelationFacts()));
+    }
+
+    @Test
+    void independentPhpAuthorizationFactsStrictParseWithoutAcquiringJavaSemantics() throws Exception {
+        JsonNode fixture = readFixture("analysis-result.php-authorization.json");
+        AnalysisResult result = STRICT.readValue(fixture.toString(), AnalysisResult.class);
+        assertEquals("PHP_SAST", result.getEngine());
+        assertEquals("php-laravel-eloquent-facts/1", result.getBusinessRelationFacts().get("schemaVersion"));
+        assertEquals("PARTIAL", result.getBusinessRelationFacts().get("completeness"));
+        assertEquals(fixture.path("businessRelationFacts"), LENIENT.valueToTree(result.getBusinessRelationFacts()));
+    }
+
+    @Test
+    void independentPythonAuthorizationFactsStrictParseWithoutAcquiringJavaSemantics() throws Exception {
+        JsonNode fixture = readFixture("analysis-result.python-authorization.json");
+        AnalysisResult result = STRICT.readValue(fixture.toString(), AnalysisResult.class);
+        assertEquals("PYTHON_SAST", result.getEngine());
+        assertEquals("python-fastapi-sqlalchemy-facts/1", result.getBusinessRelationFacts().get("schemaVersion"));
+        assertEquals("PARTIAL", result.getBusinessRelationFacts().get("completeness"));
+        assertEquals(fixture.path("businessRelationFacts"), LENIENT.valueToTree(result.getBusinessRelationFacts()));
+        assertEquals(fixture.path("callGraph"), LENIENT.valueToTree(result.getCallGraph()));
+    }
+
+    @Test
     void analysisStatusFullStrictParsesAndRoundTrips() throws Exception {
         JsonNode fixture = readFixture("analysis-status.full.json");
         AnalysisStatus status = STRICT.readValue(fixture.toString(), AnalysisStatus.class);

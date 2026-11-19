@@ -22,6 +22,7 @@ public class AuditLlmResult {
     private Long promptTokens;
     private Long completionTokens;
     private List<AuditLlmToolCall> toolCalls = new ArrayList<AuditLlmToolCall>();
+    private com.codeaudit.code_audit_backend.audit.ai.evidence.EvidenceDeliveryReport evidenceDelivery;
 
     public boolean hasAnswer() {
         return fullAnswer != null && !fullAnswer.trim().isEmpty();

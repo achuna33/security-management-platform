@@ -10,6 +10,9 @@ import java.util.List;
 
 @Repository
 public interface ProjectRepository extends JpaRepository<Project, Long> {
+    @org.springframework.data.jpa.repository.Lock(javax.persistence.LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT p FROM Project p WHERE p.id = :projectId")
+    java.util.Optional<Project> lockForAuditPublication(@Param("projectId") Long projectId);
     List<Project> findBySystemId(Long systemId);
 
     List<Project> findBySystemIdIn(List<Long> systemIds);
