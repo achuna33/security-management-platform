@@ -44,7 +44,7 @@ class AssessmentPublisherTest {
         when(projects.lockForAuditPublication(7L)).thenReturn(Optional.of(new Project()));
         when(plans.lockById(1L)).thenReturn(Optional.of(plan));
         AuditPlanUnitEntity unit = new AuditPlanUnitEntity();
-        unit.setId(11L); unit.setPlanId(1L); unit.setCurrentAssessmentId(21L);
+        unit.setId(11L); unit.setPlanId(1L); unit.setCurrentAssessmentId(21L); unit.setUnitKey("entry-orders-1");
         when(units.lockUnit(1L, 11L)).thenReturn(Optional.of(unit));
         AuditUnitAssessment assessment = new AuditUnitAssessment();
         assessment.setValidatorVersion(AssessmentValidator.VERSION);

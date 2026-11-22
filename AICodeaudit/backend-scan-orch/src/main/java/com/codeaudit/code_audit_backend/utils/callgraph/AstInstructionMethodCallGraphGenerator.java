@@ -1,6 +1,7 @@
 package com.codeaudit.code_audit_backend.utils.callgraph;
 
 import com.codeaudit.code_audit_backend.utils.JavaParsers;
+import com.codeaudit.code_audit_backend.utils.JvmMethodIds;
 import com.codeaudit.code_audit_backend.utils.MethodCallGraphGenerator;
 import com.codeaudit.code_audit_backend.utils.callgraph.JavaImportContext;
 import com.github.javaparser.JavaParser;
@@ -35,6 +36,7 @@ import com.github.javaparser.ast.stmt.CatchClause;
 import lombok.extern.slf4j.Slf4j;
 
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
@@ -222,7 +224,9 @@ public class AstInstructionMethodCallGraphGenerator extends MethodCallGraphGener
             }
             String owner = resolveOwner(callExpr, currentClass, importMap, localTypeMap);
             String desc  = inferCallDescriptor(callExpr, importMap, localTypeMap);
-            String dispatchMethod = owner + "." + callExpr.getNameAsString() + desc;
+            String dispatchMethod = resolveDeclaredDispatchTarget(owner, callExpr.getNameAsString(),
+                    callExpr.getArguments().size(),
+                    owner + "." + callExpr.getNameAsString() + desc);
             callees.add(dispatchMethod);
             // TODO-125 补丁：AST 指令式算法是源码项目生产默认路径，此前覆写整套分析链
             // 从未记录调用点行号——全库 sources=["SOURCE"] 的 CALLS 边 rel.line 恒空
@@ -239,7 +243,8 @@ public class AstInstructionMethodCallGraphGenerator extends MethodCallGraphGener
             }
             String owner = resolveTypeFqn(ctorExpr.getType().getNameAsString(), importMap);
             String desc  = inferCtorDescriptor(ctorExpr, importMap, localTypeMap);
-            String ctorKey = owner + ".<init>" + desc;
+            String ctorKey = resolveDeclaredDispatchTarget(owner, "<init>",
+                    ctorExpr.getArguments().size(), owner + ".<init>" + desc);
             callees.add(ctorKey);
             recordCallSite(callerKey, ctorKey,
                     ctorExpr.getBegin().map(p -> p.line).orElse(0));
@@ -264,6 +269,9 @@ public class AstInstructionMethodCallGraphGenerator extends MethodCallGraphGener
             }
             for (String target : MethodCallGraphGenerator.methodReferenceTargets(
                     getGlobalDeclarationIndex(), ownerFqn, identifier)) {
+                // 索引值已是 AST 节点 id 同形（单一 id 构造路径第 3 步后无返回类型尾巴、
+                // byte[] 记 [B——AVUL-SAST-00022003 整改延伸的归一防线已于第 4 步拆除，
+                // 一致性由 DescriptorDivergenceLedgerTest 持续锁定），直接入边。
                 callees.add(target);
                 recordCallSite(callerKey, target,
                         refExpr.getBegin().map(p -> p.line).orElse(0));
@@ -285,6 +293,9 @@ public class AstInstructionMethodCallGraphGenerator extends MethodCallGraphGener
                     lambdaBindings, lambdaCallees, classContext, callGraph, lambdaExpr);
         }
 
+        // 反射增强目标：索引匹配值与自造兜底 id（纯参数描述符）均已是 AST 节点 id
+        // 同形（单一 id 构造路径第 3/4 步），直接入 callees。
+        Set<String> reflectionTargets = new HashSet<String>();
         ReflectionCallGraphEnhancer.enhance(
                 node,
                 callerKey,
@@ -292,8 +303,9 @@ public class AstInstructionMethodCallGraphGenerator extends MethodCallGraphGener
                 currentPackageName,
                 importMap,
                 getGlobalDeclarationIndex(),
-                callees,
+                reflectionTargets,
                 classContext);
+        callees.addAll(reflectionTargets);
     }
 
     private static boolean isInsideOtherLambda(Node node, LambdaExpr lambdaBoundary) {
@@ -413,38 +425,47 @@ public class AstInstructionMethodCallGraphGenerator extends MethodCallGraphGener
             recordBindingHint(callerKey, dispatchMethod, binding, !targets.isEmpty());
         }
         for (String target : targets) {
-            String implementationMethod = toAstMethodId(target);
-            callees.add(implementationMethod);
+            // 索引值已是 AST 节点 id 同形（单一 id 构造路径第 3/4 步），直接入边
+            callees.add(target);
             // 动态分派目标边与调用边同调用点行号（对齐父类 addSourceImplementationTargets 口径）
-            recordCallSite(callerKey, implementationMethod,
+            recordCallSite(callerKey, target,
                     callExpr.getBegin().map(p -> p.line).orElse(0));
-            if (!dispatchMethod.equals(implementationMethod)) {
+            if (!dispatchMethod.equals(target)) {
                 callGraph.computeIfAbsent(dispatchMethod, ignored -> new HashSet<>())
-                        .add(implementationMethod);
+                        .add(target);
                 if (binding != null) {
-                    recordBindingHint(callerKey, implementationMethod, binding, true);
-                    recordBindingHint(dispatchMethod, implementationMethod, binding, true);
+                    recordBindingHint(callerKey, target, binding, true);
+                    recordBindingHint(dispatchMethod, target, binding, true);
                 }
             }
-            callGraph.computeIfAbsent(implementationMethod, ignored -> new HashSet<>());
+            callGraph.computeIfAbsent(target, ignored -> new HashSet<>());
         }
     }
 
-    private static String toAstMethodId(String exactMethodId) {
-        if (exactMethodId == null) {
-            return exactMethodId;
+    /**
+     * 建边目标按全局声明索引回退解析（AVUL-SAST-00022003 幽灵重载整改）。
+     *
+     * <p>推断描述符在实参类型推断失准时（典型：外部类型 getter 返回值）会拼出
+     * 源码中不存在的被调签名——CALLS 边指向"幽灵重载"节点，真实声明方法零入边，
+     * 调用链在入口方向断根（FileController.upload→FileStorageService.save 断链，
+     * save 链被兜底判定 ASSUMED_SOURCE_ALL_PARAMS）。</p>
+     *
+     * <p>与旧 JavaParser 算法"方案二"同口径：{@code owner.方法名#实参数} 命中唯一
+     * 声明时改用索引登记的声明 id（单一 id 构造路径第 3 步后索引值即 AST 节点 id
+     * 同形，无需归一）；重载冲突（null 哨兵）、varargs 参数个数错位或未登记（外部库）
+     * 时保持推断 id，不强行猜测。构造器同走此回退：源码索引不登记 {@code <init>}，
+     * 字节码索引登记（登记时已去返回类型尾巴）。</p>
+     */
+    private String resolveDeclaredDispatchTarget(String owner,
+                                                 String methodName,
+                                                 int argCount,
+                                                 String inferredKey) {
+        Map<String, String> index = getGlobalDeclarationIndex();
+        if (index == null || index.isEmpty() || owner == null || owner.isEmpty()) {
+            return inferredKey;
         }
-        int descStart = exactMethodId.indexOf('(');
-        if (descStart < 0) {
-            return exactMethodId;
-        }
-        int descEnd = exactMethodId.indexOf(')', descStart);
-        if (descEnd < 0) {
-            return exactMethodId;
-        }
-        // AST 方法节点保留声明参数类型但不带返回值。使用调用点实参类型
-        // 会在泛型或子类实参场景下产生不存在的幻影节点。
-        return exactMethodId.substring(0, descEnd + 1);
+        String declared = index.get(owner + "." + methodName + "#" + argCount);
+        return declared != null ? declared : inferredKey;
     }
 
     // ══════════════════════════════════════════════════════════════════════
@@ -456,15 +477,19 @@ public class AstInstructionMethodCallGraphGenerator extends MethodCallGraphGener
                                  Iterable<Parameter> params,
                                  String returnType,
                                  Map<String, String> importMap) {
-        StringBuilder sb = new StringBuilder();
-        sb.append(ownerClass).append('.').append(methodName).append('(');
+        // 单一 id 构造路径迁移第 3 步：委托 JvmMethodIds——与索引侧 buildJavaMethodKey
+        // 同一构造路径（含索引解析回调）。返回类型不进 id：AST 解析无法可靠确定返回类型，
+        // 省略以避免产生误导性的 Ljava/lang/Object; 占位符。输入形状保持
+        // asString()+varargs"[]"，模块对 []/... 统一计维。
+        List<String> paramTypes = new ArrayList<String>();
         for (Parameter p : params) {
-            String type = p.getType().asString() + (p.isVarArgs() ? "[]" : "");
-            sb.append(toJvmDesc(type, importMap));
+            paramTypes.add(p.getType().asString() + (p.isVarArgs() ? "[]" : ""));
         }
-        // 不追加返回类型：AST 解析无法可靠确定返回类型，省略以避免产生误导性的 Ljava/lang/Object; 占位符。
-        sb.append(')');
-        return sb.toString();
+        // 回调走同包感知解析（2026-11-21 幽灵重载整改延伸）：与索引侧 buildJavaMethodKey
+        // 的回调同款（同名异包多候选时按"当前包+索引确认"补全），保证两侧 id 同形。
+        return JvmMethodIds.methodNodeId(ownerClass, methodName, paramTypes,
+                importMap, type -> MethodCallGraphGenerator.resolveIndexedTypeNameWithSamePackage(
+                        getGlobalDeclarationIndex(), type, currentPackageName));
     }
 
     // ══════════════════════════════════════════════════════════════════════
@@ -518,7 +543,9 @@ public class AstInstructionMethodCallGraphGenerator extends MethodCallGraphGener
         if (scope instanceof MethodCallExpr) {
             MethodCallExpr inner = (MethodCallExpr) scope;
             String innerOwner = resolveOwner(inner, currentClass, importMap, localTypeMap);
-            return inferMethodReturnType(innerOwner, inner.getNameAsString(), importMap);
+            String returnType = inferMethodReturnType(innerOwner, inner.getNameAsString(), importMap);
+            // 未知 getter 返回 null（不回退接收者类型）→ owner 落 Object，外层调用保持未解析
+            return returnType != null ? returnType : "java.lang.Object";
         }
 
         // 括号表达式
@@ -641,6 +668,16 @@ public class AstInstructionMethodCallGraphGenerator extends MethodCallGraphGener
                 return "org.springframework.http.ResponseEntity";
             case "body": case "header":
                 return "org.springframework.http.ResponseEntity";
+        }
+        // 未知 get/is 前缀方法（getter/判定器）返回接收者自身类型的语义几乎不成立：
+        // 回退 ownerFqn 会把接收者类型当作返回类型，进一步拼出源码中不存在的被调签名
+        // （幽灵重载，如 save(Long,String,MultipartFile,MultipartFile,MultipartFile)——
+        // AVUL-SAST-00022003 调用链断 Controller 的根因）。未知 getter 返回 null，
+        // 由调用方回落 java.lang.Object 占位；非 getter 的未知方法维持 ownerFqn 回退
+        // （自定义 builder 链 a.b().c() 仍能保持类上下文）。
+        if ((methodName.startsWith("get") && methodName.length() > 3)
+                || (methodName.startsWith("is") && methodName.length() > 2)) {
+            return null;
         }
         return ownerFqn;   // 找不到时保守返回 ownerFqn（不变类型）
     }
@@ -839,11 +876,31 @@ public class AstInstructionMethodCallGraphGenerator extends MethodCallGraphGener
         if (arg instanceof NameExpr) {
             String name = ((NameExpr) arg).getNameAsString();
             String type = (localTypeMap != null) ? localTypeMap.get(name) : null;
-            if (type != null) return "L" + type.replace('.', '/') + ";";
+            // 走 toJvmDesc：原始类型（long/int/…）须得 J/I 等合法描述符——此前直接
+            // "L"+type+";" 会把声明为 long 的局部变量包成非法的 Llong;，被调签名错位
+            // 断链（PointsService.recordFlow 裂成 4 节点的根因之一，AVUL-SAST-00022003 同族）。
+            if (type != null) return toJvmDesc(type, importMap);
             String known = resolveJavaLangFqn(name);
             if (known != null) return "L" + known.replace('.', '/') + ";";
             if (importMap.containsKey(name))
                 return "L" + importMap.get(name).replace('.', '/') + ";";
+            return "Ljava/lang/Object;";
+        }
+
+        // 枚举常量/静态常量（ErrorCode.PARAM_INVALID）：scope 为类型名时按声明类型推断，
+        // 否则回落 Object——此前无分支一律 Object，new BizException(ErrorCode.X, "msg")
+        // 的构造器边指向 (Object,String) 幽灵（96 个调用方全断，同族）。
+        if (arg instanceof FieldAccessExpr) {
+            Expression scope = ((FieldAccessExpr) arg).getScope();
+            String scopeName = scope instanceof NameExpr
+                    ? ((NameExpr) scope).getNameAsString() : null;
+            if (scopeName != null && !scopeName.isEmpty()
+                    && Character.isUpperCase(scopeName.charAt(0))) {
+                String fqn = resolveTypeFqn(scopeName, importMap);
+                if (fqn != null && !fqn.isEmpty()) {
+                    return "L" + fqn.replace('.', '/') + ";";
+                }
+            }
             return "Ljava/lang/Object;";
         }
 
@@ -862,6 +919,10 @@ public class AstInstructionMethodCallGraphGenerator extends MethodCallGraphGener
             MethodCallExpr mce = (MethodCallExpr) arg;
             String owner = resolveOwner(mce, "", importMap, localTypeMap);
             String ret   = inferMethodReturnType(owner, mce.getNameAsString(), importMap);
+            // 未知 getter 返回 null：回落 Object 占位，不得把接收者类型当实参类型
+            if (ret == null) {
+                return "Ljava/lang/Object;";
+            }
             if (ret.endsWith("[]")) {
                 return "[L" + ret.substring(0, ret.length() - 2).replace('.', '/') + ";";
             }
@@ -980,6 +1041,19 @@ public class AstInstructionMethodCallGraphGenerator extends MethodCallGraphGener
                 } else {
                     String known = resolveJavaLangFqn(type);
                     fqn = (known != null) ? known : resolveIndexedTypeName(type);
+                    // 同名异包多候选（或未登记）时简单名解析返回裸名——按"同包 + 索引确认"
+                    // 补全 FQN：同包类无需 import，简单名冲突下这是唯一无损消歧来源；
+                    // 索引未确认则保持原值（泛型类型参数 T 等非类名不做臆测补全），
+                    // 消灭 LResult;/LReceiverAddress; 这类与声明节点错位的裸名描述符
+                    //（AVUL-SAST-00022003 幽灵重载整改延伸）。
+                    if (fqn.equals(type) && !currentPackageName.isEmpty()
+                            && !type.isEmpty() && Character.isUpperCase(type.charAt(0))) {
+                        String samePackage = currentPackageName + "." + type;
+                        if (MethodCallGraphGenerator.isIndexedType(
+                                getGlobalDeclarationIndex(), samePackage)) {
+                            fqn = samePackage;
+                        }
+                    }
                 }
                 base = "L" + fqn.replace('.', '/') + ";";
             }

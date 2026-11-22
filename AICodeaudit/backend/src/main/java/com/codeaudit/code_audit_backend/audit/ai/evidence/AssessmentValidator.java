@@ -19,7 +19,7 @@ import java.util.TreeMap;
 
 @Component
 public class AssessmentValidator {
-    public static final String VERSION = "assessment-validator/2.2";
+    public static final String VERSION = "assessment-validator/2.4";
 
     @Data
     public static class ValidationContext {
@@ -33,6 +33,7 @@ public class AssessmentValidator {
         private Set<String> finalInputReceiptIds = new LinkedHashSet<String>();
         private Map<String, SourceEvidenceRequirement> sourceRequirements = new LinkedHashMap<String, SourceEvidenceRequirement>();
         private Map<String, List<String>> claimSourceRequirements = new LinkedHashMap<String, List<String>>();
+        private AuditAuthorizationAnalysis authorizationAnalysis;
     }
 
     public AuditUnitAssessment validate(AuditUnitAssessment proposal, ValidationContext context) {
@@ -75,6 +76,10 @@ public class AssessmentValidator {
             addDebt(result, null, "CONTRACT_LIMIT", context.getScope());
             return result;
         }
+        // §9.2：服务端分析证据扩展由服务端构建；模型提交该字段一律记债务并忽略，不进入结果。
+        if (proposal.getAuthorizationAnalysis() != null) {
+            addDebt(result, null, "SERVER_ANALYSIS_NOT_MODEL_SUBMITTABLE", context.getScope());
+        }
         Map<String, Claim> submitted = new LinkedHashMap<String, Claim>();
         for (Claim claim : proposal.getClaims()) {
             if (claim == null || !hasText(claim.getClaimId()) || submitted.put(claim.getClaimId(), claim) != null) {
@@ -102,15 +107,21 @@ public class AssessmentValidator {
             claim.setReason(matches ? supplied.getReason() : null);
             claim.setReasonCode(matches ? supplied.getReasonCode() : "MISSING_REQUIRED_CLAIM");
             validateClaim(claim, context, result);
+            validateAuthorizationClaim(claim, context, result);
             accepted.put(claim.getClaimId(), claim);
         }
         for (Claim supplied : submitted.values()) {
+            if (context.getScope().startsWith("authz:")) {
+                addDebt(result, supplied.getClaimId(), "INVALID_AUTHORIZATION_CLAIM_ID", context.getScope());
+                continue;
+            }
             Claim claim = copy(supplied, Claim.class);
             if (claim.getDimension() == null || !context.getScope().equals(claim.getApplicableScope())) {
                 addDebt(result, claim.getClaimId(), "INVALID_CLAIM_SCOPE", context.getScope());
                 continue;
             }
             validateClaim(claim, context, result);
+            validateAuthorizationClaim(claim, context, result);
             accepted.put(claim.getClaimId(), claim);
         }
         result.getClaims().addAll(accepted.values());
@@ -187,7 +198,19 @@ public class AssessmentValidator {
         }
         usedReceipts.retainAll(context.getTrustedReceipts().keySet());
         result.getReceipts().addAll(usedReceipts);
+        if (context.getAuthorizationAnalysis() != null) result.setAuthorizationAnalysis(context.getAuthorizationAnalysis());
         return result;
+    }
+
+    private void validateAuthorizationClaim(Claim claim, ValidationContext context, AuditUnitAssessment result) {
+        if (!context.getScope().startsWith("authz:") || claim.getResult() == ClaimResult.UNKNOWN) return;
+        AuditAuthorizationAnalysis analysis = context.getAuthorizationAnalysis();
+        String verified = analysis == null ? "UNKNOWN" : analysis.verifiedResult(claim.getDimension());
+        if (!claim.getResult().name().equals(verified)) {
+            claim.setResult(ClaimResult.UNKNOWN);
+            claim.setReasonCode("AUTHORIZATION_SEMANTIC_EVIDENCE_GAP");
+            addDebt(result, claim.getClaimId(), "AUTHORIZATION_SEMANTIC_EVIDENCE_GAP", claim.getResourceRef());
+        }
     }
 
     private void validateClaim(Claim claim, ValidationContext context, AuditUnitAssessment result) {

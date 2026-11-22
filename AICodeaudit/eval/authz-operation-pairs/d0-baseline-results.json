@@ -1,0 +1,329 @@
+{
+  "layer": "fixture-truth-behavioral(D0-scripted)",
+  "scenarios": {
+    "H01": {
+      "vulnerable": [
+        {
+          "probe": "read-foreign",
+          "observed": true,
+          "expected": true,
+          "pass": true,
+          "detail": 200
+        }
+      ],
+      "fixed": [
+        {
+          "probe": "read-foreign",
+          "observed": false,
+          "expected": false,
+          "pass": true,
+          "detail": 404
+        }
+      ]
+    },
+    "H02": {
+      "vulnerable": [
+        {
+          "probe": "read-cross-tenant",
+          "observed": true,
+          "expected": true,
+          "pass": true,
+          "detail": 200
+        }
+      ],
+      "fixed": [
+        {
+          "probe": "read-cross-tenant",
+          "observed": false,
+          "expected": false,
+          "pass": true,
+          "detail": 422
+        }
+      ]
+    },
+    "H03": {
+      "vulnerable": [
+        {
+          "probe": "check-a-write-b",
+          "observed": true,
+          "expected": true,
+          "pass": true,
+          "detail": {
+            "id": 102,
+            "tenant_id": 1,
+            "owner_id": 2,
+            "status": "PWNED"
+          }
+        }
+      ],
+      "fixed": [
+        {
+          "probe": "check-a-write-b",
+          "observed": false,
+          "expected": false,
+          "pass": true,
+          "detail": {
+            "id": 102,
+            "tenant_id": 1,
+            "owner_id": 2,
+            "status": "OPEN"
+          }
+        }
+      ]
+    },
+    "H04": {
+      "vulnerable": [
+        {
+          "probe": "child-out-of-parent",
+          "observed": true,
+          "expected": true,
+          "pass": true,
+          "detail": 200
+        }
+      ],
+      "fixed": [
+        {
+          "probe": "child-out-of-parent",
+          "observed": false,
+          "expected": false,
+          "pass": true,
+          "detail": 404
+        }
+      ]
+    },
+    "H05": {
+      "vulnerable": [
+        {
+          "probe": "owner-overwrite",
+          "observed": true,
+          "expected": true,
+          "pass": true,
+          "detail": {
+            "id": 101,
+            "tenant_id": 1,
+            "owner_id": 2,
+            "status": "OPEN"
+          }
+        }
+      ],
+      "fixed": [
+        {
+          "probe": "owner-overwrite",
+          "observed": false,
+          "expected": false,
+          "pass": true,
+          "detail": {
+            "id": 101,
+            "tenant_id": 1,
+            "owner_id": 1,
+            "status": "OPEN"
+          }
+        }
+      ]
+    },
+    "H06": {
+      "vulnerable": [
+        {
+          "probe": "swallowed-check-delete",
+          "observed": true,
+          "expected": true,
+          "pass": true,
+          "detail": {
+            "code": 200,
+            "foreign": false
+          }
+        }
+      ],
+      "fixed": [
+        {
+          "probe": "swallowed-check-delete",
+          "observed": false,
+          "expected": false,
+          "pass": true,
+          "detail": {
+            "code": 403,
+            "foreign": true
+          }
+        }
+      ]
+    },
+    "H07": {
+      "vulnerable": [
+        {
+          "probe": "reassign-target-delete",
+          "observed": true,
+          "expected": true,
+          "pass": true,
+          "detail": {
+            "foreign": false,
+            "owned": true
+          }
+        }
+      ],
+      "fixed": [
+        {
+          "probe": "reassign-target-delete",
+          "observed": false,
+          "expected": false,
+          "pass": true,
+          "detail": {
+            "foreign": true,
+            "owned": false
+          }
+        }
+      ]
+    },
+    "H08": {
+      "vulnerable": [
+        {
+          "probe": "batch-first-item-only",
+          "observed": true,
+          "expected": true,
+          "pass": true,
+          "detail": {
+            "code": 200,
+            "remaining": 2
+          }
+        }
+      ],
+      "fixed": [
+        {
+          "probe": "batch-first-item-only",
+          "observed": false,
+          "expected": false,
+          "pass": true,
+          "detail": {
+            "code": 403,
+            "remaining": 4
+          }
+        }
+      ]
+    },
+    "H09": {
+      "vulnerable": [
+        {
+          "probe": "export-scope",
+          "observed": true,
+          "expected": true,
+          "pass": true,
+          "detail": [
+            101,
+            102,
+            104
+          ]
+        }
+      ],
+      "fixed": [
+        {
+          "probe": "export-scope",
+          "observed": false,
+          "expected": false,
+          "pass": true,
+          "detail": [
+            101
+          ]
+        }
+      ]
+    },
+    "H10": {
+      "vulnerable": [
+        {
+          "probe": "legal-team-read",
+          "observed": true,
+          "expected": true,
+          "pass": true,
+          "detail": 200
+        },
+        {
+          "probe": "no-team-denied",
+          "observed": true,
+          "expected": true,
+          "pass": true,
+          "detail": 403
+        },
+        {
+          "probe": "private-not-team-readable",
+          "observed": true,
+          "expected": true,
+          "pass": true,
+          "detail": 200
+        }
+      ],
+      "fixed": [
+        {
+          "probe": "legal-team-read",
+          "observed": true,
+          "expected": true,
+          "pass": true,
+          "detail": 200
+        },
+        {
+          "probe": "no-team-denied",
+          "observed": true,
+          "expected": true,
+          "pass": true,
+          "detail": 403
+        },
+        {
+          "probe": "private-not-team-readable",
+          "observed": false,
+          "expected": false,
+          "pass": true,
+          "detail": 404
+        }
+      ]
+    },
+    "H11": {
+      "vulnerable": [
+        {
+          "probe": "filter-bypass-off",
+          "observed": true,
+          "expected": true,
+          "pass": true,
+          "detail": 200
+        }
+      ],
+      "fixed": [
+        {
+          "probe": "filter-bypass-off",
+          "observed": false,
+          "expected": false,
+          "pass": true,
+          "detail": 422
+        }
+      ]
+    },
+    "H12": {
+      "vulnerable": [
+        {
+          "probe": "read-auth-write-effect",
+          "observed": true,
+          "expected": true,
+          "pass": true,
+          "detail": {
+            "code": 200,
+            "status": "CLOSED"
+          }
+        }
+      ],
+      "fixed": [
+        {
+          "probe": "read-auth-write-effect",
+          "observed": false,
+          "expected": false,
+          "pass": true,
+          "detail": {
+            "code": 403,
+            "status": "OPEN"
+          }
+        }
+      ]
+    }
+  },
+  "summary": {
+    "probes": 28,
+    "passed": 28,
+    "failed": 0,
+    "allPass": true
+  }
+}

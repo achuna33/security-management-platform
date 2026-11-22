@@ -199,6 +199,21 @@ class AuditAssessmentViewServiceTest {
         when(snapshots.findByIdAndProjectIdAndState(3L, 7L, "READY")).thenReturn(Optional.of(snapshot));
     }
 
+    @Test
+    void frozenAuthorizationInventoryRemainsVisibleBeforeAssessment() {
+        AuditPlanUnitEntity unit = unit(11L, "BLOCKED", "OPEN", null);
+        unit.setScopeJson("{\"scopeDefinition\":{\"kind\":\"FLOW_DISCOVERY\",\"observations\":["
+                + "{\"kind\":\"AUTHORIZATION_OPERATION_INVENTORY\",\"inventory\":{\"identifiedCount\":10,"
+                + "\"processedCount\":8,\"unprocessedCount\":2,\"debts\":[\"AUTHZ_INVENTORY_UNPROCESSED:2\"]}}]}}");
+        when(units.findByPlanIdOrderByIdAsc(1L)).thenReturn(Collections.singletonList(unit));
+        snapshot();
+        Map<String, Object> coverage = service.coverage(1L);
+        List<?> inventories = (List<?>) coverage.get("authorizationInventories");
+        assertEquals(2, ((Map<?, ?>) inventories.get(0)).get("unprocessedCount"));
+        assertEquals(1, ((Map<?, ?>) coverage.get("scopeKindDist")).get("FLOW_DISCOVERY"));
+        assertEquals(0, coverage.get("closedUnits"));
+    }
+
     private AuditPlanUnitEntity unit(Long id, String state, String coverage, Long assessment) {
         AuditPlanUnitEntity unit = new AuditPlanUnitEntity();
         unit.setId(id);

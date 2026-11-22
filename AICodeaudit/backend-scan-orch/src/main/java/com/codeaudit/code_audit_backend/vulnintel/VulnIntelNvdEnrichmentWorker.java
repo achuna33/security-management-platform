@@ -4,15 +4,16 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
-import org.springframework.transaction.annotation.Transactional;
-import org.springframework.util.StringUtils;
 
-import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 
+/**
+ * NVD 补强编排：限速 sleep 与 CVE HTTP 拉取在事务外执行，
+ * 每个 CVE 的落库走 {@link VulnIntelNvdEnrichBatchWriter} 独立短事务。
+ */
 @Component
 @RequiredArgsConstructor
 @Slf4j
@@ -21,6 +22,7 @@ public class VulnIntelNvdEnrichmentWorker {
     private final VulnIntelEntryRepository entryRepository;
     private final CveMetadataRepository cveMetadataRepository;
     private final VulnIntelNvdClient nvdClient;
+    private final VulnIntelNvdEnrichBatchWriter enrichBatchWriter;
 
     @Value("${vuln.intel.nvd.enrich.max-cves:0}")
     private int maxCves;
@@ -32,7 +34,6 @@ public class VulnIntelNvdEnrichmentWorker {
         public int cveFailed;
     }
 
-    @Transactional
     public EnrichCounts enrichAll(java.util.function.IntConsumer progressCallback) throws InterruptedException {
         EnrichCounts counts = new EnrichCounts();
         Set<String> cveIds = collectDistinctCveIds();
@@ -51,7 +52,7 @@ public class VulnIntelNvdEnrichmentWorker {
                 CveMetadata existing = cveMetadataRepository.findById(cveId).orElse(null);
                 if (existing != null && existing.getSyncedAt() != null
                         && existing.getSyncedAt().isAfter(java.time.LocalDateTime.now().minusDays(7))) {
-                    applyMetadataToEntries(cveId, existing, counts);
+                    counts.entriesUpdated += enrichBatchWriter.apply(existing);
                     processed++;
                     continue;
                 }
@@ -62,9 +63,8 @@ public class VulnIntelNvdEnrichmentWorker {
                 if (fetched == null) {
                     counts.cveFailed++;
                 } else {
-                    cveMetadataRepository.save(fetched);
+                    counts.entriesUpdated += enrichBatchWriter.saveAndApply(fetched);
                     counts.cveFetched++;
-                    applyMetadataToEntries(cveId, fetched, counts);
                 }
             } catch (InterruptedException ex) {
                 Thread.currentThread().interrupt();
@@ -95,42 +95,13 @@ public class VulnIntelNvdEnrichmentWorker {
         }
     }
 
-    private void applyMetadataToEntries(String cveId, CveMetadata meta, EnrichCounts counts) {
-        List<VulnIntelEntry> entries = entryRepository.findByCveIdMatch(cveId);
-        for (VulnIntelEntry entry : entries) {
-            boolean updated = false;
-            if (meta.getCvssScore() != null) {
-                entry.setCvssScore(meta.getCvssScore());
-                updated = true;
-            }
-            if (StringUtils.hasText(meta.getCvssSeverity())) {
-                entry.setSeverity(meta.getCvssSeverity());
-                updated = true;
-            }
-            if (StringUtils.hasText(meta.getCveId())) {
-                entry.setPrimaryCve(meta.getCveId());
-                updated = true;
-            }
-            if (!StringUtils.hasText(entry.getSummary()) && StringUtils.hasText(meta.getDescription())) {
-                String desc = meta.getDescription().trim();
-                entry.setSummary(desc.length() > 2000 ? desc.substring(0, 2000) : desc);
-                updated = true;
-            }
-            if (updated) {
-                entryRepository.save(entry);
-                counts.entriesUpdated++;
-            }
-        }
-    }
-
     private Set<String> collectDistinctCveIds() {
         Set<String> result = new HashSet<String>();
-        List<VulnIntelEntry> all = entryRepository.findByCveIdsIsNotNull();
-        for (VulnIntelEntry entry : all) {
-            if (!StringUtils.hasText(entry.getCveIds())) {
+        for (String cveIds : entryRepository.findCveIdsColumn()) {
+            if (!org.springframework.util.StringUtils.hasText(cveIds)) {
                 continue;
             }
-            for (String part : entry.getCveIds().split(",")) {
+            for (String part : cveIds.split(",")) {
                 String cve = part.trim().toUpperCase(Locale.ROOT);
                 if (cve.startsWith("CVE-")) {
                     result.add(cve);

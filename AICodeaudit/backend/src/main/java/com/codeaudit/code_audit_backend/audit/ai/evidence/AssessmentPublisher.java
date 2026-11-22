@@ -13,6 +13,8 @@ import java.util.*;
 @Service
 @RequiredArgsConstructor
 public class AssessmentPublisher {
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private AuthorizationPolicyPackService policyPacks;
     private final AuditPlanRepository plans;
     private final AuditPlanUnitRepository units;
     private final AuditUnitAssessmentRepository assessments;
@@ -42,6 +44,11 @@ public class AssessmentPublisher {
                 || !Objects.equals(context.getOwnerId(), plan.getOwnerId())) {
             throw new IllegalArgumentException("PUBLICATION_CONTEXT_MISMATCH");
         }
+        if (policyPacks != null) {
+            policyPacks.requireCurrent(context);
+        } else if (context.getAuthorizationContextDigest() != null) {
+            throw new IllegalArgumentException("AUTHORIZATION_POLICY_VERIFIER_UNAVAILABLE");
+        }
         AuditUnitAssessmentEntity record = assessments.lockForPublication(assessmentId, projectId)
                 .orElseThrow(() -> new IllegalArgumentException("ASSESSMENT_NOT_FOUND"));
         AuditPlanUnitEntity unit = units.lockUnit(planId, record.getPlanUnitId())
@@ -63,6 +70,10 @@ public class AssessmentPublisher {
                 continue;
             }
             if (previous instanceof Map && "RETRY_EXHAUSTED".equals(((Map<?, ?>) previous).get("state"))) continue;
+            if (unit.getUnitKey() != null && unit.getUnitKey().startsWith("authz:") && !authorizationFindingVerified(assessment, finding, unit, context)) {
+                publication.put(finding.getFindingKey(), Collections.singletonMap("state", "BLOCKED_AUTHORIZATION_EVIDENCE"));
+                continue;
+            }
             if (assessment.getReview() == null || !AuditReviewPolicy.VERSION.equals(assessment.getReview().getPolicyVersion())
                     || !assessment.getReview().getPublishableFindingKeys().contains(finding.getFindingKey())) {
                 publication.put(finding.getFindingKey(), Collections.singletonMap("state", "BLOCKED_REVIEW"));
@@ -88,6 +99,27 @@ public class AssessmentPublisher {
         record.setPublicationJson(mapper.writeValueAsString(publication));
         assessments.saveAndFlush(record);
         return publication;
+    }
+
+    private boolean authorizationFindingVerified(AuditUnitAssessment assessment, AuditUnitAssessment.Finding finding,
+            AuditPlanUnitEntity unit, AuditRunContext context) throws java.io.IOException {
+        if (assessment.getAuthorizationAnalysis() == null || finding.getViolatedClaims().isEmpty()
+                || assessment.getReview() == null || assessment.getReview().getIndependentAssessment() == null) return false;
+        AuditScopeDefinition scope = mapper.treeToValue(mapper.readTree(unit.getScopeJson()).path("scopeDefinition"), AuditScopeDefinition.class);
+        scope.validate(context.getSnapshotId());
+        if (!unit.getUnitKey().equals(scope.unitKey())) return false;
+        for (AuditUnitAssessment reviewed : Arrays.asList(assessment, assessment.getReview().getIndependentAssessment())) {
+            AuditAuthorizationAnalysis analysis = reviewed.getAuthorizationAnalysis();
+            if (analysis == null || !AuditRunContext.digest(scope).equals(analysis.getInputDigest())
+                    || !Objects.equals(context.getAuthorizationContextDigest(), analysis.getPolicyContextDigest())) return false;
+            for (String claimId : finding.getViolatedClaims()) {
+                AuditUnitAssessment.Claim claim = reviewed.getClaims().stream()
+                        .filter(candidate -> claimId.equals(candidate.getClaimId())).findFirst().orElse(null);
+                if (claim == null || claim.getResult() != AuditUnitAssessment.ClaimResult.VIOLATED
+                        || !"VIOLATED".equals(analysis.verifiedResult(claim.getDimension()))) return false;
+            }
+        }
+        return true;
     }
 
     private UnifiedFinding projection(Long projectId, Long assessmentId, AuditRunContext context,

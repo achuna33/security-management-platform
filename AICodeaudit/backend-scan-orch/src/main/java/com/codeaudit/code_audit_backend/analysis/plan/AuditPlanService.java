@@ -368,7 +368,7 @@ public class AuditPlanService {
     @Transactional
     public Long beginOrResume(AuditRunContext context, String scene, List<AuditPlanUnit> units) {
         String fingerprint = context.fingerprint();
-        if (units == null || units.size() > 5000 || !StringUtils.hasText(scene)
+        if (units == null || units.size() > AuditPlanLimits.MAX_V2_PLAN_UNITS || !StringUtils.hasText(scene)
                 || snapshotRepository == null || assessmentRepository == null) {
             throw new IllegalArgumentException("INVALID_V2_PLAN");
         }

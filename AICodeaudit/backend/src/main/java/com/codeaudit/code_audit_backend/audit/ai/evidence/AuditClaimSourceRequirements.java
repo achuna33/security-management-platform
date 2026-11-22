@@ -6,7 +6,7 @@ import com.codeaudit.code_audit_backend.scan.inventory.EntryVariant;
 import java.util.*;
 
 final class AuditClaimSourceRequirements {
-    static final String VERSION = "claim-source-binding/9";
+    static final String VERSION = "claim-source-binding/10";
     static final String INVARIANT_VERSION = "business-invariant-source-references/1";
     private static final int MAX_TARGETS = 128;
     private final ProjectArchiveSession session;
@@ -134,6 +134,13 @@ final class AuditClaimSourceRequirements {
                         builder.byEntry.get(entryKey).add(builder.target(null, null, 0, "VALUE_ORIGIN_ROOTS_MISSING_OR_INVALID"));
                 }
             }
+        }
+        // AUTHORIZATION_OPERATION 单元（§13 逐操作来源绑定）：实际操作源位置必须成为全部 claim 的来源义务。
+        if (scope != null && AuditScopeDefinition.AUTHZ_VERSION.equals(scope.getVersion())
+                && scope.getAuthorizationOperation() != null) {
+            AuditAuthorizationOperationScope.OperationLocation operation = scope.getAuthorizationOperation().getOperation();
+            String operationTarget = builder.target(operation.getFile(), operation.getMethodName(), operation.getLine(), null);
+            for (Set<String> requirements : builder.byEntry.values()) requirements.add(operationTarget);
         }
         LinkedHashSet<String> all = new LinkedHashSet<String>(globalGaps);
         for (Set<String> requirements : builder.byEntry.values()) all.addAll(requirements);

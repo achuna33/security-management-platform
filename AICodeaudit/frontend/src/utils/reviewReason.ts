@@ -31,6 +31,12 @@ export const REVIEW_REASON_LABELS: Record<string, string> = {
   // PoC 一致性守门（批次 #156 路径 7937 整改）：确认终局缺利用步骤 → 降级复核
   CONFIRMED_WITHOUT_POC: '确认漏洞缺少可复现利用步骤（PoC），已降级复核',
   POC_MISSING: '确认漏洞缺少可复现利用步骤（PoC），已降级复核',
+  // PoC-入口路由一致性守门（AVUL-SAST-00022004 整改）：报文打不存在接口 → 降级复核
+  CONFIRMED_WITH_POC_ROUTE_MISMATCH: 'PoC 请求行与入口权威路由不一致（打不存在接口），已降级复核',
+  POC_ROUTE_MISMATCH: 'PoC 请求行与入口权威路由不一致（打不存在接口），已降级复核',
+  // PoC-入口参数一致性守门（参数级校准）：参数名与入口形参完全不相交 → 降级复核
+  CONFIRMED_WITH_POC_PARAM_MISMATCH: 'PoC 参数名与入口形参不一致（无法绑定生效），已降级复核',
+  POC_PARAM_MISMATCH: 'PoC 参数名与入口形参不一致（无法绑定生效），已降级复核',
 };
 
 const SUPPLEMENT_UNRESOLVED_PREFIX = 'SUPPLEMENT_UNRESOLVED[';
@@ -96,6 +102,12 @@ export function reviewBucketOf(reason?: string | null): ReviewBucket {
   }
   if (reason.includes('CONFIRMED_WITHOUT_POC') || reason.includes('POC_MISSING')) {
     return 'evidence'; // 确认凭据（可复现利用步骤）缺失——静态边界，人工裁决
+  }
+  if (reason.includes('CONFIRMED_WITH_POC_ROUTE_MISMATCH') || reason.includes('POC_ROUTE_MISMATCH')) {
+    return 'evidence'; // 确认凭据无效（报文打不存在接口）——人工裁决
+  }
+  if (reason.includes('CONFIRMED_WITH_POC_PARAM_MISMATCH') || reason.includes('POC_PARAM_MISMATCH')) {
+    return 'evidence'; // 确认凭据无效（参数无法绑定生效）——人工裁决
   }
   if (reason.includes('PATH_AUDIT_FAILED') || reason.includes('PATH_AUDIT_SKIPPED')) {
     return 'infra';

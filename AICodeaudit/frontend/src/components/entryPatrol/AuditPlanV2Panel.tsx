@@ -48,8 +48,12 @@ type UnitV2 = {
   semanticCoverage: 'OPEN' | 'CLOSED';
   attemptNo: number;
   currentAssessmentId: number | null;
+  scopeKind?: string;
   scope?: { scopeDefinition?: {
     kind: string; resourceCandidate?: string; entryKeys: string[]; discoveryDebts: string[];
+    authorizationOperation?: {
+      action?: string; resourceType?: string; policyContextDigest?: string | null;
+    };
   } };
 };
 
@@ -73,6 +77,8 @@ type CoverageV2 = {
     providerUsageExceededEstimate: boolean;
   } | null;
   inventory: { state: string; entryVariants: number; limitations: string[]; artifactSha256: string };
+  authorizationInventories?: { inventoryDigest: string; identifiedCount: number; processedCount: number;
+    unprocessedCount: number; debts: string[] }[];
 };
 
 const DIMENSIONS: Record<AuditDimension, string> = {
@@ -248,6 +254,11 @@ export default function AuditPlanV2Panel({ planId }: { planId: number }) {
             <Alert type="warning" title={`清单有 ${coverage.inventory.limitations.length} 项限制，不能宣称全项目覆盖`}
               description={coverage.inventory.limitations.slice(0, 5).join('；')} />
           )}
+          {coverage.authorizationInventories?.map((inventory) => (
+            <Alert key={inventory.inventoryDigest} type="warning"
+              title={`对象授权操作：已识别 ${inventory.identifiedCount} 项，已规划 ${inventory.processedCount} 项，未处理 ${inventory.unprocessedCount} 项`}
+              description={inventory.debts.join('；')} />
+          ))}
         </Card>
       )}
       {unitsError && <Alert type="error" title="单元读取失败，请重试；这不是空清单" />}
@@ -262,13 +273,26 @@ export default function AuditPlanV2Panel({ planId }: { planId: number }) {
           { title: '单元范围', dataIndex: 'unitKey', render: (key: string, unit: UnitV2) => {
             const scope = unit.scope?.scopeDefinition;
             if (!scope) return <Typography.Text code>{key}</Typography.Text>;
-            const scopeLabel = scope.kind === 'FLOW_DISCOVERY'
-              ? scope.entryKeys.length === 1 && scope.resourceCandidate ? '单入口业务调查 · 保留未决' : '业务流发现债务'
-              : `跨入口业务流 · ${scope.entryKeys.length} 个入口`;
+            // 后端已归一化 scopeKind；未知 kind 不冒充跨入口业务流（§13 UI 兜底）。
+            const normalizedKind = unit.scopeKind ?? scope.kind;
+            const knownKind = ['FLOW', 'FLOW_DISCOVERY', 'AUTHORIZATION_OPERATION'].includes(normalizedKind)
+              ? normalizedKind : 'UNKNOWN_UNIT_KIND';
+            const authz = scope.authorizationOperation as { action?: string; resourceType?: string; policyContextDigest?: string | null } | undefined;
+            const scopeLabel = knownKind === 'AUTHORIZATION_OPERATION'
+              ? `对象授权操作 · ${authz?.action ?? 'UNKNOWN'}`
+              : knownKind === 'UNKNOWN_UNIT_KIND'
+                ? '未识别单元类型'
+                : knownKind === 'FLOW_DISCOVERY'
+                  ? scope.entryKeys.length === 1 && scope.resourceCandidate ? '单入口业务调查 · 保留未决' : '业务流发现债务'
+                  : `跨入口业务流 · ${scope.entryKeys.length} 个入口`;
             return <Space orientation="vertical" size={0}>
               <Tag>{scopeLabel}</Tag>
-              <Typography.Text>{scope.resourceCandidate ?? '资源关系尚未枚举完整'}</Typography.Text>
-              <Typography.Text type="secondary">候选关系不等于已证明的执行顺序；发现限制 {scope.discoveryDebts.length} 项</Typography.Text>
+              <Typography.Text>{knownKind === 'AUTHORIZATION_OPERATION'
+                ? `${authz?.resourceType ?? '对象类型未声明'}${authz?.policyContextDigest ? ' · 已绑定政策上下文' : ' · 无政策上下文（政策类义务保持未决）'}`
+                : scope.resourceCandidate ?? '资源关系尚未枚举完整'}</Typography.Text>
+              <Typography.Text type="secondary">{knownKind === 'AUTHORIZATION_OPERATION'
+                ? '关系状态不等于漏洞或安全结论；授权单元闭合不代表入口、FLOW 或项目闭合'
+                : `候选关系不等于已证明的执行顺序；发现限制 ${scope.discoveryDebts.length} 项`}</Typography.Text>
               <Typography.Text code>{key}</Typography.Text>
             </Space>;
           } },

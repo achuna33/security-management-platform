@@ -1,6 +1,9 @@
 package com.codeaudit.code_audit_backend.audit.ai.plan;
 
 import com.alibaba.fastjson2.JSON;
+import com.codeaudit.code_audit_backend.audit.ai.evidence.AuditTrackDispatch;
+import java.util.Arrays;
+import java.util.Collections;
 import com.alibaba.fastjson2.JSONObject;
 import com.codeaudit.code_audit_backend.analysis.AnalysisEngineCodes;
 import com.codeaudit.code_audit_backend.analysis.FindingEvidencePersistenceService;
@@ -99,6 +102,9 @@ public class ScopeAuditDispatcher {
             String systemPrompt = buildSystemPrompt();
             String userPrompt = buildUserPrompt(unit, session);
             com.codeaudit.code_audit_backend.audit.ai.nativeagent.NativeAgentOutcome outcome = null;
+            boolean entry = unit.getOrigins() != null && Arrays.asList(unit.getOrigins().split(",")).contains("ENTRYPOINT");
+            AuditTrackDispatch.record("SCOPE", projectId, unit.getPlanId(),
+                    entry ? Collections.singletonList(unit.getUnitKey()) : Collections.emptyList());
             for (int attempt = 0; attempt < 2 && outcome == null; attempt++) {
                 try {
                     outcome = runner.run(systemPrompt, userPrompt,

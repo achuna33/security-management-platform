@@ -23,6 +23,18 @@ export interface HttpRequestTemplate {
   source: 'ai-packet' | 'route-evidence' | 'placeholder';
   missingFields: string[];
   entryLogicalId?: string;
+  /** AVUL-SAST-00022004 整改：后端派生时校验请求行与入口清单权威路由不符的兜底标记。 */
+  entryMismatch?: boolean;
+  expectedEntryRoute?: string;
+  /** 参数级校准：路径已对但参数名与入口形参（V2 参数事实）完全不相交。 */
+  paramMismatch?: boolean;
+  expectedParams?: string;
+  /** 一号多路径口径：POC 来源路径（vulnerability_audit_paths.id）；undefined=漏洞级顶层 poc。 */
+  pathId?: number;
+  /** 来源路径键（与侧栏路径选择/路径级审计同构）——面板据此联动自动选包。 */
+  pathKey?: string;
+  /** 组会话派生桩沿代表路径补收的 POC——报文对应代表路径的入口，非本行路径。 */
+  derivedFromRepresentative?: boolean;
 }
 
 const MAX_ROUTES = 32;
@@ -86,6 +98,12 @@ function aiPacketTemplates(record: HttpRequestRecord): HttpRequestTemplate[] {
   if (!Array.isArray(record.httpRequests)) return [];
   const result: HttpRequestTemplate[] = [];
   const seen = new Set<string>();
+  // 一号多路径：给带 pathId 的包编展示序号（路径 #1/#2…），DB id 不直接示人
+  const pathOrder = new Map<number, number>();
+  const pathOrderOf = (pathId: number): number => {
+    if (!pathOrder.has(pathId)) pathOrder.set(pathId, pathOrder.size + 1);
+    return pathOrder.get(pathId)!;
+  };
   for (const value of record.httpRequests.slice(0, MAX_ROUTES)) {
     if (!object(value)) continue;
     const requestText = aiPacketText(value);
@@ -95,7 +113,10 @@ function aiPacketTemplates(record: HttpRequestRecord): HttpRequestTemplate[] {
     const match = firstLine.match(/^([A-Z]+)\s+(\S+)\s+HTTP\/\d(?:\.\d)?$/i);
     const method = match?.[1]?.toUpperCase() || (typeof value.method === 'string' ? value.method.toUpperCase() : 'HTTP');
     const path = match?.[2] || (typeof value.path === 'string' ? value.path : '');
-    const label = path ? `${method} ${path}` : `HTTP 请求 ${result.length + 1}`;
+    const pathId = typeof value.pathId === 'number' && Number.isFinite(value.pathId) ? value.pathId : undefined;
+    const derived = value.derivedFromRepresentative === true;
+    const suffix = pathId !== undefined ? ` · 路径#${pathOrderOf(pathId)}${derived ? '（代表）' : ''}` : '';
+    const label = path ? `${method} ${path}${suffix}` : `HTTP 请求 ${result.length + 1}${suffix}`;
     const packet: HttpRequestTemplate = {
       id: `${recordKey(record)}-ai-${hash(requestText)}`,
       label,
@@ -105,6 +126,19 @@ function aiPacketTemplates(record: HttpRequestRecord): HttpRequestTemplate[] {
       source: 'ai-packet',
       missingFields: [],
       ...(typeof value.entryLogicalId === 'string' ? { entryLogicalId: value.entryLogicalId } : {}),
+      ...(value.entryMismatch === true ? { entryMismatch: true } : {}),
+      ...(typeof value.expectedEntryRoute === 'string' && value.expectedEntryRoute
+        && value.expectedEntryRoute.length <= 256 && !CONTROL.test(value.expectedEntryRoute)
+        ? { expectedEntryRoute: value.expectedEntryRoute } : {}),
+      ...(value.paramMismatch === true ? { paramMismatch: true } : {}),
+      ...(typeof value.expectedParams === 'string' && value.expectedParams
+        && value.expectedParams.length <= 256 && !CONTROL.test(value.expectedParams)
+        ? { expectedParams: value.expectedParams } : {}),
+      ...(pathId !== undefined ? { pathId } : {}),
+      ...(typeof value.pathKey === 'string' && value.pathKey
+        && value.pathKey.length <= 512 && !CONTROL.test(value.pathKey)
+        ? { pathKey: value.pathKey } : {}),
+      ...(derived ? { derivedFromRepresentative: true } : {}),
     };
     result.push(packet);
   }
@@ -233,6 +267,15 @@ export function formatHttpRequestDownload(record: HttpRequestRecord, selected: H
     : '# 未验证的 HTTP 请求模板；未发送请求，不能作为漏洞复现或验证证据。\n';
   return intro
     + `# 来源：${sourceLabel}\n`
+    + (current.pathId !== undefined
+      ? `# 路径归属：${current.derivedFromRepresentative ? '组会话代表路径补收' : '多路径之一'}（一号多路径，报文对应该路径入口）\n`
+      : '')
+    + (current.entryMismatch
+      ? `# 警告：该请求行与入口清单权威路由不一致${current.expectedEntryRoute ? `（期望：${current.expectedEntryRoute}）` : ''}，重放前须人工核对。\n`
+      : '')
+    + (current.paramMismatch
+      ? `# 警告：该请求的参数名与入口形参不一致${current.expectedParams ? `（入口参数：${current.expectedParams}）` : ''}，重放前须按入口签名改写字段名。\n`
+      : '')
     + (current.missingFields.length ? `# 待填写/确认：${current.missingFields.join(', ')}\n` : '')
     + '\n'
     + current.requestText;

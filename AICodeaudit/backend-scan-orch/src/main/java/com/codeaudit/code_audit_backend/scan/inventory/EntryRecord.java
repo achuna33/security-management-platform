@@ -85,5 +85,23 @@ public class EntryRecord {
         private boolean noSessionContext;
         /** Web 绑定注解注入的形参名清单（供巡检 prompt 呈现）。 */
         private List<String> injectedParams = new ArrayList<String>();
+        /**
+         * V2 参数事实（AVUL-SAST-00022004 整改·参数级校准）：Web 绑定注解的别名值清单
+         * （@RequestParam("file") 的 "file"；与形参名同名不重复记）。请求侧参数名的
+         * 权威来源——形参名与注解别名不同时（@RequestParam("file") MultipartFile upload），
+         * 仅形参名清单会漏掉真实字段名。
+         */
+        private List<String> paramAliases = new ArrayList<String>();
+        /**
+         * V2 参数事实：存在对象绑定形参（@RequestBody/@ModelAttribute/BeanParam/无 Web
+         * 绑定注解的复杂类型）——请求参数键来自 DTO 字段/任意键，签名层不可枚举，
+         * 参数级一致性校验对这类入口不裁决（只校路径与动词）。
+         */
+        private boolean objectBoundParams;
+        /**
+         * 参数事实提取器版本：2=含别名与对象绑定标记。旧清单（version&lt;2 或字段缺失）
+         * 缺别名信息，参数级校验自动跳过——防 @RequestParam 别名形参被形参名误拦。
+         */
+        private int paramFactsVersion;
     }
 }

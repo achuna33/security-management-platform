@@ -22,7 +22,12 @@ def import_run(assessment_file, context_file, archive_file, runtime_sources, sco
         require(type(context.get(key)) is int and context[key] > 0, "PLATFORM_CONTEXT_IDENTITY")
     require(text(context.get("ownerKind")) and text(context.get("artifactRef")), "PLATFORM_CONTEXT_IDENTITY")
     require(context["publicationMode"] in {"SHADOW_V2", "ENFORCE_V2"}, "PLATFORM_PUBLICATION_MODE")
-    fingerprint = canonical_digest({key: context[key] for key in FINGERPRINT_FIELDS})
+    values = {key: context[key] for key in FINGERPRINT_FIELDS}
+    authorization_digest = context.get("authorizationContextDigest")
+    if authorization_digest is not None:
+        require(digest(authorization_digest), "PLATFORM_AUTHORIZATION_DIGEST_INVALID")
+        values["authorizationContextDigest"] = authorization_digest
+    fingerprint = canonical_digest(values)
     require(assessment.get("runFingerprint") == fingerprint, "PLATFORM_CONTEXT_FINGERPRINT_MISMATCH")
     require(digest(context["artifactSha256"]), "PLATFORM_ARTIFACT_DIGEST")
     archive_file = Path(archive_file)

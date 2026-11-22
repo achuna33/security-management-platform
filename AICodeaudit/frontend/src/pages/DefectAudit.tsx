@@ -886,6 +886,9 @@ const DefectAudit: React.FC = () => {
       return;
     }
     let scope: AuditPathScope | null = null;
+    // 即时反馈：路径定位要请求后端（数据库忙时可达数十秒），无 loading 表现为「点了没反应」
+    const loadingKey = `path-scope-${record.id}`;
+    message.loading({ content: '正在定位该调用链路径…', key: loadingKey, duration: 0 });
     try {
       const data = await get<{
         paths?: Array<{
@@ -918,8 +921,10 @@ const DefectAudit: React.FC = () => {
     }
     if (!scope) {
       message.warning('未能定位该调用链路径，请尝试右键漏洞行选择「AI 审计（全部路径）」');
+      message.destroy(loadingKey);
       return;
     }
+    message.destroy(loadingKey);
     setAuditPathScope(scope);
     setSelectedVulnerability(record);
     setAuditDrawerOpen(true);

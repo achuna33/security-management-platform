@@ -710,7 +710,7 @@ public class BatchAuditReportService {
             List<Map<String, Object>> paths = new ArrayList<Map<String, Object>>();
             String entryType = null;
             String framework = null;
-            for (int i = 0; i < pathResults.size() && paths.size() < 3; i++) {
+            for (int i = 0; i < pathResults.size(); i++) {
                 Object item = pathResults.get(i);
                 if (!(item instanceof JSONObject)) {
                     continue;
@@ -746,6 +746,20 @@ public class BatchAuditReportService {
                 // 可利用数据包：可直接重放的原始 HTTP/1.1 请求报文（{{host}} 占位）；仅 HTTP 入口确认漏洞有值
                 p.put("pocHttpRequest", clip(inner.getString("poc_http_request"), 900));
                 paths.add(p);
+            }
+            // 一号多路径（P1 代表口径）：确认路径（存在漏洞！）排序置前——ANY_PATH_VULNERABLE
+            // 下代表证据是确认路径的；首个确认路径标 representative=true；3 行截断在排序后，
+            // 确认路径排在第 4 位及以后不再被上限挤出。稳定排序保持原相对顺序。
+            paths.sort(java.util.Comparator.comparingInt(
+                    p -> "存在漏洞！".equals(String.valueOf(p.get("vulnerable"))) ? 0 : 1));
+            for (Map<String, Object> p : paths) {
+                if ("存在漏洞！".equals(String.valueOf(p.get("vulnerable")))) {
+                    p.put("representative", Boolean.TRUE);
+                    break;
+                }
+            }
+            if (paths.size() > 3) {
+                paths = new ArrayList<Map<String, Object>>(paths.subList(0, 3));
             }
             if (entryType != null) {
                 row.put("entryType", entryType);
@@ -1017,11 +1031,18 @@ public class BatchAuditReportService {
                         if (p.get("vulnerable") != null) {
                             evidence.append("（").append(p.get("vulnerable")).append("）");
                         }
+                        // 一号多路径（P1 代表口径）：确认路径为漏洞级代表证据（编号即代表 PoC 来源）
+                        if (Boolean.TRUE.equals(p.get("representative"))) {
+                            evidence.append("【代表】");
+                        }
                         evidence.append("：\n");
                         appendEvidenceLine(evidence, "污点源", p.get("sourceEvidence"));
                         appendEvidenceLine(evidence, "到达汇点", p.get("sinkEvidence"));
                         appendEvidenceLine(evidence, "净化缺失", p.get("sanitizerEvidence"));
                         appendEvidenceLine(evidence, "传播路径", p.get("propagation"));
+                        // 利用方式与可利用数据包（此前仅入结构化行未渲染，报告看不到 PoC）
+                        appendEvidenceLine(evidence, "利用方式", p.get("exploitationSteps"));
+                        appendPocPacketMarkdown(evidence, p.get("pocHttpRequest"));
                     }
                 }
                 appendEvidenceLine(evidence, "修复建议", d.get("recommendation"));
@@ -1079,6 +1100,18 @@ public class BatchAuditReportService {
             return;
         }
         sb.append("  - ").append(label).append("：").append(String.valueOf(value).replace("\n", " ")).append('\n');
+    }
+
+    /** 可利用数据包 → Markdown 缩进 http 围栏（保留换行，可直接复制重放；不用 appendEvidenceLine 压成单行）。 */
+    private static void appendPocPacketMarkdown(StringBuilder sb, Object value) {
+        if (value == null || !StringUtils.hasText(String.valueOf(value))) {
+            return;
+        }
+        sb.append("  - 可利用数据包：\n\n    ```http\n");
+        for (String line : String.valueOf(value).split("\n", -1)) {
+            sb.append("    ").append(line.trim()).append('\n');
+        }
+        sb.append("    ```\n");
     }
 
     /** PoC 请求模板 → Markdown（推断路由 + 参数载荷 + 预期 + 可复制 curl）。 */

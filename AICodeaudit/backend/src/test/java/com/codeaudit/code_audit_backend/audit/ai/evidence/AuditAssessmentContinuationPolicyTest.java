@@ -7,6 +7,38 @@ import java.util.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 class AuditAssessmentContinuationPolicyTest {
+    @Test
+    void authorizationProofCannotDisappearOrChangeAcrossContinuation() {
+        AuditUnitAssessment previous = assessment();
+        previous.setScope("authz:operation");
+        AuditAuthorizationAnalysis analysis = new AuditAuthorizationAnalysis();
+        analysis.setInputDigest("frozen-input");
+        analysis.setPolicyContextDigest("frozen-policy");
+        previous.setAuthorizationAnalysis(analysis);
+        AuditUnitAssessment delta = mapper.convertValue(previous, AuditUnitAssessment.class);
+        delta.setAttemptNo(2);
+        delta.setAuthorizationAnalysis(null);
+        assertThrows(IllegalArgumentException.class, () -> policy.merge(previous, delta, Collections.emptyList()));
+        AuditAuthorizationAnalysis changed = new AuditAuthorizationAnalysis();
+        changed.setInputDigest("frozen-input"); changed.setPolicyContextDigest("other-policy");
+        delta.setAuthorizationAnalysis(changed);
+        assertThrows(IllegalArgumentException.class, () -> policy.merge(previous, delta, Collections.emptyList()));
+    }
+
+    @Test
+    void unsupportedOldAuthorizationClaimIsInvalidatedByFreshServerAnalysis() {
+        AuditUnitAssessment previous = assessment(); previous.setScope("authz:operation");
+        Claim old = claim("object", Dimension.OBJECT, ClaimResult.SATISFIED);
+        old.setApplicableScope(previous.getScope()); previous.getClaims().add(old);
+        AuditAuthorizationAnalysis analysis = new AuditAuthorizationAnalysis();
+        analysis.setInputDigest("frozen-input"); previous.setAuthorizationAnalysis(analysis);
+        AuditUnitAssessment delta = mapper.convertValue(previous, AuditUnitAssessment.class);
+        delta.setAttemptNo(2);
+        AuditUnitAssessment merged = policy.merge(previous, delta, delta.getClaims());
+        assertEquals(ClaimResult.UNKNOWN, merged.getClaims().get(0).getResult());
+        assertEquals(SemanticCoverage.OPEN, merged.getSemanticCoverage());
+        assertTrue(merged.getDebts().stream().anyMatch(value -> "AUTHORIZATION_SEMANTIC_EVIDENCE_GAP".equals(value.getKind())));
+    }
     private final ObjectMapper mapper = new ObjectMapper();
     private final AuditAssessmentContinuationPolicy policy = new AuditAssessmentContinuationPolicy(mapper);
 

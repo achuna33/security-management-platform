@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Button, Select, Space, Tag, Typography, message } from 'antd';
 import { CopyOutlined, DownloadOutlined, ApiOutlined } from '@ant-design/icons';
 import { useThemeTokens } from '../hooks/useThemeTokens';
@@ -13,15 +13,29 @@ const { Text } = Typography;
 
 type Props = {
   record: HttpRequestRecord;
+  /** 一号多路径联动：详情页侧栏当前选中路径键（null=未选/最长链）。变化时自动切到
+   *  该路径的 POC（无匹配则回落代表包）；不传（其他两个复用页面）行为不变。 */
+  selectedPathKey?: string | null;
 };
 
-const HttpRequestTemplatePanel: React.FC<Props> = ({ record }) => {
+const HttpRequestTemplatePanel: React.FC<Props> = ({ record, selectedPathKey }) => {
   const tokens = useThemeTokens();
   const templates = useMemo(() => buildHttpRequestTemplates(record), [record]);
   const [selection, setSelection] = useState<{ recordId: HttpRequestRecord['id']; templateId: string } | null>(null);
   const selected = (selection?.recordId === record.id
     ? templates.find((template) => template.id === selection.templateId)
     : undefined) ?? templates[0];
+
+  // 一号多路径联动：侧栏选中路径 → 自动切换到该路径的请求包；该路径无 POC（未确认）
+  // 或传 null 时回落首个（代表包）。
+  useEffect(() => {
+    if (selectedPathKey === undefined) return;
+    const matched = templates.find((template) => template.pathKey === selectedPathKey);
+    const target = matched ?? templates[0];
+    if (target) {
+      setSelection({ recordId: record.id, templateId: target.id });
+    }
+  }, [selectedPathKey, templates, record.id]);
   const missingLabels = selected.missingFields.map((field) => {
     if (field === 'host') return '主机';
     if (field === 'method') return '请求方法';
@@ -93,6 +107,7 @@ const HttpRequestTemplatePanel: React.FC<Props> = ({ record }) => {
             {selected.source === 'ai-packet' ? 'AI 请求包' : selected.source === 'route-evidence' ? '路由证据' : '待补充入口'}
           </Tag>
           <Tag>未验证</Tag>
+          {(selected.entryMismatch || selected.paramMismatch) && <Tag color="orange">与入口不一致</Tag>}
         </Space>
         <Space wrap size={8}>
           <Button size="small" icon={<CopyOutlined />} onClick={() => void copyRequest()}>复制请求</Button>
@@ -108,6 +123,20 @@ const HttpRequestTemplatePanel: React.FC<Props> = ({ record }) => {
           : '当前结果没有明确的 HTTP 入口证据。请结合调用链和接口文档补充下方占位符；仅凭漏洞方法无法确定请求地址。'}
       </Text>
 
+      {selected.entryMismatch && (
+        <Text type="warning" style={{ display: 'block', marginTop: 8, fontSize: 12, overflowWrap: 'anywhere' }}>
+          该请求包的请求行与入口清单权威路由不一致{selected.expectedEntryRoute ? `（期望：${selected.expectedEntryRoute}）` : ''}，
+          疑似 AI 编造的接口——重放前须按真实入口人工改写。
+        </Text>
+      )}
+
+      {selected.paramMismatch && (
+        <Text type="warning" style={{ display: 'block', marginTop: 8, fontSize: 12, overflowWrap: 'anywhere' }}>
+          该请求包的参数名与入口形参不一致{selected.expectedParams ? `（入口参数：${selected.expectedParams}）` : ''}，
+          没有一个字段能被接口绑定——重放前须按入口签名改写字段名。
+        </Text>
+      )}
+
       {templates.length > 1 && (
         <Select
           aria-label="选择 HTTP 入口"
@@ -121,6 +150,14 @@ const HttpRequestTemplatePanel: React.FC<Props> = ({ record }) => {
       {selected.entryLogicalId && (
         <Text type="secondary" style={{ display: 'block', marginTop: 10, fontSize: 12, overflowWrap: 'anywhere' }}>
           入口：{selected.entryLogicalId}
+        </Text>
+      )}
+
+      {selected.pathId !== undefined && (
+        <Text type="secondary" style={{ display: 'block', marginTop: 8, fontSize: 12 }}>
+          {selected.derivedFromRepresentative
+            ? '该请求包来自组会话代表路径的审计结果（复现入口对应代表路径，非当前路径）。'
+            : '该请求包对应本漏洞多路径之一（见上方标签的路径编号），复现入口以该路径为准。'}
         </Text>
       )}
 

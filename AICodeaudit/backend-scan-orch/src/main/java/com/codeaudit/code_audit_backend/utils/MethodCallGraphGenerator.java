@@ -119,6 +119,14 @@ public class MethodCallGraphGenerator {
      */
     private final Map<String, String> globalDeclarationIndex = new HashMap<>();
 
+    /**
+     * 当前预扫描文件的包名（第三遍方法/构造器登记期间有效）——同包感知类型解析
+     * （{@link #resolveIndexedTypeNameWithSamePackage}）用。旧算法 Phase2 未设置时
+     * 为空串，行为退化为纯索引解析（与迁移前一致）。刻意不与 AST 子类的
+     * currentPackageName 同名，避免字段遮蔽歧义。
+     */
+    private String prescanPackageName = "";
+
     /** 当前源码类型/方法作用域内可由字段或参数名命中的注入绑定。 */
     protected Map<String, com.codeaudit.code_audit_backend.utils.callgraph.InjectionBinding>
             currentInjectionBindings = Collections.emptyMap();
@@ -290,7 +298,10 @@ public class MethodCallGraphGenerator {
             if ("<clinit>".equals(method.name)) {
                 continue;
             }
-            String fullKey = classFqn + "." + method.name + method.desc;
+            // 单一 id 构造路径迁移第 3 步：字节码登记 id 去 ASM desc 返回类型尾巴——
+            // 与源码登记值（无尾）同形，消除同方法双登记（源码+字节码）在裸键
+            // owner.method#N 上的 null 歧义哨兵冲突（该哨兵会使索引回退分派失效）。
+            String fullKey = JvmMethodIds.normalizeIndexId(classFqn + "." + method.name + method.desc);
             int argCount = countMethodDescParams(method.desc);
             boolean isDefaultMethod = isInterface
                     && (method.access & (Opcodes.ACC_ABSTRACT | Opcodes.ACC_STATIC | Opcodes.ACC_PRIVATE)) == 0;
@@ -370,7 +381,14 @@ public class MethodCallGraphGenerator {
         }
     }
 
-    /** 内部实现：解析 Java 源码，仅登记方法声明到 globalDeclarationIndex。 */
+    /**
+     * 内部实现：解析 Java 源码，登记类型声明（类型名/元数据）到 globalDeclarationIndex。
+     *
+     * <p>方法声明不在本遍登记——单一 id 构造路径迁移第 3 步起 buildJavaMethodKey 经
+     * JvmMethodIds 引入索引解析回调（跨文件未导入简名/嵌套类 $ 归一），回调依赖完整
+     * 类型索引，单遍登记会因文件遍历顺序（HashMap 无序）产出不稳定描述符。方法登记
+     * 由 {@link #preScanSourceMethodDeclarations}（第三遍）负责。</p>
+     */
     private void preScanDeclarationsSource(String sourceCode, String hintClassName) {
         if (sourceCode == null || sourceCode.isEmpty() || sourceCode.charAt(0) == '\u0000') return;
         JavaParser javaParser = JavaParsers.light();
@@ -385,7 +403,7 @@ public class MethodCallGraphGenerator {
             String qualifiedClass = packageName.isEmpty()
                     ? typeDecl.getNameAsString()
                     : packageName + "." + typeDecl.getNameAsString();
-            registerTypeToGlobalIndex(typeDecl, qualifiedClass, importMap);
+            registerSourceTypeDeclarations(typeDecl, qualifiedClass, importMap);
         });
     }
 
@@ -427,11 +445,62 @@ public class MethodCallGraphGenerator {
         });
     }
 
-    /** 递归登记类型及其嵌套类型的所有方法到 globalDeclarationIndex。 */
-    private void registerTypeToGlobalIndex(TypeDeclaration<?> typeDecl,
-                                            String qualifiedClass,
-                                            Map<String, String> importMap) {
+    /** 递归登记类型元数据（含嵌套类型，$ 命名）；方法声明由第三遍负责。 */
+    private void registerSourceTypeDeclarations(TypeDeclaration<?> typeDecl,
+                                                 String qualifiedClass,
+                                                 Map<String, String> importMap) {
         registerTypeMetadata(typeDecl, qualifiedClass, importMap);
+        typeDecl.getMembers().forEach(member -> {
+            if (member instanceof TypeDeclaration) {
+                TypeDeclaration<?> nested = (TypeDeclaration<?>) member;
+                registerSourceTypeDeclarations(nested,
+                        qualifiedClass + "$" + nested.getNameAsString(), importMap);
+            }
+        });
+    }
+
+    /**
+     * 【第三遍预扫描】全部类型可见后登记源码方法声明到 globalDeclarationIndex。
+     *
+     * <p>单一 id 构造路径迁移第 3 步：buildJavaMethodKey 经 JvmMethodIds 的索引解析
+     * 回调依赖完整类型索引（跨文件未导入简名、嵌套类 $ 归一），首轮单遍登记会因
+     * 文件遍历顺序产出不稳定描述符——与第二遍只补类型关系同理（见
+     * preScanSourceTypeRelations 注释），方法登记拆为独立一遍，代价是每文件多一次
+     * 轻量解析。</p>
+     */
+    public void preScanSourceMethodDeclarations(byte[] fileBytes, String className) {
+        if (fileBytes == null || fileBytes.length == 0) {
+            return;
+        }
+        try {
+            preScanSourceMethodDeclarationsSource(
+                    new String(fileBytes, StandardCharsets.UTF_8), className);
+        } catch (Exception e) {
+            log.warn("[preScanSourceMethodDeclarations] 跳过 class={}: {}", className, e.getMessage());
+        }
+    }
+
+    private void preScanSourceMethodDeclarationsSource(String sourceCode, String hintClassName) {
+        if (sourceCode == null || sourceCode.isEmpty() || sourceCode.charAt(0) == '\u0000') return;
+        JavaParser javaParser = JavaParsers.light();
+        ParseResult<CompilationUnit> parseResult = javaParser.parse(sourceCode);
+        if (!parseResult.isSuccessful() || !parseResult.getResult().isPresent()) return;
+        CompilationUnit cu = parseResult.getResult().get();
+        String packageName = cu.getPackageDeclaration().map(pd -> pd.getNameAsString()).orElse("");
+        Map<String, String> importMap = buildImportMap(JavaImportContext.from(cu));
+        this.prescanPackageName = packageName;
+        cu.getTypes().forEach(typeDecl -> {
+            String qualifiedClass = packageName.isEmpty()
+                    ? typeDecl.getNameAsString()
+                    : packageName + "." + typeDecl.getNameAsString();
+            registerTypeMethodsToGlobalIndex(typeDecl, qualifiedClass, importMap);
+        });
+    }
+
+    /** 递归登记类型及其嵌套类型的所有方法声明到 globalDeclarationIndex（$ 命名）。 */
+    private void registerTypeMethodsToGlobalIndex(TypeDeclaration<?> typeDecl,
+                                                   String qualifiedClass,
+                                                   Map<String, String> importMap) {
         for (MethodDeclaration md : typeDecl.getMethods()) {
             String fullKey = buildJavaMethodKey(qualifiedClass, md, importMap);
             boolean isInterfaceDefault = typeDecl instanceof ClassOrInterfaceDeclaration
@@ -441,11 +510,21 @@ public class MethodCallGraphGenerator {
             registerMethodToGlobalIndex(qualifiedClass, md.getNameAsString(), md.getParameters().size(),
                     fullKey, isInterfaceDefault, md.isAbstract());
         }
+        // 显式构造器同入索引（2026-11-21 幽灵重载整改延伸）：源码索引此前只登记方法，
+        // <init> 调用无法按 owner.<init>#参数个数 回退，构造器实参推断失准时悬挂在
+        // 幽灵构造器上（AVUL-SAST-00022003 重扫后仍残留 5 处 <init> 分裂）。字节码索引
+        // 早已登记 <init>（registerClassNodeToGlobalIndex），此处补齐源码路径的对称性。
+        // id 由 toAstMethodId 截断 )V 返回类型并归一 byte[]，与 AST 声明节点对齐。
+        for (ConstructorDeclaration cd : typeDecl.getConstructors()) {
+            String fullKey = buildJavaConstructorKey(qualifiedClass, cd, importMap);
+            registerMethodToGlobalIndex(qualifiedClass, "<init>", cd.getParameters().size(),
+                    fullKey, false, false);
+        }
         // 递归处理嵌套类型
         typeDecl.getMembers().forEach(member -> {
             if (member instanceof TypeDeclaration) {
                 TypeDeclaration<?> nested = (TypeDeclaration<?>) member;
-                registerTypeToGlobalIndex(nested, qualifiedClass + "$" + nested.getNameAsString(), importMap);
+                registerTypeMethodsToGlobalIndex(nested, qualifiedClass + "$" + nested.getNameAsString(), importMap);
             }
         });
     }
@@ -1207,6 +1286,33 @@ public class MethodCallGraphGenerator {
         });
     }
 
+    /**
+     * 同包感知的索引类型解析（2026-11-21 幽灵重载整改延伸，两侧共用）。
+     *
+     * <p>同名异包类使简单名索引产生多候选，{@link #resolveIndexedTypeName} 按"唯一才返回"
+     * 保守放弃 → 描述符落裸名（LResult; 形态）。同包类无需 import，同名冲突下
+     * "当前包 + 索引确认"是唯一无损消歧来源；索引未确认则保持原值（泛型类型参数 T 等
+     * 非类名不做臆测补全）。索引侧 buildJavaMethodKey/buildJavaConstructorKey 与 AST 侧
+     * buildMethodId 的解析回调均经此处，保证两侧 id 同形。</p>
+     */
+    public static String resolveIndexedTypeNameWithSamePackage(Map<String, String> index,
+                                                               String typeName,
+                                                               String packageName) {
+        String resolved = resolveIndexedTypeName(index, typeName);
+        if (resolved == null || !resolved.equals(typeName)
+                || typeName == null || typeName.indexOf('.') >= 0
+                || packageName == null || packageName.isEmpty()) {
+            return resolved;
+        }
+        String trimmed = typeName.trim();
+        if (trimmed.isEmpty() || trimmed.indexOf('.') >= 0
+                || !Character.isUpperCase(trimmed.charAt(0))) {
+            return resolved;
+        }
+        String samePackage = packageName + "." + trimmed;
+        return isIndexedType(index, samePackage) ? samePackage : resolved;
+    }
+
     /** 将源码形式的嵌套类型名（Outer.Inner）归一化为 JVM 二进制名（Outer$Inner）。 */
     public static String resolveIndexedTypeName(Map<String, String> index, String typeName) {
         if (typeName == null || typeName.isEmpty() || index == null) {
@@ -1502,7 +1608,8 @@ public class MethodCallGraphGenerator {
         @Override
         public MethodVisitor visitMethod(int access, String name, String descriptor,
                                          String signature, String[] exceptions) {
-            currentMethodName = name + descriptor;
+            // 单一 id 构造路径迁移第 3 步：字节码图节点与索引登记/源码节点同形（无返回类型尾巴）
+            currentMethodName = JvmMethodIds.normalizeIndexId(name + descriptor);
             String methodFullName = currentClassName + "." + currentMethodName;
             methodCallGraph.putIfAbsent(methodFullName, new HashSet<>());
             return new MethodCallMethodVisitor(api, null);
@@ -1520,7 +1627,7 @@ public class MethodCallGraphGenerator {
                                      String descriptor, boolean isInterface) {
             if (name.equals("<clinit>")) return;
             String ownerClassName = owner.replace('/', '.');
-            String calledMethodFullName = ownerClassName + "." + name + descriptor;
+            String calledMethodFullName = JvmMethodIds.normalizeIndexId(ownerClassName + "." + name + descriptor);
             String currentMethodFullName = currentClassName + "." + currentMethodName;
             methodCallGraph.get(currentMethodFullName).add(calledMethodFullName);
             methodCallGraph.putIfAbsent(calledMethodFullName, new HashSet<>());
@@ -1611,7 +1718,7 @@ public class MethodCallGraphGenerator {
                 continue;
             }
             String ownerClassName = impl.getOwner().replace('/', '.');
-            String targetFullName = ownerClassName + "." + impl.getName() + impl.getDesc();
+            String targetFullName = JvmMethodIds.normalizeIndexId(ownerClassName + "." + impl.getName() + impl.getDesc());
             callees.add(targetFullName);
             methodCallGraph.putIfAbsent(targetFullName, new HashSet<String>());
             recordCallSite(callerKey, targetFullName, currentLine);
@@ -2301,26 +2408,37 @@ public class MethodCallGraphGenerator {
 
     private String buildJavaMethodKey(String className, MethodDeclaration md,
                                        Map<String, String> importMap) {
-        StringBuilder descriptor = new StringBuilder("(");
+        // 单一 id 构造路径迁移第 3 步：委托 JvmMethodIds，编码器引入索引解析回调
+        //（嵌套类 $ 归一、跨文件未导入简名解析——与 AST 生成器 buildMethodId 同源，
+        // 见 DescriptorDivergenceLedgerTest）。输入形状保持 asString()+varargs"[]"，
+        // 模块对 []/... 统一计维；返回类型不进 id。回调经同包感知解析（2026-11-21
+        // 幽灵重载整改延伸）：同名异包多候选时按"当前包+索引确认"补全，消灭裸名参数。
+        List<String> paramTypes = new ArrayList<String>(md.getParameters().size());
         for (Parameter param : md.getParameters()) {
             String typeStr = param.getType().asString();
             if (param.isVarArgs()) typeStr += "[]";
-            descriptor.append(toJvmType(typeStr, importMap));
+            paramTypes.add(typeStr);
         }
-        descriptor.append(')');
-        return className + "." + md.getNameAsString() + descriptor;
+        return JvmMethodIds.methodNodeId(className, md.getNameAsString(), paramTypes,
+                importMap, type -> resolveIndexedTypeNameWithSamePackage(
+                        globalDeclarationIndex, type, prescanPackageName));
     }
 
     private String buildJavaConstructorKey(String className, ConstructorDeclaration cd,
                                             Map<String, String> importMap) {
-        StringBuilder descriptor = new StringBuilder("(");
+        // 残余方言袋收口（2026-11-21 幽灵重载整改延伸）：构造器 key 此前保留旧 toJvmType
+        // + ")V" 形态，与规范 id 不同形——显式构造器入声明索引后（<init> 按 arity 回退）
+        // 该分歧会直接生成断链。委托 JvmMethodIds 与 buildJavaMethodKey 同源：无返回类型、
+        // byte[]=[B、经索引解析回调（同包感知）消简名分歧。
+        List<String> paramTypes = new ArrayList<String>(cd.getParameters().size());
         for (Parameter param : cd.getParameters()) {
             String typeStr = param.getType().asString();
             if (param.isVarArgs()) typeStr += "[]";
-            descriptor.append(toJvmType(typeStr, importMap));
+            paramTypes.add(typeStr);
         }
-        descriptor.append(")V");
-        return className + ".<init>" + descriptor;
+        return JvmMethodIds.methodNodeId(className, "<init>", paramTypes,
+                importMap, type -> resolveIndexedTypeNameWithSamePackage(
+                        globalDeclarationIndex, type, prescanPackageName));
     }
 
     // ────────────────────────────────────────────────────────────────────────
@@ -2457,8 +2575,9 @@ public class MethodCallGraphGenerator {
     private static String toJvmType(String javaType, Map<String, String> importMap) {
         if (javaType == null || javaType.isEmpty()) return "V";
         String type = javaType.trim();
-        // byte[] 特殊处理：使用 Lbyte[]; 格式（与 Neo4j key 保持一致）
-        if (type.equals("byte[]") || type.equals("byte...")) return "Lbyte[];";
+        // 数组/varargs 统一产出 JVM 描述符前缀（byte[] → [B）。历史 byte[]→Lbyte[];
+        // 特例（Neo4j key 兼容遗留）已随单一 id 构造路径迁移第 2 步删除：Neo4j 侧无代码
+        // 依赖该形态（MethodNeo4jIds/MethodLogicalIdParser 均形态无关透传，图按项目重建）。
         if (type.endsWith("...")) return "[" + toJvmType(type.substring(0, type.length() - 3).trim(), importMap);
         if (type.endsWith("[]"))  return "[" + toJvmType(type.substring(0, type.length() - 2).trim(), importMap);
         int ltIdx = type.indexOf('<');
@@ -2479,72 +2598,12 @@ public class MethodCallGraphGenerator {
             String fqn = importMap.get(type);
             if (fqn != null) return "L" + fqn.replace('.', '/') + ";";
         }
-        // java.lang
-        switch (type) {
-            case "Object":           return "Ljava/lang/Object;";
-            case "String":           return "Ljava/lang/String;";
-            case "Boolean":          return "Ljava/lang/Boolean;";
-            case "Byte":             return "Ljava/lang/Byte;";
-            case "Character":        return "Ljava/lang/Character;";
-            case "Short":            return "Ljava/lang/Short;";
-            case "Integer":          return "Ljava/lang/Integer;";
-            case "Long":             return "Ljava/lang/Long;";
-            case "Float":            return "Ljava/lang/Float;";
-            case "Double":           return "Ljava/lang/Double;";
-            case "Number":           return "Ljava/lang/Number;";
-            case "Comparable":       return "Ljava/lang/Comparable;";
-            case "Iterable":         return "Ljava/lang/Iterable;";
-            case "Runnable":         return "Ljava/lang/Runnable;";
-            case "Thread":           return "Ljava/lang/Thread;";
-            case "Exception":        return "Ljava/lang/Exception;";
-            case "Throwable":        return "Ljava/lang/Throwable;";
-            case "RuntimeException": return "Ljava/lang/RuntimeException;";
-            case "Error":            return "Ljava/lang/Error;";
-            case "StringBuilder":    return "Ljava/lang/StringBuilder;";
-            case "StringBuffer":     return "Ljava/lang/StringBuffer;";
-            case "Class":            return "Ljava/lang/Class;";
-            case "Enum":             return "Ljava/lang/Enum;";
-            case "Void":             return "Ljava/lang/Void;";
-        }
-        // java.util
-        switch (type) {
-            case "List":          return "Ljava/util/List;";
-            case "ArrayList":     return "Ljava/util/ArrayList;";
-            case "LinkedList":    return "Ljava/util/LinkedList;";
-            case "Set":           return "Ljava/util/Set;";
-            case "HashSet":       return "Ljava/util/HashSet;";
-            case "TreeSet":       return "Ljava/util/TreeSet;";
-            case "LinkedHashSet": return "Ljava/util/LinkedHashSet;";
-            case "Map":           return "Ljava/util/Map;";
-            case "HashMap":       return "Ljava/util/HashMap;";
-            case "TreeMap":       return "Ljava/util/TreeMap;";
-            case "LinkedHashMap": return "Ljava/util/LinkedHashMap;";
-            case "Collection":    return "Ljava/util/Collection;";
-            case "Iterator":      return "Ljava/util/Iterator;";
-            case "Optional":      return "Ljava/util/Optional;";
-            case "Arrays":        return "Ljava/util/Arrays;";
-            case "Collections":   return "Ljava/util/Collections;";
-            case "Date":          return "Ljava/util/Date;";
-            case "UUID":          return "Ljava/util/UUID;";
-            case "Queue":         return "Ljava/util/Queue;";
-            case "Deque":         return "Ljava/util/Deque;";
-            case "Stack":         return "Ljava/util/Stack;";
-            case "Properties":    return "Ljava/util/Properties;";
-            case "Callable":      return "Ljava/util/concurrent/Callable;";
-        }
-        // java.io
-        switch (type) {
-            case "InputStream":      return "Ljava/io/InputStream;";
-            case "OutputStream":     return "Ljava/io/OutputStream;";
-            case "File":             return "Ljava/io/File;";
-            case "IOException":      return "Ljava/io/IOException;";
-            case "BufferedReader":   return "Ljava/io/BufferedReader;";
-            case "BufferedWriter":   return "Ljava/io/BufferedWriter;";
-            case "PrintWriter":      return "Ljava/io/PrintWriter;";
-            case "FileInputStream":  return "Ljava/io/FileInputStream;";
-            case "FileOutputStream": return "Ljava/io/FileOutputStream;";
-            case "Serializable":     return "Ljava/io/Serializable;";
-        }
+        // 隐式类型兜底统一查 JvmMethodIds（约 170 项，为原 java.lang/util/io 三表的
+        // 严格超集）——消"通配 import 简名"在索引空间（toJvmType）与 AST 空间
+        //（toJvmDesc）的描述符分歧（单一 id 构造路径迁移第 2 步，
+        // 见 DescriptorDivergenceLedgerTest）。
+        String implicit = JvmMethodIds.implicitTypeFqn(type);
+        if (implicit != null) return "L" + implicit.replace('.', '/') + ";";
         return "L" + type + ";";
     }
 
@@ -2651,11 +2710,10 @@ public class MethodCallGraphGenerator {
             return thenType.equals(elseType) ? thenType : "Ljava/lang/Object;";
         }
 
-        // ── ArrayCreationExpr：new byte[n] → Lbyte[];，其他 → [elementType ─
+        // ── ArrayCreationExpr：统一走 toJvmType 前缀路径（new byte[n] → [B）────
         if (argExpr instanceof ArrayCreationExpr) {
             ArrayCreationExpr ace = (ArrayCreationExpr) argExpr;
             String elementType = ace.getElementType().asString();
-            if ("byte".equals(elementType)) return "Lbyte[];";
             return "[" + toJvmType(elementType, importMap);
         }
 

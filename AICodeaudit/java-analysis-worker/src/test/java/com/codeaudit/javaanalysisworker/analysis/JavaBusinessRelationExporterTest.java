@@ -50,6 +50,27 @@ class JavaBusinessRelationExporterTest {
     }
 
     @Test
+    void pairedJpaCorpusReachesTheRealRepositoryOperation() throws Exception {
+        Path packager = Path.of("../eval/authz-operation-pairs/package-pairs.py").toAbsolutePath();
+        Path corpus = directory.resolve("corpus");
+        Process packaging = new ProcessBuilder("python3", "-B", packager.toString(), "--out", corpus.toString())
+                .redirectErrorStream(true).redirectOutput(directory.resolve("packaging.log").toFile()).start();
+        assertTrue(packaging.waitFor(30, java.util.concurrent.TimeUnit.SECONDS));
+        assertEquals(0, packaging.exitValue(), Files.readString(directory.resolve("packaging.log")));
+        int verified = 0;
+        for (com.fasterxml.jackson.databind.JsonNode item : new ObjectMapper().readTree(corpus.resolve("truth.json").toFile()).path("cases")) {
+            if (!"java".equals(item.path("language").asText())) continue;
+            Path archive = corpus.resolve("artifacts").resolve(item.path("artifactSha256").asText() + ".zip");
+            String kind = "java-H12".equals(item.path("pairId").asText()) ? "WRITE" : "READ";
+            Map<String, Object> facts = export(archive);
+            assertTrue(rows(facts, "operations").stream().anyMatch(operation -> kind.equals(operation.get("kind"))
+                    && "process".equals(operation.get("methodName"))), item.toString() + facts.get("discoveryDebts"));
+            verified++;
+        }
+        assertEquals(24, verified);
+    }
+
+    @Test
     void preservesBomTabsCrLfUnicodeAndExactCallByteCoordinates() throws Exception {
         String handler = "\uFEFFclass Handler { ReadRepository first;\r\n\tObject read(Long id) { String note=\"订单😀\"; return first.findById(id); } }";
         Map<String, Object> facts = export(fixture(ENTITY, REPOSITORIES, handler));

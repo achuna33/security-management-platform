@@ -47,6 +47,8 @@ public class AuditUnitExecutionService {
     private final AuditBudgetService budgets;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.codeaudit.code_audit_backend.audit.patrol.coverage.AuthzCoverageFactsService coverageFacts;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private AuthorizationPolicyPackService policyPacks;
 
     @Data
     public static class ExecutionPolicy {
@@ -90,6 +92,11 @@ public class AuditUnitExecutionService {
         context.setModelFingerprint(frozen.fingerprint());
         context.setModelRevision("unknown");
         context.setEvaluationMode("production");
+        // §5.4/§5.5：已验证政策包摘要进入运行身份；缺失保持 null（旧指纹不变），政策变化创建新运行。
+        if (policyPacks != null) {
+            String authorizationDigest = policyPacks.activePackDigest(projectId, false);
+            if (authorizationDigest != null) context.setAuthorizationContextDigest(authorizationDigest);
+        }
         try (ProjectArchiveSession session = ProjectArchiveSession.openSnapshot(withTemporaryToolDigest(context), null,
                 snapshotBoundaries(snapshot, context))) {
             context.setToolsetDigest(AuditRunContext.digest(toolbox(session, policy, new AtomicInteger(), new AtomicBoolean()).definitions()));
@@ -125,7 +132,14 @@ public class AuditUnitExecutionService {
                 ? primary.getReview().getIndependentAssessment() : null;
         AuditReviewPolicy reviews = new AuditReviewPolicy();
         AuditUnitAssessment.Review selection = reviews.select(context.getSnapshotId(), population).get(lease.getUnitKey());
-        if (selection == null && lease.getUnitKey().startsWith("flow:")) {
+        if (selection == null && lease.getUnitKey().startsWith("authz:")) {
+            // §9.5：授权操作单元首批全量独立复核；预算不足保留未执行状态。
+            selection = new AuditUnitAssessment.Review();
+            selection.setPolicyVersion(AuditReviewPolicy.VERSION); selection.setSampleSeed(AuditReviewPolicy.SEED);
+            selection.setSelected(true); selection.setInclusionProbability(1.0);
+            selection.setSelectionReason("AUTHORIZATION_OPERATION_REVIEW"); selection.setState("NOT_EXECUTED");
+            selection.setStratum(AuditRunContext.digest(Arrays.asList("AUTHZ", context.getSnapshotId())));
+        } else if (selection == null && lease.getUnitKey().startsWith("flow:")) {
             selection = new AuditUnitAssessment.Review();
             selection.setPolicyVersion(AuditReviewPolicy.VERSION); selection.setSampleSeed(AuditReviewPolicy.SEED);
             selection.setSelected(true); selection.setInclusionProbability(1.0);
@@ -217,6 +231,11 @@ public class AuditUnitExecutionService {
         if (!continuation.eligible(assessment, policy.getMaxSupplementRounds())) return false;
         AuditEvidenceSnapshot snapshot = snapshots.requireReady(context.getProjectId(), context.getSnapshotId());
         List<EntryVariant> entries = FrozenEntryInventory.read(snapshot, context.getProjectId(), context.getSnapshotId(), mapper);
+        if (assessment.getScope().startsWith("authz:")) {
+            AuditUnitLease scope = new AuditUnitLease(); scope.setPlanUnitId(unitId); scope.setUnitKey(assessment.getScope());
+            scope.setAttemptNo(assessment.getAttemptNo());
+            return !continuation.targets(assessment, scopeValidation(context, scope, entries).getRequiredClaims()).isEmpty();
+        }
         if (assessment.getScope().startsWith("flow:")) {
             AuditUnitLease scope = new AuditUnitLease(); scope.setPlanUnitId(unitId); scope.setUnitKey(assessment.getScope());
             scope.setAttemptNo(assessment.getAttemptNo());
@@ -316,7 +335,7 @@ public class AuditUnitExecutionService {
             AtomicBoolean cancelled, PiAgentLoop.TurnRunner model, long deadline, AtomicInteger toolCalls,
             List<AuditUnitAssessment.Claim> targets, List<AuditEvidenceGapTarget> inheritedGaps, AuditEvidenceSnapshot snapshot) throws java.io.IOException {
         List<EntryVariant> entries = FrozenEntryInventory.read(snapshot, context.getProjectId(), context.getSnapshotId(), mapper);
-        AuditScopeDefinition scope = lease.getUnitKey().startsWith("flow:")
+        AuditScopeDefinition scope = lease.getUnitKey().startsWith("flow:") || lease.getUnitKey().startsWith("authz:")
                 ? plans.frozenScope(context, lease.getPlanUnitId(), lease.getUnitKey()) : null;
         AssessmentValidator.ValidationContext validation = scopeValidation(context, lease, entries);
         if (scope != null && "FLOW_DISCOVERY".equals(scope.getKind()) && !AuditFlowScopePlanner.executableDiscovery(scope)) {
@@ -356,7 +375,32 @@ public class AuditUnitExecutionService {
             input.put("contractVersion", 2);
             input.put("runFingerprint", context.fingerprint());
             input.put("scope", lease.getUnitKey());
-            if (scope == null) {
+            AuditAuthorizationAnalysis authorizationAnalysis = null;
+            AuthorizationPolicyPack authorizationPolicy = null;
+            if (scope != null && "AUTHORIZATION_OPERATION".equals(scope.getKind())) {
+                // §9.2/§9.3：服务端确定性分析作为中立中间事实输入；模型不能改写关系状态。
+                authorizationPolicy = runPolicy(context);
+                Map<String, Object> semanticFacts = new AuditAuthorizationSemanticVerifier().verify(scope, session, authorizationPolicy);
+                authorizationAnalysis = AuditAuthorizationAnalysis.derive(scope, authorizationPolicy, semanticFacts);
+                validation.setAuthorizationAnalysis(authorizationAnalysis);
+                input.put("scopeKind", scope.getKind());
+                input.put("unitContract", "OBJECT_AUTHORIZATION 单元：针对本 scope 绑定的单个实际操作逐项判断六维义务。"
+                        + "serverAuthorizationAnalysis 是服务端确定性分析的中间事实与缺口记录，不是结论；其关系状态不能由输出改写。"
+                        + "判断必须基于实际源码说明该操作的适用政策、主体来源、目标对象与实际效果；"
+                        + "材料不足时保留 UNKNOWN 与具体债务，不以检查存在或名称推定授权成立。");
+                input.put("authorizationOperation", mapper.convertValue(scope.getAuthorizationOperation(), Map.class));
+                input.put("authorizationOperationObservations", scope.getObservations());
+                input.put("serverAuthorizationAnalysis", authorizationAnalysis);
+                if (authorizationAnalysis.getGaps().stream().anyMatch(gap ->
+                        gap.getMissingFact().startsWith("CORE_PREDICATE_SOURCE_REQUIRED:"))) {
+                    input.put("observationContract", "对指定的源码定义，可提交 codeObservation，字段为 kind=CODE_OBSERVATION、"
+                            + "operationRef、gapId、symbol 和覆盖该定义的本轮源码 receiptId。无法定位时保留缺口。");
+                }
+                if (authorizationPolicy != null) {
+                    input.put("authorizationPolicyContext", mapper.convertValue(authorizationPolicy, Map.class));
+                    input.put("authorizationPolicyContextDigest", authorizationPolicy.digest());
+                }
+            } else if (scope == null) {
                 EntryVariant entry = entries.stream().filter(candidate -> lease.getUnitKey().equals(candidate.getEntryKey()))
                         .findFirst().orElseThrow(() -> new IllegalArgumentException("ENTRY_SCOPE_NOT_IN_SNAPSHOT"));
                 input.put("entry", neutralEntry(entry));
@@ -379,11 +423,36 @@ public class AuditUnitExecutionService {
                 if (observations != null) input.put("controlRegistrationObservations", observations);
             }
             if (!gapPlanner.instructions().isEmpty()) input.put("evidenceGapTargets", gapPlanner.instructions());
+            if ("SHADOW_V2".equals(context.getPublicationMode())) {
+                AuditTrackDispatch.record("V2", context.getProjectId(), context.getPlanId(),
+                        scope == null ? Collections.singletonList(lease.getUnitKey()) : scope.getEntryKeys());
+            }
             outcome = runner.run(SYSTEM_PROMPT, mapper.writeValueAsString(input),
                     PiScenePolicy.forInspection(policy.getMaxTurns()), null, null, null);
             validation.setTrustedReceipts(runner.getEvidenceDeliveryLedger().getTrustedReceipts());
             validation.setFinalInputReceiptIds(runner.getEvidenceDeliveryLedger().getFinalInputReceiptIds());
-            assessment = gapPlanner.validate(parse(outcome == null ? null : outcome.getFullAnswer()), validator);
+            AuditUnitAssessment proposal = parse(outcome == null ? null : outcome.getFullAnswer());
+            AuditAuthorizationAnalysis initialAnalysis = authorizationAnalysis;
+            if (authorizationAnalysis != null) {
+                authorizationAnalysis = new AuditAuthorizationSemanticVerifier().refine(scope, session,
+                        authorizationPolicy, validation, proposal);
+                validation.setAuthorizationAnalysis(authorizationAnalysis);
+            }
+            assessment = gapPlanner.validate(proposal, validator);
+            // §9.2：服务端构建的授权分析证据扩展挂载（模型提交的同名字段已被校验器忽略并记债务）。
+            if (authorizationAnalysis != null) {
+                assessment.setAuthorizationAnalysis(authorizationAnalysis);
+                if (proposal != null && proposal.getCodeObservation() != null
+                        && assessment.getExecutionState() == AuditUnitAssessment.ExecutionState.COMPLETED) {
+                    if (authorizationAnalysis == initialAnalysis) {
+                        debt(assessment, "AUTHORIZATION_OBSERVATION_UNVERIFIED");
+                    } else {
+                        assessment.setCodeObservation(proposal.getCodeObservation());
+                        String receipt = proposal.getCodeObservation().getReceiptId();
+                        if (!assessment.getReceipts().contains(receipt)) assessment.getReceipts().add(receipt);
+                    }
+                }
+            }
         }
         if (outcome != null) {
             assessment.setTokensIn(Math.max(0, outcome.getTokensIn()));
@@ -440,6 +509,7 @@ public class AuditUnitExecutionService {
 
     private AssessmentValidator.ValidationContext scopeValidation(AuditRunContext context, AuditUnitLease lease,
             List<EntryVariant> entries) {
+        if (lease.getUnitKey().startsWith("authz:")) return authorizationValidation(context, lease, entries);
         if (!lease.getUnitKey().startsWith("flow:")) {
             EntryVariant entry = entries.stream().filter(candidate -> lease.getUnitKey().equals(candidate.getEntryKey()))
                     .findFirst().orElseThrow(() -> new IllegalArgumentException("ENTRY_SCOPE_NOT_IN_SNAPSHOT"));
@@ -480,6 +550,60 @@ public class AuditUnitExecutionService {
         return validation;
     }
 
+    /** §9.1：AUTHORIZATION_OPERATION 单元按实际操作生成六维义务；claimId 绑定 operationRef 与政策上下文（§5.5）。 */
+    private AssessmentValidator.ValidationContext authorizationValidation(AuditRunContext context, AuditUnitLease lease,
+            List<EntryVariant> entries) {
+        AuditScopeDefinition scope = plans.frozenScope(context, lease.getPlanUnitId(), lease.getUnitKey());
+        if (scope == null || !"AUTHORIZATION_OPERATION".equals(scope.getKind())) {
+            throw new IllegalArgumentException("AUTHORIZATION_SCOPE_REQUIRED");
+        }
+        scope.validate(context.getSnapshotId());
+        final String entryKey = scope.getEntryKeys().get(0);
+        EntryVariant entry = entries.stream().filter(candidate -> entryKey.equals(candidate.getEntryKey()))
+                .findFirst().orElseThrow(() -> new IllegalArgumentException("AUTHORIZATION_ENTRY_NOT_IN_SNAPSHOT"));
+        AuditAuthorizationOperationScope payload = scope.getAuthorizationOperation();
+        if (!Objects.equals(payload.getPolicyContextDigest(), context.getAuthorizationContextDigest())) {
+            throw new IllegalArgumentException("AUTHORIZATION_SCOPE_POLICY_CONTEXT_CHANGED");
+        }
+        String operationRef = payload.operationRef(scope.getSnapshotId(), entryKey);
+        String objectTuple = AuditRunContext.digest(Arrays.asList(payload.getConnectionDomain(),
+                payload.getResourceType(), payload.getObjectKeys(), payload.getParentKeys()));
+        AssessmentValidator.ValidationContext validation = new AssessmentValidator.ValidationContext();
+        validation.setRunContext(context);
+        validation.setPlanUnitId(lease.getPlanUnitId());
+        validation.setAttemptNo(lease.getAttemptNo());
+        validation.setScope(lease.getUnitKey());
+        validation.setStableScopeAnchor(AuditRunContext.digest(Arrays.asList(AuditScopeDefinition.AUTHZ_VERSION,
+                operationRef, entry.getHandlerRef(), entry.getSourceFile(), entry.getTransportBinding())));
+        for (AuditUnitAssessment.Dimension dimension : AuditUnitAssessment.Dimension.values()) {
+            AuditUnitAssessment.Claim claim = new AuditUnitAssessment.Claim();
+            claim.setClaimId(AuditRunContext.digest(Arrays.asList(lease.getUnitKey(), operationRef,
+                    dimension.name(), objectTuple, payload.getPolicyContextDigest())));
+            claim.setDimension(dimension);
+            claim.setSubjectRef("operation-subject:" + operationRef);
+            claim.setActionRef(payload.getAction());
+            claim.setResourceRef("object:" + objectTuple);
+            claim.setApplicableScope(lease.getUnitKey());
+            validation.getRequiredClaims().add(claim);
+        }
+        return validation;
+    }
+
+    /** 服务端确定性授权分析；政策与运行指纹不一致时拒绝执行（政策变化需新运行，§5.5）。 */
+    private AuthorizationPolicyPack runPolicy(AuditRunContext context) {
+        return requireAuthorizationContext(context);
+    }
+
+    public AuthorizationPolicyPack requireAuthorizationContext(AuditRunContext context) {
+        if (policyPacks == null) {
+            if (context.getAuthorizationContextDigest() != null) {
+                throw new IllegalArgumentException("AUTHORIZATION_POLICY_VERIFIER_UNAVAILABLE");
+            }
+            return null;
+        }
+        return policyPacks.requireCurrent(context);
+    }
+
     private static Map<String, Object> neutralEntry(EntryVariant entry) {
         Map<String, Object> result = new LinkedHashMap<String, Object>();
         result.put("entryKey", entry.getEntryKey()); result.put("handlerRef", entry.getHandlerRef());
@@ -495,6 +619,16 @@ public class AuditUnitExecutionService {
         try (ProjectArchiveSession session = ProjectArchiveSession.openSnapshot(context, null, snapshotBoundaries(snapshot, context))) {
             return AuditFlowScopePlanner.plan(context, session, entries, mapper.readValue(snapshot.getFactsJson(), Map.class));
         }
+    }
+
+    /** §5.1：授权操作清单与 AUTHORIZATION_OPERATION 单元规划；不依赖 SAST 命中，未处理操作显式留痕。 */
+    public AuditAuthorizationOperationPlanner.PlannedOperations authorizationUnits(AuditRunContext context,
+            List<com.codeaudit.code_audit_backend.analysis.plan.AuditPlanUnit> flowUnits, Integer perEntryCapOverride)
+            throws java.io.IOException {
+        AuditEvidenceSnapshot snapshot = snapshots.requireReady(context.getProjectId(), context.getSnapshotId());
+        List<EntryVariant> entries = FrozenEntryInventory.read(snapshot, context.getProjectId(), context.getSnapshotId(), mapper);
+        return AuditAuthorizationOperationPlanner.plan(context, entries, flowUnits, mapper,
+                context.getAuthorizationContextDigest(), perEntryCapOverride);
     }
 
     private static AgentToolbox toolbox(ProjectArchiveSession session, ExecutionPolicy policy, AtomicInteger count, AtomicBoolean limit) {
@@ -520,14 +654,38 @@ public class AuditUnitExecutionService {
 
     private AuditUnitAssessment parse(String answer) {
         if (answer == null || answer.length() > 4 * 1024 * 1024) return null;
-        try {
-            com.fasterxml.jackson.databind.JsonNode root = mapper.readTree(answer);
-            if (root == null || !root.isObject() || root.path("contractVersion").asInt() != 2
-                    || !root.path("claims").isArray() || !root.path("findings").isArray() || !root.path("debts").isArray()) return null;
-            return mapper.treeToValue(root, AuditUnitAssessment.class);
-        } catch (java.io.IOException | RuntimeException exception) {
-            return null;
+        for (String candidate : new String[] {answer, firstBalancedJsonObject(answer)}) {
+            if (candidate == null) continue;
+            try {
+                com.fasterxml.jackson.databind.JsonNode root = mapper.readTree(candidate);
+                if (root == null || !root.isObject() || root.path("contractVersion").asInt() != 2
+                        || !root.path("claims").isArray() || !root.path("findings").isArray() || !root.path("debts").isArray()) continue;
+                return mapper.treeToValue(root, AuditUnitAssessment.class);
+            } catch (java.io.IOException | RuntimeException exception) {
+                // 尝试下一个候选
+            }
         }
+        return null;
+    }
+
+    /** 模型在 JSON 前后附带自然语言时的容错：提取首个括号平衡的顶层对象（含字符串内括号处理）。 */
+    static String firstBalancedJsonObject(String text) {
+        int start = text.indexOf('{');
+        if (start < 0) return null;
+        int depth = 0; boolean inString = false; boolean escaped = false;
+        for (int index = start; index < text.length(); index++) {
+            char current = text.charAt(index);
+            if (escaped) { escaped = false; continue; }
+            if (current == '\\' && inString) { escaped = true; continue; }
+            if (current == '"') { inString = !inString; continue; }
+            if (inString) continue;
+            if (current == '{') depth++;
+            else if (current == '}') {
+                depth--;
+                if (depth == 0) return text.substring(start, index + 1);
+            }
+        }
+        return null;
     }
 
     private static void debt(AuditUnitAssessment assessment, String kind) {
@@ -549,7 +707,11 @@ public class AuditUnitExecutionService {
                 AuditBusinessInvariantRelations.MAX_OPERATIONS, AuditClaimSourceRequirements.INVARIANT_VERSION,
                 AuditFlowCallGraphExpander.VERSION, SourceEvidenceRequirement.VERSION,
                 BusinessRelationFacts.VERSION, BusinessRelationFacts.VALUE_VERSION, BusinessRelationFacts.CONTROL_VERSION, BusinessRelationFacts.INPUT_VERSION,
-                AuditBusinessRelationGraph.VERSION, AuditJavaPredicateRelations.VERSION, AuditJavaOperationConstraints.VERSION, AuditJavaBusinessScopePlanner.VERSION, AuditClaimSourceRequirements.VERSION, AuditInterproceduralBindings.VERSION, AuditReturnValueOrigins.VERSION, AuditGoSqlFlowPlanner.VERSION, AuditNodeAuthorizationPlanner.VERSION, AuditPrismaQueryConstraints.VERSION, AuditValueRelations.VERSION, AuditNodeLexicalRecheck.VERSION, AuditPythonAuthorizationPlanner.VERSION, AuditPythonValueOrigins.VERSION, AuditPythonDependencyBindings.VERSION, AuditPythonWriteBindings.VERSION, AuditPythonIndependentWriteAst.VERSION, AuditPythonOperationControl.VERSION, AuditPythonModuleDependencies.VERSION, AuditPythonDependencyOverrides.VERSION, AuditPythonApplicationAssembly.VERSION, AuditPythonInitialization.VERSION, AuditPythonInitializationControlState.VERSION, AuditPythonRequestDependencies.VERSION, AuditPythonRequestDependencies.DECLARATION_VERSION, AuditPythonDependencyDeclarations.VERSION, AuditPythonOperationDependencyUses.VERSION, AuditPythonFactPresentation.VERSION, AuditPythonFactPresentation.DECLARATION_VERSION, AuditPythonEntryDiscovery.VERSION, AuditPythonDiscoveryIndex.VERSION, AuditPythonDiscoveryCoverage.VERSION, AuditPythonAstRunner.VERSION, AuditPhpAuthorizationPlanner.VERSION, AuditCsharpAuthorizationPlanner.VERSION));
+                AuditBusinessRelationGraph.VERSION, AuditJavaPredicateRelations.VERSION, AuditJavaOperationConstraints.VERSION, AuditJavaBusinessScopePlanner.VERSION, AuditClaimSourceRequirements.VERSION, AuditInterproceduralBindings.VERSION, AuditReturnValueOrigins.VERSION, AuditGoSqlFlowPlanner.VERSION, AuditNodeAuthorizationPlanner.VERSION, AuditPrismaQueryConstraints.VERSION, AuditValueRelations.VERSION, AuditNodeLexicalRecheck.VERSION, AuditPythonAuthorizationPlanner.VERSION, AuditPythonValueOrigins.VERSION, AuditPythonDependencyBindings.VERSION, AuditPythonWriteBindings.VERSION, AuditPythonIndependentWriteAst.VERSION, AuditPythonOperationControl.VERSION, AuditPythonModuleDependencies.VERSION, AuditPythonDependencyOverrides.VERSION, AuditPythonApplicationAssembly.VERSION, AuditPythonInitialization.VERSION, AuditPythonInitializationControlState.VERSION, AuditPythonRequestDependencies.VERSION, AuditPythonRequestDependencies.DECLARATION_VERSION, AuditPythonDependencyDeclarations.VERSION, AuditPythonOperationDependencyUses.VERSION, AuditPythonFactPresentation.VERSION, AuditPythonFactPresentation.DECLARATION_VERSION, AuditPythonEntryDiscovery.VERSION, AuditPythonDiscoveryIndex.VERSION, AuditPythonDiscoveryCoverage.VERSION, AuditPythonAstRunner.VERSION, AuditPhpAuthorizationPlanner.VERSION, AuditCsharpAuthorizationPlanner.VERSION,
+                AuditAuthorizationOperationPlanner.VERSION, AuditAuthorizationOperationPlanner.INVENTORY_VERSION,
+                AuditAuthorizationAnalysis.VERSION, AuditAuthorizationOperationScope.VERSION, AuditScopeDefinition.AUTHZ_VERSION,
+                AuditAuthorizationSemanticVerifier.VERSION, AuditAuthorizationSemanticVerifier.RULE_VERSION,
+                AuthorizationPolicyPack.VERSION, policyPacks == null ? "AUTHZ_POLICY_NOT_WIRED" : policyPacks.executionFingerprint()));
     }
 
     private List<SourceMethodBoundary> snapshotBoundaries(AuditEvidenceSnapshot snapshot, AuditRunContext context)

@@ -6,6 +6,19 @@ import { get } from '../../utils/api';
 vi.mock('../../utils/api', () => ({ get: vi.fn() }));
 
 describe('v2 audit coverage', () => {
+  it('shows omitted authorization operations from the frozen inventory', async () => {
+    vi.mocked(get).mockImplementation(async (url) => url.includes('/coverage') ? {
+      snapshotId: 3, totalUnits: 1, executionDispositionRate: 0, semanticClosureRate: 0,
+      confirmedFindings: 0, openDebts: 1, unassessedUnits: 1, pendingPublications: 0,
+      reviewCompletionRate: null,
+      inventory: { state: 'PARTIAL', entryVariants: 1, limitations: [], artifactSha256: 'sha' },
+      authorizationInventories: [{ inventoryDigest: 'inventory', identifiedCount: 10, processedCount: 8,
+        unprocessedCount: 2, debts: ['AUTHZ_INVENTORY_UNPROCESSED:2'] }],
+    } : { units: [], total: 0 });
+    render(<AuditPlanV2Panel planId={1} />);
+    expect(await screen.findByText('对象授权操作：已识别 10 项，已规划 8 项，未处理 2 项')).toBeInTheDocument();
+    expect(screen.getByText('AUTHZ_INVENTORY_UNPROCESSED:2')).toBeInTheDocument();
+  });
   beforeEach(() => {
     vi.clearAllMocks();
     const computedStyle = window.getComputedStyle.bind(window);

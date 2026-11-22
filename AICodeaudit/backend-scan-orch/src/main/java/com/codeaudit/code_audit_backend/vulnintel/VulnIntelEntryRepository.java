@@ -111,4 +111,8 @@ public interface VulnIntelEntryRepository extends JpaRepository<VulnIntelEntry, 
     List<VulnIntelEntry> findByCveIdMatch(@Param("cveId") String cveId);
 
     List<VulnIntelEntry> findByCveIdsIsNotNull();
+
+    /** NVD 补强候选收集：仅取 cveIds 列，避免整表实体加载进持久化上下文。 */
+    @Query("SELECT e.cveIds FROM VulnIntelEntry e WHERE e.cveIds IS NOT NULL")
+    List<String> findCveIdsColumn();
 }

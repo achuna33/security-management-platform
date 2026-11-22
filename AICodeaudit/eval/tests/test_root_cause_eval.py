@@ -363,7 +363,17 @@ class RootCauseEvaluationTest(unittest.TestCase):
         context_file.write_text(json.dumps(context), encoding="utf-8")
         report = IMPORTER.import_run(assessment_file, context_file, self.directory / (case["artifactSha256"] + ".zip"), [__file__], ["operation"], "mock", "test-export", self.directory / "imported")
         self.assertEqual((1, 0, "production", "mock"), tuple(report[key] for key in ("validReceipts", "unverifiedReceipts", "contextEvaluationMode", "declaredEvaluationMode")))
-        context["promptDigest"] = "f" * 64
+        context["authorizationContextDigest"] = sha256(b"policy")
+        context_file.write_text(json.dumps(context), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "CONTEXT_FINGERPRINT_MISMATCH"):
+            IMPORTER.import_run(assessment_file, context_file, self.directory / (case["artifactSha256"] + ".zip"), [__file__], ["operation"], "mock", "test-export", self.directory / "rejected")
+        values = {key: context[key] for key in IMPORTER.FINGERPRINT_FIELDS}
+        values["authorizationContextDigest"] = context["authorizationContextDigest"]
+        assessment["runFingerprint"] = scorer.canonical_digest(values)
+        assessment_file.write_text(json.dumps({"assessment": assessment}), encoding="utf-8")
+        report = IMPORTER.import_run(assessment_file, context_file, self.directory / (case["artifactSha256"] + ".zip"), [__file__], ["operation"], "mock", "test-export", self.directory / "bound")
+        self.assertEqual(1, report["validReceipts"])
+        context["authorizationContextDigest"] = sha256(b"changed")
         context_file.write_text(json.dumps(context), encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "CONTEXT_FINGERPRINT_MISMATCH"):
             IMPORTER.import_run(assessment_file, context_file, self.directory / (case["artifactSha256"] + ".zip"), [__file__], ["operation"], "mock", "test-export", self.directory / "rejected")

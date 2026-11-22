@@ -34,6 +34,7 @@ class AssessmentPublicationDatabaseTest {
     private String originalSemantic;
     private final ObjectMapper mapper = new ObjectMapper();
     private final AtomicBoolean failSecondWrite = new AtomicBoolean(true);
+    private final AuthorizationPolicyPackService policyPacks = mock(AuthorizationPolicyPackService.class);
 
     @BeforeEach
     void setup() throws Exception {
@@ -52,8 +53,10 @@ class AssessmentPublicationDatabaseTest {
         AuditPlanUnitRepository units = repositories.getRepository(AuditPlanUnitRepository.class);
         assessments = repositories.getRepository(AuditUnitAssessmentRepository.class);
         writer = mock(FindingEvidencePersistenceService.class);
-        AssessmentPublisher publisher = proxy(new AssessmentPublisher(plans, units, assessments, projects,
-                mock(VulnerabilityRepository.class), writer, mock(EvidenceSnapshotBuilder.class), mapper), transactionManager);
+        AssessmentPublisher target = new AssessmentPublisher(plans, units, assessments, projects,
+                mock(VulnerabilityRepository.class), writer, mock(EvidenceSnapshotBuilder.class), mapper);
+        org.springframework.test.util.ReflectionTestUtils.setField(target, "policyPacks", policyPacks);
+        AssessmentPublisher publisher = proxy(target, transactionManager);
         AssessmentPublicationJournal journal = proxy(new AssessmentPublicationJournal(projects, plans, units,
                 assessments, mapper), transactionManager);
         dispatcher = new AssessmentPublicationDispatcher(publisher, journal);
@@ -141,6 +144,33 @@ class AssessmentPublicationDatabaseTest {
         assertEquals(0L, probeCount());
         assertEquals("RETRY_EXHAUSTED", mapper.readTree(current().getPublicationJson()).path("audit-v2|root-one").path("state").asText());
         verify(writer, times(6)).persist(anyString(), any(UnifiedFinding.class), isNull(), eq(true));
+    }
+
+    @Test
+    void policyChangePreventsRecoveryPublicationBeforeAnyFindingWrite() throws Exception {
+        doThrow(new IllegalArgumentException("AUTHORIZATION_POLICY_CHANGED_NEW_RUN_REQUIRED"))
+                .when(policyPacks).requireCurrent(any());
+        dispatcher.publishOrDefer(projectId, planId, assessmentId);
+        assertEquals(0L, probeCount());
+        verifyNoInteractions(writer);
+        assertEquals("RETRY", mapper.readTree(current().getPublicationJson()).path("audit-v2|root-one").path("state").asText());
+        assertEquals(originalSemantic, current().getAssessmentJson());
+    }
+
+    @Test
+    void authorizationPublicationRequiresServerSemanticsInBothAssessments() throws Exception {
+        transactions.execute(status -> {
+            AuditUnitAssessmentEntity record = assessments.findById(assessmentId).get();
+            AuditPlanUnitEntity unit = manager.find(AuditPlanUnitEntity.class, record.getPlanUnitId());
+            unit.setUnitKey("authz:missing-server-analysis");
+            manager.flush();
+            return null;
+        });
+        dispatcher.publishOrDefer(projectId, planId, assessmentId);
+        assertEquals(0L, probeCount());
+        verifyNoInteractions(writer);
+        assertEquals("BLOCKED_AUTHORIZATION_EVIDENCE", mapper.readTree(current().getPublicationJson())
+                .path("audit-v2|root-one").path("state").asText());
     }
 
     private long probeCount() {

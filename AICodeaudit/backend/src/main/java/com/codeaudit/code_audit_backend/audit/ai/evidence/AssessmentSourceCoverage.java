@@ -17,6 +17,12 @@ final class AssessmentSourceCoverage {
         for (AuditUnitAssessment.Claim claim : assessment.getClaims()) {
             if (claim == null || claim.getResult() == null || claim.getResult() == AuditUnitAssessment.ClaimResult.UNKNOWN)
                 return "CLAIM_UNRESOLVED";
+            if (assessment.getScope() != null && assessment.getScope().startsWith("authz:")) {
+                if (assessment.getAuthorizationAnalysis() == null
+                        || !claim.getResult().name().equals(assessment.getAuthorizationAnalysis().verifiedResult(claim.getDimension()))) {
+                    return "AUTHORIZATION_SEMANTIC_EVIDENCE_GAP";
+                }
+            }
             if (claim.getResult() == AuditUnitAssessment.ClaimResult.VIOLATED) continue;
             List<String> targetIds = assessment.getClaimSourceRequirements().get(claim.getClaimId());
             if (targetIds == null || targetIds.isEmpty() || targetIds.size() > 128

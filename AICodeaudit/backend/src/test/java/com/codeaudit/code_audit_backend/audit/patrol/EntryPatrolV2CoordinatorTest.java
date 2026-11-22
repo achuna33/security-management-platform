@@ -36,6 +36,39 @@ class EntryPatrolV2CoordinatorTest {
     private ProjectConfig config;
     private AuditRunContext context;
 
+    @Test
+    void truncatedAuthorizationInventoryIsFrozenAsDiscoveryDebt() throws Exception {
+        AuditAuthorizationOperationPlanner.Inventory inventory = new AuditAuthorizationOperationPlanner.Inventory();
+        inventory.setIdentifiedCount(10);
+        inventory.setProcessedCount(8);
+        inventory.setUnprocessedCount(2);
+        inventory.setInventoryDigest("inventory-digest");
+        inventory.getDebts().add("AUTHZ_INVENTORY_UNPROCESSED:2");
+        AuditPlanUnit unit = EntryPatrolV2Coordinator.authorizationInventoryDebt(context, inventory);
+        assertNotNull(unit);
+        AuditScopeDefinition scope = unit.getScopeDefinition();
+        assertDoesNotThrow(() -> scope.validate(context.getSnapshotId()));
+        assertTrue(scope.getEntryKeys().isEmpty());
+        assertFalse(AuditFlowScopePlanner.executableDiscovery(scope));
+        Map<?, ?> frozenInventory = (Map<?, ?>) scope.getObservations().get(0).get("inventory");
+        assertEquals(2, frozenInventory.get("unprocessedCount"));
+        assertEquals("AUTHZ_INVENTORY_UNPROCESSED:2", scope.getDiscoveryDebts().get(0));
+        AuditScopeDefinition restored = mapper.readValue(mapper.writeValueAsBytes(scope), AuditScopeDefinition.class);
+        restored.validate(context.getSnapshotId());
+        assertEquals(scope.unitKey(), restored.unitKey());
+    }
+
+    @Test
+    void changedPolicyStopsRecoveryBeforePublicationOrDispatch() throws Exception {
+        EntryPatrolV2Coordinator.FrozenJob frozen = coordinator.prepare(7L, 11L, null, null);
+        doThrow(new IllegalArgumentException("AUTHORIZATION_POLICY_CHANGED_NEW_RUN_REQUIRED"))
+                .when(execution).requireAuthorizationContext(context);
+        assertThrows(IllegalArgumentException.class, () -> coordinator.run(frozen, 7L, 11L,
+                new AtomicBoolean(), () -> false, (done, total) -> { }));
+        verifyNoInteractions(publisher);
+        verify(execution, never()).execute(any(), any(), any(), any(), any());
+    }
+
     @BeforeEach
     void setup() throws Exception {
         coordinator = new EntryPatrolV2Coordinator(configurations, snapshots, evidence, planRepository, units,

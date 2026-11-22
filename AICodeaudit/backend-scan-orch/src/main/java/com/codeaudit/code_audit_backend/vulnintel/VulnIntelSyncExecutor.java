@@ -28,6 +28,7 @@ public class VulnIntelSyncExecutor {
     private final VulnIntelSyncValidator syncValidator;
     private final VulnIntelEntryRepository entryRepository;
     private final VulnIntelSyncRunRepository syncRunRepository;
+    private final VulnIntelSyncRunProgressStore progressStore;
 
     @Value("${vuln.intel.nvd.enrich.after-sync:true}")
     private boolean nvdEnrichAfterSync;
@@ -43,7 +44,7 @@ public class VulnIntelSyncExecutor {
             return;
         }
         String operation = run.getOperation() != null ? run.getOperation() : "sync";
-        VulnIntelSyncRunProgress progress = new VulnIntelSyncRunProgress(runId, syncRunRepository);
+        VulnIntelSyncRunProgress progress = new VulnIntelSyncRunProgress(runId, progressStore);
         try {
             if ("sync".equals(operation)) {
                 boolean force = Boolean.TRUE.equals(run.getForceFullDownload());

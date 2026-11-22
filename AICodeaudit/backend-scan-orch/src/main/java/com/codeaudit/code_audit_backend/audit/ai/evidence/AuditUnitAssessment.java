@@ -31,6 +31,9 @@ public class AuditUnitAssessment {
     private long durationMs;
     private Review review;
     private Continuation continuation;
+    /** §9.2 服务端构建的授权分析证据扩展；模型不可提交该字段（提交即记债务并忽略）。 */
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    private AuditAuthorizationAnalysis authorizationAnalysis;
 
     @Data
     public static class Continuation {
@@ -87,6 +90,18 @@ public class AuditUnitAssessment {
     public enum ClaimResult { SATISFIED, VIOLATED, UNKNOWN, NOT_APPLICABLE }
     public enum ExecutionState { PENDING, RUNNING, COMPLETED, FAILED, CANCELLED, BLOCKED }
     public enum SemanticCoverage { OPEN, CLOSED }
+
+    @Data
+    public static class CodeObservation {
+        private String kind;
+        private String operationRef;
+        private String gapId;
+        private String receiptId;
+        private String symbol;
+    }
+
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    private CodeObservation codeObservation;
 
     @Data
     public static class Claim {

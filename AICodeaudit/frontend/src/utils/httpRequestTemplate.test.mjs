@@ -31,6 +31,102 @@ test('AI supplied raw packets take precedence over route templates and stay unve
   assert.ok(formatHttpRequestDownload(record, template).endsWith(template.requestText));
 });
 
+test('AVUL-SAST-00022004: packets flagged entryMismatch surface the expected route and download warning', () => {
+  const record = {
+    id: 22004,
+    httpRequests: [{
+      raw: 'POST /api/resource/file/upload HTTP/1.1\r\nHost: {{host}}\r\n\r\n',
+      entryMismatch: true,
+      expectedEntryRoute: 'POST /api/resource/file/avatar（avatar）',
+    }],
+  };
+  const [template] = buildHttpRequestTemplates(record);
+  assert.equal(template.source, 'ai-packet');
+  assert.equal(template.entryMismatch, true);
+  assert.equal(template.expectedEntryRoute, 'POST /api/resource/file/avatar（avatar）');
+  const download = formatHttpRequestDownload(record, template);
+  assert.match(download, /与入口清单权威路由不一致/);
+  assert.match(download, /POST \/api\/resource\/file\/avatar/);
+
+  // 未打标报文不受影响；畸形 expectedEntryRoute（控制字符/超长）被丢弃但保留 mismatch 标记
+  const clean = buildHttpRequestTemplates({
+    id: 22005, httpRequests: [{ raw: 'POST /api/resource/file/avatar HTTP/1.1\r\nHost: h\r\n\r\n' }],
+  })[0];
+  assert.equal(clean.entryMismatch, undefined);
+  const hostile = buildHttpRequestTemplates({
+    id: 22006,
+    httpRequests: [{ raw: 'POST /x HTTP/1.1\r\nHost: h\r\n\r\n', entryMismatch: true, expectedEntryRoute: 'bad\u0000route' }],
+  })[0];
+  assert.equal(hostile.entryMismatch, true);
+  assert.equal(hostile.expectedEntryRoute, undefined);
+});
+
+test('AVUL-SAST-00022004 params: paramMismatch packets surface expected params and download warning', () => {
+  const record = {
+    id: 22007,
+    httpRequests: [{
+      raw: 'POST /api/resource/file/avatar HTTP/1.1\r\nHost: {{host}}\r\n'
+        + 'Content-Type: multipart/form-data; boundary=----X\r\n\r\n'
+        + '------X\r\nContent-Disposition: form-data; name="scene"\r\n\r\n../../../tmp/pwn\r\n------X--',
+      paramMismatch: true,
+      expectedParams: 'file',
+    }],
+  };
+  const [template] = buildHttpRequestTemplates(record);
+  assert.equal(template.source, 'ai-packet');
+  assert.equal(template.entryMismatch, undefined, '路径正确不带路由标记');
+  assert.equal(template.paramMismatch, true);
+  assert.equal(template.expectedParams, 'file');
+  const download = formatHttpRequestDownload(record, template);
+  assert.match(download, /参数名与入口形参不一致/);
+  assert.match(download, /入口参数：file/);
+  // 畸形 expectedParams 被丢弃但保留 paramMismatch 标记
+  const hostile = buildHttpRequestTemplates({
+    id: 22008,
+    httpRequests: [{ raw: 'POST /x HTTP/1.1\r\nHost: h\r\n\r\n', paramMismatch: true, expectedParams: 'bad\u0000param' }],
+  })[0];
+  assert.equal(hostile.paramMismatch, true);
+  assert.equal(hostile.expectedParams, undefined);
+});
+
+test('multi-path provenance: pathId/pathKey/derivedFromRepresentative surface as labels and download notes', () => {
+  const record = {
+    id: 22009,
+    httpRequests: [
+      { raw: 'POST /export HTTP/1.1\r\nHost: h\r\n\r\n', pathId: 102, pathKey: 'a->b' },
+      { raw: 'POST /avatar HTTP/1.1\r\nHost: h\r\n\r\n', pathId: 101, pathKey: 'c->d' },
+      { raw: 'POST /rep HTTP/1.1\r\nHost: h\r\n\r\n', pathId: 9904, pathKey: 'e->f', derivedFromRepresentative: true },
+    ],
+  };
+  const templates = buildHttpRequestTemplates(record);
+  assert.equal(templates.length, 3);
+  assert.match(templates[0].label, /POST \/export · 路径#1$/);
+  assert.match(templates[1].label, /POST \/avatar · 路径#2$/);
+  assert.match(templates[2].label, /POST \/rep · 路径#3（代表）$/);
+  assert.equal(templates[0].pathId, 102);
+  assert.equal(templates[0].pathKey, 'a->b', 'pathKey 透传——面板侧栏联动钥匙');
+  assert.equal(templates[1].pathKey, 'c->d');
+  assert.equal(templates[2].derivedFromRepresentative, true);
+  // 畸形 pathKey（控制字符/超长）被丢弃，pathId 标注不受影响
+  const hostile = buildHttpRequestTemplates({
+    id: 22011,
+    httpRequests: [{ raw: 'POST /x HTTP/1.1\r\nHost: h\r\n\r\n', pathId: 1, pathKey: 'bad\u0000key' }],
+  })[0];
+  assert.equal(hostile.pathId, 1);
+  assert.equal(hostile.pathKey, undefined);
+  const download = formatHttpRequestDownload(record, templates[0]);
+  assert.match(download, /# 路径归属：多路径之一/);
+  const repDownload = formatHttpRequestDownload(record, templates[2]);
+  assert.match(repDownload, /# 路径归属：组会话代表路径补收/);
+  // 无 pathId 的包不带路径后缀（单路径/顶层 poc 现行为不变）
+  const plain = buildHttpRequestTemplates({
+    id: 22010, httpRequests: [{ raw: 'POST /plain HTTP/1.1\r\nHost: h\r\n\r\n' }],
+  })[0];
+  assert.equal(plain.label, 'POST /plain');
+  assert.equal(plain.pathId, undefined);
+  assert.equal(plain.pathKey, undefined);
+});
+
 test('explicit entryReach and callGraph.entryReach routes are combined and deduplicated', () => {
   const route = { routeUri: '/users', routeHttpMethod: 'GET', entryLogicalId: 'Controller.list' };
   const record = { id: 2, entryReach: [route], callGraph: JSON.stringify({ entryReach: [route,

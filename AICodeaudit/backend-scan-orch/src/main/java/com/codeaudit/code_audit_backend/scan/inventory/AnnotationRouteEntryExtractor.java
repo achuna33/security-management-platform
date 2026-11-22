@@ -463,20 +463,39 @@ public final class AnnotationRouteEntryExtractor {
         for (Parameter param : method.getParameters()) {
             String name = param.getNameAsString();
             String lower = name.toLowerCase(Locale.ROOT);
-            boolean bindingAnnotated = false;
+            AnnotationExpr bindingAnnotation = null;
             for (String binding : WEB_BINDING_ANNOTATIONS) {
-                if (param.getAnnotationByName(binding).isPresent()) {
-                    bindingAnnotated = true;
+                java.util.Optional<AnnotationExpr> found = param.getAnnotationByName(binding);
+                if (found.isPresent()) {
+                    bindingAnnotation = found.get();
                     break;
                 }
             }
-            if (!bindingAnnotated && solonImport && param.getAnnotationByName("Param").isPresent()) {
-                bindingAnnotated = true;
+            if (bindingAnnotation == null && solonImport && param.getAnnotationByName("Param").isPresent()) {
+                bindingAnnotation = param.getAnnotationByName("Param").get();
             }
-            if (!bindingAnnotated) {
+            if (bindingAnnotation == null) {
+                // V2 参数事实：无 Web 绑定注解的复杂类型形参（DTO/POJO 按属性绑定）→ 参数键不可枚举
+                if (!isScalarParamType(param)) {
+                    profile.setObjectBoundParams(true);
+                }
                 continue;
             }
             profile.getInjectedParams().add(name);
+            // V2：注解别名值（@RequestParam("file") / @RequestParam(name="file")）入清单——
+            // 请求侧真实字段名可能与形参名不同
+            String alias = annotationBindingAlias(bindingAnnotation);
+            if (alias != null && !alias.isEmpty() && !alias.equals(name)
+                    && !profile.getParamAliases().contains(alias)) {
+                profile.getParamAliases().add(alias);
+            }
+            // 对象绑定注解（@RequestBody DTO / @ModelAttribute 表单对象 / @BeanParam 聚合）
+            // → 请求参数键在 DTO 字段层，签名不可枚举 → 参数级校验不裁决
+            if ("RequestBody".equals(bindingAnnotation.getNameAsString())
+                    || "ModelAttribute".equals(bindingAnnotation.getNameAsString())
+                    || "BeanParam".equals(bindingAnnotation.getNameAsString())) {
+                profile.setObjectBoundParams(true);
+            }
             boolean idLike = lower.equals("id") || lower.endsWith("id") || lower.endsWith("uid");
             if (idLike) {
                 profile.setTakesExternalId(true);
@@ -485,6 +504,54 @@ public final class AnnotationRouteEntryExtractor {
                 profile.setTakesRoleParam(true);
             }
         }
+        profile.setParamFactsVersion(2);
+    }
+
+    /**
+     * V2 参数事实辅助：形参是否标量绑定类型（primitives/包装类/String/MultipartFile/
+     * Servlet API 对象）——非标量且无 Web 绑定注解的形参按 DTO 属性绑定，参数键不可枚举。
+     * 参数化类型（List&lt;String&gt;/Map&lt;...&gt;）与数组一律按不可枚举处理（保守，
+     * 只影响「参数级校验是否裁决」，不影响任何结论）。
+     */
+    private static boolean isScalarParamType(Parameter param) {
+        String type = param.getType().asString();
+        int generic = type.indexOf('<');
+        if (generic >= 0) {
+            type = type.substring(0, generic).trim();
+        }
+        if (type.endsWith("[]")) {
+            return false;
+        }
+        String simple = type.contains(".")
+                ? type.substring(type.lastIndexOf('.') + 1) : type;
+        if (SCALAR_PARAM_TYPES.contains(simple)) {
+            return true;
+        }
+        // MultipartFile/Servlet API 形态按后缀识别（import 前缀不定：javax/spring/jakarta）
+        return simple.endsWith("MultipartFile") || simple.endsWith("HttpServletRequest")
+                || simple.endsWith("HttpServletResponse") || simple.endsWith("HttpSession");
+    }
+
+    /** 标量绑定类型白名单（简单名；包装类与常用 Servlet/上下文对象）。 */
+    private static final Set<String> SCALAR_PARAM_TYPES = new HashSet<String>(Arrays.asList(
+            "String", "int", "long", "short", "byte", "char", "float", "double", "boolean",
+            "Integer", "Long", "Short", "Byte", "Character", "Float", "Double", "Boolean",
+            "Principal", "Locale", "InputStream", "OutputStream", "Reader", "Writer",
+            "Model", "BindingResult", "Errors", "RedirectAttributes", "Authentication"));
+
+    /** V2 参数事实辅助：绑定注解的别名值——@RequestParam("file") / @RequestParam(name="file")。 */
+    private static String annotationBindingAlias(AnnotationExpr annotation) {
+        if (annotation instanceof SingleMemberAnnotationExpr) {
+            return firstStringLiteral(((SingleMemberAnnotationExpr) annotation).getMemberValue());
+        }
+        if (annotation instanceof NormalAnnotationExpr) {
+            for (MemberValuePair pair : ((NormalAnnotationExpr) annotation).getPairs()) {
+                if ("value".equals(pair.getNameAsString()) || "name".equals(pair.getNameAsString())) {
+                    return firstStringLiteral(pair.getValue());
+                }
+            }
+        }
+        return null;
     }
 
     private static int score(EntryRecord record) {

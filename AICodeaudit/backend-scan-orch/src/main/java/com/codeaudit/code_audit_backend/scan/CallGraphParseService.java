@@ -1158,6 +1158,32 @@ public class CallGraphParseService {
                 (int) MAX_ENTRY_BYTES,
                 MAX_TOTAL_BYTES);
 
+        // 第三遍：登记源码方法/构造器声明——单一 id 构造路径迁移第 3 步把方法登记从
+        // preScanDeclarations 抽到独立的 preScanSourceMethodDeclarations（buildJavaMethodKey
+        // 经 JvmMethodIds 的索引解析回调依赖完整类型索引），内存版 preScanAllDeclarations
+        // 已补第三遍，但本流式管线漏了——流式索引从此只剩类型条目（~656/3352），
+        // Phase2 的声明 arity 回退（resolveDeclaredDispatchTarget）全 miss，调用边全部
+        // 悬挂到推断幽灵签名上（AVUL-SAST-00022003 幽灵重载在流式路径复发，2026-11-21
+        // 任务 678-681 实证）。此处与内存版三遍语义对齐。
+        NestedArchiveEntryReader.processEntriesStreaming(
+                artifactFile,
+                new StreamingFileCallback() {
+                    @Override
+                    public void onFile(String path, byte[] bytes) {
+                        cancelProbe.tick();
+                        if ((DependencyScanFilter.isDependencyEntry(path) && dependencyScanFilter.skip(path))
+                                || ArchiveBlacklistMatcher.matches(path, blackList) || !path.endsWith(".java")) {
+                            return;
+                        }
+                        String cn = path.replace(".java", "").replace('/', '.')
+                                .replaceFirst("^BOOT-INF\\.classes\\.", "");
+                        preScanGen.preScanSourceMethodDeclarations(bytes, cn);
+                    }
+                },
+                maxUnpackDepth,
+                (int) MAX_ENTRY_BYTES,
+                MAX_TOTAL_BYTES);
+
         final Map<String, String> sharedGlobalIndex = preScanGen.getGlobalDeclarationIndex();
         log.info("[Phase1-streaming] 预扫完成 projectId={} 声明条目数={}", projectId, sharedGlobalIndex.size());
 

@@ -2888,8 +2888,11 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
                         ]}
                       />
 
-                      {/* 漏洞信息 */}
-                      <HttpRequestTemplatePanel record={selectedVulnerability} />
+                      {/* 漏洞信息（一号多路径：POC 面板随侧栏选中路径联动） */}
+                      <HttpRequestTemplatePanel
+                        record={selectedVulnerability}
+                        selectedPathKey={selectedCallGraphPathKey}
+                      />
                       <div style={{ marginBottom: 16 }}>
                         <Text
                           style={{

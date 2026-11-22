@@ -33,6 +33,8 @@ public class AuditAssessmentViewService {
             row.put("id", unit.getId());
             row.put("unitKey", unit.getUnitKey());
             row.put("scope", parse(unit.getScopeJson()));
+            // §13：kind 归一化——未知 kind 显式标注，不冒充跨入口 FLOW。
+            row.put("scopeKind", scopeKind(unit));
             row.put("executionState", unit.getV2ExecutionState());
             row.put("semanticCoverage", unit.getCurrentAssessmentId() == null ? "OPEN" : unit.getSemanticCoverage());
             row.put("recordedSemanticCoverage", unit.getSemanticCoverage());
@@ -96,6 +98,16 @@ public class AuditAssessmentViewService {
         return body;
     }
 
+    /** §13 kind 归一化：已知 kind 原样返回，未知 kind 显式标注 UNKNOWN_UNIT_KIND，不冒充 FLOW。 */
+    private String scopeKind(AuditPlanUnitEntity unit) {
+        if (unit.getScopeJson() == null) return "ENTRY";
+        com.fasterxml.jackson.databind.JsonNode definition = parse(unit.getScopeJson()).path("scopeDefinition");
+        if (definition.isMissingNode() || definition.isNull()) return "ENTRY";
+        String kind = definition.path("kind").asText();
+        return Arrays.asList("FLOW", "FLOW_DISCOVERY", "AUTHORIZATION_OPERATION").contains(kind)
+                ? kind : "UNKNOWN_UNIT_KIND";
+    }
+
     private static void markLegacyProjection(Map<String, Object> body) {
         body.put("viewVersion", 1);
         body.put("sourceContractVersion", 2);
@@ -137,6 +149,8 @@ public class AuditAssessmentViewService {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "SNAPSHOT_INVENTORY_INVALID");
         }
         Map<String, Integer> execution = new TreeMap<String, Integer>();
+        Map<String, Integer> scopeKinds = new TreeMap<String, Integer>();
+        List<Object> authorizationInventories = new ArrayList<Object>();
         int disposed = 0;
         int closed = 0;
         int unassessed = 0;
@@ -146,6 +160,16 @@ public class AuditAssessmentViewService {
         int reviewRequired = 0;
         int reviewExecuted = 0;
         for (AuditPlanUnitEntity unit : rows) {
+            if (unit.getScopeJson() != null) {
+                com.fasterxml.jackson.databind.JsonNode definition = parse(unit.getScopeJson()).path("scopeDefinition");
+                for (com.fasterxml.jackson.databind.JsonNode observation : definition.path("observations")) {
+                    if ("AUTHORIZATION_OPERATION_INVENTORY".equals(observation.path("kind").asText())) {
+                        authorizationInventories.add(mapper.convertValue(observation.path("inventory"), Object.class));
+                    }
+                }
+            }
+            // coverage 按 kind 分桶（§13）：入口 / FLOW / 授权操作 / 未知分开呈现。
+            scopeKinds.put(scopeKind(unit), scopeKinds.getOrDefault(scopeKind(unit), 0) + 1);
             boolean sampled = sampling.containsKey(unit.getUnitKey()) && sampling.get(unit.getUnitKey()).isSelected();
             if (sampled) reviewRequired++;
             String state = unit.getV2ExecutionState() == null ? "UNKNOWN" : unit.getV2ExecutionState();
@@ -184,6 +208,8 @@ public class AuditAssessmentViewService {
         }
         body.put("totalUnits", rows.size());
         body.put("executionStates", execution);
+        body.put("scopeKindDist", scopeKinds);
+        if (!authorizationInventories.isEmpty()) body.put("authorizationInventories", authorizationInventories);
         body.put("executionDispositionRate", ratio(disposed, rows.size()));
         body.put("semanticClosureRate", ratio(closed, rows.size()));
         body.put("closedUnits", closed);

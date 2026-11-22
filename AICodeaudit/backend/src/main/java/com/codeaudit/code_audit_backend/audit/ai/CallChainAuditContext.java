@@ -41,6 +41,14 @@ public class CallChainAuditContext {
      */
     private String secretRealnessFacts;
     /**
+     * 入口路由事实（AVUL-SAST-00022004 整改，服务端确定性提取，EntryRouteFactsService
+     * 按审计单元方法/污点源帧匹配入口清单冻结产出；null/空=未启用/无匹配——不注入不裁决，
+     * 现行为）。三类消费：初始提示词注入中性路由事实（事实不裁决漏洞结论）、
+     * PoC 一致性门禁（poc_http_request 请求行与权威路由不符 → 结构化补全重问，
+     * 仍不符降级人工复核）、落库守门归因（POC_ROUTE_MISMATCH）。
+     */
+    private List<PocRouteConsistency.RouteFact> entryRoutes;
+    /**
      * 工作流 C：项目知识事实段（project_knowledge 表 ACTIVE 条目渲染——确定性提取的
      * 鉴权控制汇总 + 批次蒸馏的架构事实；null=无知识/未装配——不注入，现行为）。
      * 仅控制范式缺陷消费；事实不裁决：注入段自带「与当前调用链证据冲突时以调用链为准」。

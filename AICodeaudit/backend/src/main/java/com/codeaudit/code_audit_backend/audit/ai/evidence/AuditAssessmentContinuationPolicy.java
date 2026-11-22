@@ -5,7 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.*;
 
 public final class AuditAssessmentContinuationPolicy {
-    public static final String VERSION = "targeted-evidence-continuation/3.0";
+    public static final String VERSION = "targeted-evidence-continuation/3.1";
     private final ObjectMapper mapper;
 
     public AuditAssessmentContinuationPolicy(ObjectMapper mapper) {
@@ -61,6 +61,18 @@ public final class AuditAssessmentContinuationPolicy {
             throw new IllegalArgumentException("CONTINUATION_CONTEXT_CHANGED");
         }
         AuditUnitAssessment result = copy(previous);
+        if (delta.getScope() != null && delta.getScope().startsWith("authz:")) {
+            AuditAuthorizationAnalysis oldAnalysis = previous.getAuthorizationAnalysis();
+            AuditAuthorizationAnalysis newAnalysis = delta.getAuthorizationAnalysis();
+            if (oldAnalysis != null && (newAnalysis == null
+                    || !Objects.equals(oldAnalysis.getInputDigest(), newAnalysis.getInputDigest())
+                    || !Objects.equals(oldAnalysis.getPolicyContextDigest(), newAnalysis.getPolicyContextDigest()))) {
+                throw new IllegalArgumentException("CONTINUATION_AUTHORIZATION_CONTEXT_CHANGED");
+            }
+            result.setCodeObservation(delta.getCodeObservation());
+            result.setAuthorizationAnalysis(newAnalysis == null ? null
+                    : mapper.convertValue(newAnalysis, AuditAuthorizationAnalysis.class));
+        }
         result.setAssessmentId(null);
         result.setAttemptNo(delta.getAttemptNo());
         result.setExecutionState(delta.getExecutionState());
@@ -86,10 +98,24 @@ public final class AuditAssessmentContinuationPolicy {
             }
         }
         result.setClaims(new ArrayList<Claim>(combined.values()));
+        Set<String> invalidated = new HashSet<String>();
+        if (result.getScope() != null && result.getScope().startsWith("authz:")) {
+            for (Claim claim : result.getClaims()) {
+                if (claim.getResult() == ClaimResult.UNKNOWN) continue;
+                AuditAuthorizationAnalysis analysis = result.getAuthorizationAnalysis();
+                if (analysis == null || !claim.getResult().name().equals(analysis.verifiedResult(claim.getDimension()))) {
+                    claim.setResult(ClaimResult.UNKNOWN);
+                    claim.setReasonCode("AUTHORIZATION_SEMANTIC_EVIDENCE_GAP");
+                    resolved.remove(claim.getClaimId());
+                    invalidated.add(claim.getClaimId());
+                    debt(result, "AUTHORIZATION_SEMANTIC_EVIDENCE_GAP", claim.getClaimId());
+                }
+            }
+        }
         result.getDebts().removeIf(debt -> isReviewDebt(debt.getKind())
                 || (resolved.contains(debt.getClaimId()) && Arrays.asList("CLAIM_EVIDENCE_GAP",
                 "MISSING_VIOLATION_WITNESS", "CLAIM_SOURCE_SCOPE_GAP", "CLAIM_SOURCE_TARGET_UNRESOLVED",
-                "CLAIM_SOURCE_REQUIREMENTS_MISSING").contains(debt.getKind()))
+                "CLAIM_SOURCE_REQUIREMENTS_MISSING", "AUTHORIZATION_SEMANTIC_EVIDENCE_GAP").contains(debt.getKind()))
                 || (delta.getExecutionState() == ExecutionState.COMPLETED
                 && selected.containsAll(ids(previous.getClaims())) && Arrays.asList("CONTRACT_INVALID", "CONTRACT_LIMIT",
                 "INVALID_CLAIM_ID", "EXECUTION_ERROR", "EXECUTION_START_FAILED", "INDEPENDENT_EXECUTION_FAILED")
@@ -127,7 +153,6 @@ public final class AuditAssessmentContinuationPolicy {
                 throw new IllegalArgumentException("CONTINUATION_SOURCE_TARGET_CHANGED");
             result.getSourceRequirements().put(requirement.getKey(), mapper.convertValue(requirement.getValue(), SourceEvidenceRequirement.class));
         }
-        Set<String> invalidated = new HashSet<String>();
         for (Map.Entry<String, List<String>> binding : delta.getClaimSourceRequirements().entrySet()) {
             String claimId = binding.getKey();
             if (!combined.containsKey(claimId)) continue;

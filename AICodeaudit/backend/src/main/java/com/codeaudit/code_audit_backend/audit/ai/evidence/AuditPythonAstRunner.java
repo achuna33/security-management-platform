@@ -27,7 +27,7 @@ final class AuditPythonAstRunner {
         Process process = null;
         try (InputStream resource = AuditPythonAstRunner.class.getResourceAsStream(resourceName)) {
             if (resource == null) return failure;
-            String script = new String(read(resource, 32768), StandardCharsets.UTF_8);
+            String script = new String(read(resource, "/audit/python_authorization_core_ast.py".equals(resourceName) ? 49152 : 32768), StandardCharsets.UTF_8);
             if (baseResourceName != null) {
                 try (InputStream base = AuditPythonAstRunner.class.getResourceAsStream(baseResourceName)) {
                     if (base == null) return failure;

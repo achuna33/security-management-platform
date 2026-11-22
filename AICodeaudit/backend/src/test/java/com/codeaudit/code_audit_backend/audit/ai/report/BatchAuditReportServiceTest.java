@@ -353,4 +353,54 @@ class BatchAuditReportServiceTest {
         assertTrue(skeletonPoc != null);
         assertEquals(Boolean.TRUE, skeletonPoc.get("inferred"));
     }
+    /**
+     * 一号多路径（P1 代表口径）：报告 paths 确认路径置前并标 representative，3 行截断
+     * 在排序后（确认路径排第 2 也不被挤出）；markdown 渲染【代表】标记、利用方式与
+     * 可重放 http 围栏（此前 exploitationSteps/pocHttpRequest 只入结构化行不渲染）。
+     */
+    @org.junit.jupiter.api.Test
+    void reportOrdersConfirmedPathFirstAndRendersRepresentativePoc() {
+        com.alibaba.fastjson2.JSONArray pathResults = new com.alibaba.fastjson2.JSONArray();
+        for (int i = 1; i <= 4; i++) {
+            com.alibaba.fastjson2.JSONObject inner = new com.alibaba.fastjson2.JSONObject();
+            if (i == 2) {
+                inner.put("is_vulnerable", "存在漏洞！");
+                inner.put("exploitation_steps", "1) POST /export 上传恶意名 2) 检查落盘");
+                inner.put("poc_http_request", "POST /export HTTP/1.1\nHost: {{host}}\n\n");
+            } else {
+                inner.put("is_vulnerable", "需要人工复核");
+            }
+            com.alibaba.fastjson2.JSONObject row = new com.alibaba.fastjson2.JSONObject();
+            row.put("pathIndex", i);
+            row.put("aiAuditResult", inner.toJSONString());
+            pathResults.add(row);
+        }
+        com.alibaba.fastjson2.JSONObject aggregate = new com.alibaba.fastjson2.JSONObject();
+        aggregate.put("decision", "ANY_PATH_VULNERABLE");
+        aggregate.put("pathResults", pathResults);
+
+        VulnerabilityDTO v = vuln(11L, "存在漏洞！", "high", aggregate.toJSONString());
+        v.setType("PATH_TRAVERSAL");
+        when(vulnerabilityService.getVulnerabilitiesByProjectId(7L))
+                .thenReturn(new ArrayList<VulnerabilityDTO>(Arrays.asList(v)));
+        when(jdbc.queryForList(anyString(), eq(Object.class.cast(7L)))).thenReturn(new ArrayList<Map<String, Object>>());
+        when(chainStoreService.verdictSummary(org.mockito.ArgumentMatchers.anyLong())).thenReturn(java.util.Collections.emptyMap());
+
+        Map<String, Object> report = service.buildReport(7L, false);
+        List<?> defects = (List<?>) report.get("defects");
+        assertEquals(1, defects.size());
+        List<?> paths = (List<?>) ((Map<?, ?>) defects.get(0)).get("paths");
+        assertEquals(3, paths.size(), "排序后截断为 3 行——确认路径不再被上限挤出");
+        Map<?, ?> first = (Map<?, ?>) paths.get(0);
+        assertEquals(Integer.valueOf(2), first.get("pathIndex"), "确认路径（原第 2 行）置前");
+        assertEquals(Boolean.TRUE, first.get("representative"), "首个确认路径标代表");
+        assertEquals("存在漏洞！", first.get("vulnerable"));
+        assertNull(((Map<?, ?>) paths.get(1)).get("representative"));
+
+        String md = String.valueOf(report.get("markdown"));
+        assertTrue(md.contains("【代表】"), "markdown 渲染代表标记");
+        assertTrue(md.contains("利用方式：1) POST /export 上传恶意名"), "markdown 渲染利用方式");
+        assertTrue(md.contains("```http"), "POC 报文用 http 围栏渲染（可复制重放）");
+        assertTrue(md.contains("POST /export HTTP/1.1"));
+    }
 }

@@ -16,7 +16,7 @@
 
 | 字段 | 含义 |
 | --- | --- |
-| `caseId`、`pairId`、`variant` | 唯一case、配对身份、`vulnerable`或`fixed`；仅真值端可见variant |
+| `caseId`、`pairId`、`variant` | 唯一case、配对身份、`vulnerable`、`fixed`或合法对照`control`；仅真值端可见variant |
 | `language`、`framework` | 明确语言与框架/版本或synthetic标记，不推定整个生态支持 |
 | `artifactSha256`、`sources` | 原始ZIP SHA256；规范化相对路径→原始UTF-8文件SHA256 |
 | `scopeRefs`、`dimensions`、`policyBasis` | 中性评测范围、六维子集、有来源且成对一致的政策身份 |
@@ -67,6 +67,20 @@ case judgment必需：`caseId`、`runFingerprint`、`artifactSha256`、`decision
 - 语言/框架/variant按case分层；dimension/constraintId按根因和独立裁决语义分层，未知归UNCLASSIFIED，不重复相加制造样本数。
 - cost只报告已导出的主审计数之和及未知数量；不含独立复核/重试总账，不当作计费金额或端到端延迟。没有字段不能填0。
 
+### 3.1 对象授权操作范围（authorization-operation，2026-11-20 起）
+
+- `OBJECT_AUTHORIZATION` 单元（`authz:` 前缀）的 case 按操作范围单独分桶：操作发现覆盖与人工清单差异、已识别操作执行率、证据充分率必须与根因召回分开报告。
+- 授权操作范围的独立评分可以单列，但必须同时展示所属入口和项目的剩余未决范围；不得借助切分操作范围制造"全项目安全"。
+- 服务端授权分析（`business-authorization-obligations/1`）的关系状态只是中间事实：SUPPORTED/REFUTED/UNRESOLVED 不进入 TP/FP 判定，判定仍以外部裁决与六维 claim 证据为准。
+- 无政策包（`authorization-policy-pack/1` 缺失或 TEST 隔离）运行中的政策依赖 case 计入未决分母，不得因政策缺失直接计安全或计命中。
+
+### 3.2 多次运行聚合与置信（预登记）
+
+- 每个case多次独立运行：主指标为逐次运行宏平均（成对成功率只在同次运行内计算后平均）；次指标为多数表决，无多数（含 1-1-1 或与 FAILED 混合）记 `INCONSISTENT` 单独报告一致率，不并入主指标。
+- `UNRESOLVED`、`FAILED`、`NOT_EXECUTED` 留在召回分母（同 §3 FN 规则）。
+- 对多数表决后的案例级比例报告 Wilson 95% 区间；点估计达标但区间下界低于门槛时只能声明"样本集达到设计目标"，不得外推为生产检出率；对外声明前须扩充样本重跑。
+- 双构建对比（基线构建 vs 改造构建）：同一夹具、同一真值、同一聚合规则；增益以两者之差报告并附区间，不得只报单侧绝对值。
+
 ## 4. 可复现离线命令
 
 在`AICodeaudit`目录执行：
@@ -108,3 +122,5 @@ python3 eval/import-root-cause-run.py \
 输出`runs.json`、`blind-packet.json`、`import-manifest.json`及按内容摘要命名的原始ZIP。runtimeDigest绑定操作者提供的源码摘要；不声称验证了部署二进制或源码与执行的一致性。budgetDigest采用平台冻结的configDigest，当前其中包含整个ExecutionPolicy，并非仅token预算。输入全部明文离线，不处理密钥配置。
 
 真实Java测试仅在显式设置`authz.rootCause.exportDir`时额外导出捕获的assessment、context及policy，原断言、生产调用和UNKNOWN结论不变。当前消费证明只验证实际DTO、运行身份、源码区间和回执兼容，不提供业务根因真值或live召回证据。
+
+H10 合法对照使用 control/fixed 配对。两份制品都要求独立 SAFE 裁决及证据覆盖才计成对成功。模型运行的导入器按实际非空 authorizationContextDigest 计算运行指纹。

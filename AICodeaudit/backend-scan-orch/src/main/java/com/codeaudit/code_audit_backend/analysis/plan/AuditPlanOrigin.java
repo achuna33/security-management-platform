@@ -19,5 +19,11 @@ public enum AuditPlanOrigin {
      * 非 mandatory（复核策略随 A5/TODO-163 接入，本期只保证枚举与台账可见）；
      * HYBRID 合并行仍记 SAST_FINDING（mandatory——主行承载 SAST 证据锚点，INV-1 义务优先）。
      */
-    LLM_FINDING
+    LLM_FINDING,
+    /**
+     * 对象授权操作单元（authorization-operation-scope/1）：一个入口变体 + 一条调用上下文 +
+     * 一个实际操作 + 适用政策摘要。来自操作清单（authorization-operation-inventory/1），
+     * 不依赖 SAST 命中；授权单元闭合不代表入口、FLOW 或项目闭合。
+     */
+    OBJECT_AUTHORIZATION
 }

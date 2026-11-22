@@ -129,6 +129,63 @@ class AuditUnitExecutionServiceTest {
     }
 
     @Test
+    void authorizationOperationReceivesVerifiedPolicyTextAndKeepsSemanticGaps() throws Exception {
+        AuthorizationPolicyPack pack = AuthorizationPolicyPackTest.validPack();
+        pack.getStatements().get(0).getExceptions().add("approved-team-sharing");
+        AuthorizationPolicyPackService packs = mock(AuthorizationPolicyPackService.class);
+        when(packs.activePackDigest(7L, false)).thenReturn(pack.digest());
+        when(packs.executionFingerprint()).thenReturn("policy-pack-test");
+        when(packs.requireCurrent(any())).thenReturn(pack);
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "policyPacks", packs);
+        context = service.prepareContext(7L, "ENTRY_PATROL", 11L, 3L, frozen, policy);
+        context.setPlanId(17L);
+        AuditEvidenceSnapshot snapshot = snapshots.requireReady(7L, 3L);
+        EntryVariant entry = mapper.readValue(snapshot.getEntriesJson(), EntryVariant[].class)[0];
+        Map<String, Object> source = new TreeMap<String, Object>();
+        source.put("file", "Orders.java"); source.put("line", 1);
+        Map<String, Object> operation = new TreeMap<String, Object>();
+        operation.put("operationId", "read-orders"); operation.put("resourceId", "orders");
+        operation.put("kind", "READ"); operation.put("methodName", "load"); operation.put("methodLine", 1);
+        operation.put("source", source); operation.put("arguments", Collections.singletonList("id"));
+        Map<String, Object> observation = new TreeMap<String, Object>();
+        observation.put("entryKey", entry.getEntryKey()); observation.put("file", "Orders.java");
+        observation.put("line", 1); observation.put("methodName", "load");
+        observation.put("kind", "DECLARED_REPOSITORY_ENTITY_OPERATION"); observation.put("operation", operation);
+        AuditScopeDefinition scope = new AuditScopeDefinition();
+        scope.setVersion(AuditScopeDefinition.AUTHZ_VERSION); scope.setKind("AUTHORIZATION_OPERATION");
+        scope.setSnapshotId(3L); scope.setEntryKeys(Collections.singletonList(entry.getEntryKey()));
+        scope.getObservations().add(observation);
+        AuditAuthorizationOperationScope payload = AuditAuthorizationOperationScope.fromObservation(observation);
+        payload.setPolicyContextDigest(pack.digest()); scope.setAuthorizationOperation(payload);
+        scope.validate(3L);
+        lease.setUnitKey(scope.unitKey()); lease.setRunFingerprint(context.fingerprint());
+        when(plans.frozenScope(context, lease.getPlanUnitId(), lease.getUnitKey())).thenReturn(scope);
+        AtomicBoolean delivered = new AtomicBoolean();
+        service.executeWithRunner(context, lease, frozen.fingerprint(), policy, new AtomicBoolean(), (messages, definitions) -> {
+            try {
+                com.fasterxml.jackson.databind.JsonNode input = mapper.readTree(messages.get(1).getContent());
+                assertEquals(pack.digest(), input.path("authorizationPolicyContextDigest").asText());
+                assertEquals("本人对象", input.path("authorizationPolicyContext").path("statements").get(0).path("subjectCondition").asText());
+                assertEquals("approved-team-sharing", input.path("authorizationPolicyContext").path("statements").get(0).path("exceptions").get(0).asText());
+                delivered.set(true);
+                AuditUnitAssessment proposal = new AuditUnitAssessment();
+                proposal.setRunFingerprint(context.fingerprint()); proposal.setScope(lease.getUnitKey());
+                for (com.fasterxml.jackson.databind.JsonNode row : input.path("requiredClaims")) {
+                    AuditUnitAssessment.Claim claim = mapper.treeToValue(row, AuditUnitAssessment.Claim.class);
+                    claim.setResult(AuditUnitAssessment.ClaimResult.UNKNOWN);
+                    claim.setReason("No supported source-grounded semantic rule for this operation");
+                    proposal.getClaims().add(claim);
+                }
+                AuditLlmResult response = new AuditLlmResult();
+                response.setFullAnswer(mapper.writeValueAsString(proposal)); return response;
+            } catch (java.io.IOException invalid) { throw new IllegalStateException(invalid); }
+        });
+        assertTrue(delivered.get());
+        assertNotNull(saved().getAuthorizationAnalysis());
+        assertEquals(AuditUnitAssessment.SemanticCoverage.OPEN, saved().getSemanticCoverage());
+    }
+
+    @Test
     void flowContinuationFetchesMissingMemberScopeAndRevalidatesItInIndependentSession() throws Exception {
         AuditEvidenceSnapshot snapshot = snapshots.requireReady(7L, 3L);
         Path artifact = Paths.get(snapshot.getArtifactRef());

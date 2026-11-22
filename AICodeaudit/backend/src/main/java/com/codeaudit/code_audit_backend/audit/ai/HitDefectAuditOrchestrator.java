@@ -103,6 +103,11 @@ public class HitDefectAuditOrchestrator {
     /** TODO-222：秘密真实度事实供给（可选注入——缺席/开关关=恒 null，现行为）。仅秘密范式（硬编码凭证族）消费。 */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private SecretRealnessFactsService secretRealnessFactsService;
+    /** AVUL-SAST-00022004 整改：入口路由事实供给（可选注入——缺席/开关关/无匹配=空，现行为）。
+     *  消费：初始提示词注入中性路由事实（事实不裁决漏洞结论）+ PoC-入口路由一致性门禁
+     *  （请求行与权威路由不符 → 结构化补全纠偏一轮，仍不符降级人工复核 POC_ROUTE_MISMATCH）。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private EntryRouteFactsService entryRouteFactsService;
     /** 工作流 C：项目知识事实供给（可选注入——缺席/无知识=恒 null，现行为）。仅控制范式缺陷消费。 */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.codeaudit.code_audit_backend.audit.knowledge.ProjectKnowledgeService projectKnowledgeService;
@@ -1696,6 +1701,28 @@ public class HitDefectAuditOrchestrator {
         if (AuditParadigmRouting.isControlParadigm(ctx.getType()) && projectKnowledgeService != null) {
             ctx.setProjectFacts(projectKnowledgeService.activeFactsSegment(projectId));
         }
+        // AVUL-SAST-00022004 整改：入口路由事实（单元方法或污点源帧命中入口清单冻结时产出；
+        // 服务缺席/开关关/无匹配=空——不注入，门禁不裁决）。中性事实：只约束 poc 请求行，
+        // 不裁决漏洞结论。
+        // 一号多路径/组会话口径（P0 纠偏）：ctx 链帧含多条路径，入口取「单元方法 ∪ 全部
+        // SOURCE 帧」并集——多路径多入口时任一路由命中即过，单锚会把路径 A 的入口
+        // 拿去校路径 B 的 POC（误拦/漏拦）。
+        if (entryRouteFactsService != null) {
+            java.util.List<String[]> anchors = new java.util.ArrayList<String[]>();
+            if (StringUtils.hasText(auditVuln.getFile()) && StringUtils.hasText(auditVuln.getMethodName())) {
+                anchors.add(new String[]{auditVuln.getFile(), auditVuln.getMethodName()});
+            }
+            if (ctx.getChainFrames() != null) {
+                for (CallChainFrame frame : ctx.getChainFrames()) {
+                    if (frame.getRole() == CallChainFrame.FrameRole.SOURCE
+                            && StringUtils.hasText(frame.getFile())
+                            && StringUtils.hasText(frame.getMethodName())) {
+                        anchors.add(new String[]{frame.getFile(), frame.getMethodName()});
+                    }
+                }
+            }
+            ctx.setEntryRoutes(entryRouteFactsService.routeFactsForAnchors(projectId, anchors));
+        }
 
         // P1：重审参考种子优先级——target 快照（force 重置前捕获）> 路径行自身旧结论 >
         // 缺陷级聚合结论（最后兜底，SCA/无路径目标）。防错位锚定：路径级重审不再注入
@@ -1903,12 +1930,15 @@ public class HitDefectAuditOrchestrator {
             // 无结构化 JSON 且尚无是/否终局 → 同一会话强制补全一轮；「不是漏洞」终局则不再续聊。
             // 「存在漏洞！」终局但无 PoC（isConfirmedWithoutExploitation）同样必须补全——
             // 一致性门承诺「确认必带可复现利用步骤」，宽松载体（Markdown/缺字段 JSON）不能豁免。
+            // PoC-入口路由/参数不一致（AVUL-SAST-00022004 整改）同轮纠偏：补全 prompt 附权威事实。
             // （先于补码判定：内层图常以纯文本收束，其 requested_methods 要先经结构化补全显形）
             if ((!parsed.hasStructuredConclusion() && !parsed.hasDefinitiveConclusion())
-                    || parsed.isConfirmedWithoutExploitation()) {
+                    || parsed.isConfirmedWithoutExploitation()
+                    || pocRouteMismatch(parsed, ctx)
+                    || pocParamMismatch(parsed, ctx)) {
                 StructuredRepairResult repaired = tryStructuredRepair(
                         inputs, llmUserId, conversationId, chatSession,
-                        defectId, modelSnapshot, reporter, defectIndex, defectTotal, llmCalls);
+                        defectId, modelSnapshot, reporter, defectIndex, defectTotal, llmCalls, ctx, parsed);
                 llmCalls = repaired.llmCalls;
                 if (repaired.conversationId != null) {
                     conversationId = repaired.conversationId;
@@ -2156,12 +2186,14 @@ public class HitDefectAuditOrchestrator {
                     ? lastParsed : AiAuditAnswerParser.parse(outcome.fullAnswer);
             lastParsed = parsed;
             // 超时截断且无结构化结论、亦无是/否终局：直接补全，不再推进下一批
-            // （确认终局缺 PoC 同理——一致性门不因超时豁免）
+            // （确认终局缺 PoC / PoC-入口路由或参数不一致同理——一致性门不因超时豁免）
             if (timedOut && ((!parsed.hasStructuredConclusion() && !parsed.hasDefinitiveConclusion())
-                    || parsed.isConfirmedWithoutExploitation())) {
+                    || parsed.isConfirmedWithoutExploitation()
+                    || pocRouteMismatch(parsed, ctx)
+                    || pocParamMismatch(parsed, ctx))) {
                 StructuredRepairResult repaired = tryStructuredRepair(
                         inputs, llmUserId, conversationId, chatSession,
-                        defectId, modelSnapshot, reporter, defectIndex, defectTotal, llmCalls);
+                        defectId, modelSnapshot, reporter, defectIndex, defectTotal, llmCalls, ctx, parsed);
                 llmCalls = repaired.llmCalls;
                 if (repaired.conversationId != null) {
                     conversationId = repaired.conversationId;
@@ -2224,10 +2256,12 @@ public class HitDefectAuditOrchestrator {
                             if (lastParsed.hasFinalConclusion() && !lastParsed.shouldContinueSegmented()) {
                                 if ((!lastParsed.hasStructuredConclusion()
                                         && !lastParsed.hasDefinitiveConclusion())
-                                        || lastParsed.isConfirmedWithoutExploitation()) {
+                                        || lastParsed.isConfirmedWithoutExploitation()
+                                        || pocRouteMismatch(lastParsed, ctx)
+                                        || pocParamMismatch(lastParsed, ctx)) {
                                     StructuredRepairResult repaired = tryStructuredRepair(
                                             inputs, llmUserId, conversationId, chatSession,
-                                            defectId, modelSnapshot, reporter, defectIndex, defectTotal, llmCalls);
+                                            defectId, modelSnapshot, reporter, defectIndex, defectTotal, llmCalls, ctx, lastParsed);
                                     llmCalls = repaired.llmCalls;
                                     if (repaired.conversationId != null) {
                                         conversationId = repaired.conversationId;
@@ -2249,10 +2283,12 @@ public class HitDefectAuditOrchestrator {
             if (parsed.hasFinalConclusion() && !parsed.shouldContinueSegmented()) {
                 String answerToSave = outcome.fullAnswer;
                 if ((!parsed.hasStructuredConclusion() && !parsed.hasDefinitiveConclusion())
-                        || parsed.isConfirmedWithoutExploitation()) {
+                        || parsed.isConfirmedWithoutExploitation()
+                        || pocRouteMismatch(parsed, ctx)
+                        || pocParamMismatch(parsed, ctx)) {
                     StructuredRepairResult repaired = tryStructuredRepair(
                             inputs, llmUserId, conversationId, chatSession,
-                            defectId, modelSnapshot, reporter, defectIndex, defectTotal, llmCalls);
+                            defectId, modelSnapshot, reporter, defectIndex, defectTotal, llmCalls, ctx, parsed);
                     llmCalls = repaired.llmCalls;
                     if (repaired.conversationId != null) {
                         conversationId = repaired.conversationId;
@@ -2284,10 +2320,12 @@ public class HitDefectAuditOrchestrator {
                     defectId, llmCalls, batches.size());
             if (lastParsed == null
                     || (!lastParsed.hasStructuredConclusion() && !lastParsed.hasDefinitiveConclusion())
-                    || lastParsed.isConfirmedWithoutExploitation()) {
+                    || lastParsed.isConfirmedWithoutExploitation()
+                    || pocRouteMismatch(lastParsed, ctx)
+                    || pocParamMismatch(lastParsed, ctx)) {
                 StructuredRepairResult repaired = tryStructuredRepair(
                         inputs, llmUserId, conversationId, chatSession,
-                        defectId, modelSnapshot, reporter, defectIndex, defectTotal, llmCalls);
+                        defectId, modelSnapshot, reporter, defectIndex, defectTotal, llmCalls, ctx, lastParsed);
                 llmCalls = repaired.llmCalls;
                 if (repaired.parsed != null && repaired.fullAnswer != null) {
                     lastFullAnswer = repaired.fullAnswer;
@@ -4097,6 +4135,70 @@ public class HitDefectAuditOrchestrator {
     }
 
     /**
+     * PoC-入口路由一致性门（AVUL-SAST-00022004 整改）：确认结论 + 非空 poc 报文 +
+     * 入口清单权威路由事实可得 + 报文请求行与任一路由不符。
+     * 空 POC 由 {@link AiAuditAnswerParser.ParsedAiAnswer#isConfirmedWithoutExploitation()}
+     * 非空门禁管；请求行解析失败/事实缺失不裁决（现行为）。
+     */
+    static boolean pocRouteMismatch(AiAuditAnswerParser.ParsedAiAnswer parsed, CallChainAuditContext ctx) {
+        if (parsed == null || ctx == null
+                || ctx.getEntryRoutes() == null || ctx.getEntryRoutes().isEmpty()) {
+            return false;
+        }
+        if (!StringUtils.hasText(parsed.pocHttpRequest)) {
+            return false;
+        }
+        if (AiAuditAnswerParser.ConclusionPolarity.POSITIVE
+                != AiAuditAnswerParser.conclusionPolarity(parsed.isVulnerable)) {
+            return false;
+        }
+        PocRouteConsistency.RequestLine line =
+                PocRouteConsistency.parseRequestLine(parsed.pocHttpRequest);
+        return line != null && !PocRouteConsistency.matches(line, ctx.getEntryRoutes());
+    }
+
+    /**
+     * PoC-入口参数一致性门（AVUL-SAST-00022004 整改·参数级校准）：确认结论 + 非空 poc +
+     * 请求行已与权威路由匹配（路径不符由路由门管辖）+ 入口参数集完备（V2 且无对象绑定）
+     * + POC 参数名与入口参数集完全不相交（没有一个字段能绑定，如 scene vs file）。
+     * 参数集不完备（旧清单/DTO 绑定）/POC 无参数/解析失败不裁决。
+     */
+    static boolean pocParamMismatch(AiAuditAnswerParser.ParsedAiAnswer parsed, CallChainAuditContext ctx) {
+        if (parsed == null || ctx == null
+                || ctx.getEntryRoutes() == null || ctx.getEntryRoutes().isEmpty()) {
+            return false;
+        }
+        if (!StringUtils.hasText(parsed.pocHttpRequest)) {
+            return false;
+        }
+        if (AiAuditAnswerParser.ConclusionPolarity.POSITIVE
+                != AiAuditAnswerParser.conclusionPolarity(parsed.isVulnerable)) {
+            return false;
+        }
+        PocRouteConsistency.RequestLine line =
+                PocRouteConsistency.parseRequestLine(parsed.pocHttpRequest);
+        return line != null
+                && PocRouteConsistency.matches(line, ctx.getEntryRoutes())
+                && PocRouteConsistency.paramsMismatch(line, parsed.pocHttpRequest, ctx.getEntryRoutes());
+    }
+
+    /** 结构化补全的 PoC 纠偏块：路由不符给路由纠偏，路径已对给参数纠偏（互斥）。 */
+    static String pocRepairBlock(AiAuditAnswerParser.ParsedAiAnswer parsed, CallChainAuditContext ctx) {
+        if (parsed == null || ctx == null || ctx.getEntryRoutes() == null
+                || ctx.getEntryRoutes().isEmpty() || !StringUtils.hasText(parsed.pocHttpRequest)) {
+            return null;
+        }
+        if (pocRouteMismatch(parsed, ctx)) {
+            return PocRouteConsistency.renderRouteRepairBlock(ctx.getEntryRoutes());
+        }
+        PocRouteConsistency.RequestLine line =
+                PocRouteConsistency.parseRequestLine(parsed.pocHttpRequest);
+        return line != null
+                ? PocRouteConsistency.renderParamRepairBlock(line, ctx.getEntryRoutes())
+                : null;
+    }
+
+    /**
      * 返回结论必须强制改写为人工复核的原因；null 表示结论可作为终局落库。
      * 两个触发源：证据护栏（否定结论但引擎证据不全），以及模型未给出终局结论
      * （「还不确定」等中间态或完全无法解析——FULL_ONCE 直接落库与轮次用尽回退都会经过此处）。
@@ -4149,6 +4251,23 @@ public class HitDefectAuditOrchestrator {
                         == AiAuditAnswerParser.conclusionPolarity(modelConclusion)) {
             return "CONFIRMED_WITHOUT_POC";
         }
+        // PoC-入口路由一致性守门（AVUL-SAST-00022004 整改）：终局判「存在漏洞！」且 poc 非空，
+        // 但报文请求行与入口清单权威路由不符（结构化补全纠偏后仍不符）——降级人工复核，
+        // 宁可复核不产「打不存在接口」的复现凭据。
+        if (parsed != null
+                && pocRouteMismatch(parsed, auditContext)
+                && AiAuditAnswerParser.ConclusionPolarity.POSITIVE
+                        == AiAuditAnswerParser.conclusionPolarity(modelConclusion)) {
+            return "CONFIRMED_WITH_POC_ROUTE_MISMATCH";
+        }
+        // PoC-入口参数一致性守门（参数级校准）：路径已对但参数名没有一个能被入口形参
+        // 绑定（结构化补全纠偏后仍不符）——报文无法按入口签名生效，同降级人工复核。
+        if (parsed != null
+                && pocParamMismatch(parsed, auditContext)
+                && AiAuditAnswerParser.ConclusionPolarity.POSITIVE
+                        == AiAuditAnswerParser.conclusionPolarity(modelConclusion)) {
+            return "CONFIRMED_WITH_POC_PARAM_MISMATCH";
+        }
         return null;
     }
 
@@ -4199,6 +4318,14 @@ public class HitDefectAuditOrchestrator {
         }
         if (reason.contains("CONFIRMED_WITHOUT_POC")) {
             return "POC_MISSING";
+        }
+        // AVUL-SAST-00022004 整改：poc 报文请求行与入口权威路由不符（有凭据但凭据无效）
+        if (reason.contains("CONFIRMED_WITH_POC_ROUTE_MISMATCH")) {
+            return "POC_ROUTE_MISMATCH";
+        }
+        // AVUL-SAST-00022004 整改·参数级：poc 参数名与入口形参完全不相交（报文无法绑定生效）
+        if (reason.contains("CONFIRMED_WITH_POC_PARAM_MISMATCH")) {
+            return "POC_PARAM_MISMATCH";
         }
         if (reason.contains("MODEL_UNCERTAIN_NOT_TERMINAL")) {
             return "MODEL_UNCERTAIN";
@@ -5525,14 +5652,19 @@ public class HitDefectAuditOrchestrator {
             HitDefectAuditProgressReporter reporter,
             int defectIndex,
             int defectTotal,
-            int llmCallsSoFar) {
+            int llmCallsSoFar,
+            CallChainAuditContext auditContext,
+            AiAuditAnswerParser.ParsedAiAnswer parsedForRepair) {
         StructuredRepairResult result = new StructuredRepairResult();
         result.llmCalls = llmCallsSoFar;
         result.conversationId = conversationId;
         if (!structuredRepairEnabled || reporter.isCancelled()) {
             return result;
         }
-        String repairPrompt = auditPromptBuilder.buildStructuredRepairPrompt();
+        // AVUL-SAST-00022004 整改：带入口权威事实时附纠偏段（路由不符给路由纠偏、
+        // 路径已对给参数纠偏——中性，重写请求行/参数名要求）
+        String repairPrompt = auditPromptBuilder.buildStructuredRepairPrompt(
+                pocRepairBlock(parsedForRepair, auditContext));
         reporter.onProcessing(defectIndex, defectTotal, defectId, "llm");
         reporter.onStreamThinkingStart(defectId);
         inputs.put(INPUT_KEY_CONTEXT_MODE, "REPAIR");

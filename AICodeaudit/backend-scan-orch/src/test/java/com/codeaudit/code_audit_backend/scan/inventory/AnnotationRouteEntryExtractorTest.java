@@ -72,6 +72,57 @@ class AnnotationRouteEntryExtractorTest {
         assertTrue(record.getParamProfile().isWriteOperation());
     }
 
+    // ── V2 参数事实（AVUL-SAST-00022004 整改·参数级校准）：别名/对象绑定/版本标记 ──
+
+    @Test
+    void v2参数事实_注解别名与形参名都入清单() {
+        // 00022004 形态的对照：@RequestParam("file") MultipartFile upload——真实字段名是 file
+        String source = "import org.springframework.web.bind.annotation.*;\n"
+                + "@RestController\n"
+                + "public class FileController {\n"
+                + "    @PostMapping(\"/api/resource/file/avatar\")\n"
+                + "    public String avatar(@RequestParam(\"file\") org.springframework.web.multipart.MultipartFile upload) {\n"
+                + "        return \"ok\"; }\n"
+                + "}\n";
+        EntryRecord record = first(AnnotationRouteEntryExtractor.extract(source, "FileController.java"), "avatar");
+        assertNotNull(record);
+        EntryRecord.ParamProfile profile = record.getParamProfile();
+        assertEquals(2, profile.getParamFactsVersion(), "V2 提取器应打版本标记");
+        assertTrue(profile.getInjectedParams().contains("upload"), "形参名入清单");
+        assertTrue(profile.getParamAliases().contains("file"), "注解别名值入清单");
+        assertFalse(profile.isObjectBoundParams(), "MultipartFile 标量绑定不算对象绑定");
+    }
+
+    @Test
+    void v2参数事实_对象绑定形参标记不可枚举() {
+        String source = "import org.springframework.web.bind.annotation.*;\n"
+                + "public class OrderController {\n"
+                + "    @PostMapping(\"/orders\")\n"
+                + "    public String create(@RequestBody OrderForm form, @RequestParam(\"src\") String channel) {\n"
+                + "        return \"ok\"; }\n"
+                + "}\n";
+        EntryRecord record = first(AnnotationRouteEntryExtractor.extract(source, "OrderController.java"), "create");
+        assertNotNull(record);
+        EntryRecord.ParamProfile profile = record.getParamProfile();
+        assertTrue(profile.isObjectBoundParams(), "@RequestBody DTO → 参数键不可枚举");
+        assertEquals(2, profile.getParamFactsVersion());
+        assertTrue(profile.getInjectedParams().contains("form"));
+        assertTrue(profile.getParamAliases().contains("src"));
+    }
+
+    @Test
+    void v2参数事实_无注解复杂类型按对象绑定() {
+        String source = "import org.springframework.web.bind.annotation.*;\n"
+                + "public class QueryController {\n"
+                + "    @GetMapping(\"/q\")\n"
+                + "    public String q(SearchForm form) { return \"ok\"; }\n"
+                + "}\n";
+        EntryRecord record = first(AnnotationRouteEntryExtractor.extract(source, "QueryController.java"), "q");
+        assertNotNull(record);
+        assertTrue(record.getParamProfile().isObjectBoundParams(),
+                "无 Web 绑定注解的复杂类型形参按 DTO 属性绑定，参数键不可枚举");
+    }
+
     @Test
     void solonMappingGatedByImport() {
         String solon = "import org.noear.solon.annotation.Controller;\n"

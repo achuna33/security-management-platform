@@ -38,6 +38,15 @@ public class EntryPatrolV2Coordinator {
 
     @Value("${uploadFilePath}")
     private String uploadFilePath;
+    /** §17：授权操作单元默认关闭；开启前须完成 D4 纵切验收。 */
+    @Value("${audit.authorization-operation-units.enabled:false}")
+    private boolean authorizationUnitsEnabled;
+    /** 单元审计墙钟秒数（默认保持 120；推理型模型/大输入评测时可调大）。 */
+    @Value("${ai.audit.entry-patrol.unit-wall-seconds:120}")
+    private int unitWallSeconds;
+    /** §12 超限处置选项 2：每入口操作帽档位 32/16/8；被压缩操作计入清单未处理数。 */
+    @Value("${audit.authorization-operation-units.per-entry-cap:32}")
+    private Integer authorizationPerEntryCap;
 
     @Data
     public static class FrozenJob {
@@ -51,6 +60,9 @@ public class EntryPatrolV2Coordinator {
         private long notAfterEpochMillis;
         private int effectiveConcurrency = 1;
         private String dispatchPolicyVersion;
+        private Boolean authorizationUnitsEnabled;
+        private Integer authorizationPerEntryCap;
+        private String authorizationInventoryDigest;
     }
 
     public FrozenJob prepare(Long projectId, Long jobId, Long mainTokenBudget, Integer maxEntries) throws IOException {
@@ -72,22 +84,44 @@ public class EntryPatrolV2Coordinator {
         snapshot = evidence.requireReady(projectId, snapshot.getId());
         evidence.freeze(projectId, currentArtifact(config.getFileUuid()), snapshot.getArtifactSha256());
         List<EntryVariant> entries = FrozenEntryInventory.read(snapshot, projectId, snapshot.getId(), mapper);
-        if (entries.size() > 5000) throw new IllegalArgumentException("SNAPSHOT_UNIT_LIMIT");
+        if (entries.size() > AuditPlanLimits.MAX_V2_PLAN_UNITS) throw new IllegalArgumentException("SNAPSHOT_UNIT_LIMIT");
         SkillEngineInvoker.FrozenAuditModel model = invoker.freezeAuditModel(config.getAiAuditModel(), null, null);
         AuditUnitExecutionService.ExecutionPolicy policy = new AuditUnitExecutionService.ExecutionPolicy();
         policy.setTokenLimit(budget);
+        // 评测/重负载场景：单元墙钟可配置（默认 120s 保持产品行为不变）
+        policy.setWallSeconds(unitWallSeconds);
         AuditRunContext context = execution.prepareContext(projectId, "ENTRY_PATROL", jobId, snapshot.getId(), model, policy);
         context.setPublicationMode(mode.name());
         frozen.setMaxEntries(maxEntries);
+        frozen.setAuthorizationUnitsEnabled(authorizationUnitsEnabled);
+        frozen.setAuthorizationPerEntryCap(authorizationPerEntryCap);
         frozen.setNotAfterEpochMillis(System.currentTimeMillis() + TimeUnit.HOURS.toMillis(1));
-        context.setSchedulingDigest(schedulingDigest(frozen));
         List<AuditPlanUnit> definitions = new ArrayList<AuditPlanUnit>();
         for (EntryVariant entry : entries) {
             definitions.add(AuditPlanUnit.of(entry.getEntryKey(), AuditPlanOrigin.ENTRYPOINT, 1.0,
                     Collections.singletonList(entry.getSourceFile() == null ? "UNRESOLVED_SOURCE" : entry.getSourceFile())));
         }
-        definitions.addAll(execution.flowUnits(context));
-        if (definitions.size() > 5000) throw new IllegalArgumentException("FLOW_PLAN_UNIT_LIMIT");
+        List<AuditPlanUnit> flowUnits = execution.flowUnits(context);
+        definitions.addAll(flowUnits);
+        // §12：操作清单生成后、单元创建前做容量预检；超限显式失败并给出处置建议，不静默截断。
+        if (authorizationUnitsEnabled) {
+            AuditAuthorizationOperationPlanner.PlannedOperations planned =
+                    execution.authorizationUnits(context, flowUnits, authorizationPerEntryCap);
+            frozen.setAuthorizationInventoryDigest(planned.getInventory().getInventoryDigest());
+            AuditPlanUnit inventoryDebt = authorizationInventoryDebt(context, planned.getInventory());
+            int projected = definitions.size() + planned.getUnits().size() + (inventoryDebt == null ? 0 : 1);
+            if (projected > AuditPlanLimits.MAX_V2_PLAN_UNITS) {
+                throw new IllegalArgumentException("AUTHORIZATION_PLAN_CAPACITY:entriesAndFlows=" + definitions.size()
+                        + ",authorizationOperations=" + planned.getUnits().size()
+                        + ",cap=" + AuditPlanLimits.MAX_V2_PLAN_UNITS
+                        + ",suggestion=" + capacitySuggestion(planned, definitions.size()));
+            }
+            definitions.addAll(planned.getUnits());
+            if (inventoryDebt != null) definitions.add(inventoryDebt);
+        }
+        if (definitions.size() > AuditPlanLimits.MAX_V2_PLAN_UNITS) throw new IllegalArgumentException("FLOW_PLAN_UNIT_LIMIT");
+        // 调度指纹覆盖授权单元组成（开关/操作帽/清单摘要），必须在清单摘要落定后计算。
+        context.setSchedulingDigest(schedulingDigest(frozen));
         plans.beginOrResume(context, "entry_patrol", definitions);
         frozen.setContext(context);
         frozen.setExecutionPolicy(policy);
@@ -99,10 +133,13 @@ public class EntryPatrolV2Coordinator {
 
     public Map<String, Object> run(FrozenJob frozen, Long projectId, Long jobId, AtomicBoolean cancelled,
             BooleanSupplier cancelRequested, BiConsumer<Integer, Integer> progress) throws Exception {
-        AuditRunContext context = requireBinding(frozen, projectId, jobId);
+        // 版本检查先于绑定校验：旧版本调度策略的任务必须得到明确的"需要新作业"错误，
+        // 而不是落到调度指纹失配（cancel 仍保留对旧版本任务的取消能力）。
         if (!AuditUnitSchedulingPolicy.VERSION.equals(frozen.getDispatchPolicyVersion())) {
             throw new IllegalArgumentException("FROZEN_JOB_SCHEDULING_UNSUPPORTED_NEW_JOB_REQUIRED");
         }
+        AuditRunContext context = requireBinding(frozen, projectId, jobId);
+        execution.requireAuthorizationContext(context);
         evidence.requireReady(projectId, context.getSnapshotId());
         AuditPlanEntity plan = planRepository.findById(context.getPlanId())
                 .orElseThrow(() -> new IllegalArgumentException("PLAN_NOT_FOUND"));
@@ -275,6 +312,43 @@ public class EntryPatrolV2Coordinator {
                 frozen.getEffectiveConcurrency(), "lease-recovery/2.2", 3,
                 AuditAssessmentContinuationPolicy.VERSION));
         if (frozen.getDispatchPolicyVersion() != null) policy.add(frozen.getDispatchPolicyVersion());
+        // 计划组成输入（授权单元开关/操作帽/清单摘要）参与调度指纹；变化即要求新作业。
+        // 功能关闭（默认）时保持旧公式字节不变，旧版本任务与回归行为不受影响。
+        if (Boolean.TRUE.equals(frozen.getAuthorizationUnitsEnabled())) {
+            policy.add(Boolean.TRUE);
+            policy.add(frozen.getAuthorizationPerEntryCap());
+            policy.add(frozen.getAuthorizationInventoryDigest());
+        }
         return AuditRunContext.digest(policy);
+    }
+
+    /** §12 撞线处置建议：按当前每入口平均操作数反推可容纳入口数。 */
+    private static String capacitySuggestion(AuditAuthorizationOperationPlanner.PlannedOperations planned, int entriesAndFlows) {
+        int entriesWithOperations = planned.getInventory().getPerEntry().size();
+        int operations = planned.getUnits().size();
+        int averagePerEntry = entriesWithOperations == 0 ? 1 : Math.max(1, operations / entriesWithOperations);
+        int room = AuditPlanLimits.MAX_V2_PLAN_UNITS - entriesAndFlows;
+        int suggestedEntries = Math.max(1, room / (1 + averagePerEntry));
+        return "reduce-maxEntries-to<=" + suggestedEntries + "-or-lower-per-entry-cap-or-disable-authz-units";
+    }
+
+    static AuditPlanUnit authorizationInventoryDebt(AuditRunContext context,
+            AuditAuthorizationOperationPlanner.Inventory inventory) {
+        if (inventory.getUnprocessedCount() == 0 && inventory.getDebts().isEmpty()) return null;
+        AuditScopeDefinition scope = new AuditScopeDefinition();
+        scope.setSnapshotId(context.getSnapshotId());
+        scope.setKind("FLOW_DISCOVERY");
+        scope.setDiscoveryDebts(new ArrayList<String>(inventory.getDebts().subList(0, Math.min(499, inventory.getDebts().size()))));
+        if (inventory.getDebts().size() > 499) scope.getDiscoveryDebts().add("AUTHZ_INVENTORY_DEBT_LIMIT:" + inventory.getDebts().size());
+        if (scope.getDiscoveryDebts().isEmpty()) scope.getDiscoveryDebts().add("AUTHZ_INVENTORY_INCOMPLETE");
+        Map<String, Object> observation = new TreeMap<String, Object>();
+        observation.put("kind", "AUTHORIZATION_OPERATION_INVENTORY");
+        observation.put("inventory", new ObjectMapper().convertValue(inventory, Map.class));
+        scope.getObservations().add(observation);
+        scope.validate(context.getSnapshotId());
+        AuditPlanUnit unit = AuditPlanUnit.of(scope.unitKey(), AuditPlanOrigin.OBJECT_AUTHORIZATION,
+                1.0, Collections.singletonList(inventory.getInventoryDigest()));
+        unit.setScopeDefinition(scope);
+        return unit;
     }
 }

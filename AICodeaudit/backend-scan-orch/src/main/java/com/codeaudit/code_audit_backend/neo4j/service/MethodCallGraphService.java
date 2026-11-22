@@ -66,6 +66,17 @@ public class MethodCallGraphService {
             String cn = stripPackagingClassPrefix(entryName.replace(".java", "").replace('/', '.'));
             prescanGen.preScanSourceTypeRelations(e.getValue(), cn);
         }
+        // 第三遍：类型全可见后登记源码方法声明——buildJavaMethodKey 经 JvmMethodIds 的
+        // 索引解析回调（跨文件未导入简名/嵌套类 $ 归一）依赖完整类型索引，单遍登记会
+        // 因文件遍历顺序产出不稳定描述符（单一 id 构造路径迁移第 3 步）。
+        for (Map.Entry<String, byte[]> e : fileBytesMap.entrySet()) {
+            String entryName = e.getKey();
+            if (!entryName.endsWith(".java")) {
+                continue;
+            }
+            String cn = stripPackagingClassPrefix(entryName.replace(".java", "").replace('/', '.'));
+            prescanGen.preScanSourceMethodDeclarations(e.getValue(), cn);
+        }
         log.info("[Phase 1] 预扫描完成，全局声明索引条目数: {}", prescanGen.getGlobalDeclarationIndex().size());
         return prescanGen.getGlobalDeclarationIndex();
     }

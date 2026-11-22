@@ -32,6 +32,11 @@ public class AuditRunContext {
     private String corpusDigest;
     private String publicationMode = "SHADOW_V2";
     private String schedulingDigest;
+    /**
+     * 服务端验证后的授权政策包快照摘要（authorization-policy-pack/1）。
+     * 旧上下文为空时不进入指纹序列化，保证旧指纹不变；政策变化必须创建新运行身份（§5.5）。
+     */
+    private String authorizationContextDigest;
 
     public String fingerprint() {
         if (contractVersion != 2 || projectId == null || projectId <= 0 || ownerId == null || ownerId <= 0
@@ -60,6 +65,7 @@ public class AuditRunContext {
         }
         values.put("publicationMode", publicationMode);
         values.put("schedulingDigest", schedulingDigest);
+        if (authorizationContextDigest != null) values.put("authorizationContextDigest", authorizationContextDigest);
         required(ownerKind);
         required(artifactRef);
         return digest(values);

@@ -31,6 +31,8 @@ public class VulnIntelSyncService {
     public static final String TRIGGER_SCHEDULED = "scheduled";
 
     private static final int STALE_RUNNING_HOURS = 6;
+    /** 孤儿清理节流：状态轮询每 3s 一次，清理动作无需随之全频执行。 */
+    private static final long STALE_RECONCILE_INTERVAL_MS = 5 * 60 * 1000L;
 
     private final VulnIntelSyncRunRepository syncRunRepository;
     private final VulnIntelSyncExecutor syncExecutor;
@@ -49,6 +51,8 @@ public class VulnIntelSyncService {
     });
 
     private final AtomicBoolean taskRunning = new AtomicBoolean(false);
+
+    private volatile long lastStaleReconcileAtMillis = 0L;
 
     @PostConstruct
     public void recoverOrphanedRunningJobsOnStartup() {
@@ -231,13 +235,44 @@ public class VulnIntelSyncService {
         return run;
     }
 
+    /**
+     * 超时孤儿清理：只处理"确认无主"的 running 任务——
+     * 进程内任务在跑（taskRunning）或 worker 进程存活时一律跳过，避免把长任务误判孤儿；
+     * 清理走原子条件 UPDATE 且整体节流/容错，绝不阻塞或拖垮 status 轮询链路。
+     */
     private void reconcileStaleRunningJobs() {
         syncRunRepository.findFirstByStatusOrderByStartedAtDesc("running").ifPresent(run -> {
-            if (run.getStartedAt() != null
-                    && run.getStartedAt().isBefore(LocalDateTime.now().minusHours(STALE_RUNNING_HOURS))) {
+            if (run.getStartedAt() == null
+                    || !run.getStartedAt().isBefore(LocalDateTime.now().minusHours(STALE_RUNNING_HOURS))) {
+                return;
+            }
+            if (!staleReconcileDue()) {
+                return;
+            }
+            if (taskRunning.get()) {
+                log.debug("Skip stale reconcile: in-process vuln intel task still active runId={}", run.getId());
+                return;
+            }
+            if (run.getWorkerPid() != null && isProcessAlive(run.getWorkerPid())) {
+                log.info("Skip stale reconcile: vuln intel worker still alive runId={} workerPid={}",
+                        run.getId(), run.getWorkerPid());
+                return;
+            }
+            try {
                 failOrphanedRun(run, "任务超时中断（服务重启或异常退出）");
+            } catch (Exception ex) {
+                log.warn("Stale vuln intel reconcile failed runId={}: {}", run.getId(), ex.getMessage());
             }
         });
+    }
+
+    private boolean staleReconcileDue() {
+        long now = System.currentTimeMillis();
+        if (now - lastStaleReconcileAtMillis < STALE_RECONCILE_INTERVAL_MS) {
+            return false;
+        }
+        lastStaleReconcileAtMillis = now;
+        return true;
     }
 
     private void markOrphanedRunningJobs(String reason) {
@@ -256,7 +291,8 @@ public class VulnIntelSyncService {
         taskRunning.set(false);
     }
 
-    private boolean isProcessAlive(long pid) {
+    /** protected 以便单测覆写，避免测试进程真跑 ps/tasklist。 */
+    protected boolean isProcessAlive(long pid) {
         if (pid <= 0) {
             return false;
         }
@@ -276,13 +312,9 @@ public class VulnIntelSyncService {
     }
 
     private void failOrphanedRun(VulnIntelSyncRun run, String reason) {
-        run.setStatus("failed");
-        run.setFinishedAt(LocalDateTime.now());
-        run.setErrorMessage(reason);
-        run.setSyncStage("done");
-        run.setCurrentEcosystem(null);
-        syncRunRepository.save(run);
-        log.warn("Marked orphaned vuln intel sync run as failed id={} reason={}", run.getId(), reason);
+        if (syncRunRepository.markRunFailedIfRunning(run.getId(), LocalDateTime.now(), reason) > 0) {
+            log.warn("Marked orphaned vuln intel sync run as failed id={} reason={}", run.getId(), reason);
+        }
     }
 
     private boolean isWorkerProfile() {

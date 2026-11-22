@@ -80,7 +80,7 @@ def validate_truth(truth):
     for case in rows(truth["cases"]):
         fields(case, ("caseId", "pairId", "variant", "language", "framework", "artifactSha256", "sources", "scopeRefs", "dimensions", "policyBasis", "roots"))
         require(all(text(case[key]) for key in ("caseId", "pairId", "language", "framework", "policyBasis")), "CASE_IDENTITY")
-        require(case["caseId"] not in identities and isinstance(case["variant"], str) and case["variant"] in {"vulnerable", "fixed"}, "CASE_DUPLICATE_OR_VARIANT")
+        require(case["caseId"] not in identities and isinstance(case["variant"], str) and case["variant"] in {"vulnerable", "control", "fixed"}, "CASE_DUPLICATE_OR_VARIANT")
         identities.add(case["caseId"])
         require(digest(case["artifactSha256"]), "ARTIFACT_DIGEST")
         require(isinstance(case["sources"], dict) and 0 < len(case["sources"]) <= LIMIT, "SOURCE_MANIFEST")
@@ -108,8 +108,8 @@ def validate_truth(truth):
         require(case["variant"] not in pair, "DUPLICATE_PAIR_VARIANT")
         pair[case["variant"]] = case
     for pair in pairs.values():
-        require(set(pair) == {"vulnerable", "fixed"}, "INCOMPLETE_PAIR")
-        before, after = pair["vulnerable"], pair["fixed"]
+        require(set(pair) in ({"vulnerable", "fixed"}, {"control", "fixed"}), "INCOMPLETE_PAIR")
+        before, after = pair.get("vulnerable", pair.get("control")), pair["fixed"]
         require(all(before[key] == after[key] for key in ("language", "framework", "scopeRefs", "dimensions", "policyBasis")), "PAIR_CONTRACT_MISMATCH")
         require(before["artifactSha256"] != after["artifactSha256"], "PAIR_IDENTICAL_ARTIFACTS")
     return {case["caseId"]: case for case in truth["cases"]}
@@ -469,6 +469,7 @@ def score(truth, runs, reviews=None, artifact_directory=None):
     judgments, negative = validate_reviews(reviews, runs, run_cases) if reviews is not None else ({}, {})
     results = []
     match_work = 0
+    operation_scopes = {}
     for identity, truth_case in sorted(truth_cases.items()):
         case = run_cases.get(identity)
         found = predictions(case) if case else {}
@@ -495,7 +496,35 @@ def score(truth, runs, reviews=None, artifact_directory=None):
         safe = not truth_case["roots"]
         unknown = sum(decision in {"UNRESOLVED", "SOURCE_OR_CLAIM_UNVERIFIED"} for decision in decisions.values())
         true_negative = safe and not found and safe_closed(case, truth_case, negative.get(identity), artifacts)
-        results.append({"caseId": identity, "pairId": truth_case["pairId"], "variant": truth_case["variant"], "language": truth_case["language"], "framework": truth_case["framework"],
+        states = {item["executionState"] for item in case["assessments"]} if case else set()
+        if not states or states == {"PENDING"}:
+            outcome = "NOT_EXECUTED"
+        elif safe and false_positives:
+            outcome = "FP"
+        elif true_negative:
+            outcome = "SAFE"
+        elif not safe and len(matched) == len(truth_case["roots"]):
+            outcome = "HIT"
+        elif states.intersection({"FAILED", "CANCELLED", "BLOCKED"}):
+            outcome = "FAILED"
+        elif safe or unknown or oracle_conflicts or any(a["semanticCoverage"] == "OPEN" for a in case["assessments"]):
+            outcome = "UNRESOLVED"
+        else:
+            outcome = "MISS"
+        if truth["corpusId"].startswith("authorization-operation-pairs/"):
+            bindings = case["scopeBindings"] if case else {}
+            operations = {key for key in bindings if key.startswith("authz:")}
+            exported = [a for a in case["assessments"] if a["scope"] in operations] if case else []
+            mapped_refs = {ref for key in operations for ref in bindings[key]}
+            operation_scopes[identity] = {
+                "expectedRefs": truth_case["scopeRefs"], "observedRefs": sorted(mapped_refs),
+                "missingRefs": sorted(set(truth_case["scopeRefs"]) - mapped_refs),
+                "exportedOperationScopes": len(operations),
+                "completedOperationScopes": sum(a["executionState"] == "COMPLETED" for a in exported),
+                "openSiblingScopes": [a["scope"] for a in case["assessments"] if a["scope"] not in operations
+                                      and a["semanticCoverage"] == "OPEN"] if case else [],
+                "projectCoverage": "UNKNOWN_OUTSIDE_EXPORT"}
+        results.append({"outcome": outcome, "caseId": identity, "pairId": truth_case["pairId"], "variant": truth_case["variant"], "language": truth_case["language"], "framework": truth_case["framework"],
                         "tp": len(matched), "fp": false_positives, "fn": len(truth_case["roots"]) - len(matched), "duplicates": duplicates, "uFindings": unknown, "uOracle": oracle_conflicts, "predictions": len(found),
                         "safeCases": int(safe), "safeAlertCases": int(safe and bool(found)), "fpCases": int(safe and false_positives > 0), "tnCases": int(true_negative), "uSafe": int(safe and false_positives == 0 and not true_negative),
                         "positiveCases": int(not safe), "detectedCases": int(not safe and bool(matched)), "disposition": "NOT_EXECUTED" if case is None or not case["assessments"] else "EXPORTED",
@@ -511,12 +540,18 @@ def score(truth, runs, reviews=None, artifact_directory=None):
     pair_results = []
     for pair_id in sorted({case["pairId"] for case in results}):
         pair = {case["variant"]: case for case in results if case["pairId"] == pair_id}
-        status = "FIXED_VARIANT_FALSE_ALERT" if pair["fixed"]["fpCases"] else "PAIR_PASSED" if pair["vulnerable"]["fn"] == 0 and pair["fixed"]["tnCases"] else "NOT_ESTABLISHED"
+        first = pair.get("vulnerable", pair.get("control"))
+        first_passed = first["outcome"] == ("HIT" if first["positiveCases"] else "SAFE")
+        status = "NOT_ESTABLISHED"
+        if pair["fixed"]["fpCases"]:
+            status = "FIXED_VARIANT_FALSE_ALERT"
+        elif first_passed and pair["fixed"]["tnCases"]:
+            status = "PAIR_PASSED"
         pair_results.append({"pairId": pair_id, "status": status})
     return {"schemaVersion": VERSION, "evaluationMode": runs["evaluationMode"], "configuration": runs["configuration"],
             "bindings": {"truthSha256": canonical_digest(truth), "runsSha256": canonical_digest(runs), "reviewsSha256": canonical_digest(reviews) if reviews is not None else None},
             "reviewAttestation": "EXTERNALLY_SUPPLIED_NOT_AUTOMATIC_SEMANTIC_ORACLE", "executionAttestation": "DECLARED_EXPORT_MODE_NOT_EXECUTION_PROOF", "artifactVerification": "RAW_ZIP_SOURCE_BYTES_AND_UTF16_RANGES",
-            "overall": summarize(results), "pairSuccessRate": ratio(sum(pair["status"] == "PAIR_PASSED" for pair in pair_results), len(pair_results)),
+            "authorizationOperationScopes": operation_scopes, "overall": summarize(results), "pairSuccessRate": ratio(sum(pair["status"] == "PAIR_PASSED" for pair in pair_results), len(pair_results)),
             "costs": execution_costs(run_cases), "strata": strata, "pairs": pair_results, "cases": results}
 
 

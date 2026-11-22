@@ -15,6 +15,55 @@ class AssessmentValidatorTest {
     private final AssessmentValidator validator = new AssessmentValidator();
 
     @Test
+    void sourceReceiptsAloneCannotCloseAuthorizationOperation() {
+        AssessmentValidator.ValidationContext context = context();
+        context.setScope("authz:operation");
+        String receipt = receipt(context);
+        AuditUnitAssessment proposal = proposal(context);
+        for (Dimension dimension : Dimension.values()) {
+            String claimId = dimension.name().toLowerCase(java.util.Locale.ROOT);
+            Claim claim = claim(claimId, dimension, ClaimResult.SATISFIED, receipt);
+            claim.setApplicableScope(context.getScope());
+            context.getRequiredClaims().add(claim);
+            context.getClaimSourceRequirements().put(claimId, java.util.Collections.singletonList("orders-load"));
+            proposal.getClaims().add(claim);
+        }
+        AuditUnitAssessment result = validator.validate(proposal, context);
+        assertEquals(AuditUnitAssessment.SemanticCoverage.OPEN, result.getSemanticCoverage());
+        assertTrue(result.getClaims().stream().allMatch(value -> value.getResult() == ClaimResult.UNKNOWN));
+        assertTrue(result.getDebts().stream().anyMatch(value -> "AUTHORIZATION_SEMANTIC_EVIDENCE_GAP".equals(value.getKind())));
+    }
+
+    @Test
+    void modelAnalysisCannotSupplyServerAuthorizationEvidence() {
+        AssessmentValidator.ValidationContext context = context();
+        context.setScope("authz:operation");
+        Claim claim = claim("object", Dimension.OBJECT, ClaimResult.VIOLATED, receipt(context));
+        claim.setApplicableScope(context.getScope());
+        context.getRequiredClaims().add(claim);
+        AuditUnitAssessment proposal = proposal(context);
+        proposal.getClaims().add(claim);
+        proposal.setAuthorizationAnalysis(new AuditAuthorizationAnalysis());
+        AuditUnitAssessment result = validator.validate(proposal, context);
+        assertEquals(ClaimResult.UNKNOWN, result.getClaims().get(0).getResult());
+        assertNull(result.getAuthorizationAnalysis());
+        assertTrue(result.getDebts().stream().anyMatch(value -> "SERVER_ANALYSIS_NOT_MODEL_SUBMITTABLE".equals(value.getKind())));
+    }
+
+    @Test
+    void authorizationModelCannotAddAnotherObjectClaimOutsideFrozenObligations() {
+        AssessmentValidator.ValidationContext context = context();
+        context.setScope("authz:operation");
+        Claim claim = claim("invented-object", Dimension.OBJECT, ClaimResult.VIOLATED, receipt(context));
+        claim.setApplicableScope(context.getScope());
+        AuditUnitAssessment proposal = proposal(context);
+        proposal.getClaims().add(claim);
+        AuditUnitAssessment result = validator.validate(proposal, context);
+        assertTrue(result.getClaims().isEmpty());
+        assertTrue(result.getDebts().stream().anyMatch(value -> "INVALID_AUTHORIZATION_CLAIM_ID".equals(value.getKind())));
+    }
+
+    @Test
     void serverSourceRequirementsCannotBeErasedByModelOrBorrowedAcrossClaims() {
         AssessmentValidator.ValidationContext context = context();
         String receipt = receipt(context);

@@ -55,7 +55,7 @@ class EngineHeartbeatClientTest {
         when(store.snapshotActiveCount()).thenReturn(0);
         when(store.snapshotQueueDepth()).thenReturn(0);
         EngineHeartbeatClient client = new EngineHeartbeatClient(
-                "http://127.0.0.1:" + server.getAddress().getPort(), "hb-secret", 15, 18086, store);
+                "http://127.0.0.1:" + server.getAddress().getPort(), "hb-secret", "", 15, 18086, store);
         assertTrue(client.sendOnce(false));
         assertEquals("hb-secret", token.get());
         JsonNode json = new ObjectMapper().readTree(body.get());
@@ -68,7 +68,7 @@ class EngineHeartbeatClientTest {
 
     @Test
     void emptyUrlDoesNotPost() {
-        EngineHeartbeatClient client = new EngineHeartbeatClient("", "tok", 15, 18086, mock(AiAuditRunStore.class));
+        EngineHeartbeatClient client = new EngineHeartbeatClient("", "tok", "", 15, 18086, mock(AiAuditRunStore.class));
         assertFalse(client.sendOnce(false));
     }
 
@@ -83,7 +83,7 @@ class EngineHeartbeatClientTest {
         });
         server.start();
         EngineHeartbeatClient client = new EngineHeartbeatClient(
-                "http://127.0.0.1:" + server.getAddress().getPort(), "tok", 15, 18086, mock(AiAuditRunStore.class));
+                "http://127.0.0.1:" + server.getAddress().getPort(), "tok", "", 15, 18086, mock(AiAuditRunStore.class));
         assertFalse(client.sendOnce(false));
         assertEquals(1, hits.get());
     }
@@ -118,7 +118,7 @@ class EngineHeartbeatClientTest {
         server.start();
         int port = server.getAddress().getPort();
         EngineHeartbeatClient client = new EngineHeartbeatClient(
-                "http://127.0.0.1:" + port, "hb-secret", 15, 18083, mock(AiAuditRunStore.class));
+                "http://127.0.0.1:" + port, "hb-secret", "", 15, 18083, mock(AiAuditRunStore.class));
         client.start();
         Thread.sleep(50); // 让首条 normal 心跳处于 in-flight
         client.stop();

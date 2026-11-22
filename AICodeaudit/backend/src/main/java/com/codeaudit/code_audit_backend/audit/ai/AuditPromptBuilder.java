@@ -214,6 +214,14 @@ public class AuditPromptBuilder {
                 prompt.append('\n').append(ctx.getSecretRealnessFacts()).append('\n');
             }
         }
+        // 入口路由事实（AVUL-SAST-00022004 整改）：中性确定性事实——HTTP 方法/路由取自
+        // 入口清单冻结，约束 poc_http_request 请求行；事实不裁决漏洞结论
+        if (ctx.getEntryRoutes() != null && !ctx.getEntryRoutes().isEmpty()) {
+            String entryRouteFacts = PocRouteConsistency.renderFactsPrompt(ctx.getEntryRoutes());
+            if (entryRouteFacts != null) {
+                prompt.append('\n').append(entryRouteFacts).append('\n');
+            }
+        }
         // 分类型判定决策树（2026-11-01）：每种漏洞类型的确认/否定/复核三路标准
         prompt.append(com.codeaudit.code_audit_backend.config.VulnerabilityDecisionTrees.DECISION_TREES);
         return prompt.toString();
@@ -344,6 +352,18 @@ public class AuditPromptBuilder {
      */
     public String buildStructuredRepairPrompt() {
         return AuditPromptDefaults.STRUCTURED_REPAIR_PROMPT;
+    }
+
+    /**
+     * PoC 路由不一致专项重载（AVUL-SAST-00022004 整改）：在结构化补全模板后动态追加
+     * 路由纠偏段（中性事实 + 报文格式要求，不含漏洞暗示）。block 为空时与无参版等价
+     * ——动态拼接，不动数据库模板与 marker 升级机制。
+     */
+    public String buildStructuredRepairPrompt(String routeRepairBlock) {
+        if (routeRepairBlock == null || routeRepairBlock.trim().isEmpty()) {
+            return AuditPromptDefaults.STRUCTURED_REPAIR_PROMPT;
+        }
+        return AuditPromptDefaults.STRUCTURED_REPAIR_PROMPT + "\n" + routeRepairBlock + "\n";
     }
 
     private String loadTemplate() {
