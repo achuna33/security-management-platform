@@ -1,6 +1,7 @@
 package com.codeaudit.code_audit_backend.controller;
 
 import com.codeaudit.code_audit_backend.analysis.AnalysisEngineCodes;
+import com.codeaudit.code_audit_backend.audit.ai.DefectScreeningPolicy;
 import com.codeaudit.code_audit_backend.dto.ProjectConfigDTO;
 import com.codeaudit.code_audit_backend.service.VulnerabilityService;
 import com.codeaudit.code_audit_backend.component.ComponentScanQueryService;
@@ -114,6 +115,10 @@ public class DefectController {
         response.put("taskId", resolvedTaskId);
         response.put("engine", resolvedEngine);
         response.put("projectEngine", resolvedEngine);
+        // 漏洞甄别口径（DefectScreeningPolicy）：前端据此决定「需 LLM 鉴别的 SAST 候选」与
+        // 未鉴别条目是否展示——关闭 AI 审计时隐藏候选；开启时列表/看板只显示已鉴别（是/不是漏洞）。
+        // 接口层不默认过滤：本接口另被 AI 审计页/代码审计页共用，过滤会让工作台选不到待审条目。
+        response.put("aiAuditEnabled", isAiAuditEnabled(projectId));
         response.put("scanFinishedAt", resolvedTaskId != null
                 ? auditTaskRepository.findById(resolvedTaskId)
                         .map(t -> t.getEndTime() != null ? t.getEndTime().toString() : null)
@@ -175,6 +180,10 @@ public class DefectController {
         defect.put("pathSinkConfirmed", vulnerability.getPathSinkConfirmed());
         defect.put("engine", vulnerability.getEngine());
         defect.put("discoverySource", vulnerability.getDiscoverySource() != null ? vulnerability.getDiscoverySource() : "SAST");
+        // 是否「需 LLM 鉴别的 SAST 候选」（控制缺失型，SAST 文本级检测器产出）——
+        // 与编排器准入旁路（HitDefectAuditOrchestrator#isControlParadigmCandidate）同源判定
+        defect.put("requiresLlmScreening", DefectScreeningPolicy.requiresLlmScreening(
+                vulnerability.getType(), vulnerability.getDiscoverySource()));
         // TODO-159：VARIANT_OF 锚行变体数（合并开关开启的列表口径填充；null=无变体）
         defect.put("variantCount", vulnerability.getVariantCount());
         defect.put("degradationReason", vulnerability.getDegradationReason());
@@ -184,6 +193,10 @@ public class DefectController {
         // TODO-138：Web 输入源标记——此白名单遗漏曾导致列表行不带标记，前端全按 UNKNOWN、筛选「有 Web 输入源」恒空
         defect.put("inputSourceMark", vulnerability.getInputSourceMark());
         defect.put("inputSourceCategories", vulnerability.getInputSourceCategories());
+        // HTTP 请求面板兜底：入口清单路由事实（无请求包时生成未验证路由模板）+ 请求包可得性状态码。
+        // 轻量字段（每行至多 32 条路由、一个状态串），随列表行下发，各复用页面不必再逐行取详情。
+        defect.put("routeEvidence", vulnerability.getRouteEvidence());
+        defect.put("httpRequestStatus", vulnerability.getHttpRequestStatus());
         return defect;
     }
 
@@ -255,6 +268,9 @@ public class DefectController {
             body.put("aiAuditConclusion", vulnerability.getAiAuditConclusion());
             body.put("reviewReasonCode", extractReviewReasonCode(vulnerability.getAiAuditResult()));
             body.put("httpRequests", vulnerability.getHttpRequests());
+            // 选中行的请求包可得性状态与路由事实随详情一并下发（面板无包时按原因说明 / 路由模板兜底）
+            body.put("httpRequestStatus", vulnerability.getHttpRequestStatus());
+            body.put("routeEvidence", vulnerability.getRouteEvidence());
             return ResponseEntity.ok(body);
         } catch (Exception e) {
             logger.warn("Fetch audit detail failed for defect {}: {}", id, e.getMessage());
@@ -302,6 +318,12 @@ public class DefectController {
             return AnalysisEngineCodes.normalize(config.getEngine());
         }
         return AnalysisEngineCodes.INTERNAL;
+    }
+
+    /** 项目 AI 审计总开关（NULL 按开启，与 ProjectConfigServiceImpl 读取归一化同口径）。 */
+    private boolean isAiAuditEnabled(Long projectId) {
+        ProjectConfigDTO config = projectConfigService.getProjectConfigByProjectId(projectId);
+        return config == null || !Boolean.FALSE.equals(config.getAiAuditEnabled());
     }
 
     private Long resolveTaskId(Long projectId, Long taskId, String engine) {

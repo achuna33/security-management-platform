@@ -61,6 +61,9 @@ public class OrderService {
         if (address == null) {
             throw new BizException(ErrorCode.PARAM_INVALID, "收货地址不存在");
         }
+        if (!uid.equals(address.getUid())) {
+            throw new BizException(ErrorCode.NO_ACCESS, "收货地址不属于当前用户");
+        }
 
         OrderMain order = new OrderMain();
         order.setOrderNo(nextOrderNo());

@@ -2,6 +2,7 @@
  * 入口巡检呈现层类型（呈现设计 §7.3/PR-H2）——对应后端
  * /api/ai-audit/entry-patrol/jobs/{jobId}/results 响应行与批次摘要。
  */
+import type { PatrolCoverageInfo } from './patrolCoverage';
 
 export type PatrolVerdict = 'confirmed' | 'rejected' | 'review' | 'skipped' | 'failed';
 
@@ -121,6 +122,14 @@ export type PatrolJobSummary = {
   budgetUsed?: number;
   /** 快照阈值（null = 不限量） */
   budgetLimit?: number | null;
+  /** 覆盖口径（TODO-227 / W1）：清单总数 = 已审 + 复用 + 未纳入；旧批次摘要无此字段 */
+  coverage?: PatrolCoverageInfo;
+  /** TODO-228 / W4-2：供应商配额耗尽而暂停（可续跑）时的缓审入口数、原因与供应商给出的重置时刻（epoch ms） */
+  deferred?: number;
+  /** 暂停标志位（后端写整型 1——fastjson2 2.0.41 对 Map 内布尔值的并发写出不安全） */
+  paused?: boolean | number;
+  pauseReason?: string | null;
+  resumeAt?: number | null;
 };
 
 /** 解析 resultSummary（旧摘要非 JSON 时返回 null，调用方降级） */

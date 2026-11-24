@@ -88,6 +88,10 @@ public class EntryPatrolJob {
     }
 
     public enum JobStatus {
-        pending, running, success, failed, cancelled
+        pending, running, success, failed, cancelled,
+        /** TODO-227 / W1：批次跑完但覆盖不完整（清单里有入口未纳入、有入口失败或缓审）。终态。 */
+        partial,
+        /** TODO-228 / W4-2：供应商配额耗尽，批次暂停（可续跑：POST /jobs/{id}/resume）。 */
+        paused
     }
 }

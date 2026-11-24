@@ -17,6 +17,16 @@ export const normalizeDiscoverySource = (source?: string | null): DiscoverySourc
   const value = (source ?? '').trim().toUpperCase();
   return value === 'LLM' || value === 'HYBRID' ? value : 'SAST';
 };
+
+/**
+ * TODO-226 / W0-3：漏洞列表页的数据范围说明。后端分页视图并入巡检行后
+ * （ai.audit.defect-view-union-patrol-enabled），"仅展示当前扫描任务结果"不再准确；
+ * 前端不知道开关状态，按已加载行里是否出现 LLM 来源行判断（HYBRID 主行已计入任务结果）。
+ */
+export const describeDefectScope = (items: ReadonlyArray<{ discoverySource?: string | null }>): string =>
+  items.some((item) => normalizeDiscoverySource(item.discoverySource) === 'LLM')
+    ? '当前扫描任务结果 + 入口巡检发现'
+    : '仅展示当前扫描任务结果';
 /**
  * TODO-138 Web 输入源标记（攻击者可控性分层）：
  * WEB=污点数据源自 HTTP 请求面（参数/路径变量/请求体/Header/Cookie/上传）；
@@ -55,6 +65,11 @@ export type DefectFilterable = {
   inputSourceMark?: string | null;
   /** TODO-159：发现来源（SAST/LLM/HYBRID；null/缺省按 SAST 口径） */
   discoverySource?: string | null;
+  /**
+   * 是否「需 LLM 鉴别的 SAST 候选」（控制缺失型：越权/鉴权绕过等，SAST 文本级检测器产出）。
+   * 后端下发（DefectScreeningPolicy，与 AI 审计准入旁路同源）；null/缺省按否。
+   */
+  requiresLlmScreening?: boolean | null;
 };
 
 export type DefectFilterState = {
@@ -191,6 +206,59 @@ export const classifyAiConclusion = (record: DefectFilterable): AiConclusionFilt
   return 'pending';
 };
 
+/** 漏洞甄别结论：是漏洞 / 不是漏洞 / 待甄别（未审查、待人工复核、结论待解析）。 */
+export type ScreeningVerdict = 'vulnerable' | 'not_vulnerable' | 'staged';
+/** 判定依据：AI（LLM 审计结论）/ HUMAN（人工处置状态）/ null（尚无判定）。 */
+export type ScreeningBasis = 'AI' | 'HUMAN' | null;
+/**
+ * 展示面模式：results=结果视图（漏洞列表、发现看板），workbench=缺陷审计页工作区
+ * （重审与人工判定的唯一入口，保留全量）。
+ */
+export type ScreeningMode = 'results' | 'workbench';
+
+export type DefectScreeningOptions = {
+  /** 项目 AI 审计总开关（aiAuditEnabled）：LLM 能力是否开启 */
+  aiAuditEnabled: boolean;
+  mode: ScreeningMode;
+};
+
+/**
+ * 漏洞甄别口径（后端同源判定见 DefectScreeningPolicy）：
+ * - 人工处置优先：处置状态即判定结论——「已确认」=是漏洞、「误报」=不是漏洞；
+ *   人工判定是最终裁量，可把「需要人工复核」收敛为是/不是；
+ * - 否则取 AI 审计结论（存在漏洞 / 不是漏洞，含代码豁免）；
+ * - 其余（未审查、待人工复核、结论待解析）均为待甄别。
+ */
+export const screeningOf = (record: DefectFilterable): { verdict: ScreeningVerdict; by: ScreeningBasis } => {
+  const status = record.status || 'open';
+  if (status === 'confirmed') return { verdict: 'vulnerable', by: 'HUMAN' };
+  if (status === 'false_positive') return { verdict: 'not_vulnerable', by: 'HUMAN' };
+  const conclusion = classifyAiConclusion(record);
+  if (conclusion === 'vulnerable') return { verdict: 'vulnerable', by: 'AI' };
+  if (conclusion === 'not_vulnerable') return { verdict: 'not_vulnerable', by: 'AI' };
+  return { verdict: 'staged', by: null };
+};
+
+/** 人工判定行的结论标签（「AI 结论」列对人工处置过的行改显示判定依据）。 */
+export const HUMAN_SCREENING_LABELS: Record<'vulnerable' | 'not_vulnerable', string> = {
+  vulnerable: '是漏洞（人工确认）',
+  not_vulnerable: '不是漏洞（人工判定）',
+};
+
+/** 待甄别的 AI 结论筛选项——LLM 开启时结果视图不再出现这些条目，选项随之隐藏。 */
+export const STAGED_AI_CONCLUSION_FILTERS: AiConclusionFilter[] = ['uncertain', 'pending', 'unaudited'];
+
+/**
+ * 条目在给定开关与展示面下是否展示：
+ * - LLM 未开启：需 LLM 鉴别的 SAST 候选不展示——SAST 判不了这类问题，展示即误导；
+ * - LLM 开启：结果视图只显示已鉴别（是/不是漏洞）；工作区保留全量。
+ */
+export const passesScreening = (record: DefectFilterable, options: DefectScreeningOptions): boolean => {
+  if (!options.aiAuditEnabled) return !record.requiresLlmScreening;
+  if (options.mode === 'workbench') return true;
+  return screeningOf(record).verdict !== 'staged';
+};
+
 export const coerceHit = (hit: unknown): boolean | undefined => {
   if (hit === true || hit === 1 || hit === '1' || hit === 'true') return true;
   if (hit === false || hit === 0 || hit === '0' || hit === 'false') return false;
@@ -231,7 +299,8 @@ export const countActiveDefectFilters = (filters: DefectFilterState): number => 
 
 export const filterDefects = <T extends DefectFilterable>(
   defects: T[],
-  filters: DefectFilterState
+  filters: DefectFilterState,
+  screening?: DefectScreeningOptions
 ): T[] => {
   const keyword = filters.keyword.trim().toLowerCase();
   const severitySet = new Set(filters.severities.map((s) => s.toUpperCase()));
@@ -243,6 +312,8 @@ export const filterDefects = <T extends DefectFilterable>(
   const discoverySourceSet = new Set(filters.discoverySources);
 
   return defects.filter((item) => {
+    // 甄别口径先于用户筛选：被口径隐藏的条目不参与任何筛选维度
+    if (screening && !passesScreening(item, screening)) return false;
     const ruleType = item.ruleType || item.type || '';
     if (ruleTypeSet.size > 0 && !ruleTypeSet.has(ruleType)) return false;
     if (severitySet.size > 0 && !severitySet.has((item.severity || '').toUpperCase())) return false;

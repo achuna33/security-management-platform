@@ -117,6 +117,16 @@ public class FindingEvidencePersistenceService {
     }
 
     /**
+     * 不属于任何扫描任务的 Agent 发现（入口巡检及其深审、情报、范围审计）：没有"重扫先删后插"
+     * 这一层去重，只能按指纹幂等。带扫描任务的发现与 SAST 引擎产物保持新插；引擎留空按历史
+     * 默认引擎处理，不改变既有调用方的行为。
+     */
+    static boolean isTasklessAgentFinding(UnifiedFinding finding) {
+        String engine = StringUtils.hasText(finding.getEngine()) ? finding.getEngine() : "INTERNAL_FAST";
+        return finding.getAuditTaskId() == null && !AnalysisEngineCodes.isSastEngine(engine);
+    }
+
+    /**
      * T1/TODO-148：带扫描级 AI 结论回填索引的版本——落库循环内逐 finding 零回填 SELECT。
      * restoreIndex 可空（等价旧行为，走逐行查询）。
      */
@@ -145,13 +155,19 @@ public class FindingEvidencePersistenceService {
             } else {
                 aiConclusionBackupService.restoreInto(finding.getProjectId(), dto.getFindingFingerprint(), dto);
             }
-            vulnerabilityId = vulnerabilityService.addVulnerabilityReturnId(dto, finding.getAuditTaskId());
+            // 不属于扫描任务的 Agent 发现按指纹幂等；扫描产物（先删后插去重）与带任务的发现照常新插
+            vulnerabilityId = isTasklessAgentFinding(finding)
+                    ? vulnerabilityService.saveTasklessLlmFinding(dto)
+                    : vulnerabilityService.addVulnerabilityReturnId(dto, finding.getAuditTaskId());
             finding.setVulnerabilityId(vulnerabilityId);
         }
 
+        // 定位键含 projectId：任务无关的 Agent 发现（巡检 / 范围审计）runId 是常量、findingKey 只含
+        // 项目内相对路径，不带项目会让同源码的多个项目互相改挂对方的证据行。
         FindingEvidence evidence = findingEvidenceRepository
-                .findFirstByAnalysisRunIdAndFindingFingerprintAndEngineOrderByIdAsc(
-                        runId, fingerprint, defaultText(finding.getEngine(), "INTERNAL_FAST"))
+                .findFirstByProjectIdAndAnalysisRunIdAndFindingFingerprintAndEngineOrderByIdAsc(
+                        finding.getProjectId(), runId, fingerprint,
+                        defaultText(finding.getEngine(), "INTERNAL_FAST"))
                 .orElseGet(FindingEvidence::new);
         evidence.setAnalysisRunId(runId);
         evidence.setProjectId(finding.getProjectId());
@@ -339,6 +355,59 @@ public class FindingEvidencePersistenceService {
             return 0;
         }
         return backfilled.size();
+    }
+
+    /**
+     * 给既有漏洞行的证据行补挂请求包（统一口径 {@code finding.httpRequests}）。深审覆写分支用：
+     * 一审落库时还没有深审结果，深审确认后把归一化的 pocRequest 写回该行在本项目的证据行，
+     * 与深审新建分支（{@link UnifiedFinding#getHttpRequests()} 随证据包落库）同口径。
+     *
+     * <p>只补不改：证据行已有请求包的不覆盖；报文经 {@link HttpRequestSanitizer} 脱敏后才入库。
+     * 证据行缺失 / 信封损坏 / 落库失败只告警不抛——读侧仍可按
+     * {@code entry_patrol_results.deep_result_json} 查询期派生。</p>
+     *
+     * @return 补挂成功的证据行数
+     */
+    @Transactional
+    public int attachHttpRequestsToVulnerabilityEvidence(Long projectId, Long vulnerabilityId,
+                                                         List<Map<String, Object>> packets) {
+        if (projectId == null || vulnerabilityId == null || packets == null || packets.isEmpty()) {
+            return 0;
+        }
+        List<Map<String, Object>> sanitized = HttpRequestSanitizer.sanitizePackets(packets).getPackets();
+        if (sanitized.isEmpty()) {
+            return 0;
+        }
+        List<FindingEvidence> changed = new java.util.ArrayList<FindingEvidence>();
+        try {
+            for (FindingEvidence row : findingEvidenceRepository
+                    .findByProjectIdAndVulnerabilityIdOrderByIdAsc(projectId, vulnerabilityId)) {
+                if (row == null || !StringUtils.hasText(row.getEvidenceJson())) {
+                    continue;
+                }
+                com.fasterxml.jackson.databind.JsonNode root = objectMapper.readTree(row.getEvidenceJson());
+                com.fasterxml.jackson.databind.JsonNode finding = root == null ? null : root.get("finding");
+                if (!(root instanceof com.fasterxml.jackson.databind.node.ObjectNode)
+                        || finding == null || !finding.isObject()) {
+                    continue;
+                }
+                com.fasterxml.jackson.databind.JsonNode existing = finding.get("httpRequests");
+                if (existing != null && existing.isArray() && existing.size() > 0) {
+                    continue;
+                }
+                ((com.fasterxml.jackson.databind.node.ObjectNode) finding)
+                        .set("httpRequests", objectMapper.valueToTree(sanitized));
+                row.setEvidenceJson(objectMapper.writeValueAsString(root));
+                changed.add(row);
+            }
+            if (!changed.isEmpty()) {
+                findingEvidenceRepository.saveAll(changed);
+            }
+        } catch (Exception e) {
+            log.warn("[深审覆写] 证据行补挂请求包失败 vulnerabilityId={} reason={}", vulnerabilityId, e.getMessage());
+            return 0;
+        }
+        return changed.size();
     }
 
     /**

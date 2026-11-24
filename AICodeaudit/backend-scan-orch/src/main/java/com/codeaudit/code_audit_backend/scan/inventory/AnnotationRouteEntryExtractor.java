@@ -95,8 +95,26 @@ public final class AnnotationRouteEntryExtractor {
     private static final Set<String> CONTROL_PLANE_METHOD_ANNOTATIONS = new HashSet<String>(Arrays.asList(
             "Bean", "DubboService", "RpcService"));
 
-    /** 提取一个源文件的全部入口（解析失败返回空清单并计数由调用方处理）。 */
+    /** 提取一个源文件的全部入口（解析失败返回空清单并计数由调用方处理）。默认口径打分。 */
     public static List<EntryRecord> extract(String source, String filePath) {
+        return extract(source, filePath, false);
+    }
+
+    /**
+     * 同上；{@code scoringV2} 为 true 时按 TODO-227 / W1 修正口径重算画像与优先级
+     * （{@link EntryScoring#applyV2}），false 时行为与两参重载逐字节一致。
+     */
+    public static List<EntryRecord> extract(String source, String filePath, boolean scoringV2) {
+        List<EntryRecord> records = extract0(source, filePath);
+        if (scoringV2) {
+            for (EntryRecord record : records) {
+                EntryScoring.applyV2(record);
+            }
+        }
+        return records;
+    }
+
+    private static List<EntryRecord> extract0(String source, String filePath) {
         List<EntryRecord> records = new ArrayList<EntryRecord>();
         if (source == null || source.trim().isEmpty()) {
             return records;
@@ -499,6 +517,13 @@ public final class AnnotationRouteEntryExtractor {
             boolean idLike = lower.equals("id") || lower.endsWith("id") || lower.endsWith("uid");
             if (idLike) {
                 profile.setTakesExternalId(true);
+            }
+            // TODO-227 / W1：路径变量形参名入清单（纯事实；默认口径不计分，scoring-v2 消费）
+            if ("PathVariable".equals(bindingAnnotation.getNameAsString())
+                    || "PathParam".equals(bindingAnnotation.getNameAsString())) {
+                if (!profile.getPathBoundParams().contains(name)) {
+                    profile.getPathBoundParams().add(name);
+                }
             }
             if (lower.contains("role") || lower.contains("authority") || lower.contains("priv")) {
                 profile.setTakesRoleParam(true);

@@ -115,6 +115,14 @@ public class EntryPatrolDeepAuditService {
     @Value("${ai.audit.entry-patrol.deep-audit-max-rounds:3}")
     private int deepMaxRounds;
 
+    /** TODO-227 / W2：深审提示词同样附制品配置清单段（与一审共用开关）。默认 false=不变。 */
+    @Value("${ai.audit.entry-patrol.config-discovery-enabled:false}")
+    private boolean configDiscoveryEnabled;
+
+    /** TODO-228 / W4-1：深审同样接入末轮收割与答案格式校验器（与一审共用开关）。默认 false=现状。 */
+    @Value("${ai.audit.entry-patrol.harvest-enabled:false}")
+    private boolean harvestEnabled;
+
     private static final int MAX_ENTRY_SOURCE_CHARS = 24 * 1024;
     private static final int MAX_CHAIN_FILE_CHARS = 8 * 1024;
     private static final int MAX_CHAIN_FILES = 6;
@@ -269,6 +277,11 @@ public class EntryPatrolDeepAuditService {
             AgentGraphRunner runner = new AgentGraphRunner(
                     new SkillEngineStreamingTurnRunner(skillEngineInvoker), toolbox);
             runner.setMaxToolOutputChars(PiScenePolicy.INSPECTION_TOOL_OUTPUT_MAX_CHARS);
+            if (harvestEnabled) {
+                runner.setFinalTurnHarvest(true);
+                runner.setAnswerValidator(answer -> answer != null && !answer.trim().isEmpty()
+                        && !DeepAuditAnswerParser.parse(answer).isParseFailed());
+            }
             // TODO-212/PR-F（TODO-218）：迭代深审——handoff 未 complete 且未达轮上限时续轮
             // （每轮全新上下文，只传任务重述 + 上一轮 handoff；轮内传输失败仍按旧 3 次重试）。
             int maxRounds = Math.max(1, deepMaxRounds);
@@ -281,6 +294,10 @@ public class EntryPatrolDeepAuditService {
                 String userPrompt = round == 1
                         ? EntryPatrolDeepAuditPrompts.buildDeepUserPrompt(row, entrySource, chainText)
                         : EntryPatrolDeepAuditPrompts.buildDeepContinuationPrompt(row, handoffJson);
+                if (round == 1 && configDiscoveryEnabled) {
+                    userPrompt = com.codeaudit.code_audit_backend.audit.ai.ArtifactConfigSections
+                            .append(userPrompt, session);
+                }
                 outcome = null;
                 for (int attempt = 0; attempt < 3 && outcome == null; attempt++) {
                     try {
@@ -411,22 +428,21 @@ public class EntryPatrolDeepAuditService {
         return null;
     }
 
-    /** BYPASS_CONFIRMED 的台账升级：confirmed 行覆写既有漏洞结论；review 行新建漏洞。 */
+    /**
+     * BYPASS_CONFIRMED 的台账升级：confirmed 行覆写既有漏洞结论；review 行新建漏洞。
+     * TODO-226：结论列一律写规范值「存在漏洞！」，根因/触发/PoC 进 description——
+     * 此前拼进结论列的长文本被读侧判为非终局、归并成「需要人工复核」。
+     */
     private Long escalate(Long projectId, EntryPatrolResult row, DeepAuditAnswerParser.Parsed parsed) {
-        String conclusion = "存在漏洞（深审确认：未授权可绕过）——" + firstLine(parsed.getRootCause())
-                + "；触发: " + triggerBrief(parsed) + "；PoC: " + brief(parsed.getPocRequest(), 200);
         if (row.getVulnerabilityId() != null) {
-            try {
-                vulnerabilityRepository.findById(row.getVulnerabilityId()).ifPresent(v -> {
-                    v.setAiAuditConclusion(conclusion);
-                    vulnerabilityRepository.save(v);
-                });
-                return row.getVulnerabilityId();
-            } catch (Exception e) {
-                log.warn("[EntryPatrolDeep] 既有漏洞结论覆写失败 vulnId={} reason={}",
-                        row.getVulnerabilityId(), e.getMessage());
-                return row.getVulnerabilityId();
-            }
+            PatrolConclusionWriter.markDeepConfirmed(vulnerabilityRepository, row.getVulnerabilityId(),
+                    parsed.getRootCause(), triggerBrief(parsed), parsed.getPocRequest());
+            // 与新建分支同口径：请求包进统一口径 finding.httpRequests（补挂到一审落库的证据行）。
+            // 深审结果本体另存 entry_patrol_results.deep_result_json，读侧亦可查询期派生。
+            findingPersistenceService.attachHttpRequestsToVulnerabilityEvidence(row.getProjectId(),
+                    row.getVulnerabilityId(), com.codeaudit.code_audit_backend.audit.ai.HttpRequestPacketNormalizer
+                            .toPacket(parsed.getPocRequest()));
+            return row.getVulnerabilityId();
         }
         // review 行原本不落漏洞表：深审确认后新建（findingKey 带 deep 段防与第一段指纹冲突）
         try {
@@ -440,14 +456,18 @@ public class EntryPatrolDeepAuditService {
             finding.setType(row.getCategory() != null ? row.getCategory() : "AUTH_BYPASS");
             finding.setSeverity("HIGH");
             finding.setTitle("深审确认: 未授权可绕过 @ " + row.getMethodName());
-            finding.setDescription(parsed.getRootCause() + "\n触发参数: " + triggerBrief(parsed)
-                    + "\nPoC: " + parsed.getPocRequest());
+            finding.setDescription(parsed.getRootCause() + "\n" + PatrolConclusionWriter.DEEP_DETAIL_MARKER + " "
+                    + triggerBrief(parsed) + "\nPoC: " + parsed.getPocRequest());
             finding.setRecommendation(parsed.getFixSuggestions());
             finding.setFile(row.getFilePath());
             finding.setLine(row.getLineNumber());
             finding.setMethodName(row.getMethodName());
             finding.setProofStatus(FindingVerdict.CANDIDATE);
             finding.setConfidenceScore(0.8d);
+            // 请求包进统一口径 finding.httpRequests（随证据包持久化）：读侧只认 finding.httpRequests
+            // 与 aiAuditResult.poc_http_request，此前 pocRequest 只进 patrolEvidence，面板取不到。
+            finding.setHttpRequests(com.codeaudit.code_audit_backend.audit.ai.HttpRequestPacketNormalizer
+                    .toPacket(parsed.getPocRequest()));
             Map<String, Object> ev = new LinkedHashMap<String, Object>();
             ev.put("deepVerdict", DeepAuditAnswerParser.VERDICT_BYPASS_CONFIRMED);
             ev.put("rootCause", parsed.getRootCause());
@@ -457,12 +477,8 @@ public class EntryPatrolDeepAuditService {
             ev.put("sourceVerdict", row.getVerdict());
             finding.setPatrolEvidence(ev);
             Long vulnId = findingPersistenceService.persist("entry-patrol-deep", finding, null, true);
-            if (vulnId != null) {
-                vulnerabilityRepository.findById(vulnId).ifPresent(v -> {
-                    v.setAiAuditConclusion(conclusion);
-                    vulnerabilityRepository.save(v);
-                });
-            }
+            // 新建行的 description 已含根因/触发参数/PoC，这里只置结论规范值
+            PatrolConclusionWriter.markConfirmed(vulnerabilityRepository, vulnId);
             return vulnId;
         } catch (Exception e) {
             log.warn("[EntryPatrolDeep] 深审发现新建漏洞失败 entry={} reason={}",
@@ -666,14 +682,6 @@ public class EntryPatrolDeepAuditService {
         }
         String flat = text.replace("\n", " ").replace("\r", "");
         return flat.length() <= max ? flat : flat.substring(0, max) + "…";
-    }
-
-    private static String firstLine(String text) {
-        if (text == null) {
-            return "";
-        }
-        String flat = text.replace("\n", " ").replace("\r", "");
-        return flat.length() <= 160 ? flat : flat.substring(0, 160);
     }
 
     private static Map<String, Object> summaryOf(int candidates, String message) {

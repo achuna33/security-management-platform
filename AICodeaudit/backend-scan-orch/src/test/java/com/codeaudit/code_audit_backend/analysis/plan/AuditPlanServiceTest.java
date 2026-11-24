@@ -4,6 +4,7 @@ import com.codeaudit.code_audit_backend.model.AuditPlanEntity;
 import com.codeaudit.code_audit_backend.model.AuditPlanUnitEntity;
 import com.codeaudit.code_audit_backend.repository.AuditPlanRepository;
 import com.codeaudit.code_audit_backend.repository.AuditPlanUnitRepository;
+import com.codeaudit.code_audit_backend.service.Neo4jService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -11,13 +12,18 @@ import org.mockito.ArgumentCaptor;
 
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -231,5 +237,46 @@ class AuditPlanServiceTest {
         List<AuditPlanUnitEntity> all = service.pendingScopeUnits(1L, 10);
         assertEquals(3, all.size());
         assertEquals("diff:1", all.get(2).getUnitKey());
+    }
+
+    /**
+     * INV-P6（TODO-227 / W3）：审计计划里的 ENTRYPOINT 单元必须 100% 属于本项目。
+     * 图里同时存在多个项目的入口时，为项目 7 建的计划不得混入项目 9 的入口。
+     */
+    @Test
+    void STRUCTURED模式_ENTRYPOINT单元只取本项目_不混入其他项目入口() {
+        Neo4jService graph = mock(Neo4jService.class);
+        AuditPlanService withGraph = new AuditPlanService(planRepository, unitRepository,
+                new ObjectMapper(), graph, null, null);
+        // 多项目图夹具：带 projectId 参数的查询按项目过滤，无参查询返回全图
+        Map<String, Object> mine = new HashMap<String, Object>();
+        mine.put("methodKey", "proj7.OrderController#detail");
+        mine.put("logicalId", "proj7.OrderController#detail");
+        mine.put("type", "http");
+        Map<String, Object> theirs = new HashMap<String, Object>();
+        theirs.put("methodKey", "proj9.OtherController#run");
+        theirs.put("logicalId", "proj9.OtherController#run");
+        theirs.put("type", "http");
+        when(graph.executeQuery(anyString())).thenReturn(Arrays.asList(mine, theirs));
+        when(graph.executeQuery(anyString(), anyMap())).thenAnswer(invocation -> {
+            Map<String, Object> params = invocation.getArgument(1);
+            Object projectId = params == null ? null : params.get("projectId");
+            if (Long.valueOf(7L).equals(projectId)) {
+                return Collections.singletonList(mine);
+            }
+            return Long.valueOf(9L).equals(projectId)
+                    ? Collections.singletonList(theirs) : Collections.<Map<String, Object>>emptyList();
+        });
+        when(planRepository.findFirstByProjectIdAndSceneAndStatusOrderByIdDesc(any(), anyString(), anyString()))
+                .thenReturn(Optional.empty());
+
+        withGraph.beginOrMerge(7L, "defect_audit", AuditPlanService.MODE_STRUCTURED,
+                Collections.<AuditPlanUnit>emptyList());
+
+        ArgumentCaptor<AuditPlanUnitEntity> saved = ArgumentCaptor.forClass(AuditPlanUnitEntity.class);
+        verify(unitRepository, atLeastOnce()).save(saved.capture());
+        assertEquals(Collections.singleton("proj7.OrderController#detail"),
+                saved.getAllValues().stream().map(AuditPlanUnitEntity::getUnitKey).collect(Collectors.toSet()),
+                "计划只应包含本项目入口单元");
     }
 }

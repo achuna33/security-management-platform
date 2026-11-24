@@ -90,7 +90,9 @@ public final class ArchiveSearchTools {
                 }
                 Map<String, List<ProjectArchiveSession.GrepHit>> hits;
                 try {
-                    hits = session.grepSourceLinesMulti(tokens, MAX_HITS_PER_PATTERN);
+                    // TODO-227 / W2：配置可发现开关开启时扫描面并入配置类条目（yml/properties/xml）
+                    hits = session.grepSourceLinesMulti(tokens, MAX_HITS_PER_PATTERN,
+                            ProjectArchiveSession.isConfigDiscoveryEnabled());
                 } catch (Exception e) {
                     return "检索失败: " + e.getMessage();
                 }
@@ -102,7 +104,8 @@ public final class ArchiveSearchTools {
                         Map<String, List<ProjectArchiveSession.GrepHit>> regexHits =
                                 session.grepSourceLinesRegex(regexPatterns, MAX_HITS_PER_PATTERN,
                                         System.currentTimeMillis()
-                                                + SecurityConfigPatternLibrary.REGEX_SCAN_DEADLINE_MILLIS);
+                                                + SecurityConfigPatternLibrary.REGEX_SCAN_DEADLINE_MILLIS,
+                                        ProjectArchiveSession.isConfigDiscoveryEnabled());
                         for (Map.Entry<String, List<ProjectArchiveSession.GrepHit>> e
                                 : regexHits.entrySet()) {
                             if (!e.getValue().isEmpty()) {
@@ -286,7 +289,8 @@ public final class ArchiveSearchTools {
                 if (offset < 0 || offset > 20000) {
                     throw new IllegalArgumentException("INVALID_OFFSET");
                 }
-                List<String> inventory = session.listSourceTextEntryPaths(20001);
+                // TODO-227 / W2：清单来源随配置可发现开关并入配置类条目（开关关闭=源码口径不变）
+                List<String> inventory = session.listSearchableTextEntryPaths(20001);
                 boolean limited = inventory.size() > 20000;
                 List<String> matches = new ArrayList<String>();
                 for (String path : inventory.subList(0, Math.min(20000, inventory.size()))) {
@@ -388,7 +392,8 @@ public final class ArchiveSearchTools {
                     hits = session.grepSourceLinesRegex(
                             java.util.Collections.singletonList(pattern),
                             MAX_GREP_SOURCE_HITS,
-                            System.currentTimeMillis() + GREP_SOURCE_DEADLINE_MILLIS);
+                            System.currentTimeMillis() + GREP_SOURCE_DEADLINE_MILLIS,
+                            ProjectArchiveSession.isConfigDiscoveryEnabled());
                 } catch (Exception e) {
                     return "检索失败: " + e.getMessage();
                 }

@@ -63,7 +63,8 @@ const PatrolSessionView: React.FC<Props> = ({ jobId, projectId, onViewCoverage }
         <Typography.Title level={5} style={{ margin: 0 }}>
           入口巡检批次 #{jobId}
         </Typography.Title>
-        <Tag color={running ? 'processing' : (job?.status === 'success' ? 'success' : 'default')}>
+        {/* partial（TODO-227 / W1）：批次跑完但覆盖不完整——有入口未纳入、失败或缓审 */}
+        <Tag color={running ? 'processing' : (job?.status === 'success' ? 'success' : (job?.status === 'partial' || job?.status === 'paused' ? 'warning' : 'default'))}>
           {job?.status ?? '…'}
         </Tag>
         {onViewCoverage && (

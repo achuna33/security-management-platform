@@ -4,15 +4,26 @@ export interface HttpRouteEvidence {
   routeHttpMethod?: string | string[] | null;
   entryLogicalId?: string | null;
   routeFramework?: string | null;
+  /** 入口清单路由事实（后端查询期解析，routeSource='entry-inventory'）；区别于引擎可达链。 */
+  routeSource?: string | null;
 }
 
 export interface HttpRequestRecord {
   id: string | number;
   vulnNo?: string | null;
   entryReach?: HttpRouteEvidence[] | null;
+  /** 入口清单路由事实：引擎没有产出 entryReach 时由后端按「文件+方法 / 调用图链首类+方法」解析。 */
+  routeEvidence?: HttpRouteEvidence[] | null;
   callGraph?: string | null;
   httpRequests?: Array<Record<string, unknown>> | null;
+  /** 请求包可得性状态码（后端 HttpRequestStatusCodes）；旧后端 / 未下发时缺省。 */
+  httpRequestStatus?: string | null;
+  /** 仅「是否已带全文」判定用：有全文的行不再拉审计详情。 */
+  aiAuditResult?: string | null;
 }
+
+/** 请求包来源（后端逐包标注）：巡检深审 / 跨流合并来源行；对话审计与扫描期证据包不带 origin。 */
+export type HttpRequestOrigin = 'patrol-deep' | 'merged-secondary';
 
 export interface HttpRequestTemplate {
   id: string;
@@ -20,7 +31,7 @@ export interface HttpRequestTemplate {
   requestText: string;
   method: string;
   path: string;
-  source: 'ai-packet' | 'route-evidence' | 'placeholder';
+  source: 'ai-packet' | 'route-evidence';
   missingFields: string[];
   entryLogicalId?: string;
   /** AVUL-SAST-00022004 整改：后端派生时校验请求行与入口清单权威路由不符的兜底标记。 */
@@ -29,13 +40,40 @@ export interface HttpRequestTemplate {
   /** 参数级校准：路径已对但参数名与入口形参（V2 参数事实）完全不相交。 */
   paramMismatch?: boolean;
   expectedParams?: string;
-  /** 一号多路径口径：POC 来源路径（vulnerability_audit_paths.id）；undefined=漏洞级顶层 poc。 */
+  /** 一号多路径口径：POC 来源路径（vulnerability_audit_paths.id）； undefined=漏洞级顶层 poc。 */
   pathId?: number;
   /** 来源路径键（与侧栏路径选择/路径级审计同构）——面板据此联动自动选包。 */
   pathKey?: string;
   /** 组会话派生桩沿代表路径补收的 POC——报文对应代表路径的入口，非本行路径。 */
   derivedFromRepresentative?: boolean;
+  /** 请求包来源；缺省为对话审计 / 扫描期证据包。 */
+  origin?: HttpRequestOrigin;
+  /** 平台补全了哪些形态（version / host / crlf）；缺省=原样。 */
+  normalized?: string[];
+  /** origin=merged-secondary 时的来源漏洞行 id。 */
+  sourceVulnerabilityId?: number;
+  /** origin=patrol-deep 时的巡检结果行 id。 */
+  patrolResultId?: number;
 }
+
+/**
+ * 请求包可得性状态说明（与后端 HttpRequestStatusCodes 一一对应，新增取值须同步）。
+ * 只在「没有请求包」时展示；有路由事实时另附一句模板来源说明。
+ */
+export const HTTP_REQUEST_STATUS_NOTES: Record<string, string> = {
+  ABSENT_ONE_STAGE: '入口巡检一审确认为漏洞；一审不采集请求包，该入口没有深审结果。',
+  ABSENT_DEEP_FAILED: '深审执行失败，没有产出请求包。',
+  ABSENT_DEEP_NOT_BYPASSABLE: '一审确认为漏洞，但深审结论为「不可绕过」，没有产出请求包；两个结论相左，建议人工复核。',
+  ABSENT_DEEP_NEEDS_REVIEW: '深审未确认可绕过（降为待复核），没有产出请求包。',
+  ABSENT_POC_MISSING: '深审已确认，但结果里没有可用的请求包。',
+  ABSENT_SCOPE_AUDIT: '范围审计确认为漏洞；该审计通道不产出请求包。',
+  ABSENT_MODEL_EMPTY: '对话审计确认为漏洞，但模型没有给出请求包（多为不涉及 HTTP 入口的类型）。',
+  ABSENT_NO_RESULT: '结论为「存在漏洞」，但没有对应的审计原文，无从取到请求包。',
+  NOT_CONFIRMED: 'AI 结论为「不是漏洞」，不提供请求包。',
+  REVIEW_PENDING: 'AI 结论为待复核，尚无请求包。',
+  NOT_AUDITED: '尚未进行 AI 审计，没有请求包。',
+};
+const STATUS_NOTE_UNKNOWN = '没有请求包，后端也没有给出原因说明。';
 
 const MAX_ROUTES = 32;
 const MAX_PATH = 2048;
@@ -45,7 +83,9 @@ const METHODS = new Set(['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIO
 const CONTROL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
 const ENCODED_CONTROL = /%(?:0[0-9a-f]|1[0-9a-f]|7f)/i;
 const UNKNOWN_METHOD = '{{method}}';
-const UNKNOWN_PATH = '{{request_path}}';
+/** 后端逐包可透传的来源标记与形态补全项（白名单：其余键一律不带进模板）。 */
+const PACKET_ORIGINS: readonly HttpRequestOrigin[] = ['patrol-deep', 'merged-secondary'];
+const PACKET_ADJUSTMENTS = ['version', 'host', 'crlf'];
 
 function object(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -72,6 +112,7 @@ function routeEvidence(record: HttpRequestRecord): HttpRouteEvidence[] {
     }
   };
   append(record.entryReach);
+  append(record.routeEvidence);
   if (typeof record.callGraph === 'string' && record.callGraph.length <= MAX_GRAPH) {
     try {
       const graph: unknown = JSON.parse(record.callGraph);
@@ -83,11 +124,26 @@ function routeEvidence(record: HttpRequestRecord): HttpRouteEvidence[] {
   return routes;
 }
 
+/**
+ * 双重转义兜底：模型把整条报文的换行二次转义（解析后为字面 \n/\" 序列且无任何真实换行）
+ * 时还原为真实换行，与后端 HttpRequestSanitizer.repairDoubleEscaped 同口径。混合形态
+ * （已含真实换行，JSON body 里可能嵌合法字面转义）不动，避免破坏报文正文。
+ */
+function repairDoubleEscapedText(text: string): string {
+  if (/[\r\n]/.test(text) || !/\\[nr]/.test(text)) return text;
+  return text
+    .replace(/\\r\\n/g, '\r\n')
+    .replace(/\\n/g, '\n')
+    .replace(/\\r/g, '\r')
+    .replace(/\\t/g, '\t')
+    .replace(/\\"/g, '"');
+}
+
 function aiPacketText(value: Record<string, unknown>): string | null {
   for (const key of ['raw', 'request', 'http', 'requestText', 'content']) {
     const raw = value[key];
     if (typeof raw === 'string' && raw.trim() && raw.length <= MAX_PACKET) {
-      const cleaned = raw.replace(/^\uFEFF/, '');
+      const cleaned = repairDoubleEscapedText(raw.replace(/^\uFEFF/, ''));
       return cleaned.trim() ? cleaned : null;
     }
   }
@@ -115,6 +171,14 @@ function aiPacketTemplates(record: HttpRequestRecord): HttpRequestTemplate[] {
     const path = match?.[2] || (typeof value.path === 'string' ? value.path : '');
     const pathId = typeof value.pathId === 'number' && Number.isFinite(value.pathId) ? value.pathId : undefined;
     const derived = value.derivedFromRepresentative === true;
+    // 来源与形态补全走白名单透传：未登记的取值、越界的补全项一律不带进模板
+    const origin = PACKET_ORIGINS.includes(value.origin as HttpRequestOrigin)
+      ? value.origin as HttpRequestOrigin : undefined;
+    const normalized = Array.isArray(value.normalized)
+      ? value.normalized.filter((item): item is typeof PACKET_ADJUSTMENTS[number] =>
+        typeof item === 'string' && PACKET_ADJUSTMENTS.includes(item)) : [];
+    const finiteId = (candidate: unknown): number | undefined =>
+      typeof candidate === 'number' && Number.isFinite(candidate) ? candidate : undefined;
     const suffix = pathId !== undefined ? ` · 路径#${pathOrderOf(pathId)}${derived ? '（代表）' : ''}` : '';
     const label = path ? `${method} ${path}${suffix}` : `HTTP 请求 ${result.length + 1}${suffix}`;
     const packet: HttpRequestTemplate = {
@@ -139,6 +203,12 @@ function aiPacketTemplates(record: HttpRequestRecord): HttpRequestTemplate[] {
         && value.pathKey.length <= 512 && !CONTROL.test(value.pathKey)
         ? { pathKey: value.pathKey } : {}),
       ...(derived ? { derivedFromRepresentative: true } : {}),
+      ...(origin ? { origin } : {}),
+      ...(normalized.length ? { normalized } : {}),
+      ...(finiteId(value.sourceVulnerabilityId) !== undefined
+        ? { sourceVulnerabilityId: finiteId(value.sourceVulnerabilityId) } : {}),
+      ...(finiteId(value.patrolResultId) !== undefined
+        ? { patrolResultId: finiteId(value.patrolResultId) } : {}),
     };
     result.push(packet);
   }
@@ -248,7 +318,20 @@ export function buildHttpRequestTemplates(record: HttpRequestRecord): HttpReques
         [...resolved.fields, ...(method === UNKNOWN_METHOD ? ['method'] : [])], route.entryLogicalId));
     }
   }
-  return result.length ? result : [template(record, UNKNOWN_METHOD, UNKNOWN_PATH, 'placeholder', ['method', 'request_path'])];
+  // 既没有请求包也没有可用的路由事实：返回空。此前这里兜一条「方法+路径」双占位的空模板，
+  // 看着像请求却什么都说明不了——面板改为按 httpRequestStatus 说明没有请求包的原因。
+  return result;
+}
+
+/**
+ * 没有请求包时的原因说明；已有请求包或状态码未知/未下发时返回 null。
+ * 状态码与说明一一对应（HTTP_REQUEST_STATUS_NOTES）；未登记的取值给通用说明。
+ */
+export function httpRequestStatusNote(record: HttpRequestRecord): string | null {
+  if (aiPacketTemplates(record).length) return null;
+  const status = typeof record.httpRequestStatus === 'string' ? record.httpRequestStatus.trim() : '';
+  if (!status || status === 'PACKET_AI' || status === 'PACKET_PATROL_DEEP') return null;
+  return `未产出请求包：${HTTP_REQUEST_STATUS_NOTES[status] ?? STATUS_NOTE_UNKNOWN}`;
 }
 
 export function httpRequestTemplateFilename(record: HttpRequestRecord, selected?: HttpRequestTemplate): string {
@@ -260,13 +343,20 @@ export function httpRequestTemplateFilename(record: HttpRequestRecord, selected?
 export function formatHttpRequestDownload(record: HttpRequestRecord, selected: HttpRequestTemplate): string {
   const current = buildHttpRequestTemplates(record).find(item => item.id === selected.id);
   if (!current || current.requestText !== selected.requestText) throw new Error('请求模板与当前漏洞不匹配');
-  const sourceLabel = current.source === 'ai-packet' ? 'AI 审计输出（未验证）'
-    : current.source === 'route-evidence' ? '已有路由证据' : '缺少路由证据，仅提供占位';
+  const sourceLabel = current.source === 'ai-packet'
+    ? current.origin === 'patrol-deep' ? '入口巡检深审输出（未验证）'
+      : current.origin === 'merged-secondary' ? `同入口合并行 #${current.sourceVulnerabilityId} 的审计输出（未验证）`
+      : 'AI 审计输出（未验证）'
+    : '入口路由（未验证模板）';
   const intro = current.source === 'ai-packet'
     ? '# AI 提供的 HTTP 请求包；平台未发送请求，不能作为已验证复现证据。\n'
     : '# 未验证的 HTTP 请求模板；未发送请求，不能作为漏洞复现或验证证据。\n';
+  const normalizedLabels: Record<string, string> = { version: 'HTTP 版本', host: 'Host 占位', crlf: 'CRLF 换行' };
   return intro
     + `# 来源：${sourceLabel}\n`
+    + (current.normalized && current.normalized.length
+      ? `# 平台补全（仅补形态，不改内容）：${current.normalized.map(item => normalizedLabels[item] ?? item).join('、')}\n`
+      : '')
     + (current.pathId !== undefined
       ? `# 路径归属：${current.derivedFromRepresentative ? '组会话代表路径补收' : '多路径之一'}（一号多路径，报文对应该路径入口）\n`
       : '')

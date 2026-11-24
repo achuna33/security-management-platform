@@ -1,0 +1,110 @@
+{
+  "_comment": "入口巡检落库回放夹具（TODO-231 / W8-3，CI 管线保真回归）。每个条目是一个入口的巡检结论原文（模型回答的 JSON 部分）；回放经真实编排器的 persistFinding（解析 → 落库 → 结论回写）写入 H2，不调用模型。全部为合成数据，不含任何真实项目信息。",
+  "entries": [
+    {
+      "logicalId": "OrderController.java#detail#42",
+      "filePath": "src/main/java/com/example/shop/order/OrderController.java",
+      "className": "OrderController",
+      "methodName": "detail",
+      "line": 42,
+      "route": "/api/orders/{id}",
+      "httpMethod": "GET",
+      "answer": {
+        "verdict": "存在漏洞",
+        "vuln_category": "IDOR",
+        "object_binding": "owner_missing",
+        "risk_evidence": "detail 方法以 @PathVariable id 直取订单并整单返回，服务层按主键查询后未与当前登录用户的归属比对，订单实体中的用户标识未参与查询条件；更换 id 即可读取归属其他账号的订单明细。",
+        "fix_suggestions": "查询条件加入当前登录用户标识，或在服务层比对订单归属后再返回数据。",
+        "defect_components": [
+          {
+            "title": "订单详情接口",
+            "code_ref": "OrderController.java:42",
+            "why": "入口直接以路径参数作为唯一查询条件，未约束数据归属",
+            "layer": "entry"
+          }
+        ]
+      }
+    },
+    {
+      "logicalId": "AdminController.java#disableUser#87",
+      "filePath": "src/main/java/com/example/shop/admin/AdminController.java",
+      "className": "AdminController",
+      "methodName": "disableUser",
+      "line": 87,
+      "route": "/api/admin/users/{id}/disable",
+      "httpMethod": "POST",
+      "answer": {
+        "verdict": "存在漏洞",
+        "vuln_category": "AUTH_BYPASS",
+        "authz_present": "否",
+        "authz_evidence": {
+          "layers": ["NOT_FOUND"],
+          "detail": "类与方法均无角色注解，拦截器注册表未覆盖 /api/admin/users/** 路径，方法体直接调用用户状态更新"
+        },
+        "ownership_binding": "否",
+        "client_trust_violation": "",
+        "risk_evidence": "disableUser 接口位于管理路径下，但类上没有角色注解，方法体内未校验调用者角色；拦截器注册表中没有覆盖该路径的规则，普通登录态请求即可调用并修改任意用户的状态字段。",
+        "fix_suggestions": "为管理路径统一注册角色拦截规则，并在方法入口校验调用者具备管理角色。",
+        "defect_components": [
+          {
+            "title": "用户禁用接口",
+            "code_ref": "AdminController.java:87",
+            "why": "管理操作入口没有角色校验",
+            "layer": "entry"
+          },
+          {
+            "title": "拦截器注册表",
+            "code_ref": "WebMvcConfig.java:31",
+            "why": "管理路径未纳入角色拦截规则",
+            "layer": "control"
+          }
+        ]
+      }
+    },
+    {
+      "logicalId": "CouponController.java#redeem#19",
+      "filePath": "src/main/java/com/example/shop/coupon/CouponController.java",
+      "className": "CouponController",
+      "methodName": "redeem",
+      "line": 19,
+      "route": "/api/coupons/redeem",
+      "httpMethod": "POST",
+      "answer": {
+        "verdict": "存在漏洞",
+        "vuln_category": "BUSINESS_LOGIC",
+        "risk_evidence": "redeem 方法先扣减库存字段、后写入核销记录，两步之间没有幂等键与状态前置校验；同一请求并发重放时库存字段可被多次扣减，且已核销券在记录写入前仍能再次通过状态判断。",
+        "fix_suggestions": "以券码作为幂等键加唯一约束，并把状态前置校验与扣减放在同一事务内以条件更新完成。",
+        "defect_components": [
+          {
+            "title": "优惠券核销接口",
+            "code_ref": "CouponController.java:19",
+            "why": "扣减与记录写入之间缺少幂等与状态前置条件",
+            "layer": "entry"
+          }
+        ]
+      }
+    },
+    {
+      "logicalId": "ProfileController.java#updateEmail#53",
+      "filePath": "src/main/java/com/example/shop/profile/ProfileController.java",
+      "className": "ProfileController",
+      "methodName": "updateEmail",
+      "line": 53,
+      "route": "/api/profile/email",
+      "httpMethod": "PUT",
+      "answer": {
+        "verdict": "不是漏洞",
+        "vuln_category": "",
+        "risk_evidence": "updateEmail 以会话中的用户标识定位记录，请求体中的 userId 字段未参与查询与更新条件；修改前校验了验证码并与会话绑定。",
+        "fix_suggestions": "",
+        "defect_components": []
+      }
+    }
+  ],
+  "deep": {
+    "logicalId": "OrderController.java#detail#42",
+    "rootCause": "订单查询服务只按主键取数，数据归属约束未下放到查询层。",
+    "triggerBrief": "登录任意账号后以其他账号的订单号请求详情接口",
+    "poc": "GET /api/orders/1002"
+  }
+}

@@ -1,6 +1,7 @@
 package com.codeaudit.code_audit_backend.controller;
 
 import com.codeaudit.code_audit_backend.analysis.AnalysisEngineCodes;
+import com.codeaudit.code_audit_backend.audit.ai.DefectScreeningPolicy;
 import com.codeaudit.code_audit_backend.dto.AddFindingCommentRequest;
 import com.codeaudit.code_audit_backend.dto.AssignFindingRequest;
 import com.codeaudit.code_audit_backend.dto.BatchUpdateFindingResult;
@@ -51,6 +52,7 @@ public class ProjectFindingController {
     private final FindingBackfillService findingBackfillService;
     private final FindingMergeService findingMergeService;
     private final ProjectConfigService projectConfigService;
+    private final com.codeaudit.code_audit_backend.repository.VulnerabilityRepository vulnerabilityRepository;
 
     @GetMapping("/ops-metrics")
     public ResponseEntity<OpsMetricsResponse> getOpsMetrics(
@@ -69,7 +71,45 @@ public class ProjectFindingController {
             @RequestParam(required = false) String severity,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "20") int size) {
-        return ResponseEntity.ok(findingQueryService.listFindings(projectId, kind, status, severity, page, size));
+        Map<String, Object> body = findingQueryService.listFindings(projectId, kind, status, severity, page, size);
+        markRequiresLlmScreening(body.get("items"));
+        // 漏洞甄别口径（DefectScreeningPolicy）：看板据此决定「需 LLM 鉴别的 SAST 候选」与
+        // 未鉴别条目是否展示；NULL 按开启，与 ProjectConfigServiceImpl 读取归一化同口径
+        ProjectConfigDTO config = projectConfigService.getProjectConfigByProjectId(projectId);
+        body.put("aiAuditEnabled", config == null || !Boolean.FALSE.equals(config.getAiAuditEnabled()));
+        return ResponseEntity.ok(body);
+    }
+
+    /**
+     * 台账甄别标记：当页台账行是否「需 LLM 鉴别的 SAST 候选」。台账实体不存漏洞类型，
+     * 按当页 findingId 批量回查漏洞行（任一链路行命中即算）——与编排器准入旁路同源判定。
+     */
+    @SuppressWarnings("unchecked")
+    private void markRequiresLlmScreening(Object items) {
+        if (!(items instanceof List)) {
+            return;
+        }
+        List<ProjectFindingDTO> dtos = (List<ProjectFindingDTO>) items;
+        java.util.Set<Long> findingIds = new java.util.HashSet<>();
+        for (ProjectFindingDTO dto : dtos) {
+            if (dto != null && dto.getId() != null) {
+                findingIds.add(dto.getId());
+            }
+        }
+        java.util.Set<Long> flagged = new java.util.HashSet<>();
+        if (!findingIds.isEmpty()) {
+            for (Object[] row : vulnerabilityRepository.findScreeningRowsByFindingIds(findingIds)) {
+                if (row != null && row[0] != null && DefectScreeningPolicy.requiresLlmScreening(
+                        (String) row[1], (String) row[2])) {
+                    flagged.add(((Number) row[0]).longValue());
+                }
+            }
+        }
+        for (ProjectFindingDTO dto : dtos) {
+            if (dto != null) {
+                dto.setRequiresLlmScreening(dto.getId() != null && flagged.contains(dto.getId()));
+            }
+        }
     }
 
     @GetMapping("/findings/pending-auto-close")

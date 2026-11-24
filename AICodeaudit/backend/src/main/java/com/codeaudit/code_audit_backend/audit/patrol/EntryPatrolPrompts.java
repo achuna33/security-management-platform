@@ -24,6 +24,9 @@ final class EntryPatrolPrompts {
             + "（SecurityConfig/拦截器/过滤器/web.xml/依赖清单），不得凭空假设全局防护存在或不存在——检索后下结论。"
             + "对相关控制枚举正常、查无记录、异常和可选实现分支，追踪返回值如何影响实际操作。\n"
             + "2. 资源约束：追踪输入标识、实际资源、执行主体、租户及父子关系如何绑定。"
+            + "分别回答两个事实：身份是否由服务端会话派生（ownership_binding）；"
+            + "被访问对象的归属是否逐对象与当前主体校验（object_binding：owner_checked=逐对象校验了属主，"
+            + "owner_missing=未校验属主或可按他人标识访问，not_applicable=无对象维度）。"
             + "通过 grep_source 发现真实业务、仓储和策略实现，再用 read_source_file 核查；"
             + "不限定文件命名或控制所在层级，不能只凭局部窗口或某种函数名判定。\n"
             + "3. 来源与业务约束：追踪字段、金额、状态和凭证的来源、用途、生命周期、校验与消费顺序。"
@@ -38,17 +41,71 @@ final class EntryPatrolPrompts {
             + "IDOR|SENSITIVE_DATA_EXPOSURE|SESSION_FIXATION|WEAK_PASSWORD|BUSINESS_LOGIC|INFORMATION_LEAK\","
             + "\"authz_present\":\"是|否|未知\",\"authz_evidence\":{\"layers\":[\"METHOD_ANNOTATION\",...],"
             + "\"detail\":\"引用具体文件/注解/配置行\"},\"ownership_binding\":\"是|否|未知\","
+            + "\"object_binding\":\"owner_checked|owner_missing|not_applicable|未知\","
             + "\"client_trust_violation\":\"是|否|未知\","
             + "\"control_effective\":\"是|否|未知（控制存在但可伪造/空转记否）\","
             + "\"risk_evidence\":\"风险论证（摘要，≤300字）\","
             + "\"defect_components\":[{\"title\":\"缺陷组件标题\",\"code_ref\":\"file.go:12\","
-            + "\"why\":\"该缺陷如何构成风险\"}],"
+            + "\"layer\":\"control|entry\",\"why\":\"该缺陷如何构成风险\"}],"
             + "\"evidence_refs\":[{\"kind\":\"code_ref|config_ref|contrast_ref|call_chain|http_packet|tool_trace\","
             + "\"ref\":\"file:line 或 检索式\",\"quote\":\"引用原文（≤200字）\",\"note\":\"该证据支撑什么论点\"}],"
             + "\"fix_suggestions\":\"修复建议（按防线分层）\"}\n"
-            + "defect_components 纪律：按实际论证逐项列出组成关系，每组件必须带 code_ref 定位，不预设数量。\n"
+            + "defect_components 纪律：按实际论证逐项列出组成关系，每组件必须带 code_ref 定位，不预设数量；"
+            + "每组件标注 layer：control=鉴权控制面组件（拦截器/过滤器/令牌与签名工具/安全配置），"
+            + "entry=入口及其业务实现。\n"
             + "evidence_refs 纪律：列出你检索/阅读到的关键证据（源码引用、安全配置检索、对照组入口），"
             + "contrast_ref 用于同项目内控制完备的对照入口——对照即证据。";
+
+    /** 内置方法论基线（开关关闭时的系统提示词；{@link #SYSTEM_PROMPT} 的别名，供对比与测试引用）。 */
+    static final String SYSTEM_PROMPT_BASE = SYSTEM_PROMPT;
+
+    /**
+     * TODO-230 / W7 方法论增量的插入锚：第 2 项（资源约束）的结尾句与「裁决纪律」段首。
+     * 增量只写「核对什么、如何输出」，不含漏洞结论性或倾向性用语（INV-P11）。
+     */
+    private static final String ITEM_2_ANCHOR =
+            "签名算法、session、参数化查询、事务或锁只能支持其实际证明的属性，不能替代其他约束。\n";
+    private static final String ADJUDICATION_ANCHOR = "裁决纪律：";
+
+    /** 第 2 项补充：声明式控制的实际执行路径。 */
+    static final String METHODOLOGY_V2_DECLARATIVE_CONTROL_PATH =
+            "声明式控制的实际执行路径：对以注解、切面或配置声明的控制，核对它是否位于该入口的实际调用路径上"
+            + "——经代理调用、同类内部自调用、内部转调各自的执行情况，并给出调用形态的代码位置。\n";
+
+    /** 第 4 项：约束完备性——逐项说明现状并给代码证据。 */
+    static final String METHODOLOGY_V2_CONSTRAINT_COMPLETENESS =
+            "4. 约束完备性：对该入口涉及的操作逐项核对并说明现状（每项给出代码位置）："
+            + "调用频次与重试的计数口径和上限；重复提交的幂等处理；状态前置条件与允许的状态迁移；"
+            + "时间窗口的起止边界如何比较；数值边界（零、负数、上限、精度）如何处理；"
+            + "往返操作（一去一回）的净效应；关系与凭证的绑定对象及有效状态。\n";
+
+    /** 方法论增量全文（第 2 项补充 + 第 4 项）——供 INV-P11 检查与文档引用。 */
+    static String methodologyV2Additions() {
+        return METHODOLOGY_V2_DECLARATIVE_CONTROL_PATH + "\n" + METHODOLOGY_V2_CONSTRAINT_COMPLETENESS;
+    }
+
+    /** 把方法论增量并入基线或技能绑定的系统提示词（TODO-230 / W7）。 */
+    static String applyMethodologyV2(String basePrompt) {
+        if (basePrompt == null) {
+            return basePrompt;
+        }
+        String prompt = basePrompt;
+        if (prompt.contains(ITEM_2_ANCHOR)) {
+            prompt = prompt.replace(ITEM_2_ANCHOR, ITEM_2_ANCHOR + METHODOLOGY_V2_DECLARATIVE_CONTROL_PATH);
+        }
+        if (prompt.contains(ADJUDICATION_ANCHOR)) {
+            prompt = prompt.replace(ADJUDICATION_ANCHOR, METHODOLOGY_V2_CONSTRAINT_COMPLETENESS + ADJUDICATION_ANCHOR);
+        } else {
+            // 技能绑定的提示词没有「裁决纪律」锚：增量整体附在末尾，不丢失
+            prompt = prompt + "\n" + METHODOLOGY_V2_CONSTRAINT_COMPLETENESS;
+        }
+        return prompt;
+    }
+
+    /** 内置系统提示词；{@code methodologyV2} 为 true 时并入方法论增量（TODO-230 / W7），否则为基线。 */
+    static String systemPrompt(boolean methodologyV2) {
+        return methodologyV2 ? applyMethodologyV2(SYSTEM_PROMPT_BASE) : SYSTEM_PROMPT_BASE;
+    }
 
     /** 巡检单元的用户 prompt：入口元数据 + 参数画像 + 入口源文件 + 预加载关联文件。 */
     static String buildUserPrompt(com.codeaudit.code_audit_backend.scan.inventory.EntryRecord entry,

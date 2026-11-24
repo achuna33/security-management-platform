@@ -71,6 +71,30 @@ public class EntryPatrolJobService {
     @Value("${ai.audit.entry-patrol.job-concurrency:2}")
     private int jobConcurrency;
 
+    /**
+     * TODO-228 / W4-2（INV-P9）：配额暂停后到点自动续跑——批次因供应商配额耗尽暂停、且供应商给出了
+     * 重置时刻时，到点新建作业接续（原批次已有终态结论的入口不重审）。关闭时停在 paused 等手动续跑。
+     */
+    @Value("${ai.audit.entry-patrol.quota-auto-resume:false}")
+    private boolean quotaAutoResume;
+
+    /**
+     * TODO-229 / W5（INV-P10）：按入口指纹增量——自动巡检时上一批次已终态（确认 / 否决）且入口
+     * 指纹未变的入口不重审（模型调用 0 次）；指纹随作业 optionsJson 落库。默认 false=每轮全量（现状）。
+     * 手动发起可显式要求"全量重巡"绕过跳过。
+     */
+    @Value("${ai.audit.entry-patrol.skip-audited-enabled:false}")
+    private boolean skipAuditedEnabled;
+
+    @Value("${uploadFilePath}")
+    private String uploadFilePath;
+
+    /** 指纹计算需要项目制品定位（fileUuid）；未装配时无法计算指纹 → 不跳过（fail-open 重审）。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.codeaudit.code_audit_backend.service.ProjectConfigService projectConfigService;
+
+    private volatile java.util.concurrent.ScheduledExecutorService autoResumeScheduler;
+
     private volatile ExecutorService jobExecutor;
 
     private static final int JOB_QUEUE_CAPACITY = 64;
@@ -105,13 +129,17 @@ public class EntryPatrolJobService {
         if (ex != null) {
             ex.shutdownNow();
         }
+        java.util.concurrent.ScheduledExecutorService scheduler = autoResumeScheduler;
+        if (scheduler != null) {
+            scheduler.shutdownNow();
+        }
     }
 
     public static final class PatrolJobStartResult {
         private final Long jobId;
         private final Long chatSessionId;
 
-        PatrolJobStartResult(Long jobId, Long chatSessionId) {
+        public PatrolJobStartResult(Long jobId, Long chatSessionId) {
             this.jobId = jobId;
             this.chatSessionId = chatSessionId;
         }
@@ -123,8 +151,150 @@ public class EntryPatrolJobService {
 
     public PatrolJobStartResult createAndStart(Long projectId, Integer concurrency,
                                                Integer priorityFloor, Integer maxEntries) {
+        return createAndStart(projectId, concurrency, priorityFloor, maxEntries, false);
+    }
+
+    /**
+     * 同上；{@code fullRecheck} 为 true 时全量重巡（TODO-229 / W5：忽略上一批次的已终态结论，
+     * 已终态且指纹未变的入口也重审）。
+     */
+    public PatrolJobStartResult createAndStart(Long projectId, Integer concurrency,
+                                               Integer priorityFloor, Integer maxEntries,
+                                               boolean fullRecheck) {
+        return createAndStart(projectId, concurrency, priorityFloor, maxEntries, null, null, fullRecheck);
+    }
+
+    /**
+     * 续跑已暂停的批次（TODO-228 / W4-2）：新建作业接续——原批次已有终态结论（confirmed / rejected）
+     * 的入口进 skipLogicalIds 不重审；缓审 / 失败 / 复核 / 跳过的入口重审。原批次记下续跑去向，
+     * 同一暂停批次只允许续跑一次（自动续跑与手动续跑共用本入口，互斥）。
+     */
+    public PatrolJobStartResult resume(Long pausedJobId) {
+        EntryPatrolJob paused = jobRepository.findById(pausedJobId)
+                .orElseThrow(() -> new IllegalArgumentException("JOB_NOT_FOUND: " + pausedJobId));
+        if (paused.getStatus() != EntryPatrolJob.JobStatus.paused) {
+            throw new IllegalStateException("JOB_NOT_PAUSABLE: " + paused.getStatus());
+        }
+        com.alibaba.fastjson2.JSONObject opts = parseOptionsJson(paused);
+        if (opts.containsKey("resumedToJobId")) {
+            throw new IllegalStateException("JOB_ALREADY_RESUMED: " + opts.get("resumedToJobId"));
+        }
+        java.util.Set<String> terminal = new java.util.HashSet<String>();
+        for (EntryPatrolResult row : resultRepository.findLatestRowsByJobId(pausedJobId)) {
+            if (row != null && ("confirmed".equals(row.getVerdict()) || "rejected".equals(row.getVerdict()))
+                    && row.getLogicalId() != null) {
+                terminal.add(row.getLogicalId());
+            }
+        }
+        PatrolJobStartResult resumed = createAndStart(paused.getProjectId(),
+                opts.getInteger("concurrency"), opts.getInteger("priorityFloor"), opts.getInteger("maxEntries"),
+                pausedJobId, terminal, false);
+        opts.put("resumedToJobId", resumed.getJobId());
+        paused.setOptionsJson(opts.toJSONString(com.alibaba.fastjson2.JSONWriter.Feature.WriteNulls));
+        jobRepository.save(paused);
+        return resumed;
+    }
+
+    /**
+     * 到点自动续跑（TODO-228 / W4-2）：批次因配额耗尽暂停且供应商给出了重置时刻时，到点调用
+     * {@link #resume(Long)}。进程内调度（重启后由启动恢复器重新登记）；失败只告警。
+     */
+    void scheduleAutoResume(Long jobId) {
+        if (!quotaAutoResume) {
+            return;
+        }
+        try {
+            EntryPatrolJob job = jobRepository.findById(jobId).orElse(null);
+            if (job == null || parseOptionsJson(job).containsKey("resumedToJobId")) {
+                return;
+            }
+            com.alibaba.fastjson2.JSONObject summary = job.getResultSummary() == null ? null
+                    : com.alibaba.fastjson2.JSON.parseObject(job.getResultSummary());
+            // 登记点在批次收尾处统一调用：正常完成 / 已取消的批次不是配额暂停，不做任何事
+            if (summary == null || !Boolean.TRUE.equals(summary.getBoolean("paused"))) {
+                return;
+            }
+            Long resumeAt = summary.getLong("resumeAt");
+            if (resumeAt == null) {
+                log.warn("[EntryPatrol] 批次因配额耗尽暂停，供应商未给出重置时刻——等待手动续跑 jobId={}", jobId);
+                return;
+            }
+            long delay = Math.max(0L, resumeAt - System.currentTimeMillis() + 30_000L);
+            autoResumeScheduler().schedule(() -> {
+                try {
+                    PatrolJobStartResult resumed = resume(jobId);
+                    log.info("[EntryPatrol] 配额重置，自动续跑 jobId={} → 新作业 jobId={}", jobId, resumed.getJobId());
+                } catch (Exception e) {
+                    log.warn("[EntryPatrol] 自动续跑失败（可手动续跑）jobId={} reason={}", jobId, e.getMessage());
+                }
+            }, delay, TimeUnit.MILLISECONDS);
+            log.info("[EntryPatrol] 已登记自动续跑 jobId={} resumeAt={} delayMs={}", jobId, resumeAt, delay);
+        } catch (Exception e) {
+            log.warn("[EntryPatrol] 自动续跑登记失败（可手动续跑）jobId={} reason={}", jobId, e.getMessage());
+        }
+    }
+
+    private java.util.concurrent.ScheduledExecutorService autoResumeScheduler() {
+        java.util.concurrent.ScheduledExecutorService scheduler = autoResumeScheduler;
+        if (scheduler == null) {
+            synchronized (this) {
+                if (autoResumeScheduler == null) {
+                    autoResumeScheduler = java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r -> {
+                        Thread t = new Thread(r, "entry-patrol-auto-resume");
+                        t.setDaemon(true);
+                        return t;
+                    });
+                }
+                scheduler = autoResumeScheduler;
+            }
+        }
+        return scheduler;
+    }
+
+    /** 启动恢复器调用：重启后把"暂停且到点可续跑"的批次重新登记（TODO-228 / W4-2）。 */
+    int rearmAutoResume() {
+        if (!quotaAutoResume) {
+            return 0;
+        }
+        int armed = 0;
+        List<EntryPatrolJob> pausedJobs = jobRepository.findByStatusInOrderByIdAsc(
+                java.util.Collections.singletonList(EntryPatrolJob.JobStatus.paused));
+        if (pausedJobs != null) {
+            for (EntryPatrolJob job : pausedJobs) {
+                if (job != null && job.getId() != null) {
+                    try {
+                        scheduleAutoResume(job.getId());
+                        armed++;
+                    } catch (Exception e) {
+                        log.debug("[EntryPatrol] 暂停批次自动续跑登记跳过 jobId={} reason={}", job.getId(), e.getMessage());
+                    }
+                }
+            }
+        }
+        return armed;
+    }
+
+    private PatrolJobStartResult createAndStart(Long projectId, Integer concurrency,
+                                                Integer priorityFloor, Integer maxEntries,
+                                                Long resumedFromJobId, java.util.Set<String> skipLogicalIds,
+                                                boolean fullRecheck) {
         // 预算快照（设计 §1/§2.2）：创建时读系统设置——任务中途改设置不影响在跑任务
         Long tokenBudget = null;
+        // TODO-229 / W5：按入口指纹增量——记录本批入口指纹；上一批次已终态且指纹未变的入口进跳过集
+        Map<String, String> entryFingerprints = java.util.Collections.emptyMap();
+        if (skipAuditedEnabled && !fullRecheck && resumedFromJobId == null) {
+            entryFingerprints = fingerprintCurrentEntries(projectId);
+            if (!entryFingerprints.isEmpty() && skipLogicalIds == null) {
+                IncrementalPlan plan = skipAuditedFromPrevious(projectId, entryFingerprints);
+                if (plan.reusesWholePreviousBatch()) {
+                    // 制品未变且入口全部已终态：不新建作业（否则只会得到一个"无可巡入口"的空批次）
+                    log.info("[EntryPatrol] 入口全部已终态且未变，沿用批次 #{} projectId={}（不新建作业）",
+                            plan.previousJobId, projectId);
+                    return new PatrolJobStartResult(plan.previousJobId, null);
+                }
+                skipLogicalIds = plan.skip;
+            }
+        }
         try {
             tokenBudget = entryPatrolSettingsService.resolveTokenBudgetPerJob();
         } catch (Exception e) {
@@ -139,6 +309,15 @@ public class EntryPatrolJobService {
         opts.put("maxEntries", maxEntries);
         opts.put("tokenBudget", tokenBudget);
         if (v2Coordinator != null) opts.put("auditContractState", "PREPARING");
+        if (resumedFromJobId != null) {
+            opts.put("resumedFromJobId", resumedFromJobId);
+        }
+        if (!entryFingerprints.isEmpty()) {
+            opts.put("entryFingerprints", entryFingerprints);
+        }
+        if (skipLogicalIds != null && !skipLogicalIds.isEmpty()) {
+            opts.put("skipLogicalIds", new com.alibaba.fastjson2.JSONArray(skipLogicalIds));
+        }
         job.setOptionsJson(opts.toJSONString(com.alibaba.fastjson2.JSONWriter.Feature.WriteNulls));
         job = jobRepository.save(job);
         final Long jobId = job.getId();
@@ -172,8 +351,114 @@ public class EntryPatrolJobService {
         return new PatrolJobStartResult(jobId, batchSession != null ? batchSession.getId() : null);
     }
 
-    private java.util.Set<String> resumeSkipLogicalIds(Long projectId) {
-        return java.util.Collections.emptySet();
+    /** 当前制品的入口指纹（logicalId → 指纹）；制品不可得或无入口时为空表（不跳过，fail-open）。 */
+    private Map<String, String> fingerprintCurrentEntries(Long projectId) {
+        if (projectConfigService == null || entryInventoryService == null) {
+            return java.util.Collections.emptyMap();
+        }
+        List<EntryRecord> entries;
+        String fileUuid;
+        try {
+            com.codeaudit.code_audit_backend.dto.ProjectConfigDTO config =
+                    projectConfigService.getProjectConfigByProjectId(projectId);
+            if (config == null || config.getFileUuid() == null || config.getFileUuid().trim().isEmpty()) {
+                return java.util.Collections.emptyMap();
+            }
+            fileUuid = config.getFileUuid();
+            entries = entryInventoryService.loadEntries(projectId);
+        } catch (Exception e) {
+            log.warn("[EntryPatrol] 入口指纹计算跳过（清单/配置不可得，本轮全量）projectId={} reason={}",
+                    projectId, e.getMessage());
+            return java.util.Collections.emptyMap();
+        }
+        try (com.codeaudit.code_audit_backend.audit.ai.ProjectArchiveSession session =
+                     com.codeaudit.code_audit_backend.audit.ai.ProjectArchiveSession.open(uploadFilePath, fileUuid,
+                             new com.codeaudit.code_audit_backend.audit.parser.DefaultCodeParser())) {
+            return PatrolSkipAudited.fingerprintAll(session, entries);
+        } catch (Exception e) {
+            log.warn("[EntryPatrol] 入口指纹计算跳过（制品不可读，本轮全量）projectId={} reason={}",
+                    projectId, e.getMessage());
+            return java.util.Collections.emptyMap();
+        }
+    }
+
+    /** 增量计划（TODO-229 / W5）：相对上一批次可跳过的入口，及是否整批沿用。 */
+    private static final class IncrementalPlan {
+        private final Long previousJobId;
+        private final java.util.Set<String> skip;
+        private final int currentEntryCount;
+
+        IncrementalPlan(Long previousJobId, java.util.Set<String> skip, int currentEntryCount) {
+            this.previousJobId = previousJobId;
+            this.skip = skip;
+            this.currentEntryCount = currentEntryCount;
+        }
+
+        /** 当前入口全部在跳过集里（制品未变且全部已终态）——不新建作业，沿用上一批次。 */
+        boolean reusesWholePreviousBatch() {
+            return previousJobId != null && currentEntryCount > 0 && skip.size() >= currentEntryCount;
+        }
+    }
+
+    /**
+     * 相对上一批次可跳过的入口（TODO-229 / W5）：上一批次是最近一个已结束且记录了指纹的作业，
+     * 其已终态（确认 / 否决）且指纹未变的入口。没有这样的上一批次 → 空集。
+     */
+    private IncrementalPlan skipAuditedFromPrevious(Long projectId, Map<String, String> current) {
+        try {
+            List<EntryPatrolJob> recent = jobRepository.findTop3ByProjectIdOrderByCreatedAtDesc(projectId);
+            if (recent == null) {
+                return new IncrementalPlan(null, java.util.Collections.<String>emptySet(), 0);
+            }
+            for (EntryPatrolJob previous : recent) {
+                if (previous == null || previous.getId() == null || previous.getStatus() == null) {
+                    continue;
+                }
+                boolean finished = previous.getStatus() == EntryPatrolJob.JobStatus.success
+                        || previous.getStatus() == EntryPatrolJob.JobStatus.partial
+                        || previous.getStatus() == EntryPatrolJob.JobStatus.paused;
+                Map<String, String> recorded = PatrolSkipAudited.toFingerprints(
+                        parseOptionsJson(previous).get("entryFingerprints"));
+                if (!finished || recorded.isEmpty()) {
+                    continue;
+                }
+                java.util.Set<String> terminal = new java.util.HashSet<String>();
+                for (EntryPatrolResult row : resultRepository.findLatestRowsByJobId(previous.getId())) {
+                    if (row != null && row.getLogicalId() != null
+                            && ("confirmed".equals(row.getVerdict()) || "rejected".equals(row.getVerdict()))) {
+                        terminal.add(row.getLogicalId());
+                    }
+                }
+                java.util.Set<String> skip = PatrolSkipAudited.decide(recorded, current, terminal);
+                if (!skip.isEmpty()) {
+                    log.info("[EntryPatrol] 增量巡检：沿用上一批次 #{} 已终态且未变的入口 {} 个 projectId={}",
+                            previous.getId(), skip.size(), projectId);
+                }
+                return new IncrementalPlan(previous.getId(), skip, current.size());
+            }
+        } catch (Exception e) {
+            log.warn("[EntryPatrol] 增量跳过集计算失败（本轮全量）projectId={} reason={}", projectId, e.getMessage());
+        }
+        return new IncrementalPlan(null, java.util.Collections.<String>emptySet(), 0);
+    }
+
+    /** 作业的跳过集（optionsJson.skipLogicalIds）；未记录返回 null。 */
+    private static java.util.Set<String> skipLogicalIdsOf(EntryPatrolJob persisted) {
+        if (persisted == null) {
+            return null;
+        }
+        com.alibaba.fastjson2.JSONArray skip = parseOptionsJson(persisted).getJSONArray("skipLogicalIds");
+        if (skip == null) {
+            return null;
+        }
+        java.util.Set<String> out = new java.util.HashSet<String>();
+        for (int i = 0; i < skip.size(); i++) {
+            Object logicalId = skip.get(i);
+            if (logicalId != null) {
+                out.add(String.valueOf(logicalId));
+            }
+        }
+        return out;
     }
 
     /**
@@ -205,7 +490,10 @@ public class EntryPatrolJobService {
                 .maxEntries(maxEntries)
                 .tokenBudget(tokenBudget)
                 .cancelFlag(cancelFlag)
-                .skipLogicalIds(resumeSkipLogicalIds(projectId))
+                // 跳过集（optionsJson.skipLogicalIds）：续跑作业=原批次已有终态结论的入口
+                // （TODO-228 / W4-2）；增量作业=上一批次已终态且指纹未变的入口（TODO-229 / W5）
+                .skipLogicalIds(skipLogicalIdsOf(persisted) != null
+                        ? skipLogicalIdsOf(persisted) : java.util.Collections.<String>emptySet())
                 .build();
 
         try {
@@ -219,6 +507,8 @@ public class EntryPatrolJobService {
                         legacyPhaseRan.set(true);
                         entryPatrolOrchestrator.patrolBatch(options, reporter);
                         if (mode == AuditContractMode.SHADOW_V2) persistLegacyState(jobId, "COMPLETED");
+                        // TODO-228 / W4-2：批次因配额耗尽暂停且供应商给出重置时刻 → 登记到点自动续跑
+                        scheduleAutoResume(jobId);
                     }
                     if (mode != AuditContractMode.LEGACY) {
                         if (mode == AuditContractMode.ENFORCE_V2) reporter.onStart(0);
@@ -378,10 +668,18 @@ public class EntryPatrolJobService {
                 failed++;
             }
         }
+        // TODO-228 / W4-2：重启后把"暂停且到点可续跑"的批次重新登记自动续跑
+        int resumeArmed = 0;
+        try {
+            resumeArmed = rearmAutoResume();
+        } catch (Exception e) {
+            log.warn("[EntryPatrol] 暂停批次的自动续跑登记失败（不影响恢复结果）: {}", e.getMessage());
+        }
         Map<String, Integer> out = new LinkedHashMap<String, Integer>();
         out.put("failed", failed);
         out.put("cancelled", cancelled);
         out.put("resubmitted", resubmitted);
+        out.put("resumeArmed", resumeArmed);
         if (failed + cancelled + resubmitted > 0) {
             log.info("[EntryPatrol] 启动恢复完成：重入队={} 标记失败={} 落定取消={}",
                     resubmitted, failed, cancelled);

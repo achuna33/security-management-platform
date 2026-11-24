@@ -12,6 +12,10 @@ import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.Locale;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -21,6 +25,9 @@ import java.util.UUID;
 public class FileStorageService {
 
     private static final Logger log = LoggerFactory.getLogger(FileStorageService.class);
+
+    private static final Set<String> ALLOWED_EXTENSIONS = new HashSet<String>(Arrays.asList(
+            "png", "jpg", "jpeg", "gif", "webp", "pdf", "txt", "csv"));
 
     private final Path baseDir;
     private final FileMapper fileMapper;
@@ -34,7 +41,8 @@ public class FileStorageService {
      * 保存上传文件：按场景目录与随机名落盘并登记归属。
      */
     public FileObject save(Long ownerUid, String scene, String fileName, String contentType, byte[] bytes) {
-        String fileKey = scene + "/" + UUID.randomUUID().toString().replace("-", "") + "-" + fileName;
+        String fileKey = sceneDirOf(scene) + "/" + UUID.randomUUID().toString().replace("-", "")
+                + extensionOf(fileName);
         Path target = baseDir.resolve(fileKey);
         try {
             Files.createDirectories(target.getParent());
@@ -52,6 +60,27 @@ public class FileStorageService {
         fileMapper.insert(fileObject);
         log.info("file stored, key={}, owner={}", fileKey, ownerUid);
         return fileObject;
+    }
+
+    /** 场景目录名来自请求参数：只接受字母、数字、下划线与短横线，其余按参数错误处理。 */
+    private static String sceneDirOf(String scene) {
+        if (scene == null || !scene.matches("[A-Za-z0-9_-]{1,32}")) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "文件场景不合法");
+        }
+        return scene;
+    }
+
+    /** 存储文件名只保留白名单扩展名；原始文件名仅登记在 file_object 表用于回显。 */
+    private static String extensionOf(String fileName) {
+        if (fileName == null) {
+            return "";
+        }
+        int dot = fileName.lastIndexOf('.');
+        if (dot < 0 || dot == fileName.length() - 1) {
+            return "";
+        }
+        String ext = fileName.substring(dot + 1).toLowerCase(Locale.ROOT);
+        return ALLOWED_EXTENSIONS.contains(ext) ? "." + ext : "";
     }
 
     /**

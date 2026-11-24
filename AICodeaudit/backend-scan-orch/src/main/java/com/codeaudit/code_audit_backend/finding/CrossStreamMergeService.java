@@ -460,6 +460,9 @@ public class CrossStreamMergeService {
             boolean primaryNeedsUpgrade = !conflictFrozen
                     && (primaryConcl == null || primaryConcl.trim().isEmpty()
                     || primaryConcl.contains("复核") || primaryConcl.contains("review"));
+            // 结论传播的来源行：随结论一起记进主行证据信封（crossStreamMerge.conclusionSourceId）。
+            // 列表里被合并行折叠进主行，读侧据此把来源行的请求包带到主行——结论与包同源同走。
+            Long conclusionSourceId = null;
             if (primaryNeedsUpgrade) {
                 for (Long secondaryId : group.getSecondaryIds()) {
                     Vulnerability secondary = rowById.get(secondaryId);
@@ -469,6 +472,7 @@ public class CrossStreamMergeService {
                         primary.setAiAuditConclusion(
                                 secondaryConcl + "（双轨合流：SAST 与巡检同 sink 收敛）");
                         changed = true;
+                        conclusionSourceId = secondaryId;
                         log.info("[CrossStreamMerge] 双轨结论传播: {} ← secondary #{} {} 的确认结论",
                                 primary.getId(), secondaryId, secondaryConcl);
                         break;
@@ -481,9 +485,9 @@ public class CrossStreamMergeService {
                     missing.add(secondaryId);
                 }
             }
-            if (!missing.isEmpty()) {
+            if (!missing.isEmpty() || conclusionSourceId != null) {
                 String updated = appendMergeEntries(primary.getCallGraph(), rowById, missing,
-                        view.getResolvedSourceById());
+                        view.getResolvedSourceById(), conclusionSourceId);
                 if (updated != null) {
                     primary.setCallGraph(updated);
                     changed = true;
@@ -630,11 +634,15 @@ public class CrossStreamMergeService {
     /**
      * 向主行证据信封追加 crossStreamMerge 指针（非破坏：只增不改既有键）。
      * 信封不可解析（遗留自由文本）时跳过追加并告警——HYBRID 标记照写，证据本体在被合并行上不丢。
+     *
+     * @param conclusionSourceId 本轮结论传播的来源行 id；非空时写入
+     *        {@code crossStreamMerge.conclusionSourceId}（为空不动既有值——重跑幂等，INV-A6）
      */
     private String appendMergeEntries(String callGraphJson,
                                       Map<Long, Vulnerability> rowById,
                                       List<Long> secondaryIds,
-                                      Map<Long, String> resolvedSourceById) {
+                                      Map<Long, String> resolvedSourceById,
+                                      Long conclusionSourceId) {
         try {
             ObjectNode root;
             if (!StringUtils.hasText(callGraphJson)) {
@@ -675,6 +683,9 @@ public class CrossStreamMergeService {
                 entry.put("methodName", defaultText(secondary.getMethodName()));
                 entry.put("mergedAt", mergedAt);
                 entries.add(entry);
+            }
+            if (conclusionSourceId != null) {
+                merge.put("conclusionSourceId", conclusionSourceId.longValue());
             }
             merge.put("updatedAt", mergedAt);
             return objectMapper.writeValueAsString(root);

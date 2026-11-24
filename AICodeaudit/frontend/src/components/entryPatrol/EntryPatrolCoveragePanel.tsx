@@ -1,14 +1,15 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Alert, Empty, Select, Space, Spin, Table, Tag, Tooltip, Typography } from 'antd';
+import { Alert, Button, Empty, Select, Space, Spin, Table, Tag, Tooltip, Typography, message } from 'antd';
 import {
   BugOutlined, EyeOutlined, FunnelPlotOutlined, MinusOutlined, RadarChartOutlined,
   SafetyCertificateOutlined, WarningOutlined,
 } from '@ant-design/icons';
 import {
-  getEntryInventory, getLatestPatrolResults, getPatrolJobResults, getPatrolJobs,
+  getEntryInventory, getLatestPatrolResults, getPatrolJobResults, getPatrolJobs, resumePatrolJob,
 } from './api';
 import ControlArgumentCard, { entryLabel } from './ControlArgumentCard';
 import AuditPlanV2Panel from './AuditPlanV2Panel';
+import PatrolCoverageNotice from './PatrolCoverageNotice';
 import {
   CATEGORY_ZH, CIRCUIT_BREAK_STATE, TOKEN_BUDGET_CIRCUIT_BREAK, parsePatrolSummary,
   type EntryInventoryRow, type PatrolJobBrief, type PatrolResultRow,
@@ -45,6 +46,9 @@ const EntryPatrolCoveragePanel: React.FC<Props> = ({ projectId, initialLogicalId
   const [selectedLogicalId, setSelectedLogicalId] = useState<string | null>(initialLogicalId ?? null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
+  /** 续跑后刷新批次列表（TODO-228 / W4-2） */
+  const [reloadKey, setReloadKey] = useState(0);
+  const [resuming, setResuming] = useState(false);
 
   // 批次列表 → 默认选最新
   useEffect(() => {
@@ -74,7 +78,7 @@ const EntryPatrolCoveragePanel: React.FC<Props> = ({ projectId, initialLogicalId
       }
     })();
     return () => { alive = false; };
-  }, [projectId]);
+  }, [projectId, reloadKey]);
 
   // 选中批次 → 结果全集（含聚类）
   useEffect(() => {
@@ -128,6 +132,21 @@ const EntryPatrolCoveragePanel: React.FC<Props> = ({ projectId, initialLogicalId
     [selectedJob],
   );
   const circuitBroken = selectedSummary?.state === CIRCUIT_BREAK_STATE;
+  /** TODO-228 / W4-2：供应商配额耗尽而暂停的批次（可续跑） */
+  const quotaPaused = selectedJob?.status === 'paused';
+  const handleResume = async () => {
+    if (selectedJobId == null) return;
+    setResuming(true);
+    try {
+      const resumed = await resumePatrolJob(selectedJobId);
+      message.success(`已续跑为新批次 #${resumed.jobId}（原批次已有终态结论的入口不重审）`);
+      setReloadKey((key) => key + 1);
+    } catch (e) {
+      message.error(`续跑失败：${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setResuming(false);
+    }
+  };
   const budgetLimit = selectedJob?.tokenBudget ?? selectedSummary?.budgetLimit ?? null;
 
   /** 入口覆盖（设计 §3.2）：已判定 X/总 Y · 跳过 Z · 熔断 W（W = 熔断跳过行，Z 的子集） */
@@ -242,6 +261,16 @@ const EntryPatrolCoveragePanel: React.FC<Props> = ({ projectId, initialLogicalId
         <Typography.Text type="secondary" style={{ fontSize: 12 }}>
           入口清单 {inventory.length} · 已巡检 {totalAudited}
         </Typography.Text>
+        {quotaPaused && (
+          <Space size={6} wrap>
+            <Tag icon={<WarningOutlined />} color="warning" style={{ marginInlineEnd: 0 }}>
+              {`配额暂停：${selectedSummary?.pauseReason ?? '供应商配额耗尽'}${selectedSummary?.deferred ? ` · 缓审 ${selectedSummary.deferred}` : ''}`}
+            </Tag>
+            <Button size="small" type="primary" loading={resuming} onClick={() => void handleResume()}>
+              续跑批次
+            </Button>
+          </Space>
+        )}
         {circuitBroken && (
           <Tooltip title={`累计 token 达预算上限，任务熔断收尾；剩余入口标记跳过（${TOKEN_BUDGET_CIRCUIT_BREAK}）`}>
             <span>
@@ -267,6 +296,8 @@ const EntryPatrolCoveragePanel: React.FC<Props> = ({ projectId, initialLogicalId
           : (selectedJob?.tokenBudget === null && !circuitBroken && (selectedJob?.tokenUsed ?? 0) > 0
             ? ` · token ${(selectedJob?.tokenUsed ?? 0).toLocaleString()}/不限量`
             : '')}
+        {/* TODO-227 / W1：未纳入（门槛 / 上限 / 预算…）有数量、有原因、有清单——旧批次摘要无此字段时不显示 */}
+        <PatrolCoverageNotice coverage={selectedSummary?.coverage} />
       </Typography.Text>
 
       {/* 覆盖漏斗 */}

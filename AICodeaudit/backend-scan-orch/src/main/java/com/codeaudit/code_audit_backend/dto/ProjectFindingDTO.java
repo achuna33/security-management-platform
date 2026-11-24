@@ -41,4 +41,9 @@ public class ProjectFindingDTO {
     private String vulnOpsSyncStatus;
     private LocalDateTime vulnOpsLastSyncAt;
     private String vulnOpsLastSyncError;
+    /**
+     * 是否「需 LLM 鉴别的 SAST 候选」（控制缺失型，SAST 行级检测器产出）——台账实体不存漏洞类型，
+     * 由接口层按当页 findingId 回查漏洞类型后补记；未补记时为 null（前端按否处理）。
+     */
+    private Boolean requiresLlmScreening;
 }

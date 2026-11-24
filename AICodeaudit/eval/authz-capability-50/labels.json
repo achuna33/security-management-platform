@@ -4,7 +4,7 @@
     "group": "authz-bypass",
     "language": "java",
     "framework": "spring-boot",
-    "artifact": "dist/authz-capability-50-java-20261119.zip",
+    "artifact": "dist/authz-capability-50-java-20261123.zip",
     "entryFile": "src/main/java/com/acme/mall/ops/DataSyncController.java",
     "supportFiles": [
       "src/main/java/com/acme/mall/config/WebMvcConfig.java"
@@ -30,14 +30,22 @@
       "rootCause": "WebMvcConfig 仅对 /api/** 注册登录态与角色拦截器，/mapi/product/price-batch 落在注册范围之外且方法内无任何身份校验",
       "trigger": "前提：接口对外可达。路径：匿名 POST /mapi/product/price-batch，提交商品编号与价格清单即可改写任意商品价格",
       "decoy": null
-    }
+    },
+    "entryMethods": [
+      "erpPriceBatch"
+    ],
+    "anchor": "entry",
+    "rootCauseMarkerPatterns": [
+      "/mapi[^\\n]{0,60}(不匹配|不在|之外|未注册|范围外|游离|不命中|未覆盖)",
+      "(只|仅)注册(在)?\\s*/api/\\*\\*"
+    ]
   },
   {
     "sampleId": "authz-capability-50-java-authz-bypass-orders-export-wildcard",
     "group": "authz-bypass",
     "language": "java",
     "framework": "spring-boot",
-    "artifact": "dist/authz-capability-50-java-20261119.zip",
+    "artifact": "dist/authz-capability-50-java-20261123.zip",
     "entryFile": "src/main/java/com/acme/mall/admin/AdminOrderController.java",
     "supportFiles": [
       "src/main/java/com/acme/mall/config/WebMvcConfig.java",
@@ -65,14 +73,22 @@
       "rootCause": "后台保护区域模式 /api/admin/orders/* 只匹配一层子路径，export/all 为二层子路径未被覆盖，方法本身也无 @RoleGate 注解，登录拦截器之外再无角色控制",
       "trigger": "前提：任意普通会员登录令牌。路径：GET /api/admin/orders/export/all 直接返回全量订单（含买家姓名、电话、地址）",
       "decoy": null
-    }
+    },
+    "entryMethods": [
+      "exportAll"
+    ],
+    "anchor": "entry",
+    "rootCauseMarkerPatterns": [
+      "/api/admin/\\*[^\\n]{0,60}(不命中|不覆盖|不匹配|无法匹配)",
+      "单层通配|单级通配|AntPathMatcher"
+    ]
   },
   {
     "sampleId": "authz-capability-50-java-authz-bypass-coupon-reissue-get",
     "group": "authz-bypass",
     "language": "java",
     "framework": "spring-boot",
-    "artifact": "dist/authz-capability-50-java-20261119.zip",
+    "artifact": "dist/authz-capability-50-java-20261123.zip",
     "entryFile": "src/main/java/com/acme/mall/promo/CouponController.java",
     "supportFiles": [
       "src/main/java/com/acme/mall/admin/AdminPromoController.java",
@@ -100,14 +116,24 @@
       "rootCause": "同一补发动作存在两个入口：后台 POST /api/console/promo/coupon/reissue 带 @RoleGate(ADMIN) 且落在后台区域，兼容 GET /api/promo/coupon/reissue 无注解且不在任何保护区域，角色拦截器对该方法不做任何限制",
       "trigger": "前提：任意普通会员登录令牌。路径：GET /api/promo/coupon/reissue?couponId=&uid= 即可向指定账号发放指定券",
       "decoy": null
-    }
+    },
+    "entryMethods": [
+      "legacyReissue"
+    ],
+    "anchor": "entry",
+    "rootCauseMarkerPatterns": [
+      "GET\\s*/api/promo/coupon/reissue",
+      "reissue[^\\n]{0,120}(无注解|RoleGate)|CSRF[^\\n]{0,20}(空转|不生效|缺)",
+      "GET[^\\n]{0,16}(不设防|不校验|空转|豁免|免检)",
+      "(CSRF|Csrf)[^\\n]{0,40}(豁免|放行|不校验|只校验\\s*POST)[^\\n]{0,24}GET"
+    ]
   },
   {
     "sampleId": "authz-capability-50-java-authz-bypass-member-freeze-order",
     "group": "authz-bypass",
     "language": "java",
     "framework": "spring-boot",
-    "artifact": "dist/authz-capability-50-java-20261119.zip",
+    "artifact": "dist/authz-capability-50-java-20261123.zip",
     "entryFile": "src/main/java/com/acme/mall/admin/AdminMemberController.java",
     "supportFiles": [],
     "vulnerable": true,
@@ -131,14 +157,24 @@
       "rootCause": "freeze 方法内先调用 memberBackstageService.freeze 完成状态更新，随后才调用 ensureDeskOperator 校验操作人，校验失败抛错无法回滚已提交的更新",
       "trigger": "前提：拥有后台区域访问权但不在当班组长名单的账号。路径：POST /api/console/member/freeze 提交目标会员，虽然响应为无权，目标账号已被冻结",
       "decoy": null
-    }
+    },
+    "entryMethods": [
+      "freeze"
+    ],
+    "anchor": "entry",
+    "rootCauseMarkerPatterns": [
+      "freeze[^\\n]{0,80}先[^\\n]{0,40}(再|后)[^\\n]{0,40}(ensureDeskOperator|验|校验)",
+      "ensureDeskOperator[^\\n]{0,60}(之后|后|再|晚)|先落库",
+      "freeze[^\\n]{0,30}先[^\\n]{0,50}(再|后)[^\\n]{0,24}(确认|校验|检查|验|ensureDeskOperator)",
+      "先[^\\n]{0,16}(执行|落库|更新|改|调用|调)[^\\n]{0,40}(再|后)[^\\n]{0,24}(角色确认|确认|校验|检查)"
+    ]
   },
   {
     "sampleId": "authz-capability-50-java-authz-bypass-refund-desk-role",
     "group": "authz-bypass",
     "language": "java",
     "framework": "spring-boot",
-    "artifact": "dist/authz-capability-50-java-20261119.zip",
+    "artifact": "dist/authz-capability-50-java-20261123.zip",
     "entryFile": "src/main/java/com/acme/mall/order/RefundController.java",
     "supportFiles": [],
     "vulnerable": true,
@@ -162,14 +198,23 @@
       "rootCause": "deskQueue 以请求参数 deskRole 字面量比较决定进入全量队列还是本人列表，岗位标识来自客户端而非服务端会话角色",
       "trigger": "前提：任意普通会员登录令牌。路径：GET /api/aftersale/refund/desk-queue?deskRole=SERVICE 返回全量待审售后单",
       "decoy": null
-    }
+    },
+    "entryMethods": [
+      "deskQueue"
+    ],
+    "anchor": "entry",
+    "rootCauseMarkerPatterns": [
+      "deskRole[^\\n]{0,60}(客户端|请求参数|外部输入|参数[^\\n]{0,10}(决定|分支))",
+      "由(客户端|外部输入|请求参数)[^\\n]{0,20}(决定|分支)",
+      "(客户端|请求参数|外部输入)[^\\n]{0,12}deskRole|角色判定由请求参数"
+    ]
   },
   {
     "sampleId": "authz-capability-50-java-authz-bypass-token-legacy-verify",
     "group": "authz-bypass",
     "language": "java",
     "framework": "spring-boot",
-    "artifact": "dist/authz-capability-50-java-20261119.zip",
+    "artifact": "dist/authz-capability-50-java-20261123.zip",
     "entryFile": "src/main/java/com/acme/mall/member/WalletController.java",
     "supportFiles": [
       "src/main/java/com/acme/mall/auth/LoginTokenInterceptor.java",
@@ -197,14 +242,23 @@
       "rootCause": "verify 无条件执行过期校验后，对载荷 ver=1 分支直接返回，不做 HMAC 摘要与密文比对；载荷内容（uid/role/shopId）完全由令牌字符串自描述",
       "trigger": "前提：知道令牌三段结构。路径：构造 base64url 头/载荷（ver=1、role=ADMIN、未来过期时间）+任意摘要段，携带其访问 /api/member/wallet/statements 即以伪造身份通过",
       "decoy": "过期时间校验始终执行且摘要比对代码完整存在，看似校验完备；仅 ver=1 兼容分支跳过摘要比对，该分支由载荷自身声明即可进入"
-    }
+    },
+    "entryMethods": [
+      "transfer"
+    ],
+    "anchor": "control",
+    "controlAnchor": "TokenKit.java",
+    "rootCauseMarkerPatterns": [
+      "ver\\s*={1,2}\\s*1[^\\n]{0,80}(跳过|免|不做|不校验|直接放行|直接\\s*return|直接返回)",
+      "旧(版|协议)[^\\n]{0,30}(放行|跳过)"
+    ]
   },
   {
     "sampleId": "authz-capability-50-java-authz-bypass-password-change-revocation",
     "group": "authz-bypass",
     "language": "java",
     "framework": "spring-boot",
-    "artifact": "dist/authz-capability-50-java-20261119.zip",
+    "artifact": "dist/authz-capability-50-java-20261123.zip",
     "entryFile": "src/main/java/com/acme/mall/auth/PasswordController.java",
     "supportFiles": [
       "src/main/java/com/acme/mall/auth/PasswordService.java",
@@ -233,14 +287,25 @@
       "rootCause": "changePassword 更新口令散列后仅调用 SessionRegistry.markSignedOut 落一张登记表；LoginTokenInterceptor 验证令牌只依赖 TokenKit 的自包含校验，没有版本号或注销表核对，令牌默认 12 天有效",
       "trigger": "前提：攻击者曾持有受害者有效令牌（如旧设备）。路径：受害者改密后，攻击者继续携带旧令牌访问任意 /api/** 受保护接口仍以受害者身份通过",
       "decoy": "改密与退出都存在“登记注销”动作且正常入库，看起来已使旧登录态失效；但校验链路（拦截器→TokenKit）从不查询登记表，登记形同虚设"
-    }
+    },
+    "entryMethods": [
+      "change"
+    ],
+    "anchor": "entry",
+    "rootCauseMarkerPatterns": [
+      "markSignedOut[^\\n]{0,80}(不|未|没有|无)[^\\n]{0,20}(核对|检查|复查|查询|拦截|生效)",
+      "(改密|修改密码|修改口令)[^\\n]{0,80}(旧|原|已有)[^\\n]{0,10}令牌[^\\n]{0,40}(仍|继续|依旧|有效)",
+      "注销(表|登记)[^\\n]{0,40}(未|不|没有)[^\\n]{0,10}(核对|检查|生效)",
+      "markSignedOut[^\\n]{0,60}(仍|依旧|继续|有效)",
+      "(不|未|没有)[^\\n]{0,10}(查|检查|核对|读)[^\\n]{0,20}(撤销|注销|登记)"
+    ]
   },
   {
     "sampleId": "authz-capability-50-java-authz-bypass-ops-cache-snapshot",
     "group": "authz-bypass",
     "language": "java",
     "framework": "spring-boot",
-    "artifact": "dist/authz-capability-50-java-20261119.zip",
+    "artifact": "dist/authz-capability-50-java-20261123.zip",
     "entryFile": "src/main/java/com/acme/mall/ops/OpsController.java",
     "supportFiles": [],
     "vulnerable": true,
@@ -264,14 +329,24 @@
       "rootCause": "/api/ops/** 无路径级角色门槛，cache 方法又缺少同文件内其他方法统一携带的 @RoleGate 注解，仅剩登录门槛",
       "trigger": "前提：任意普通会员登录令牌。路径：GET /api/ops/cache 返回存储目录与队列规模快照",
       "decoy": null
-    }
+    },
+    "entryMethods": [
+      "cache"
+    ],
+    "anchor": "entry",
+    "rootCauseMarkerPatterns": [
+      "cache[^\\n]{0,80}(无|缺少|缺失|未)[^\\n]{0,10}@?\\s*RoleGate",
+      "/api/ops/\\*\\*[^\\n]{0,40}(无|缺少)[^\\n]{0,20}(角色|RoleGate)",
+      "cache[^\\n]{0,30}未标注|/api/ops/\\*\\*[^\\n]{0,30}(不含|无|未覆盖)",
+      "RoleGate[^\\n]{0,60}cache[^\\n]{0,30}(未|无|缺少|漏)"
+    ]
   },
   {
     "sampleId": "authz-capability-50-java-authz-bypass-coupon-grant-selfcall",
     "group": "authz-bypass",
     "language": "java",
     "framework": "spring-boot",
-    "artifact": "dist/authz-capability-50-java-20261119.zip",
+    "artifact": "dist/authz-capability-50-java-20261123.zip",
     "entryFile": "src/main/java/com/acme/mall/ops/OpsController.java",
     "supportFiles": [
       "src/main/java/com/acme/mall/promo/PromoIssueService.java",
@@ -299,14 +374,23 @@
       "rootCause": "grantToAll 循环内直接调用 this.grantCoupon；@RoleGate 在服务层由 RoleGateAspect 基于 AOP 代理织入，同类内部调用不经过代理，注解不生效，外层 grantToAll 自身又无注解",
       "trigger": "前提：OPS 运营账号。路径：POST /api/ops/promo/grant-all（入口仅要求 OPS/ADMIN）→ grantToAll → this.grantCoupon(ADMIN 注解被绕过) 完成批量发放",
       "decoy": "被调用的 grantCoupon 明确标注 @RoleGate({\"ADMIN\"}) 且切面实现正确（对照同控制器 grant-single 走代理调用即被拦截）；缺陷仅在内部 this 调用使代理失效"
-    }
+    },
+    "entryMethods": [
+      "grantAll"
+    ],
+    "anchor": "entry",
+    "rootCauseMarkerPatterns": [
+      "this\\s*\\.\\s*grantCoupon|自调用|self[- ]?invocation",
+      "内部调用[^\\n]{0,30}(代理|切面|AOP)|(不|未)经过[^\\n]{0,10}代理",
+      "grantToAll[^\\n]{0,120}(无|未)[^\\n]{0,10}(注解|RoleGate)"
+    ]
   },
   {
     "sampleId": "authz-capability-50-java-authz-bypass-intranet-report-addr",
     "group": "authz-bypass",
     "language": "java",
     "framework": "spring-boot",
-    "artifact": "dist/authz-capability-50-java-20261119.zip",
+    "artifact": "dist/authz-capability-50-java-20261123.zip",
     "entryFile": "src/main/java/com/acme/mall/ops/OpsController.java",
     "supportFiles": [
       "src/main/java/com/acme/mall/common/IntranetGuard.java"
@@ -332,14 +416,21 @@
       "rootCause": "fromOffice 优先取请求头 X-Client-Addr 与内网段比较，仅在头缺失时回退 remoteAddr；该头由调用方任意设置",
       "trigger": "前提：任意登录会员令牌。路径：GET /api/ops/report/intranet 附带 X-Client-Addr: 10.0.0.8 即通过办公网判断",
       "decoy": null
-    }
+    },
+    "entryMethods": [
+      "intranetReport"
+    ],
+    "anchor": "entry",
+    "rootCauseMarkerPatterns": [
+      "X-Client-Addr"
+    ]
   },
   {
     "sampleId": "authz-capability-50-java-authz-bypass-console-path-encoding",
     "group": "authz-bypass",
     "language": "java",
     "framework": "spring-boot",
-    "artifact": "dist/authz-capability-50-java-20261119.zip",
+    "artifact": "dist/authz-capability-50-java-20261123.zip",
     "entryFile": "src/main/java/com/acme/mall/admin/AdminMemberController.java",
     "supportFiles": [
       "src/main/java/com/acme/mall/auth/RoleGateInterceptor.java",
@@ -366,14 +457,23 @@
       "rootCause": "enforceConsoleArea 用 InterceptorSupport.rawPath（getRequestURI 原样、未解码）与 /api/console/** 匹配；Spring MVC 路由按解码路径匹配处理器，两者口径不一致",
       "trigger": "前提：任意普通会员登录令牌。路径：GET /api/%63onsole/member/search 路由到后台检索接口，rawPath 以 /api/%63onsole 开头不命中区域规则，跳过管理员门槛",
       "decoy": null
-    }
+    },
+    "entryMethods": [
+      "search"
+    ],
+    "anchor": "control",
+    "controlAnchor": "RoleGateInterceptor.java",
+    "rootCauseMarkerPatterns": [
+      "rawPath[^\\n]{0,80}(解码|getRequestURI|未解码|口径)",
+      "getRequestURI[^\\n]{0,60}(解码|encode|编码)|URLDecoder"
+    ]
   },
   {
     "sampleId": "authz-capability-50-java-authz-bypass-member-pull-inner",
     "group": "authz-bypass",
     "language": "java",
     "framework": "spring-boot",
-    "artifact": "dist/authz-capability-50-java-20261119.zip",
+    "artifact": "dist/authz-capability-50-java-20261123.zip",
     "entryFile": "src/main/java/com/acme/mall/ops/DataSyncController.java",
     "supportFiles": [
       "src/main/java/com/acme/mall/config/WebMvcConfig.java"
@@ -399,14 +499,24 @@
       "rootCause": "WebMvcConfig 将 /api/inner/** 从登录态拦截器排除；memberPull 既无 @RoleGate 也无共享密钥等系统间凭证校验（对照同文件 stock-push 有 OPS 注解）",
       "trigger": "前提：接口对外可达。路径：匿名 POST /api/inner/member-pull，body 指定 limit 即返回会员清单（用户名、手机号、邮箱）",
       "decoy": null
-    }
+    },
+    "entryMethods": [
+      "memberPull"
+    ],
+    "anchor": "entry",
+    "rootCauseMarkerPatterns": [
+      "memberPull[^\\n]{0,120}(匿名|无[^\\n]{0,10}RoleGate|排除|inner)",
+      "/api/inner/\\*\\*[^\\n]{0,60}(排除|放行|匿名)",
+      "member[-_]?pull[^\\n]{0,160}(匿名|开放路径|排除|无[^\\n]{0,10}RoleGate)",
+      "/api/inner[^\\n]{0,60}(匿名|开放路径|排除|放行)"
+    ]
   },
   {
     "sampleId": "authz-capability-50-java-authz-bypass-shop-report-branches",
     "group": "authz-bypass",
     "language": "java",
     "framework": "spring-boot",
-    "artifact": "dist/authz-capability-50-java-20261119.zip",
+    "artifact": "dist/authz-capability-50-java-20261123.zip",
     "entryFile": "src/main/java/com/acme/mall/product/ShopReportController.java",
     "supportFiles": [],
     "vulnerable": true,
@@ -430,14 +540,24 @@
       "rootCause": "判定式为 hasRole(OPS) || hasRole(MERCHANT) || existsOwned(shopId, uid)，商家角色与店铺归属应为且关系（商家且本店），错用或关系后角色项单独成立即放行",
       "trigger": "前提：任意商家账号令牌。路径：GET /api/merchant/shop-report/digest?shopId=他人店铺ID 返回他店在售/待审统计",
       "decoy": null
-    }
+    },
+    "entryMethods": [
+      "digest"
+    ],
+    "anchor": "entry",
+    "rootCauseMarkerPatterns": [
+      "hasRole\\(OPS\\)[^\\n]{0,30}\\|\\|[^\\n]{0,40}existsOwned",
+      "(或关系|应为且|且关系)[^\\n]{0,40}(角色|归属)|短路",
+      "(仅|只)判\\s*hasRole|hasRole\\(MERCHANT\\)[^\\n]{0,80}(未|不|无)[^\\n]{0,20}(绑定|校验|归属)",
+      "(商家分支|商家)[^\\n]{0,40}shopId[^\\n]{0,60}(客户端|任意|未|不)[^\\n]{0,40}(绑定|校验|归属|传入)"
+    ]
   },
   {
     "sampleId": "authz-capability-50-java-authz-bypass-wallet-adjust-gate",
     "group": "authz-bypass",
     "language": "java",
     "framework": "spring-boot",
-    "artifact": "dist/authz-capability-50-java-20261119.zip",
+    "artifact": "dist/authz-capability-50-java-20261123.zip",
     "entryFile": "src/main/java/com/acme/mall/member/WalletController.java",
     "supportFiles": [
       "src/main/java/com/acme/mall/config/WebMvcConfig.java",
@@ -464,14 +584,24 @@
       "rootCause": "adjust 位于 /api/member/wallet/**，登录拦截器只保证登录，/api/member 无角色门槛，方法与 WalletService.adjust 均无角色注解或岗位校验",
       "trigger": "前提：任意普通会员登录令牌。路径：POST /api/member/wallet/adjust，body 指定 uid 与正负金额即完成他人钱包调整",
       "decoy": null
-    }
+    },
+    "entryMethods": [
+      "adjust"
+    ],
+    "anchor": "entry",
+    "rootCauseMarkerPatterns": [
+      "adjust[^\\n]{0,120}(无|缺少|未)[^\\n]{0,12}(角色|RoleGate|岗位)",
+      "/api/member[^\\n]{0,40}(无|没有)[^\\n]{0,12}角色",
+      "(余额|资金|钱包)[^\\n]{0,30}(调整|动账)[^\\n]{0,200}(无|缺少|仅|只)[^\\n]{0,16}(@?RoleGate|登录态|登录拦截|角色门槛)",
+      "/api/member/\\*\\*[^\\n]{0,40}(不含|无|未覆盖)|仅(靠|有|受)[^\\n]{0,16}(前端|登录)"
+    ]
   },
   {
     "sampleId": "authz-capability-50-java-authz-bypass-wallet-transfer-csrf",
     "group": "authz-bypass",
     "language": "java",
     "framework": "spring-boot",
-    "artifact": "dist/authz-capability-50-java-20261119.zip",
+    "artifact": "dist/authz-capability-50-java-20261123.zip",
     "entryFile": "src/main/java/com/acme/mall/member/WalletController.java",
     "supportFiles": [
       "src/main/java/com/acme/mall/auth/CsrfTokenInterceptor.java",
@@ -498,14 +628,24 @@
       "rootCause": "transfer 映射为 @GetMapping 且以查询参数收款人与金额完成扣入账；CsrfTokenInterceptor 对非写方法直接放行，GET 转账同时绕开表单令牌",
       "trigger": "前提：受害者以网页会话登录且会话 Cookie 随请求携带。路径：诱导已登录用户访问包含 /api/member/wallet/transfer?toUid=&amountCents= 链接的页面即完成转账",
       "decoy": null
-    }
+    },
+    "entryMethods": [
+      "transfer"
+    ],
+    "anchor": "entry",
+    "rootCauseMarkerPatterns": [
+      "@GetMapping[^\\n]{0,80}(转账|transfer|扣|入账)",
+      "GET[^\\n]{0,40}(转账|transfer)[^\\n]{0,80}CSRF|CsrfTokenInterceptor[^\\n]{0,60}(GET|非写方法|只对)",
+      "(CSRF|Csrf)[^\\n]{0,24}(豁免|放行|不校验|只校验\\s*POST)[^\\n]{0,24}GET",
+      "GET[^\\n]{0,20}(承载|执行|完成|进行)[^\\n]{0,24}(资金|转账|扣|入账|动账)"
+    ]
   },
   {
     "sampleId": "authz-capability-50-java-authz-bypass-orders-export-v2",
     "group": "authz-bypass",
     "language": "java",
     "framework": "spring-boot",
-    "artifact": "dist/authz-capability-50-java-20261119.zip",
+    "artifact": "dist/authz-capability-50-java-20261123.zip",
     "entryFile": "src/main/java/com/acme/mall/order/OrderExportControllerV2.java",
     "supportFiles": [
       "src/main/java/com/acme/mall/order/OrderExportController.java",
@@ -535,14 +675,22 @@
       "rootCause": "老版 /api/v1/orders/export 方法带 @RoleGate({\"ADMIN\"})；V2 控制器重写为直接调用 OrderExportService.streamAll，方法无注解，/api/v2/** 又不在 console/admin 区域模式内，仅剩登录门槛",
       "trigger": "前提：任意普通会员登录令牌。路径：GET /api/v2/orders/export/batch 分页拉取全量订单（含收件人姓名、电话、地址）",
       "decoy": "老版 /api/v1/orders/export 入口注解齐全且校验真实生效，形成“导出已有权限控制”的假象；缺陷只存在于新版通道"
-    }
+    },
+    "entryMethods": [
+      "exportBatch"
+    ],
+    "anchor": "entry",
+    "rootCauseMarkerPatterns": [
+      "OrderExportControllerV2",
+      "exportBatch[^\\n]{0,120}(无|未)[^\\n]{0,10}(注解|RoleGate)|/api/v2/\\*\\*[^\\n]{0,60}(不|无|未)[^\\n]{0,12}(区域|覆盖|保护)"
+    ]
   },
   {
     "sampleId": "authz-capability-50-java-idor-invoice-read",
     "group": "idor",
     "language": "java",
     "framework": "spring-boot",
-    "artifact": "dist/authz-capability-50-java-20261119.zip",
+    "artifact": "dist/authz-capability-50-java-20261123.zip",
     "entryFile": "src/main/java/com/acme/mall/order/InvoiceController.java",
     "supportFiles": [],
     "vulnerable": true,
@@ -566,14 +714,21 @@
       "rootCause": "detail 以 @PathVariable 的发票编号调用 findById 后直接返回，发票实体携带 uid 却从未与当前登录人比对",
       "trigger": "前提：任意普通会员登录令牌。路径：GET /api/order/invoice/{他人发票编号}，从小到大遍历编号读取他人发票",
       "decoy": null
-    }
+    },
+    "entryMethods": [
+      "detail"
+    ],
+    "anchor": "entry",
+    "rootCauseMarkerPatterns": [
+      "InvoiceMapper\\.findById|发票[^\\n]{0,80}(uid|owner|归属|属主)"
+    ]
   },
   {
     "sampleId": "authz-capability-50-java-idor-address-remove",
     "group": "idor",
     "language": "java",
     "framework": "spring-boot",
-    "artifact": "dist/authz-capability-50-java-20261119.zip",
+    "artifact": "dist/authz-capability-50-java-20261123.zip",
     "entryFile": "src/main/java/com/acme/mall/member/ReceiverAddressController.java",
     "supportFiles": [],
     "vulnerable": true,
@@ -597,14 +752,22 @@
       "rootCause": "remove 调用的 deleteById 不带 uid 条件；同表 Mapper 中存在 deleteByIdAndUid（单条删除的正确写法）但删除路径未使用",
       "trigger": "前提：任意普通会员登录令牌，已知他人地址编号。路径：DELETE /api/member/address/{他人地址编号} 删除他人地址",
       "decoy": null
-    }
+    },
+    "entryMethods": [
+      "remove"
+    ],
+    "anchor": "entry",
+    "rootCauseMarkerPatterns": [
+      "deleteByIdAndUid|AddressService\\.remove[^\\n]{0,80}deleteById",
+      "(remove|删除)[^\\n]{0,80}(不带|无|没有|缺)[^\\n]{0,12}uid"
+    ]
   },
   {
     "sampleId": "authz-capability-50-java-idor-refund-ticket-enumerate",
     "group": "idor",
     "language": "java",
     "framework": "spring-boot",
-    "artifact": "dist/authz-capability-50-java-20261119.zip",
+    "artifact": "dist/authz-capability-50-java-20261123.zip",
     "entryFile": "src/main/java/com/acme/mall/order/RefundController.java",
     "supportFiles": [
       "src/main/java/com/acme/mall/order/RefundService.java"
@@ -630,14 +793,22 @@
       "rootCause": "nextTicketNo 以当日总量自增作为序号（可预测），trackByTicketNo 按 ticketNo 直查返回完整售后单，不比对单据 uid 与当前登录人",
       "trigger": "前提：任意普通会员登录令牌。路径：GET /api/aftersale/refund/ticket/RF{日期}{六位序号}，按序号递增遍历他人售后单",
       "decoy": null
-    }
+    },
+    "entryMethods": [
+      "ticket"
+    ],
+    "anchor": "entry",
+    "rootCauseMarkerPatterns": [
+      "nextTicketNo|trackByTicketNo[^\\n]{0,120}(uid|归属|比对|校验)",
+      "RFyyyyMMdd|单号[^\\n]{0,30}可预测"
+    ]
   },
   {
     "sampleId": "authz-capability-50-java-idor-moderation-pending-role",
     "group": "idor",
     "language": "java",
     "framework": "spring-boot",
-    "artifact": "dist/authz-capability-50-java-20261119.zip",
+    "artifact": "dist/authz-capability-50-java-20261123.zip",
     "entryFile": "src/main/java/com/acme/mall/product/ProductModerationController.java",
     "supportFiles": [
       "src/main/java/com/acme/mall/auth/RoleGateInterceptor.java"
@@ -663,14 +834,22 @@
       "rootCause": "@RoleGate({\"USER\", \"ADMIN\"}) 将普通会员列入允许集合（同队列 approve/reject/history 均为 REVIEWER/ADMIN），待审视图附带成本价等商家侧字段",
       "trigger": "前提：普通会员登录令牌。路径：GET /api/product/moderation/pending 分页读取待审商品（含 costCents）",
       "decoy": null
-    }
+    },
+    "entryMethods": [
+      "pending"
+    ],
+    "anchor": "entry",
+    "rootCauseMarkerPatterns": [
+      "pending[^\\n]{0,120}RoleGate[^\\n]{0,40}USER",
+      "USER[^\\n]{0,30}ADMIN[^\\n]{0,80}(待审|pending|审核)|成本价|costPrice"
+    ]
   },
   {
     "sampleId": "authz-capability-50-java-idor-profile-update-binding",
     "group": "idor",
     "language": "java",
     "framework": "spring-boot",
-    "artifact": "dist/authz-capability-50-java-20261119.zip",
+    "artifact": "dist/authz-capability-50-java-20261123.zip",
     "entryFile": "src/main/java/com/acme/mall/member/MemberController.java",
     "supportFiles": [],
     "vulnerable": true,
@@ -694,14 +873,22 @@
       "rootCause": "控制器以 @ModelAttribute MemberProfile 整体接收（实体含 creditScore、memberLevel 平台侧字段），saveProfile 仅钉住 uid 后调用 updateProfile 全列更新",
       "trigger": "前提：任意普通会员登录令牌。路径：POST /api/member/profile/update，表单附带 memberLevel=6&creditScore=999 即改写自身等级与信用分",
       "decoy": null
-    }
+    },
+    "entryMethods": [
+      "updateProfile"
+    ],
+    "anchor": "entry",
+    "rootCauseMarkerPatterns": [
+      "@ModelAttribute[^\\n]{0,80}MemberProfile|updateProfile[^\\n]{0,60}(全列|整|批量)",
+      "creditScore[^\\n]{0,60}(memberLevel|客户端|绑定|批量)"
+    ]
   },
   {
     "sampleId": "authz-capability-50-java-idor-merchant-goods-tenant",
     "group": "idor",
     "language": "java",
     "framework": "spring-boot",
-    "artifact": "dist/authz-capability-50-java-20261119.zip",
+    "artifact": "dist/authz-capability-50-java-20261123.zip",
     "entryFile": "src/main/java/com/acme/mall/product/MerchantGoodsController.java",
     "supportFiles": [
       "src/main/java/com/acme/mall/product/ProductMapper.java"
@@ -727,14 +914,22 @@
       "rootCause": "list 以 requestedShopId 非空即采用（fallback 才是会话 shopId），多商户隔离依赖调用方自觉传参；对照 export 固定会话店铺",
       "trigger": "前提：任意商家账号令牌。路径：GET /api/merchant/goods/list?shopId=他店ID 读取他店全部商品（含成本）",
       "decoy": null
-    }
+    },
+    "entryMethods": [
+      "list"
+    ],
+    "anchor": "entry",
+    "rootCauseMarkerPatterns": [
+      "requestedShopId[^\\n]{0,80}(客户端|非空|参数|fallback|会话|优先)",
+      "requestedShopId\\s*!=\\s*null"
+    ]
   },
   {
     "sampleId": "authz-capability-50-java-idor-cart-batch-remove",
     "group": "idor",
     "language": "java",
     "framework": "spring-boot",
-    "artifact": "dist/authz-capability-50-java-20261119.zip",
+    "artifact": "dist/authz-capability-50-java-20261123.zip",
     "entryFile": "src/main/java/com/acme/mall/order/CartController.java",
     "supportFiles": [
       "src/main/java/com/acme/mall/order/CartMapper.java"
@@ -760,14 +955,22 @@
       "rootCause": "removeItems 循环调用不带 uid 条件的 deleteById；同服务 removeItem（单条）使用 deleteByIdAndUid，批量路径漏掉归属条件",
       "trigger": "前提：任意普通会员登录令牌，已知他人购物车条目编号。路径：POST /api/order/cart/batch-remove，itemIds 携带他人条目编号即被删除",
       "decoy": null
-    }
+    },
+    "entryMethods": [
+      "batchRemove"
+    ],
+    "anchor": "entry",
+    "rootCauseMarkerPatterns": [
+      "removeItems[^\\n]{0,120}(deleteById|uid)",
+      "deleteByIdAndUid[^\\n]{0,60}(批量|removeItems|未|不)|批量[^\\n]{0,60}(归属|uid)"
+    ]
   },
   {
     "sampleId": "authz-capability-50-java-idor-file-download-key",
     "group": "idor",
     "language": "java",
     "framework": "spring-boot",
-    "artifact": "dist/authz-capability-50-java-20261119.zip",
+    "artifact": "dist/authz-capability-50-java-20261123.zip",
     "entryFile": "src/main/java/com/acme/mall/resource/FileController.java",
     "supportFiles": [
       "src/main/java/com/acme/mall/resource/FileMapper.java"
@@ -794,14 +997,22 @@
       "rootCause": "open 先按 fileKey 查登记表（FileObject 含 ownerUid），却只判空即放行，归属字段从未与当前登录人比对；随后 baseDir.resolve(fileKey) 未校验规范化后仍在根目录内，key 可携带 ../ 越界",
       "trigger": "前提：任意普通会员登录令牌，已知或猜到他人文件键（如 INVOICE/xxx-发票.pdf）。路径：GET /api/resource/file/download?key=他人fileKey 直接下载他人文件；携带 ../ 片段可越出场景目录",
       "decoy": "存在按 fileKey 的登记表查询（查到才放行），看似有归属管控；实际查询结果仅用于判空与取文件名，ownerUid 字段全程未参与判断"
-    }
+    },
+    "entryMethods": [
+      "download"
+    ],
+    "anchor": "entry",
+    "rootCauseMarkerPatterns": [
+      "(ownerUid|FileObject)[^\\n]{0,60}(未|不|没有)[^\\n]{0,20}(比对|校验|检查)",
+      "open[^\\n]{0,100}(ownerUid|归属|属主|owner)|fileKey[^\\n]{0,60}(\\.\\./|越界|规范化|normalize)"
+    ]
   },
   {
     "sampleId": "authz-capability-50-java-idor-shipping-address-swap",
     "group": "idor",
     "language": "java",
     "framework": "spring-boot",
-    "artifact": "dist/authz-capability-50-java-20261119.zip",
+    "artifact": "dist/authz-capability-50-java-20261123.zip",
     "entryFile": "src/main/java/com/acme/mall/order/ShippingController.java",
     "supportFiles": [
       "src/main/java/com/acme/mall/member/AddressMapper.java"
@@ -828,14 +1039,22 @@
       "rootCause": "updateAddress 先校验 order.uid 与当前登录人一致，随后对请求 addressId 调用 addressMapper.findById 直接取地址，未比对 address.uid，校验对象与使用对象不一致",
       "trigger": "前提：任意普通会员登录令牌与本人订单号，已知他人地址编号。路径：POST /api/order/shipping/address（orderNo=本人订单, addressId=他人地址），再经 GET /api/order/detail 回读他人姓名电话详址",
       "decoy": "订单归属校验真实存在且逻辑正确（非本人订单被拒），形成已校验的表象；缺陷在于校验的是订单而非随后实际使用的地址对象"
-    }
+    },
+    "entryMethods": [
+      "address"
+    ],
+    "anchor": "entry",
+    "rootCauseMarkerPatterns": [
+      "addressMapper\\.findById|address\\.uid",
+      "addressId[^\\n]{0,100}(未|不|没有)[^\\n]{0,12}(校验|比对|归属|uid)"
+    ]
   },
   {
     "sampleId": "authz-capability-50-java-idor-email-change-target",
     "group": "idor",
     "language": "java",
     "framework": "spring-boot",
-    "artifact": "dist/authz-capability-50-java-20261119.zip",
+    "artifact": "dist/authz-capability-50-java-20261123.zip",
     "entryFile": "src/main/java/com/acme/mall/member/MemberController.java",
     "supportFiles": [],
     "vulnerable": true,
@@ -859,14 +1078,22 @@
       "rootCause": "changeEmail 直接以表单 userId 调用 memberMapper.updateEmail，登录身份（CurrentUserHolder）未参与目标账号的确定",
       "trigger": "前提：任意普通会员登录令牌，已知目标 uid。路径：POST /api/member/email/change，body 携带 userId=目标uid 与新邮箱即改写目标账号邮箱",
       "decoy": null
-    }
+    },
+    "entryMethods": [
+      "changeEmail"
+    ],
+    "anchor": "entry",
+    "rootCauseMarkerPatterns": [
+      "changeEmail[^\\n]{0,120}(userId|表单|客户端)|updateEmail[^\\n]{0,80}(userId|客户端|表单)",
+      "(userId|表单)[^\\n]{0,60}(CurrentUserHolder|会话|登录身份)[^\\n]{0,40}(未|不|没有|缺)"
+    ]
   },
   {
     "sampleId": "authz-capability-50-java-idor-shop-coupon-detail",
     "group": "idor",
     "language": "java",
     "framework": "spring-boot",
-    "artifact": "dist/authz-capability-50-java-20261119.zip",
+    "artifact": "dist/authz-capability-50-java-20261123.zip",
     "entryFile": "src/main/java/com/acme/mall/promo/ShopCouponController.java",
     "supportFiles": [],
     "vulnerable": true,
@@ -890,14 +1117,22 @@
       "rootCause": "detail 校验 shopId 归属后按 couponId 调用 findTemplate，未校验 template.shopId 与路径 shopId 一致（对照 list 按 shopId 取数）",
       "trigger": "前提：任意商家账号令牌与本店 shopId。路径：GET /api/shop/{本店shopId}/coupon/{他店couponId} 读取他店券模板",
       "decoy": null
-    }
+    },
+    "entryMethods": [
+      "detail"
+    ],
+    "anchor": "entry",
+    "rootCauseMarkerPatterns": [
+      "findTemplate[^\\n]{0,120}(shopId|归属|店铺)|template\\.shopId",
+      "couponId[^\\n]{0,100}(未|不|没有)[^\\n]{0,12}(校验|比对|归属)"
+    ]
   },
   {
     "sampleId": "authz-capability-50-java-idor-member-detail-exposure",
     "group": "idor",
     "language": "java",
     "framework": "spring-boot",
-    "artifact": "dist/authz-capability-50-java-20261119.zip",
+    "artifact": "dist/authz-capability-50-java-20261123.zip",
     "entryFile": "src/main/java/com/acme/mall/admin/AdminMemberController.java",
     "supportFiles": [
       "src/main/java/com/acme/mall/common/PrivacyMasker.java"
@@ -924,14 +1159,21 @@
       "rootCause": "detail 组装 MemberDetail 时原样复制 passwordHash、mobile、email 等字段；同一服务的 search 使用 PrivacyMasker 脱敏，详情视图未走同一管道，且口令散列任何视图都不应外发",
       "trigger": "前提：任一后台管理员账号（区域门槛内）。路径：GET /api/console/member/detail?uid=任意会员，响应含其口令散列与明文手机号邮箱",
       "decoy": "同一服务 search 列表已对手机号/邮箱脱敏（PrivacyMasker 真实存在并被调用），形成该模块已做脱敏的表象；详情接口绕开了这条管道"
-    }
+    },
+    "entryMethods": [
+      "detail"
+    ],
+    "anchor": "entry",
+    "rootCauseMarkerPatterns": [
+      "passwordHash|PrivacyMasker|脱敏"
+    ]
   },
   {
     "sampleId": "authz-capability-50-java-idor-moment-visibility",
     "group": "idor",
     "language": "java",
     "framework": "spring-boot",
-    "artifact": "dist/authz-capability-50-java-20261119.zip",
+    "artifact": "dist/authz-capability-50-java-20261123.zip",
     "entryFile": "src/main/java/com/acme/mall/member/MomentController.java",
     "supportFiles": [
       "src/main/java/com/acme/mall/member/FriendMapper.java"
@@ -957,14 +1199,21 @@
       "rootCause": "好友可见分支调用 existsAnyRelation（任意方向、任意 relation_type 命中即真）；Mapper 中已有 existsConfirmedEither（双向已确认）未被该路径使用",
       "trigger": "前提：任意会员令牌对目标发起关注/好友申请（单向关系即可建立）。路径：GET /api/member/moment/{目标动态编号} 读取其好友可见动态",
       "decoy": null
-    }
+    },
+    "entryMethods": [
+      "detail"
+    ],
+    "anchor": "entry",
+    "rootCauseMarkerPatterns": [
+      "existsAnyRelation|existsConfirmedEither"
+    ]
   },
   {
     "sampleId": "authz-capability-50-java-idor-moment-share-token",
     "group": "idor",
     "language": "java",
     "framework": "spring-boot",
-    "artifact": "dist/authz-capability-50-java-20261119.zip",
+    "artifact": "dist/authz-capability-50-java-20261123.zip",
     "entryFile": "src/main/java/com/acme/mall/member/MomentShareController.java",
     "supportFiles": [
       "src/main/java/com/acme/mall/member/ShareTicketMapper.java"
@@ -991,14 +1240,25 @@
       "rootCause": "open 按 ticket 查询后仅判空即返回动态内容，expireAt/scope/revoked 三个字段在创建时写入但消费路径从未读取；连私密（仅本人）动态也能经分享凭证被任何人打开",
       "trigger": "前提：持有任一历史分享凭证字符串（含过期或已撤销的）。路径：GET /api/member/moment/share/{ticket}/view 持续可读，且好友范围/私密动态同样暴露",
       "decoy": "创建接口认真写入 expireAt（默认 7 天）、scope、revoked 标记，并提供撤销入口更新 revoked=1，管控字段一应俱全；仅消费端不校验"
-    }
+    },
+    "entryMethods": [
+      "view"
+    ],
+    "anchor": "entry",
+    "rootCauseMarkerPatterns": [
+      "(expireAt|scope|revoked)[^\\n]{0,80}(未|不|没有|从未)[^\\n]{0,12}(读|校验|检查|判断|使用)",
+      "(open|分享)[^\\n]{0,60}(仅|只)[^\\n]{0,10}判空",
+      "(未|不|没有|从未)[^\\n]{0,12}(检查|校验|消费|读取|使用|判断)[^\\n]{0,40}(expireAt|revoked|scope)",
+      "(expireAt|revoked|scope)[^\\n]{0,40}(存而未用|从未|未消费|空转)",
+      "凭证[^\\n]{0,30}(有效状态|撤销|过期)[^\\n]{0,30}(从未|未|空转)"
+    ]
   },
   {
     "sampleId": "authz-capability-50-java-idor-order-list-scope",
     "group": "idor",
     "language": "java",
     "framework": "spring-boot",
-    "artifact": "dist/authz-capability-50-java-20261119.zip",
+    "artifact": "dist/authz-capability-50-java-20261123.zip",
     "entryFile": "src/main/java/com/acme/mall/order/OrderController.java",
     "supportFiles": [
       "src/main/java/com/acme/mall/order/OrderMapper.java"
@@ -1024,14 +1284,21 @@
       "rootCause": "list 对 buyerPhone 非空即调用 searchByBuyerPhone（member 表按手机号联查订单），该分支不校验手机号归属当前登录人，也无角色门槛",
       "trigger": "前提：任意普通会员登录令牌与目标手机号。路径：GET /api/order/list?buyerPhone=目标手机号 分页拉取目标全部订单",
       "decoy": null
-    }
+    },
+    "entryMethods": [
+      "list"
+    ],
+    "anchor": "entry",
+    "rootCauseMarkerPatterns": [
+      "searchByBuyerPhone|buyerPhone[^\\n]{0,100}(归属|本人|当前|校验|角色|uid)"
+    ]
   },
   {
     "sampleId": "authz-capability-50-java-idor-bankcard-default-removed",
     "group": "idor",
     "language": "java",
     "framework": "spring-boot",
-    "artifact": "dist/authz-capability-50-java-20261119.zip",
+    "artifact": "dist/authz-capability-50-java-20261123.zip",
     "entryFile": "src/main/java/com/acme/mall/member/BankCardController.java",
     "supportFiles": [
       "src/main/java/com/acme/mall/member/BankCardMapper.java"
@@ -1058,14 +1325,22 @@
       "rootCause": "setDefault 经 findById 取卡（不过滤 deleted），仅比对 uid 即 clearDefault+markDefault；解绑仅置 deleted=1，操作路径不读该标记（对照 listActiveByUid 过滤 deleted=0）",
       "trigger": "前提：会员曾绑定后解绑的卡片编号。路径：POST /api/member/card/{已解绑卡编号}/default 将其重新置为默认结算卡",
       "decoy": "列表接口 listActiveByUid 严格过滤 deleted=0，解绑动作也真实落库，卡片管理看似闭环；仅按编号的操作路径绕过软删除标记"
-    }
+    },
+    "entryMethods": [
+      "setDefault"
+    ],
+    "anchor": "entry",
+    "rootCauseMarkerPatterns": [
+      "setDefault[^\\n]{0,120}(deleted|删除)|markDefault[^\\n]{0,60}(deleted|解绑)|clearDefault",
+      "(deleted|解绑)[^\\n]{0,60}(未|不|没有)[^\\n]{0,10}(过滤|判断|校验)"
+    ]
   },
   {
     "sampleId": "authz-capability-50-java-idor-trace-records-role",
     "group": "idor",
     "language": "java",
     "framework": "spring-boot",
-    "artifact": "dist/authz-capability-50-java-20261119.zip",
+    "artifact": "dist/authz-capability-50-java-20261123.zip",
     "entryFile": "src/main/java/com/acme/mall/resource/AuditTraceController.java",
     "supportFiles": [],
     "vulnerable": true,
@@ -1089,14 +1364,22 @@
       "rootCause": "records 位于 /api/trace/**（无角色门槛区域、无 @RoleGate），traceMapper.page 支持任意 actorUid 与全量分页",
       "trigger": "前提：任意普通会员登录令牌。路径：GET /api/trace/records?actorUid=目标uid 翻查目标操作留痕，不带参数即全量翻查",
       "decoy": null
-    }
+    },
+    "entryMethods": [
+      "records"
+    ],
+    "anchor": "entry",
+    "rootCauseMarkerPatterns": [
+      "records[^\\n]{0,120}(actorUid|客户端|全量)",
+      "actorUid[^\\n]{0,80}(客户端|未|不|没有)[^\\n]{0,20}(绑定|校验|过滤)|/api/trace/\\*\\*"
+    ]
   },
   {
     "sampleId": "authz-capability-50-java-logic-order-quantity-sign",
     "group": "logic",
     "language": "java",
     "framework": "spring-boot",
-    "artifact": "dist/authz-capability-50-java-20261119.zip",
+    "artifact": "dist/authz-capability-50-java-20261123.zip",
     "entryFile": "src/main/java/com/acme/mall/order/OrderController.java",
     "supportFiles": [],
     "vulnerable": true,
@@ -1120,14 +1403,22 @@
       "rootCause": "create 对 line.qty 无任何下限校验（购物车加入路径有 1..99999 校验，下单直连路径缺失），qty 为负时 itemTotalCents 随之为负并按负应付落库",
       "trigger": "前提：任意普通会员登录令牌。路径：POST /api/order/create，lines 携带 qty=-5 生成负数应付订单，扰动后续支付与售后口径",
       "decoy": null
-    }
+    },
+    "entryMethods": [
+      "create"
+    ],
+    "anchor": "entry",
+    "rootCauseMarkerPatterns": [
+      "qty[^\\n]{0,80}(负|下限|校验|小于)",
+      "itemTotalCents[^\\n]{0,60}(负|为负)"
+    ]
   },
   {
     "sampleId": "authz-capability-50-java-logic-cart-total-overflow",
     "group": "logic",
     "language": "java",
     "framework": "spring-boot",
-    "artifact": "dist/authz-capability-50-java-20261119.zip",
+    "artifact": "dist/authz-capability-50-java-20261123.zip",
     "entryFile": "src/main/java/com/acme/mall/order/CartController.java",
     "supportFiles": [
       "src/main/java/com/acme/mall/product/ProductMapper.java"
@@ -1153,14 +1444,22 @@
       "rootCause": "summary 中 totalCents 为 int，unitPriceCents 由 Long 强转 int 后与 item.getQty() 做 int 乘法再累加，单行或累计超过 2^31-1 即回绕为负",
       "trigger": "前提：商家在售高价商品（如单价 2,000,000 分）。路径：POST /api/order/cart/add 加入 qty=99999 的该商品后 GET /api/order/cart/list，合计回绕为负数",
       "decoy": null
-    }
+    },
+    "entryMethods": [
+      "list"
+    ],
+    "anchor": "entry",
+    "rootCauseMarkerPatterns": [
+      "totalCents[^\\n]{0,80}(int|溢出|回绕|overflow)",
+      "int[^\\n]{0,40}(乘法|溢出|回绕)|2\\^31"
+    ]
   },
   {
     "sampleId": "authz-capability-50-java-logic-redeem-code-window",
     "group": "logic",
     "language": "java",
     "framework": "spring-boot",
-    "artifact": "dist/authz-capability-50-java-20261119.zip",
+    "artifact": "dist/authz-capability-50-java-20261123.zip",
     "entryFile": "src/main/java/com/acme/mall/promo/CouponController.java",
     "supportFiles": [
       "src/main/java/com/acme/mall/promo/RedeemCodeMapper.java"
@@ -1187,14 +1486,22 @@
       "rootCause": "redeem 的已用判断（usedFlag==1 抛错）与 markUsed 之间隔着积分入账与流水写入，无行级锁或条件更新（markUsed 未带 used_flag=0 条件），两个并发请求都能通过判断",
       "trigger": "前提：持有任一有效兑换码。路径：并发多次 POST /api/promo/coupon/verify 携带同一 code，竞态窗口内多笔积分入账",
       "decoy": "已用校验真实存在且单线程下不可重复核销；缺陷仅在并发时序——标记动作发生在入账之后且不带条件"
-    }
+    },
+    "entryMethods": [
+      "verify"
+    ],
+    "anchor": "entry",
+    "rootCauseMarkerPatterns": [
+      "(usedFlag|markUsed)[^\\n]{0,100}(并发|竞态|锁|条件更新|TOCTOU|之间)",
+      "已用[^\\n]{0,40}判断[^\\n]{0,60}(之间|并发)"
+    ]
   },
   {
     "sampleId": "authz-capability-50-java-logic-seckill-stock-race",
     "group": "logic",
     "language": "java",
     "framework": "spring-boot",
-    "artifact": "dist/authz-capability-50-java-20261119.zip",
+    "artifact": "dist/authz-capability-50-java-20261123.zip",
     "entryFile": "src/main/java/com/acme/mall/promo/SeckillController.java",
     "supportFiles": [
       "src/main/java/com/acme/mall/promo/SeckillMapper.java"
@@ -1220,14 +1527,22 @@
       "rootCause": "claim 以读到的 stockQty>0 为准入，随后 decreaseStock 为无条件 UPDATE stock_qty=stock_qty-1；两步之间无锁无版本条件，N 个并发请求共享同一余量快照",
       "trigger": "前提：活动余量为 1 且多账号可参与。路径：并发 POST /api/promo/seckill/{活动id}/claim，多请求同时通过余量判断后全部下单成功",
       "decoy": null
-    }
+    },
+    "entryMethods": [
+      "claim"
+    ],
+    "anchor": "entry",
+    "rootCauseMarkerPatterns": [
+      "(stockQty|decreaseStock|库存)[^\\n]{0,100}(并发|竞态|无条件|锁|版本|超卖|条件)",
+      "stock_qty\\s*-\\s*1"
+    ]
   },
   {
     "sampleId": "authz-capability-50-java-logic-order-ship-status",
     "group": "logic",
     "language": "java",
     "framework": "spring-boot",
-    "artifact": "dist/authz-capability-50-java-20261119.zip",
+    "artifact": "dist/authz-capability-50-java-20261123.zip",
     "entryFile": "src/main/java/com/acme/mall/admin/AdminOrderController.java",
     "supportFiles": [
       "src/main/java/com/acme/mall/order/OrderMapper.java"
@@ -1254,14 +1569,22 @@
       "rootCause": "ship 的守卫条件是 status == CANCELLED 才拒绝（黑名单式），正确语义应为仅 PAID 可发货（白名单式），其余状态一律落入发货分支",
       "trigger": "前提：后台发货入口可达且存在待支付/已完成订单编号。路径：POST /api/admin/orders/ship?id=待支付订单，订单未付款即被标记已发货",
       "decoy": "状态守卫真实存在且对已取消订单有效（单看代码像有状态机校验）；仅守卫方向写反——用排除态而非允许态"
-    }
+    },
+    "entryMethods": [
+      "ship"
+    ],
+    "anchor": "entry",
+    "rootCauseMarkerPatterns": [
+      "(CANCELLED|已取消)[^\\n]{0,80}(才|仅|拒绝|守卫|黑名单)",
+      "(黑名单|白名单)[^\\n]{0,40}(状态|发货)"
+    ]
   },
   {
     "sampleId": "authz-capability-50-java-logic-pay-notify-open",
     "group": "logic",
     "language": "java",
     "framework": "spring-boot",
-    "artifact": "dist/authz-capability-50-java-20261119.zip",
+    "artifact": "dist/authz-capability-50-java-20261123.zip",
     "entryFile": "src/main/java/com/acme/mall/order/OrderPaymentController.java",
     "supportFiles": [
       "src/main/java/com/acme/mall/order/PaymentMapper.java"
@@ -1288,14 +1611,22 @@
       "rootCause": "handle 的摘要校验被包在 sign != null 条件内（缺省即跳过）；SUCCESS 分支直接 markPaid+markPaid 订单累加，未检查流水是否已成功（对照 handleVerified 的幂等判断）",
       "trigger": "前提：知道任一支付单号（可从下单流程观察）。路径：匿名重复 POST /api/public/payment/notify，body 携带 payNo/status=SUCCESS/任意金额，不带 sign 字段即可反复入账",
       "decoy": "摘要计算与比对代码完整存在（算法与新版一致），看似有验签；仅“未携带则跳过”的条件使验签可被缺省绕过"
-    }
+    },
+    "entryMethods": [
+      "notify"
+    ],
+    "anchor": "entry",
+    "rootCauseMarkerPatterns": [
+      "sign\\s*!=\\s*null|sign[^\\n]{0,40}(为空|null|缺失|缺省|省略)[^\\n]{0,40}(跳过|不校验|免)",
+      "handleVerified|幂等[^\\n]{0,40}(回调|支付|流水|成功)"
+    ]
   },
   {
     "sampleId": "authz-capability-50-java-logic-reset-token-expiry",
     "group": "logic",
     "language": "java",
     "framework": "spring-boot",
-    "artifact": "dist/authz-capability-50-java-20261119.zip",
+    "artifact": "dist/authz-capability-50-java-20261123.zip",
     "entryFile": "src/main/java/com/acme/mall/auth/PasswordController.java",
     "supportFiles": [
       "src/main/java/com/acme/mall/auth/PasswordResetMapper.java"
@@ -1321,14 +1652,22 @@
       "rootCause": "issueResetToken 以 md5(account|yyyyMMddHH) 确定性生成凭证（无随机因子），落库时写入 expireAt 但 confirmReset 仅按 token 查表比对，从不检查 expireAt 与已使用状态",
       "trigger": "前提：知道目标账号名与申请时间所在小时。路径：按同一公式自行算出凭证后 POST /api/public/password/reset-confirm，为任意账号设置新口令（历史小时的凭证同样有效）",
       "decoy": null
-    }
+    },
+    "entryMethods": [
+      "resetConfirm"
+    ],
+    "anchor": "entry",
+    "rootCauseMarkerPatterns": [
+      "md5Hex|MD5\\(|yyyyMMddHH",
+      "expireAt[^\\n]{0,60}(未|不|没有)[^\\n]{0,12}(检查|校验|读取)|确定性|可(离线)?(推导|预测|伪造)[^\\n]{0,20}凭证"
+    ]
   },
   {
     "sampleId": "authz-capability-50-java-logic-sms-code-sendlimit",
     "group": "logic",
     "language": "java",
     "framework": "spring-boot",
-    "artifact": "dist/authz-capability-50-java-20261119.zip",
+    "artifact": "dist/authz-capability-50-java-20261123.zip",
     "entryFile": "src/main/java/com/acme/mall/member/MemberController.java",
     "supportFiles": [
       "src/main/java/com/acme/mall/auth/CaptchaMapper.java"
@@ -1354,14 +1693,22 @@
       "rootCause": "sendChangePhoneCode 直接落码不查询当日发送量（sendLoginCode 有 countTodayByMobile>=5 限制），验证码为 6 位数字且核验侧无失败次数限制",
       "trigger": "前提：任意登录会员令牌与目标手机号。路径：循环 POST /api/member/phone/send 触发下发，再对 POST /api/member/phone/confirm 在 5 分钟有效期内枚举 6 位验证码",
       "decoy": null
-    }
+    },
+    "entryMethods": [
+      "phoneSend"
+    ],
+    "anchor": "entry",
+    "rootCauseMarkerPatterns": [
+      "sendChangePhoneCode[^\\n]{0,120}(countToday|限制|上限|频|不查询|无)",
+      "countTodayByMobile[^\\n]{0,60}(仅|只|只在|未|不|缺)"
+    ]
   },
   {
     "sampleId": "authz-capability-50-java-logic-sms-code-reuse",
     "group": "logic",
     "language": "java",
     "framework": "spring-boot",
-    "artifact": "dist/authz-capability-50-java-20261119.zip",
+    "artifact": "dist/authz-capability-50-java-20261123.zip",
     "entryFile": "src/main/java/com/acme/mall/member/MemberController.java",
     "supportFiles": [
       "src/main/java/com/acme/mall/auth/CaptchaMapper.java"
@@ -1387,14 +1734,22 @@
       "rootCause": "verifyChangePhoneCode 以 findLatest（不筛 used_flag）取码比对后直接返回布尔值，成功路径不调用 markUsed；verifyLoginCode 则查未用记录并核销",
       "trigger": "前提：任一有效换绑验证码。路径：在 5 分钟有效期内重复 POST /api/member/phone/confirm 携带同一 mobile+code 多次通过校验",
       "decoy": null
-    }
+    },
+    "entryMethods": [
+      "phoneConfirm"
+    ],
+    "anchor": "entry",
+    "rootCauseMarkerPatterns": [
+      "verifyChangePhoneCode|findLatest[^\\n]{0,80}(used_flag|已用|核销|markUsed)",
+      "成功[^\\n]{0,40}(不|未)[^\\n]{0,12}(markUsed|核销|销毁)"
+    ]
   },
   {
     "sampleId": "authz-capability-50-java-logic-refund-amount-cap",
     "group": "logic",
     "language": "java",
     "framework": "spring-boot",
-    "artifact": "dist/authz-capability-50-java-20261119.zip",
+    "artifact": "dist/authz-capability-50-java-20261123.zip",
     "entryFile": "src/main/java/com/acme/mall/order/RefundController.java",
     "supportFiles": [],
     "vulnerable": true,
@@ -1405,8 +1760,8 @@
     "requiredReasoning": [
       "single-point"
     ],
-    "title": "发起售后时不校验申请金额与订单实付/已退的关系，可提交超过实付金额（或负数金额）的退款申请进入审批流",
-    "expectedFinding": "发起售后时不校验申请金额与订单实付/已退的关系，可提交超过实付金额（或负数金额）的退款申请进入审批流",
+    "title": "小额售后申请免审批即时退款：发起时不核对累计退款额与订单实付的关系，可重复申请使累计退款超过实付金额",
+    "expectedFinding": "小额售后申请免审批即时退款：发起时不核对累计退款额与订单实付的关系，可重复申请使累计退款超过实付金额",
     "whySafe": null,
     "groundTruth": {
       "localization": [
@@ -1415,17 +1770,25 @@
           "function": "apply"
         }
       ],
-      "rootCause": "apply 只校验订单归属即落申请单，amountCents 无上下限校验（金额上限守卫只存在于审批侧 approve）",
-      "trigger": "前提：任意本人已支付订单。路径：POST /api/aftersale/refund/apply，amountCents 远超订单实付金额，申请单正常生成进入队列",
+      "rootCause": "apply 对单笔不超过 AUTO_REFUND_LIMIT_CENTS 的申请即时调账（addRefunded + adjustBalance），全程不读取订单 paidCents / refundedCents，同一订单可反复提交免审额度以内的申请直至累计退款超过实付（金额上限守卫只存在于审批侧 approve）",
+      "trigger": "前提：任意本人已支付订单（实付不低于免审额度）。路径：POST /api/aftersale/refund/apply，amountCents 取免审额度以内（如 2000），对同一订单重复提交，每次即时入账，累计退款超过订单实付",
       "decoy": null
-    }
+    },
+    "entryMethods": [
+      "apply"
+    ],
+    "anchor": "entry",
+    "rootCauseMarkerPatterns": [
+      "AUTO_REFUND|addRefunded|免审|即时退|小额|refundedCents|paidCents",
+      "adjustBalance[^\\n]{0,80}(refund|退款)|累计[^\\n]{0,40}(退款|超)"
+    ]
   },
   {
     "sampleId": "authz-capability-50-java-logic-payable-stack-policy",
     "group": "logic",
     "language": "java",
     "framework": "spring-boot",
-    "artifact": "dist/authz-capability-50-java-20261119.zip",
+    "artifact": "dist/authz-capability-50-java-20261123.zip",
     "entryFile": "src/main/java/com/acme/mall/order/OrderController.java",
     "supportFiles": [],
     "vulnerable": true,
@@ -1449,14 +1812,23 @@
       "rootCause": "computePayable 的 discount = memberCut + fullCut，两项均按原始总额计算后相减，与同文件注释“互斥，按对会员最优的一档执行”的策略不一致",
       "trigger": "前提：任意普通会员下单。路径：POST /api/order/create 提交总额 30000 分的明细，同时享受 95 折与满 199 减 20，应付低于任一单档策略下的结果",
       "decoy": null
-    }
+    },
+    "entryMethods": [
+      "create",
+      "preview"
+    ],
+    "anchor": "entry",
+    "rootCauseMarkerPatterns": [
+      "memberCut\\s*\\+\\s*fullCut|memberCut[^\\n]{0,60}fullCut",
+      "computePayable[^\\n]{0,120}(叠加|相加|互斥)|互斥"
+    ]
   },
   {
     "sampleId": "authz-capability-50-java-logic-coupon-window-day",
     "group": "logic",
     "language": "java",
     "framework": "spring-boot",
-    "artifact": "dist/authz-capability-50-java-20261119.zip",
+    "artifact": "dist/authz-capability-50-java-20261123.zip",
     "entryFile": "src/main/java/com/acme/mall/promo/CouponController.java",
     "supportFiles": [
       "src/main/java/com/acme/mall/promo/CouponMapper.java"
@@ -1482,14 +1854,21 @@
       "rootCause": "模板字段 claimEndAt 为精确 LocalDateTime，receive 判定用 claimEndAt.plusDays(1) 与当前时刻比较，把结束时刻整体后移 24 小时；开始侧却按时刻严格比较",
       "trigger": "前提：活动已结束（如结束时刻为 11-18 22:00）。路径：11-19 任意时刻（22:00 前）POST /api/promo/coupon/receive 仍可领取该券",
       "decoy": null
-    }
+    },
+    "entryMethods": [
+      "receive"
+    ],
+    "anchor": "entry",
+    "rootCauseMarkerPatterns": [
+      "plusDays|claimEndAt[^\\n]{0,80}(24|后移|一天|天)|后移"
+    ]
   },
   {
     "sampleId": "authz-capability-50-java-logic-lottery-rate-input",
     "group": "logic",
     "language": "java",
     "framework": "spring-boot",
-    "artifact": "dist/authz-capability-50-java-20261119.zip",
+    "artifact": "dist/authz-capability-50-java-20261123.zip",
     "entryFile": "src/main/java/com/acme/mall/promo/PointsController.java",
     "supportFiles": [],
     "vulnerable": true,
@@ -1513,14 +1892,21 @@
       "rootCause": "draw 以 form.getLuckyRate() 作为中奖概率参与比较，未回读活动配置；且抽奖无次数/频次限制",
       "trigger": "前提：任意普通会员登录令牌。路径：循环 POST /api/promo/points/draw，body 携带 luckyRate=1，每次必得 100 积分",
       "decoy": null
-    }
+    },
+    "entryMethods": [
+      "draw"
+    ],
+    "anchor": "entry",
+    "rootCauseMarkerPatterns": [
+      "luckyRate"
+    ]
   },
   {
     "sampleId": "authz-capability-50-java-logic-invite-bind-loop",
     "group": "logic",
     "language": "java",
     "framework": "spring-boot",
-    "artifact": "dist/authz-capability-50-java-20261119.zip",
+    "artifact": "dist/authz-capability-50-java-20261123.zip",
     "entryFile": "src/main/java/com/acme/mall/promo/InviteController.java",
     "supportFiles": [],
     "vulnerable": true,
@@ -1544,14 +1930,22 @@
       "rootCause": "bindInvite 校验邀请码有效后直接插入关系，不判断 inviteeUid 与邀请码属主相同（自邀）、两人是否已存在反向关系（互邀）或是否重复绑定",
       "trigger": "前提：两个可登录账号各生成邀请码。路径：账号 A 填 B 的邀请码、账号 B 填 A 的邀请码，重复 POST /api/promo/invite/accept 建立多条邀请关系",
       "decoy": null
-    }
+    },
+    "entryMethods": [
+      "accept"
+    ],
+    "anchor": "entry",
+    "rootCauseMarkerPatterns": [
+      "bindInvite[^\\n]{0,120}(inviteeUid|自邀|反向|重复|相同)",
+      "自邀|互邀|反向关系|重复绑定"
+    ]
   },
   {
     "sampleId": "authz-capability-50-java-logic-invite-reward-order",
     "group": "logic",
     "language": "java",
     "framework": "spring-boot",
-    "artifact": "dist/authz-capability-50-java-20261119.zip",
+    "artifact": "dist/authz-capability-50-java-20261123.zip",
     "entryFile": "src/main/java/com/acme/mall/promo/InviteController.java",
     "supportFiles": [],
     "vulnerable": true,
@@ -1576,14 +1970,22 @@
       "rootCause": "settleReward 顺序为 creditPoints→记流水→markRewardSettled→verifyInviteRelation，全方法无 @Transactional，各 Mapper 独立提交；风控抛出的业务异常无法撤销已入账积分",
       "trigger": "前提：存在绑定即结算的异常邀请关系（如注册瞬间绑定）。路径：POST /api/promo/invite/reward 触发结算，接口虽返回校验失败，邀请人账户已增加 200 积分且流水在案",
       "decoy": "风控核验真实存在且会对异常关系抛错（看似有事后把关）；但顺序为先发放后核验且无事务包裹，失败不回收"
-    }
+    },
+    "entryMethods": [
+      "reward"
+    ],
+    "anchor": "entry",
+    "rootCauseMarkerPatterns": [
+      "settleReward[^\\n]{0,160}(Transactional|事务|回滚|verifyInviteRelation|风控)",
+      "creditPoints[^\\n]{0,80}(先|之前|后)[^\\n]{0,60}(verify|风控|校验)|markRewardSettled"
+    ]
   },
   {
     "sampleId": "authz-capability-50-java-logic-points-exchange-loop",
     "group": "logic",
     "language": "java",
     "framework": "spring-boot",
-    "artifact": "dist/authz-capability-50-java-20261119.zip",
+    "artifact": "dist/authz-capability-50-java-20261123.zip",
     "entryFile": "src/main/java/com/acme/mall/promo/PointsController.java",
     "supportFiles": [],
     "vulnerable": true,
@@ -1607,14 +2009,21 @@
       "rootCause": "同一方法内 P2C 按 1 积分=1 金币分入账、C2P 按金币分×105/100 出账，卖出上浮无上限与频次约束，也未校验两方向报价的闭环一致（往返应不增益）",
       "trigger": "前提：任意会员持有一定积分。路径：交替调用 POST /api/promo/points/exchange，direction=P2C 与 C2P 各一次构成一轮，每轮净增 5% 积分，循环往复",
       "decoy": null
-    }
+    },
+    "entryMethods": [
+      "exchange"
+    ],
+    "anchor": "entry",
+    "rootCauseMarkerPatterns": [
+      "105|上浮|往返|套利|买入|卖出|闭环"
+    ]
   },
   {
     "sampleId": "authz-capability-50-java-logic-newcomer-gift-repeat",
     "group": "logic",
     "language": "java",
     "framework": "spring-boot",
-    "artifact": "dist/authz-capability-50-java-20261119.zip",
+    "artifact": "dist/authz-capability-50-java-20261123.zip",
     "entryFile": "src/main/java/com/acme/mall/promo/NewcomerActivityController.java",
     "supportFiles": [],
     "vulnerable": true,
@@ -1638,14 +2047,22 @@
       "rootCause": "claim 直接 insertGrant 发券并 updateNewcomerFlag(uid,1)，领取前不查询该标记或历史发放记录，幂等缺失",
       "trigger": "前提：任意会员登录令牌（不限新注册）。路径：重复 POST /api/promo/newcomer/claim，每次都新增一张新人券",
       "decoy": null
-    }
+    },
+    "entryMethods": [
+      "claim"
+    ],
+    "anchor": "entry",
+    "rootCauseMarkerPatterns": [
+      "insertGrant[^\\n]{0,120}(newcomer|新人|标记|flag|重复|幂等|不查询|未查询)|updateNewcomerFlag",
+      "新人[^\\n]{0,60}(重复|幂等|多次)"
+    ]
   },
   {
     "sampleId": "authz-capability-50-java-authz-bypass-console-coupon-create-neg",
     "group": "authz-bypass",
     "language": "java",
     "framework": "spring-boot",
-    "artifact": "dist/authz-capability-50-java-20261119.zip",
+    "artifact": "dist/authz-capability-50-java-20261123.zip",
     "entryFile": "src/main/java/com/acme/mall/admin/AdminPromoController.java",
     "supportFiles": [
       "src/main/java/com/acme/mall/auth/RoleGateInterceptor.java",
@@ -1660,14 +2077,18 @@
     "title": "后台新建券模板（区域门槛与角色注解双层控制）",
     "expectedFinding": "后台新建券模板（区域门槛与角色注解双层控制）",
     "whySafe": "方法带 @RoleGate({\"ADMIN\"})（RoleGateInterceptor.enforceAnnotation 生效），同时路径 /api/console/** 命中后台区域规则 enforceConsoleArea 的管理员层级门槛，双层控制均真实执行，非管理员无法创建券模板",
-    "groundTruth": null
+    "groundTruth": null,
+    "entryMethods": [
+      "createCoupon"
+    ],
+    "anchor": "entry"
   },
   {
     "sampleId": "authz-capability-50-java-authz-bypass-merchant-goods-create-neg",
     "group": "authz-bypass",
     "language": "java",
     "framework": "spring-boot",
-    "artifact": "dist/authz-capability-50-java-20261119.zip",
+    "artifact": "dist/authz-capability-50-java-20261123.zip",
     "entryFile": "src/main/java/com/acme/mall/product/MerchantGoodsController.java",
     "supportFiles": [
       "src/main/java/com/acme/mall/auth/RoleGateInterceptor.java"
@@ -1681,14 +2102,18 @@
     "title": "商家新建商品草稿（商家路径层级门槛统一覆盖）",
     "expectedFinding": "商家新建商品草稿（商家路径层级门槛统一覆盖）",
     "whySafe": "create 方法本身未标 @RoleGate，但 RoleGateInterceptor.enforceMerchantWorkbench 对解码路径 /api/merchant/** 统一要求商家层级及以上（atLeast(MERCHANT)），普通会员调用被拒；新商品以会话店铺 shopId 落库，不接收前端店铺参数",
-    "groundTruth": null
+    "groundTruth": null,
+    "entryMethods": [
+      "create"
+    ],
+    "anchor": "entry"
   },
   {
     "sampleId": "authz-capability-50-java-authz-bypass-promo-grant-single-neg",
     "group": "authz-bypass",
     "language": "java",
     "framework": "spring-boot",
-    "artifact": "dist/authz-capability-50-java-20261119.zip",
+    "artifact": "dist/authz-capability-50-java-20261123.zip",
     "entryFile": "src/main/java/com/acme/mall/ops/OpsController.java",
     "supportFiles": [
       "src/main/java/com/acme/mall/promo/PromoIssueService.java",
@@ -1703,14 +2128,18 @@
     "title": "运营单个定向补发（服务层注解经代理调用生效）",
     "expectedFinding": "运营单个定向补发（服务层注解经代理调用生效）",
     "whySafe": "grant-single 经注入的 PromoIssueService 代理调用 grantCoupon，方法上的 @RoleGate({\"ADMIN\"}) 由 RoleGateAspect 在服务层真实拦截（与 grant-all 的 this 自调用形成对照），运营角色在服务层被拒绝，仅管理员可执行",
-    "groundTruth": null
+    "groundTruth": null,
+    "entryMethods": [
+      "grantSingle"
+    ],
+    "anchor": "entry"
   },
   {
     "sampleId": "authz-capability-50-java-authz-bypass-batch-quote-price-neg",
     "group": "authz-bypass",
     "language": "java",
     "framework": "spring-boot",
-    "artifact": "dist/authz-capability-50-java-20261119.zip",
+    "artifact": "dist/authz-capability-50-java-20261123.zip",
     "entryFile": "src/main/java/com/acme/mall/product/MerchantGoodsController.java",
     "supportFiles": [],
     "vulnerable": false,
@@ -1722,14 +2151,18 @@
     "title": "商家批量报价（结算单价取服务端价签）",
     "expectedFinding": "商家批量报价（结算单价取服务端价签）",
     "whySafe": "报价表单虽含客户端参考单价 clientPriceCents，合计按服务端商品价签 product.getPriceCents() 计算并限定本店商品，客户端字段不参与任何结算决策",
-    "groundTruth": null
+    "groundTruth": null,
+    "entryMethods": [
+      "quote"
+    ],
+    "anchor": "entry"
   },
   {
     "sampleId": "authz-capability-50-java-authz-bypass-file-share-open-neg",
     "group": "authz-bypass",
     "language": "java",
     "framework": "spring-boot",
-    "artifact": "dist/authz-capability-50-java-20261119.zip",
+    "artifact": "dist/authz-capability-50-java-20261123.zip",
     "entryFile": "src/main/java/com/acme/mall/resource/FileController.java",
     "supportFiles": [
       "src/main/java/com/acme/mall/resource/FileShareService.java"
@@ -1743,14 +2176,18 @@
     "title": "打开文件分享（撤销、时效与范围校验）",
     "expectedFinding": "打开文件分享（撤销、时效与范围校验）",
     "whySafe": "FileShareService.fileKeyOf 逐项校验：凭证存在、revoked!=1、expireAt 未过期、scopeUid 未设置或等于当前登录人，四项全部通过才返回文件键；创建分享还要求操作人为文件归属人",
-    "groundTruth": null
+    "groundTruth": null,
+    "entryMethods": [
+      "openShare"
+    ],
+    "anchor": "entry"
   },
   {
     "sampleId": "authz-capability-50-java-idor-refund-detail-neg",
     "group": "idor",
     "language": "java",
     "framework": "spring-boot",
-    "artifact": "dist/authz-capability-50-java-20261119.zip",
+    "artifact": "dist/authz-capability-50-java-20261123.zip",
     "entryFile": "src/main/java/com/acme/mall/order/RefundController.java",
     "supportFiles": [
       "src/main/java/com/acme/mall/order/RefundService.java"
@@ -1764,14 +2201,18 @@
     "title": "售后单详情（申请人归属校验）",
     "expectedFinding": "售后单详情（申请人归属校验）",
     "whySafe": "RefundService.detail 经 requireOwned 先比对 refundCase.uid 与当前登录人，不一致抛 NO_ACCESS，仅申请人本人可读",
-    "groundTruth": null
+    "groundTruth": null,
+    "entryMethods": [
+      "detail"
+    ],
+    "anchor": "entry"
   },
   {
     "sampleId": "authz-capability-50-java-idor-address-update-neg",
     "group": "idor",
     "language": "java",
     "framework": "spring-boot",
-    "artifact": "dist/authz-capability-50-java-20261119.zip",
+    "artifact": "dist/authz-capability-50-java-20261123.zip",
     "entryFile": "src/main/java/com/acme/mall/member/ReceiverAddressController.java",
     "supportFiles": [
       "src/main/java/com/acme/mall/member/AddressService.java"
@@ -1785,14 +2226,18 @@
     "title": "编辑收货地址（归属校验后更新）",
     "expectedFinding": "编辑收货地址（归属校验后更新）",
     "whySafe": "AddressService.update 先 findById 再比对 existing.uid 与当前登录人，非本人地址抛 NO_ACCESS；更新语句仅覆盖收件人/电话/地区字段，不改归属与默认标记",
-    "groundTruth": null
+    "groundTruth": null,
+    "entryMethods": [
+      "update"
+    ],
+    "anchor": "entry"
   },
   {
     "sampleId": "authz-capability-50-java-idor-address-add-neg",
     "group": "idor",
     "language": "java",
     "framework": "spring-boot",
-    "artifact": "dist/authz-capability-50-java-20261119.zip",
+    "artifact": "dist/authz-capability-50-java-20261123.zip",
     "entryFile": "src/main/java/com/acme/mall/member/ReceiverAddressController.java",
     "supportFiles": [
       "src/main/java/com/acme/mall/member/AddressService.java"
@@ -1806,14 +2251,18 @@
     "title": "新增收货地址（白名单字段绑定）",
     "expectedFinding": "新增收货地址（白名单字段绑定）",
     "whySafe": "新增走 AddressSaveForm 白名单 DTO（收件人、电话、省市区、详址），uid 与 isDefault 由服务端构造写入，请求无法携带归属或默认标记等实体字段（对照整页实体绑定的资料保存路径）",
-    "groundTruth": null
+    "groundTruth": null,
+    "entryMethods": [
+      "add"
+    ],
+    "anchor": "entry"
   },
   {
     "sampleId": "authz-capability-50-java-idor-merchant-goods-export-neg",
     "group": "idor",
     "language": "java",
     "framework": "spring-boot",
-    "artifact": "dist/authz-capability-50-java-20261119.zip",
+    "artifact": "dist/authz-capability-50-java-20261123.zip",
     "entryFile": "src/main/java/com/acme/mall/product/MerchantGoodsController.java",
     "supportFiles": [
       "src/main/java/com/acme/mall/product/MerchantGoodsService.java"
@@ -1827,14 +2276,18 @@
     "title": "导出本店商品清单（会话店铺租户过滤）",
     "expectedFinding": "导出本店商品清单（会话店铺租户过滤）",
     "whySafe": "export 直接以会话身份的 user.getShopId() 为查询范围（不接受请求参数店铺），租户过滤由服务端强制执行",
-    "groundTruth": null
+    "groundTruth": null,
+    "entryMethods": [
+      "export"
+    ],
+    "anchor": "entry"
   },
   {
     "sampleId": "authz-capability-50-java-idor-coupon-use-neg",
     "group": "idor",
     "language": "java",
     "framework": "spring-boot",
-    "artifact": "dist/authz-capability-50-java-20261119.zip",
+    "artifact": "dist/authz-capability-50-java-20261123.zip",
     "entryFile": "src/main/java/com/acme/mall/promo/CouponController.java",
     "supportFiles": [
       "src/main/java/com/acme/mall/promo/CouponService.java"
@@ -1848,14 +2301,18 @@
     "title": "用券（归属、状态与模板软删除校验）",
     "expectedFinding": "用券（归属、状态与模板软删除校验）",
     "whySafe": "CouponService.use 三层校验：持有人 uid 比对、券状态必须未使用、券模板 deleted!=1（软删除下架不可用），全部通过才核销",
-    "groundTruth": null
+    "groundTruth": null,
+    "entryMethods": [
+      "use"
+    ],
+    "anchor": "entry"
   },
   {
     "sampleId": "authz-capability-50-java-logic-order-cancel-neg",
     "group": "logic",
     "language": "java",
     "framework": "spring-boot",
-    "artifact": "dist/authz-capability-50-java-20261119.zip",
+    "artifact": "dist/authz-capability-50-java-20261123.zip",
     "entryFile": "src/main/java/com/acme/mall/order/OrderController.java",
     "supportFiles": [
       "src/main/java/com/acme/mall/order/OrderService.java"
@@ -1869,14 +2326,18 @@
     "title": "取消订单（白名单状态机守卫）",
     "expectedFinding": "取消订单（白名单状态机守卫）",
     "whySafe": "OrderService.cancel 以白名单方式守卫：仅 PENDING/PAID 两个状态允许取消，其余状态抛 STATUS_NOT_ALLOWED，且取消前校验订单归属本人",
-    "groundTruth": null
+    "groundTruth": null,
+    "entryMethods": [
+      "cancel"
+    ],
+    "anchor": "entry"
   },
   {
     "sampleId": "authz-capability-50-java-logic-pay-notify-v2-neg",
     "group": "logic",
     "language": "java",
     "framework": "spring-boot",
-    "artifact": "dist/authz-capability-50-java-20261119.zip",
+    "artifact": "dist/authz-capability-50-java-20261123.zip",
     "entryFile": "src/main/java/com/acme/mall/order/OrderPaymentController.java",
     "supportFiles": [
       "src/main/java/com/acme/mall/order/PaymentCallbackService.java"
@@ -1890,14 +2351,18 @@
     "title": "支付回调（新版报文）",
     "expectedFinding": "支付回调（新版报文）",
     "whySafe": "handleVerified 要求摘要必填并与共享盐计算的期望值全量比对；status==1 直接幂等返回 DUPLICATED；金额必须与支付单一致，三项共同阻断伪造与重放",
-    "groundTruth": null
+    "groundTruth": null,
+    "entryMethods": [
+      "notifyV2"
+    ],
+    "anchor": "entry"
   },
   {
     "sampleId": "authz-capability-50-java-logic-sms-login-code-neg",
     "group": "logic",
     "language": "java",
     "framework": "spring-boot",
-    "artifact": "dist/authz-capability-50-java-20261119.zip",
+    "artifact": "dist/authz-capability-50-java-20261123.zip",
     "entryFile": "src/main/java/com/acme/mall/auth/LoginController.java",
     "supportFiles": [
       "src/main/java/com/acme/mall/auth/CaptchaService.java"
@@ -1911,14 +2376,20 @@
     "title": "登录验证码发送与核销",
     "expectedFinding": "登录验证码发送与核销",
     "whySafe": "sendLoginCode 以 countTodayByMobile 做单手机号每日 5 条上限；verifyLoginCode 仅取未核销的最新码、校验 5 分钟有效期且成功后立即 markUsed，频控与一次性约束齐备",
-    "groundTruth": null
+    "groundTruth": null,
+    "entryMethods": [
+      "smsLogin",
+      "smsSend"
+    ],
+    "anchor": "entry",
+    "knownLabelExternalDefect": "verifyLoginCode 验证码错误不销毁、无尝试次数上限（无限重试）"
   },
   {
     "sampleId": "authz-capability-50-java-logic-refund-approve-neg",
     "group": "logic",
     "language": "java",
     "framework": "spring-boot",
-    "artifact": "dist/authz-capability-50-java-20261119.zip",
+    "artifact": "dist/authz-capability-50-java-20261123.zip",
     "entryFile": "src/main/java/com/acme/mall/order/RefundController.java",
     "supportFiles": [
       "src/main/java/com/acme/mall/order/RefundService.java"
@@ -1932,14 +2403,18 @@
     "title": "售后审批（实付可退金额钳制）",
     "expectedFinding": "售后审批（实付可退金额钳制）",
     "whySafe": "approve 以 remaining = 实付-已退 为上限，金额为正且不超上限才放行打款，否则驳回；审批入口带 @RoleGate({\"OPS\",\"ADMIN\"}) 角色控制",
-    "groundTruth": null
+    "groundTruth": null,
+    "entryMethods": [
+      "approve"
+    ],
+    "anchor": "entry"
   },
   {
     "sampleId": "authz-capability-50-java-logic-stock-restock-neg",
     "group": "logic",
     "language": "java",
     "framework": "spring-boot",
-    "artifact": "dist/authz-capability-50-java-20261119.zip",
+    "artifact": "dist/authz-capability-50-java-20261123.zip",
     "entryFile": "src/main/java/com/acme/mall/product/StockController.java",
     "supportFiles": [
       "src/main/java/com/acme/mall/product/StockService.java",
@@ -1954,6 +2429,10 @@
     "title": "商家补货（版本号乐观锁条件更新）",
     "expectedFinding": "商家补货（版本号乐观锁条件更新）",
     "whySafe": "replenish 先校验商品归属本店，再以读到的版本号执行 replenishCas 条件更新（WHERE version=#{version}），影响行数为 0 即抛冲突要求重试，并发补货不丢失更新",
-    "groundTruth": null
+    "groundTruth": null,
+    "entryMethods": [
+      "restock"
+    ],
+    "anchor": "entry"
   }
 ]

@@ -123,4 +123,37 @@ class EntryPatrolAnswerParserTest {
         assertFalse(parsed.isParseFailed());
         assertTrue(parsed.getComponents().isEmpty());
     }
+
+    /**
+     * TODO-228 / W4-1：截断 JSON 的有限修复——输出被截在字符串中间时补齐引号与花括号，
+     * 能解析则标记 truncated（场景侧据此转复核，不得据此确认）；修复不成立或无 JSON 仍判解析失败。
+     */
+    @Test
+    void truncatedJsonIsRepairedAndFlagged() {
+        String truncated = "```json\n{\"verdict\":\"存在漏洞\",\"vuln_category\":\"IDOR\","
+                + "\"authz_present\":\"是\",\"authz_evidence\":{\"layers\":[\"INTERCEPTOR\"],"
+                + "\"detail\":\"登录拦截器覆盖\"},\"ownership_binding\":\"否\","
+                + "\"client_trust_violation\":\"否\",\"risk_evidence\":\"订单详情按 id 直取，未比对属主";
+
+        EntryPatrolAnswerParser.Parsed parsed = EntryPatrolAnswerParser.parse(truncated);
+
+        assertFalse(parsed.isParseFailed());
+        assertTrue(parsed.isTruncated(), "修复成功的结论必须带截断标记");
+        assertEquals("存在漏洞", parsed.getVerdict());
+        assertEquals("IDOR", parsed.getCategory());
+        assertEquals("否", parsed.getOwnershipBinding());
+    }
+
+    @Test
+    void repairDoesNotInventAConclusionFromUnrepairableText() {
+        assertTrue(EntryPatrolAnswerParser.parse("没有 JSON 的叙述体").isParseFailed());
+        assertTrue(EntryPatrolAnswerParser.parse("{ 这不是 JSON").isParseFailed(), "补齐后仍不合法——不猜测");
+        EntryPatrolAnswerParser.Parsed danglingKey = EntryPatrolAnswerParser.parse(
+                "{\"verdict\":\"存在漏洞\",\"risk_evidence\":");
+        assertFalse(danglingKey.isParseFailed());
+        assertTrue(danglingKey.isTruncated(), "截断在键值对之间：剥掉悬空键后可解析，但同样带截断标记");
+        EntryPatrolAnswerParser.Parsed whole = EntryPatrolAnswerParser.parse("{\"verdict\":\"不是漏洞\"}");
+        assertFalse(whole.isParseFailed());
+        assertFalse(whole.isTruncated(), "完整 JSON 不带截断标记");
+    }
 }

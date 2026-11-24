@@ -1,3 +1,5 @@
+import type { HttpRouteEvidence } from '../utils/httpRequestTemplate';
+
 export type EntryReachChain = {
   entryType?: string;
   entryLogicalId?: string;
@@ -61,12 +63,18 @@ export type DefectAuditRecord = {
   diffStatus?: string;
   entryReach?: EntryReachChain[] | null;
   httpRequests?: Array<Record<string, unknown>> | null;
+  /** 入口清单路由事实（后端查询期解析）：无请求包时据此生成未验证路由模板。 */
+  routeEvidence?: HttpRouteEvidence[] | null;
+  /** 请求包可得性状态码（后端下发）：无请求包时按码说明原因。 */
+  httpRequestStatus?: string | null;
   /** TODO-138：Web 输入源标记（WEB/OTHER_SOURCE/UNKNOWN/NOT_APPLICABLE；null 按 UNKNOWN 口径） */
   inputSourceMark?: string | null;
   /** TODO-138：标记细档类别（HTTP_PARAMETER/HTTP_BODY/HTTP_HEADER/COOKIE/PATH_VARIABLE/FILE_UPLOAD/SERVER_META） */
   inputSourceCategories?: string[] | null;
   /** TODO-138：逐链精简信息（含链级 sourceKind/sourceCategories，供「输入源判定」卡） */
   pathChains?: Array<Record<string, unknown>> | null;
+  /** 是否「需 LLM 鉴别的 SAST 候选」（后端下发；项目关闭 AI 审计时工作区不展示） */
+  requiresLlmScreening?: boolean | null;
 };
 
 export type DefectTypeOption = {

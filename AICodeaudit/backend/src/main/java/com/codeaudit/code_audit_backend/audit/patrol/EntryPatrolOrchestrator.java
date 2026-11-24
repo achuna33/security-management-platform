@@ -39,6 +39,8 @@ import org.springframework.stereotype.Service;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
+import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -144,6 +146,87 @@ public class EntryPatrolOrchestrator {
     @Value("${ai.audit.interceptor-coverage.facts-injection-enabled:false}")
     private boolean coverageFactsInjectionEnabled;
 
+    /**
+     * TODO-227 / W2（INV-P7）：配置文件可发现——归档检索面纳入 yml / yaml / properties / xml，
+     * 巡检用户提示词附制品配置清单段（清单为空给「制品内无配置文件」的排除性证据）。
+     * 默认 false=检索只扫源码、提示词不变。
+     */
+    @Value("${ai.audit.entry-patrol.config-discovery-enabled:false}")
+    private boolean configDiscoveryEnabled;
+
+    /**
+     * TODO-228 / W4-1（INV-P8）：结论校验式收割——巡检 runner 接入末轮收割（末轮保留工具）
+     * 与答案格式校验器（终局为叙述体 / 截断 JSON / 工具标签时追加一次有界无工具收割），
+     * system prompt 附输出长度预算。默认 false=现状。
+     */
+    @Value("${ai.audit.entry-patrol.harvest-enabled:false}")
+    private boolean harvestEnabled;
+
+    /**
+     * TODO-228 / W4-2（INV-P9）：配额熔断——供应商配额耗尽（「已达到 N 小时的使用上限」等）时批次暂停：
+     * 命中后未启动的入口不再调用模型、不落 failed 行而记缓审，摘要带 deferred / pauseReason / resumeAt，
+     * 作业终态 paused 可续跑。默认 false=现状（逐个记 failed、作业仍记 success）。
+     */
+    @Value("${ai.audit.entry-patrol.quota-pause-enabled:false}")
+    private boolean quotaPauseEnabled;
+
+    /** 缓审结果行的明细前缀（skipped 行；覆盖摘要归入 PROVIDER_QUOTA）。 */
+    static final String QUOTA_PAUSE_PREFIX = "QUOTA_PAUSE: ";
+    /** 批次摘要里的「配额暂停」标志位（1=暂停；整型而非布尔，原因见 withCoverage）。 */
+    static final Integer PAUSED_FLAG = Integer.valueOf(1);
+
+    /**
+     * TODO-230 / W6：控制面根因归并——全部缺陷组件都标注为控制面（{@code defect_components[].layer=control}）
+     * 的入口，不单独落入口行，挂到一条锚在控制面文件的「根因发现」并累积受影响入口。
+     * 默认 false=每个入口各落一行（现状）。
+     */
+    @Value("${ai.audit.entry-patrol.root-cause-merge-enabled:false}")
+    private boolean rootCauseMergeEnabled;
+
+    /**
+     * TODO-230 / W7：方法论增量——约束完备性、声明式控制的实际执行路径（并入 system prompt）。
+     * 改变全部巡检的提示词，须与基线对拍（基线未识别根因改善且 safe 误报不升）后固化。默认 false=现状。
+     */
+    @Value("${ai.audit.entry-patrol.methodology-v2-enabled:false}")
+    private boolean methodologyV2Enabled;
+
+    /** 批次内的根因发现缓存（rootKey → 根因 finding）：同一根因的后续入口并集受影响入口后幂等刷新。 */
+    private final java.util.concurrent.ConcurrentHashMap<String, UnifiedFinding> rootCauseFindings =
+            new java.util.concurrent.ConcurrentHashMap<String, UnifiedFinding>();
+
+    /** 巡检结论的格式校验：能解析出结论 schema 即通过（解析失败触发一次格式收割）。 */
+    static final java.util.function.Predicate<String> PATROL_ANSWER_VALIDATOR =
+            answer -> answer != null && !answer.trim().isEmpty() && isWellFormedPatrolAnswer(answer);
+
+    /** 结论答案是否完整：能解析出结论 schema，且不是靠截断修复才解析成功的。 */
+    static boolean isWellFormedPatrolAnswer(String answer) {
+        EntryPatrolAnswerParser.Parsed parsed = EntryPatrolAnswerParser.parse(answer);
+        return !parsed.isParseFailed() && !parsed.isTruncated();
+    }
+
+    /** 情报 pass 的格式校验：能解析出 findings 数组即通过。 */
+    static final java.util.function.Predicate<String> INTEL_ANSWER_VALIDATOR =
+            answer -> answer != null && extractIntelFindings(answer) != null;
+
+    /** 输出长度预算（纯程序性——只约束输出形态；与深审提示词同口径）。 */
+    static final String OUTPUT_BUDGET_SUFFIX = "\n输出长度预算：最终 JSON 总长 ≤1500 字符"
+            + "（risk_evidence ≤300 字，evidence_refs 的 quote 只留关键行，defect_components 只列必要组件），"
+            + "确保输出完整闭合不被截断。";
+
+    /** 开关开启时给 runner 装配收割配置；关闭时不碰 runner（现状）。 */
+    private void configureHarvest(AgentGraphRunner runner,
+                                  java.util.function.Predicate<String> validator) {
+        if (harvestEnabled) {
+            runner.setFinalTurnHarvest(true);
+            runner.setAnswerValidator(validator);
+        }
+    }
+
+    /** system prompt 的输出长度预算（仅开关开启时追加；技能绑定提示词同样追加）。 */
+    private String withOutputBudget(String systemPrompt) {
+        return harvestEnabled ? systemPrompt + OUTPUT_BUDGET_SUFFIX : systemPrompt;
+    }
+
     /** TODO-212/PR-E（TODO-217）：对抗复核——confirmed 结论的独立反驳者会话（默认关）。 */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private AdversarialRecheckService adversarialRecheckService;
@@ -197,6 +280,12 @@ public class EntryPatrolOrchestrator {
         private final Long tokenBudget;
         @Builder.Default
         private final AtomicBoolean cancelFlag = new AtomicBoolean(false);
+        /**
+         * TODO-228 / W4-2：配额熔断标志——任一入口返回配额耗尽类错误后置位，后续入口不再调用模型
+         * （与 cancelFlag 同位检查；缓审入口记 skipped 行并带 QUOTA_PAUSE 前缀）。
+         */
+        @Builder.Default
+        private final AtomicBoolean quotaPause = new AtomicBoolean(false);
         /**
          * round2 修复（2026-11-17，miss-analysis 杠杆 7）：断点续跑——null/空=全量；
          * 非空=跳过集合内的 logicalId（已有语义终态行 confirmed/rejected/review 的入口，
@@ -317,23 +406,16 @@ public class EntryPatrolOrchestrator {
         }
         int floor = options.getPriorityFloor() != null ? options.getPriorityFloor() : defaultPriorityFloor;
         int cap = options.getMaxEntries() != null ? options.getMaxEntries() : maxEntriesPerBatch;
-        List<EntryRecord> entries = new ArrayList<EntryRecord>();
-        java.util.Set<String> skip = options.getSkipLogicalIds();
-        for (EntryRecord record : entryInventoryService.loadEntries(projectId)) {
-            if (record.getPriorityScore() < floor) {
-                continue;
-            }
-            if (skip != null && skip.contains(record.getLogicalId())) {
-                continue;
-            }
-            if (entries.size() >= cap) {
-                break;
-            }
-            entries.add(record);
-        }
+        // TODO-227 / W1（INV-P5）：选入走覆盖口径——清单里每个入口必有归宿（已审 / 复用 / 未纳入+原因），
+        // 选入清单与原循环同序同成员（门槛 → 复用集合 → 单批上限）
+        PatrolCoverage.Selection selection = PatrolCoverage.select(
+                entryInventoryService.loadEntries(projectId), floor, cap, options.getSkipLogicalIds());
+        // 根因发现缓存按批次作用域（上一批次的受影响入口不带入本批次——本批次是对制品的重新判定）
+        rootCauseFindings.clear();
+        List<EntryRecord> entries = new ArrayList<EntryRecord>(selection.getSelected());
         reporter.onStart(entries.size());
 
-        String systemPrompt = resolveSystemPrompt();
+        String systemPrompt = withOutputBudget(resolveSystemPrompt());
         // TODO-212/PR-C/PR-D（TODO-215/216）：批次级辅助事实预计算（单次会话产出覆盖矩阵 +
         // 注解对照两张表，全批次共享；失败=空表——不注入，走现行为）
         BatchAuxFacts auxFacts = computeAuxFacts(projectId, config, entries);
@@ -351,6 +433,15 @@ public class EntryPatrolOrchestrator {
         AtomicInteger review = new AtomicInteger(0);
         AtomicInteger skipped = new AtomicInteger(0);
         AtomicInteger failed = new AtomicInteger(0);
+        // 已选入但本批未得到判定的入口（logicalId → 原因码）：摘要里从 selected 移入未纳入分组
+        java.util.concurrent.ConcurrentHashMap<String, String> notAudited =
+                new java.util.concurrent.ConcurrentHashMap<String, String>();
+        // TODO-228 / W4-2：配额熔断——缓审入口数、暂停原因、供应商给出的重置时刻（未知为 null）
+        AtomicInteger deferred = new AtomicInteger(0);
+        java.util.concurrent.atomic.AtomicReference<String> pauseReason =
+                new java.util.concurrent.atomic.AtomicReference<String>(null);
+        java.util.concurrent.atomic.AtomicReference<Long> resumeAt =
+                new java.util.concurrent.atomic.AtomicReference<Long>(null);
         java.util.concurrent.ConcurrentHashMap<String, EntryRecord> failedEntries =
                 new java.util.concurrent.ConcurrentHashMap<String, EntryRecord>();
         CodeParser parser = new DefaultCodeParser();
@@ -384,9 +475,10 @@ public class EntryPatrolOrchestrator {
         }
 
         if (entries.isEmpty()) {
-            reporter.onComplete(summary(0, confirmed.get(), rejected.get(), review.get(),
+            reporter.onComplete(withCoverage(summary(0, confirmed.get(), rejected.get(), review.get(),
                     skipped.get(), failed.get(), "无满足优先级的入口（floor=" + floor + "）",
-                    tokensUsed.get(), options.getTokenBudget()));
+                    tokensUsed.get(), options.getTokenBudget()), selection, notAudited, failed.get(),
+                    deferred.get(), pauseReason.get(), resumeAt.get()));
             return;
         }
 
@@ -403,6 +495,7 @@ public class EntryPatrolOrchestrator {
                 futures.add(executor.submit(() -> {
                     if (options.getCancelFlag().get()) {
                         skipped.incrementAndGet();
+                        notAudited.put(entry.getLogicalId(), PatrolCoverage.REASON_CANCELLED);
                         int done = processed.incrementAndGet();
                         reporter.onEntryDone(entry.getLogicalId(), "skipped", "已取消");
                         reporter.onProgress(done, entries.size());
@@ -410,7 +503,13 @@ public class EntryPatrolOrchestrator {
                     }
                     if (tokenBudgetExceeded(options.getTokenBudget(), tokensUsed.get())) {
                         markSkipped(options, entry, TOKEN_BUDGET_CIRCUIT_BREAK + ": 累计 token 达预算上限",
-                                skipped, processed, reporter, entries.size());
+                                skipped, processed, reporter, entries.size(), notAudited);
+                        return;
+                    }
+                    // TODO-228 / W4-2：配额已耗尽（其他入口已命中）——本入口不再调用模型，记缓审
+                    if (options.getQuotaPause().get()) {
+                        markDeferred(options, entry, pauseReason.get(), skipped, deferred, processed,
+                                reporter, entries.size(), notAudited);
                         return;
                     }
                     PatrolEntryResult result;
@@ -422,6 +521,22 @@ public class EntryPatrolOrchestrator {
                         result = new PatrolEntryResult(entry.getLogicalId(), "failed", e.getMessage(), 0);
                     }
                     tokensUsed.addAndGet(result.tokens);
+                    if ("failed".equals(result.verdict) && quotaPauseEnabled
+                            && com.codeaudit.code_audit_backend.audit.ai.engine.LlmErrorClassifier
+                                    .isQuotaExhausted(result.detail)) {
+                        // 配额耗尽：退避重试无效——熔断批次，本入口与后续入口都记缓审而非 failed
+                        if (options.getQuotaPause().compareAndSet(false, true)) {
+                            pauseReason.compareAndSet(null, briefOf(result.detail));
+                            resumeAt.compareAndSet(null,
+                                    com.codeaudit.code_audit_backend.audit.ai.engine.LlmErrorClassifier
+                                            .quotaResetAtMillis(result.detail));
+                            log.warn("[EntryPatrol] 供应商配额耗尽，批次暂停 jobId={} entry={} reason={}",
+                                    options.getJobId(), entry.getLogicalId(), briefOf(result.detail));
+                        }
+                        markDeferred(options, entry, pauseReason.get(), skipped, deferred, processed,
+                                reporter, entries.size(), notAudited);
+                        return;
+                    }
                     if ("failed".equals(result.verdict)) {
                         failedEntries.put(LegacyEntryIdentity.key(entry), entry);
                     }
@@ -466,7 +581,7 @@ public class EntryPatrolOrchestrator {
                 EntryRecord entry = entries.get(i);
                 String reason = options.getCancelFlag().get()
                         ? "已取消" : TOKEN_BUDGET_CIRCUIT_BREAK + ": 累计 token 达预算上限";
-                markSkipped(options, entry, reason, skipped, processed, reporter, entries.size());
+                markSkipped(options, entry, reason, skipped, processed, reporter, entries.size(), notAudited);
             }
             int mainTimedOut = joinWithDeadline(futures, batchDeadlineMs, options.getJobId());
             if (mainTimedOut > 0) {
@@ -477,6 +592,7 @@ public class EntryPatrolOrchestrator {
             // （瞬时网络/答案形态问题）在此整入口重派——补跑成功才落新行并回调计数
             for (int round = 0; round < failedEntryRetry && !failedEntries.isEmpty()
                     && !options.getCancelFlag().get()
+                    && !options.getQuotaPause().get()
                     && !tokenBudgetExceeded(options.getTokenBudget(), tokensUsed.get()); round++) {
                 List<EntryRecord> retryList = new ArrayList<EntryRecord>(failedEntries.values());
                 List<Future<?>> retryFutures = new ArrayList<Future<?>>();
@@ -538,7 +654,8 @@ public class EntryPatrolOrchestrator {
         // TODO-212/PR-G（TODO-219）：业务流（FLOW）审计单元——批次尾部串行派发（成本闸：
         // max-flows-per-batch + token 预算复用；结论走同一 conclude 链：证据护栏+persistFinding）
         List<String> flowDebts = new ArrayList<String>();
-        if (flowInventoryEnabled && !options.getCancelFlag().get()) {
+        if (flowInventoryEnabled && !options.getCancelFlag().get()
+                && !options.getQuotaPause().get()) {
             int dispatched = 0;
             try (ProjectArchiveSession flowSession = ProjectArchiveSession.open(
                     uploadFilePath, config.getFileUuid(), parser)) {
@@ -555,7 +672,7 @@ public class EntryPatrolOrchestrator {
                                         ? TOKEN_BUDGET_CIRCUIT_BREAK : "FLOW_DISPATCH_LIMIT";
                         flowDebts.add(reason + ":" + flow.logicalId);
                         markSkipped(options, syntheticFlowEntry(flow), reason, skipped, processed,
-                                reporter, entries.size() + flows.size());
+                                reporter, entries.size() + flows.size(), notAudited);
                         continue;
                     }
                     dispatched++;
@@ -586,13 +703,82 @@ public class EntryPatrolOrchestrator {
         String summary = summary(entries.size(), confirmed.get(), rejected.get(),
                 review.get(), skipped.get(), failed.get(),
                 options.getCancelFlag().get() ? "已取消"
+                        : (options.getQuotaPause().get() ? "配额耗尽暂停"
                         : (tokenBudgetExceeded(options.getTokenBudget(), tokensUsed.get())
-                                ? "token 预算熔断收尾" : "完成"),
+                                ? "token 预算熔断收尾" : "完成")),
                 tokensUsed.get(), options.getTokenBudget());
         JSONObject summaryView = JSONObject.parseObject(summary);
         summaryView.put("flowDebts", flowDebts);
         summaryView.put("flowSemanticCoverage", "NOT_MEASURED");
-        reporter.onComplete(summaryView.toJSONString());
+        reporter.onComplete(withCoverage(summaryView, selection, notAudited, failed.get(),
+                deferred.get(), pauseReason.get(), resumeAt.get()).toJSONString());
+    }
+
+    /**
+     * 摘要补覆盖口径（{@link PatrolCoverage}）：清单总数 = 本批已审 + 复用 + 未纳入（带原因与清单）；
+     * 配额熔断（TODO-228 / W4-2）时附 deferred / paused / pauseReason / resumeAt。
+     */
+    private static JSONObject withCoverage(JSONObject summaryView, PatrolCoverage.Selection selection,
+                                           java.util.Map<String, String> notAudited, int failedCount,
+                                           int deferredCount, String pauseReason, Long resumeAt) {
+        summaryView.put("deferred", deferredCount);
+        if (pauseReason != null) {
+            // paused 写整型标志位而非布尔值：fastjson2 2.0.41 对 Map 内 Boolean 值的并发写出不安全
+            // （多线程同时 toJSONString 时 true 会写成乱码；2.0.53 起修复）——批末写摘要时其他线程
+            // 也在用 fastjson。读侧 getBoolean("paused") 对 1 同样为真。
+            summaryView.put("paused", PAUSED_FLAG);
+            summaryView.put("pauseReason", pauseReason);
+            if (resumeAt != null) {
+                summaryView.put("resumeAt", resumeAt);
+            }
+        }
+        summaryView.put("coverage", PatrolCoverage.toJson(selection, notAudited, failedCount, deferredCount));
+        return summaryView;
+    }
+
+    private static String withCoverage(String summaryJson, PatrolCoverage.Selection selection,
+                                       java.util.Map<String, String> notAudited, int failedCount,
+                                       int deferredCount, String pauseReason, Long resumeAt) {
+        return withCoverage(JSONObject.parseObject(summaryJson), selection, notAudited, failedCount,
+                deferredCount, pauseReason, resumeAt).toJSONString();
+    }
+
+    /**
+     * 标记单入口缓审（TODO-228 / W4-2 配额熔断）：落 skipped 结果行（QUOTA_PAUSE 前缀）+ 缓审计数 +
+     * 进度回调。不计 failed——该入口没有得到判定，续跑时重审。
+     */
+    private void markDeferred(EntryPatrolOptions options, EntryRecord entry, String pauseReason,
+                              AtomicInteger skipped, AtomicInteger deferred, AtomicInteger processed,
+                              ProgressReporter reporter, int total,
+                              java.util.Map<String, String> notAudited) {
+        markSkipped(options, entry, QUOTA_PAUSE_PREFIX + (pauseReason != null ? pauseReason : "供应商配额耗尽"),
+                skipped, processed, reporter, total, notAudited);
+        deferred.incrementAndGet();
+    }
+
+    private static String briefOf(String text) {
+        if (text == null) {
+            return "";
+        }
+        String flat = text.replace('\n', ' ').replace('\r', ' ');
+        return flat.length() <= 160 ? flat : flat.substring(0, 160);
+    }
+
+    /** skipped 明细文案 → 覆盖摘要原因码（未知文案归入取消类，保持可见）。 */
+    static String skipReasonCode(String reason) {
+        if (reason == null) {
+            return PatrolCoverage.REASON_CANCELLED;
+        }
+        if (reason.startsWith(TOKEN_BUDGET_CIRCUIT_BREAK)) {
+            return PatrolCoverage.REASON_BUDGET_TOKENS;
+        }
+        if (reason.startsWith("QUOTA")) {
+            return PatrolCoverage.REASON_PROVIDER_QUOTA;
+        }
+        if (reason.startsWith("DEADLINE") || reason.startsWith("TIME")) {
+            return PatrolCoverage.REASON_BUDGET_TIME;
+        }
+        return PatrolCoverage.REASON_CANCELLED;
     }
 
     /**
@@ -601,7 +787,9 @@ public class EntryPatrolOrchestrator {
      */
     private void markSkipped(EntryPatrolOptions options, EntryRecord entry, String reason,
                              AtomicInteger skipped, AtomicInteger processed,
-                             ProgressReporter reporter, int total) {
+                             ProgressReporter reporter, int total, java.util.Map<String, String> notAudited) {
+        // 已选入却未得到判定：按原因码进覆盖摘要的未纳入分组（业务流合成单元不在清单内，写入无副作用）
+        notAudited.put(entry.getLogicalId(), skipReasonCode(reason));
         PatrolEntryResult result = new PatrolEntryResult(entry.getLogicalId(), "skipped", reason, 0);
         persistResult(options.getJobId(), options.getProjectId(), entry, result);
         skipped.incrementAndGet();
@@ -640,6 +828,7 @@ public class EntryPatrolOrchestrator {
             AgentGraphRunner runner = new AgentGraphRunner(
                     new SkillEngineStreamingTurnRunner(skillEngineInvoker), toolbox);
             runner.setMaxToolOutputChars(PiScenePolicy.INSPECTION_TOOL_OUTPUT_MAX_CHARS);
+            configureHarvest(runner, PATROL_ANSWER_VALIDATOR);
             NativeAgentOutcome outcome = null;
             for (int attempt = 0; attempt < 2 && outcome == null; attempt++) {
                 try {
@@ -837,7 +1026,13 @@ public class EntryPatrolOrchestrator {
     }
 
     /** 方法论来源：技能绑定优先（SKILL.md 正文），回落内置 prompt。 */
+    /** 系统提示词：技能绑定正文或内置基线，开关开启时并入方法论增量（TODO-230 / W7）。 */
     String resolveSystemPrompt() {
+        String base = resolveBaseSystemPrompt();
+        return methodologyV2Enabled ? EntryPatrolPrompts.applyMethodologyV2(base) : base;
+    }
+
+    private String resolveBaseSystemPrompt() {
         if (skillId == null || skillId.trim().isEmpty()) {
             return EntryPatrolPrompts.SYSTEM_PROMPT;
         }
@@ -928,14 +1123,19 @@ public class EntryPatrolOrchestrator {
             AgentGraphRunner runner = new AgentGraphRunner(
                     new SkillEngineStreamingTurnRunner(skillEngineInvoker), toolbox);
             runner.setMaxToolOutputChars(PiScenePolicy.INSPECTION_TOOL_OUTPUT_MAX_CHARS);
+            configureHarvest(runner, PATROL_ANSWER_VALIDATOR);
             NativeAgentOutcome outcome = null;
             for (int attempt = 0; attempt < 3 && outcome == null; attempt++) {
                 try {
                     auxFacts.requireSource(session);
-                    outcome = runner.run(systemPrompt,
-                            EntryPatrolPrompts.projectMetaLine(config)
-                                    + EntryPatrolPrompts.buildUserPrompt(entry, source, serviceText,
-                                    coverageFact, auxFacts.contrast.get(LegacyEntryIdentity.key(entry))),
+                    String userPrompt = EntryPatrolPrompts.projectMetaLine(config)
+                            + EntryPatrolPrompts.buildUserPrompt(entry, source, serviceText,
+                            coverageFact, auxFacts.contrast.get(LegacyEntryIdentity.key(entry)));
+                    if (configDiscoveryEnabled) {
+                        userPrompt = com.codeaudit.code_audit_backend.audit.ai.ArtifactConfigSections
+                                .append(userPrompt, session);
+                    }
+                    outcome = runner.run(systemPrompt, userPrompt,
                             PiScenePolicy.forInspection(effectiveMaxTurns), null, null, null);
                 } catch (Exception llmEx) {
                     if (attempt == 0) {
@@ -1056,6 +1256,13 @@ public class EntryPatrolOrchestrator {
         if (parsed.isParseFailed()) {
             return unparseableToReview(entry.getLogicalId(), "CONCLUSION_UNPARSEABLE",
                     outcome.getFullAnswer(), tokens, durationMs);
+        }
+        if (parsed.isTruncated()) {
+            // TODO-228 / W4-1：输出被截断、经有限修复才解析成功——字段可能不完整，保留已解析论证
+            // 供复核，但不得据此给出终局（「存在漏洞」尤其不得确认落库）
+            return new PatrolEntryResult(entry.getLogicalId(), "review",
+                    "OUTPUT_TRUNCATED: 结论 JSON 被截断（已修复解析，字段可能不完整）——需人工复核",
+                    tokens, durationMs, parsed, null);
         }
         String verdict = parsed.getVerdict();
         if (EntryPatrolAnswerParser.VERDICT_NOT_VULNERABLE.equals(verdict)) {
@@ -1239,9 +1446,17 @@ public class EntryPatrolOrchestrator {
         boolean isAuthzBypass = Arrays.asList("AUTH_BYPASS", "JWT_AUTH_BYPASS")
                 .contains(parsed.getCategory());
         if (isIdor) {
-            // IDOR：鉴权可能存在（用户已登录），关键是属主绑定缺失
-            if (!"否".equals(parsed.getOwnershipBinding())) {
-                return "IDOR 要求 ownership_binding=否（属主绑定缺失，实际: "
+            // IDOR：鉴权可能存在（用户已登录），关键是对象归属未逐对象校验。
+            // TODO-230 / W6：改判 object_binding（对象归属是否逐对象与当前主体校验）——
+            // 此前判 ownership_binding，模型常把「身份是否服务端派生」填进该字段，正确论证被降复核；
+            // 老答案没有 object_binding 时回退 ownership_binding（向后兼容）
+            String objectBinding = parsed.getObjectBinding();
+            boolean ownerMissing = objectBinding.isEmpty()
+                    ? "否".equals(parsed.getOwnershipBinding())
+                    : "owner_missing".equals(objectBinding);
+            if (!ownerMissing) {
+                return "IDOR 要求 object_binding=owner_missing（对象归属未逐对象校验，实际: object_binding="
+                        + (objectBinding.isEmpty() ? "(缺省)" : objectBinding) + ", ownership_binding="
                         + parsed.getOwnershipBinding() + "）";
             }
             // 需有实质证据（risk_evidence 已由上方 ≥30 字检查覆盖）
@@ -1291,6 +1506,9 @@ public class EntryPatrolOrchestrator {
     /** 落库并回传 vulnerabilityId；结构化论证写入 finding.patrolEvidence（随 evidence envelope 持久化）。 */
     private Long persistFinding(ProjectArchiveSession session, Long projectId, EntryRecord entry,
                                  EntryPatrolAnswerParser.Parsed parsed) {
+        if (rootCauseMergeEnabled && PatrolRootCauseMerge.isControlOnly(parsed.getComponents())) {
+            return persistRootFinding(projectId, entry, parsed);
+        }
         UnifiedFinding finding = new UnifiedFinding();
         finding.setFindingKey("ai-patrol|" + entry.getLogicalId() + "|" + parsed.getCategory());
         finding.setProjectId(projectId);
@@ -1321,6 +1539,69 @@ public class EntryPatrolOrchestrator {
     }
 
     /**
+     * 控制面根因归并落库（TODO-230 / W6）：根因发现锚在「控制面文件 + 类别」——同一控制文件的不同行号、
+     * 不同入口归同一条；受影响入口按批次累积（并集后经指纹幂等通道刷新同一行）。位置锚不含行号，
+     * 使指纹跨批次稳定。巡检结果行的 vulnerabilityId 仍指向这条根因发现（覆盖视图可回链）。
+     */
+    private Long persistRootFinding(Long projectId, EntryRecord entry, EntryPatrolAnswerParser.Parsed parsed) {
+        try {
+            EntryPatrolAnswerParser.DefectComponent control = parsed.getComponents().get(0);
+            String controlFile = PatrolRootCauseMerge.controlAnchor(control.getCodeRef());
+            String rootKey = "ai-patrol-root|" + controlFile + "|" + parsed.getCategory();
+            Map<String, Object> affected = new LinkedHashMap<String, Object>();
+            affected.put("logicalId", entry.getLogicalId());
+            affected.put("route", entry.getRoute());
+            affected.put("httpMethod", entry.getHttpMethod());
+            affected.put("methodName", entry.getMethodName());
+            affected.put("filePath", entry.getFilePath());
+            UnifiedFinding root = rootCauseFindings.compute(rootKey, (key, existing) ->
+                    existing != null ? existing : newRootFinding(key, controlFile, parsed, control));
+            synchronized (root) {
+                Map<String, Object> evidence = root.getPatrolEvidence();
+                @SuppressWarnings("unchecked")
+                List<Map<String, Object>> previous = (List<Map<String, Object>>) evidence.get("affectedEntries");
+                evidence.put("affectedEntries", PatrolRootCauseMerge.unionAffected(previous, affected));
+                Long vulnerabilityId = findingPersistenceService.persist("entry-patrol-root", root, null, true);
+                writeBackConclusion(vulnerabilityId);
+                return vulnerabilityId;
+            }
+        } catch (Exception e) {
+            log.warn("[EntryPatrol] 根因发现归并落库失败 entry={} reason={}", entry.getLogicalId(), e.getMessage());
+            return null;
+        }
+    }
+
+    private static UnifiedFinding newRootFinding(String rootKey, String controlFile,
+                                                 EntryPatrolAnswerParser.Parsed parsed,
+                                                 EntryPatrolAnswerParser.DefectComponent control) {
+        UnifiedFinding root = new UnifiedFinding();
+        root.setFindingKey(rootKey);
+        root.setEngine(AnalysisEngineCodes.AI_PATROL);
+        root.setAlgorithmVersion("entry-patrol/1");
+        root.setRuleCode(PatrolRootCauseMerge.ROOT_RULE_CODE);
+        root.setType(parsed.getCategory());
+        root.setSeverity(severityOf(parsed.getCategory()));
+        root.setTitle("控制面根因: " + control.getTitle() + " @ " + controlFile);
+        root.setDescription(parsed.getRiskEvidence());
+        root.setRecommendation(parsed.getFixSuggestions());
+        root.setFile(controlFile);
+        root.setMethodName(PatrolRootCauseMerge.ROOT_METHOD_ANCHOR);
+        root.setProofStatus(FindingVerdict.CANDIDATE);
+        root.setConfidenceScore(0.7d);
+        Map<String, Object> evidence = new LinkedHashMap<String, Object>();
+        // 整型标志位而非布尔值（fastjson2 2.0.41 对 Map 内 Boolean 的并发写出不安全，见 withCoverage）
+        evidence.put("rootCause", Integer.valueOf(1));
+        Map<String, Object> component = new LinkedHashMap<String, Object>();
+        component.put("title", control.getTitle());
+        component.put("codeRef", control.getCodeRef());
+        component.put("why", control.getWhy());
+        evidence.put("controlComponent", component);
+        evidence.put("affectedEntries", new ArrayList<Map<String, Object>>());
+        root.setPatrolEvidence(evidence);
+        return root;
+    }
+
+    /**
      * round2 修复（2026-11-17，miss-analysis 杠杆 4）：巡检把一族问题锚在单入口行（实测
      * xxljob：/jobinfo/update 的 confirmed 论证已覆盖 childJobId 服务层语义，但行锚在
      * JobInfoController.java，台账按文件对账时服务层锚点错位判 FN）。对 riskEvidence 显式
@@ -1344,8 +1625,10 @@ public class EntryPatrolOrchestrator {
             if (basenameOf(hint).equalsIgnoreCase(entryBasename)) {
                 continue;
             }
-            // 存在性校验：归档会话找不到该文件即丢弃（防 UI/台账幻影行）
-            if (session.readEntryText(hint, 256) == null) {
+            // 存在性校验：归档会话找不到该文件即丢弃（防 UI/台账幻影行）。
+            // 用窗口化读取（流式截断、不抛超限）：readEntryText 对超过上限的文件整读失败返回 null，
+            // 源码文件普遍大于探测上限，会把存在的文件也判成不存在
+            if (session.readEntryTextWindowed(hint, 256, 1) == null) {
                 continue;
             }
             try {
@@ -1431,19 +1714,11 @@ public class EntryPatrolOrchestrator {
     /**
      * PR-H3 列映射前置：巡检行落库即回写 ai_audit_conclusion（扫描漏洞页 AI 结论列
      * 对 LLM 行显示「Agent 确认」而非恒「未审查」——该行本身是 AI 发现，空结论语义不成立）。
+     * TODO-226：改写白名单规范值（{@link PatrolConclusionWriter}）——来源可辨性由
+     * discovery_source=LLM 与 rule_code 承担，不再挤占结论列。
      */
     private void writeBackConclusion(Long vulnerabilityId) {
-        if (vulnerabilityId == null) {
-            return;
-        }
-        try {
-            vulnerabilityRepository.findById(vulnerabilityId).ifPresent(v -> {
-                v.setAiAuditConclusion("存在漏洞（入口巡检 Agent 确认）");
-                vulnerabilityRepository.save(v);
-            });
-        } catch (Exception e) {
-            log.warn("[EntryPatrol] 结论回写失败 vulnerabilityId={} reason={}", vulnerabilityId, e.getMessage());
-        }
+        PatrolConclusionWriter.markConfirmed(vulnerabilityRepository, vulnerabilityId);
     }
 
     // ───────────────────────── 项目级「已知漏洞指纹定位」pass（intel） ─────────────────────────
@@ -1481,6 +1756,7 @@ public class EntryPatrolOrchestrator {
             AgentGraphRunner runner = new AgentGraphRunner(
                     new SkillEngineStreamingTurnRunner(skillEngineInvoker), toolbox);
             runner.setMaxToolOutputChars(PiScenePolicy.INSPECTION_TOOL_OUTPUT_MAX_CHARS);
+            configureHarvest(runner, INTEL_ANSWER_VALIDATOR);
             NativeAgentOutcome outcome = null;
             for (int attempt = 0; attempt < 3 && outcome == null; attempt++) {
                 try {

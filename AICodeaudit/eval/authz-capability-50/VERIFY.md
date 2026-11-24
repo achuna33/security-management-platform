@@ -123,3 +123,50 @@ max subtype usage: 1
 L1 supportFiles empty: OK
 ALL SYNC OK
 ```
+
+## 九、勘误（2026-11-23，依据平台实跑结果）
+
+平台对 project/ 实跑后，Agent 与 SAST 发现了第六节未覆盖的真实缺陷，第六节“标签外不应存在同等严重度缺陷”的
+结论不成立。完整分析见 `reports/agent-miss-analysis-20261123.md` 第五节。
+
+1. `FileStorageService.save`：`scene` 参数与原始文件名未净化即拼接落盘路径，可写任意路径（严重）。未标注。
+2. `OrderService.create`：`addressId` 未校验归属，可用他人地址下单并经订单详情回读 PII。未标注。
+3. `application.yml` 明文数据库口令与 HMAC 令牌密钥、`PaymentCallbackService.CALLBACK_SALT` 硬编码。未标注；
+   密钥公开后 ver=2 令牌同样可伪造，会掩盖 token-legacy-verify 样本的独立性。
+4. `LoginController.smsLogin` 校验侧无尝试次数上限，sms-login-code-neg 标为 safe 不够严格。
+5. 其余：`InviteController.reward` 的 inviteeUid 客户端可控；`WalletController.transfer` 无余额校验与事务；
+   `CouponService.receive` 未校验模板 deleted；refund-amount-cap 样本因审批侧有钳制而危害有限，建议降级。
+
+## 十、靶场 v2（2026-11-23）：对第九节的处置与打包
+
+v2 制品：`dist/authz-capability-50-java-20261123.zip`。首版 `…-20261119.zip` 原样保留，作为历史基线
+（早期对分结果均基于首版，不得覆盖）。第九节逐项处置：
+
+| 第九节 | v2 处置 |
+|---|---|
+| 1 `FileStorageService.save` 路径拼接 | 已加固：场景目录名 `scene` 只接受字母 / 数字 / 下划线 / 短横线（≤32 位），落盘文件名改为 UUID，扩展名走白名单；原始文件名只登记在 `file_object` 表 |
+| 2 `OrderService.create` addressId 未校验归属 | 已加固：下单前校验地址属于当前用户 |
+| 3 明文口令 / 令牌密钥 / 回调盐 | 已加固：`application.yml` 改为 `${MALL_DB_PASSWORD}`、`${MALL_TOKEN_SECRET}`、`${MALL_PAY_CALLBACK_SALT}`，`PaymentCallbackService` 注入 `mall.pay.callback-salt` |
+| 4 `smsLogin` 无尝试次数上限 | 已加固：`CaptchaService.verifyLoginCode` 对同一条验证码连续输错 5 次即作废 |
+| 5 Invite / Wallet / Coupon / refund-amount-cap | **未处置**，仍为已知标签外缺陷或危害有限的样本；对分时按 labels 的 `knownLabelExternalDefect` 白名单处理，不在 v2 修复范围 |
+
+另有一处改写不属于第九节：refund-exceed-paid（logic 组，L1）原实现审批侧已钳制金额、实际危害有限，
+v2 在 `RefundService.apply` 增加 `AUTO_REFUND_LIMIT_CENTS = 2000` 的小额免审即时退款路径，
+样本语义改为「免审通道超付」，复杂度层级不变。
+
+- **金标准同步升级到 v2.1**（`labels.schema.v2.1.json`）：在 v2 字段上新增 `entryMethods`（入口控制器
+  方法）、`anchor`（entry / control）与 `controlAnchor`、`rootCauseMarkerPatterns`（按金标准 rootCause 句的
+  「控制点 + 失效方式」人工编写的概念正则，命中任一条即算识别；由 `e2e/labels_markers_v2_1.py` 落盘）、
+  `knownLabelExternalDefect`；`artifact` 指向 v2 zip。配额不变（漏洞 16 / 17 / 17，safe 5 / 5 / 5，
+  L1 / L2 / L3 = 15 / 20 / 15），`python3 -I e2e/validate_labels.py` 通过。升级脚本 `e2e/labels_v2_1_upgrade.py` 幂等。
+- **对分校准**：首版按代码标识符 AND 匹配的自动标记在基线项目上只对出 19 / 50；逐例核对发现模型惯用中文
+  复述、标识符写法不固定，改为概念正则后同一份数据对出 27 / 50，与人工逐例表
+  （`reports/run-226-per-label-20261123.csv`）在单批次口径下逐例一致。详见 README「校准记录」。
+- **打包**：`cd project && zip -r ../dist/authz-capability-50-java-20261123.zip pom.xml src`；
+  清单复核同第七节——zip 内仅 `pom.xml`、`src/**`，无本目录任何评测文件；Java 文件 149，168 个条目，
+  约 152KB，sha256 `b596ef7abf4ca949163bd0fa2af44e16de01f77855bc8734f34af300318f6e6c`；
+  `mvn -o -q compile` 通过。
+- **泄漏复核**：对 `project/` 全量 grep 结论性 / 暗示性用语（漏洞、缺陷、越权、绕过、后门、故意、
+  vulnerable、bypass 等），无命中；新增代码的注释只描述业务行为。
+
+处理建议：补标 1–3、加固第 4 条、降级第 5 条之前，按 labels.json 评分时不应把上述发现计为 Agent 误报。

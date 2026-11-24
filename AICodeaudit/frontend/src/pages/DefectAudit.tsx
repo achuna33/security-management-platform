@@ -86,11 +86,29 @@ import ProjectVulnerabilityList from './ProjectVulnerabilityList';
 import ProjectComponentVulnList from './ProjectComponentVulnList';
 import ProjectFindingsBoard from './ProjectFindingsBoard';
 import EntryPatrolCoveragePanel from '../components/entryPatrol/EntryPatrolCoveragePanel';
+import PatrolSummaryStrip from '../components/entryPatrol/PatrolSummaryStrip';
 import { analysisEngineLabel, ENGINE_OPTIONS } from '../utils/analysisEngine';
 import type { DefectAuditRecord, DefectTypeOption, SastRuleType } from '../types/defectAudit';
 import { resolveDefectDisplayLocation } from '../utils/defectLocation';
 
 const { Title, Text } = Typography;
+
+/**
+ * 按漏洞类型累计行数（键口径与侧栏类型计数一致：ruleType 优先）。
+ * 项目关闭 AI 审计时需 LLM 鉴别的 SAST 候选在数据入口剔除，服务端类型计数随之失真，
+ * 改为按可见行本地累计。
+ */
+const addRowsByType = (
+  counts: Record<string, number>,
+  rows: DefectAuditRecord[]
+): Record<string, number> => {
+  const next = { ...counts };
+  rows.forEach((row) => {
+    const key = String(row.ruleType || row.type || 'unknown');
+    next[key] = (next[key] || 0) + 1;
+  });
+  return next;
+};
 
 const DefectAuditLoading: React.FC<{ tokens: ReturnType<typeof useThemeTokens> }> = ({ tokens }) => (
   <div
@@ -174,6 +192,8 @@ const DefectAudit: React.FC = () => {
   const [hasLoadedDefects, setHasLoadedDefects] = useState<boolean>(false);
   const [defectTypes, setDefectTypes] = useState<DefectTypeOption[]>([{ value: 'all', label: '所有', count: 0 }]);
   const [totalDefects, setTotalDefects] = useState<number>(0);
+  // 项目 AI 审计总开关（后端随列表下发；缺省按开启）：关闭时在数据入口剔除需 LLM 鉴别的 SAST 候选
+  const [aiAuditEnabled, setAiAuditEnabled] = useState(true);
   const [componentSummary, setComponentSummary] = useState<{
     totalComponents?: number;
     totalComponentVulns?: number;
@@ -498,6 +518,8 @@ const DefectAudit: React.FC = () => {
       byType?: Record<string, number>;
       defects?: DefectAuditRecord[];
       componentSummary?: { totalComponents?: number; totalComponentVulns?: number };
+      /** 项目 AI 审计总开关（后端下发，缺省按开启） */
+      aiAuditEnabled?: boolean;
     };
   };
 
@@ -549,8 +571,11 @@ const DefectAudit: React.FC = () => {
         diffStatus: item.diffStatus,
         entryReach: item.entryReach,
         httpRequests: item.httpRequests,
+        routeEvidence: item.routeEvidence,
+        httpRequestStatus: item.httpRequestStatus,
         inputSourceMark: item.inputSourceMark,
         inputSourceCategories: item.inputSourceCategories,
+        requiresLlmScreening: item.requiresLlmScreening,
       };
     });
 
@@ -576,7 +601,15 @@ const DefectAudit: React.FC = () => {
       // 大结果集（依赖入包后单任务可达万级）改分页拉取：首页先渲染，剩余页后台顺序补齐
       const firstPage = await fetchDefectsPage(projectId, searchParams, 0, DEFECTS_PAGE_SIZE);
       if (defectsFetchGenerationRef.current !== generation) return;
-      const formattedDefects = formatDefectRows(firstPage.defects ?? []);
+      // 漏洞甄别口径（工作区只应用「LLM 未开启时隐藏」）：项目关闭 AI 审计时，需 LLM 鉴别的
+      // SAST 候选（控制缺失型）在数据入口剔除——列表、类型计数、总数都从同一份 defects 派生，
+      // 源头剔除后下游自洽。开启后工作区保留全量：它是重审与人工判定的唯一入口。
+      const llmEnabled = firstPage.aiAuditEnabled !== false;
+      setAiAuditEnabled(llmEnabled);
+      const screeningVisible = (rows: DefectAuditRecord[]) =>
+        llmEnabled ? rows : rows.filter((item) => !item.requiresLlmScreening);
+      const fetchedFirstPage = formatDefectRows(firstPage.defects ?? []);
+      const formattedDefects = screeningVisible(fetchedFirstPage);
 
       setScanScope({
         taskId: typeof firstPage.taskId === 'number' ? firstPage.taskId : undefined,
@@ -585,8 +618,8 @@ const DefectAudit: React.FC = () => {
       });
       setAutoExpandedDefectTypes(false);
 
-      // 更新总缺陷数量
-      setTotalDefects(firstPage.total ?? formattedDefects.length);
+      // 更新总缺陷数量（关闭 AI 审计时服务端总数含被剔除的候选，按可见行计）
+      setTotalDefects(llmEnabled ? (firstPage.total ?? formattedDefects.length) : formattedDefects.length);
 
       if (firstPage.componentSummary) {
         setComponentSummary({
@@ -595,7 +628,7 @@ const DefectAudit: React.FC = () => {
         });
       }
 
-      setByTypeStats(firstPage.byType || {});
+      setByTypeStats(llmEnabled ? (firstPage.byType || {}) : addRowsByType({}, formattedDefects));
 
       setDefects(formattedDefects);
       setSelectedVulnerability((prev) => {
@@ -603,11 +636,12 @@ const DefectAudit: React.FC = () => {
         return formattedDefects.find((item) => item.id === prev.id) ?? prev;
       });
 
-      const total = firstPage.total ?? formattedDefects.length;
-      if (formattedDefects.length < total) {
-        setDefectsLoadProgress({ loaded: formattedDefects.length, total });
+      const total = firstPage.total ?? fetchedFirstPage.length;
+      if (fetchedFirstPage.length < total) {
+        // 进度按服务端原始行数计（被甄别口径剔除的行也计入已加载），补齐判定才不会悬停
+        setDefectsLoadProgress({ loaded: fetchedFirstPage.length, total });
         void (async () => {
-          let loaded = formattedDefects.length;
+          let loaded = fetchedFirstPage.length;
           const totalPages = Math.ceil(total / DEFECTS_PAGE_SIZE);
           // 内存整改 P2-D2：补页攒批提交——每 2 页（或 500ms）合并一次 setDefects，
           // 每页到达触发的 O(n) 派生级联（filterDefects×7/parse/Map 重建）次数 ÷N
@@ -628,10 +662,17 @@ const DefectAudit: React.FC = () => {
               if (defectsFetchGenerationRef.current !== generation) return;
               const next = await fetchDefectsPage(projectId, searchParams, page, DEFECTS_PAGE_SIZE);
               if (defectsFetchGenerationRef.current !== generation) return;
-              const more = formatDefectRows(next.defects ?? []);
-              if (!more.length) break;
+              const fetched = formatDefectRows(next.defects ?? []);
+              if (!fetched.length) break;
+              const more = screeningVisible(fetched);
               batchBuffer.push(...more);
-              loaded += more.length;
+              loaded += fetched.length;
+              if (!llmEnabled) {
+                setTotalDefects((prev) => prev + more.length);
+                if (more.length) {
+                  setByTypeStats((prev) => addRowsByType(prev, more));
+                }
+              }
               setDefectsLoadProgress({ loaded, total });
               if (batchBuffer.length >= DEFECTS_PAGE_SIZE * 2) {
                 flushBatch();
@@ -1465,6 +1506,11 @@ const DefectAudit: React.FC = () => {
         </div>
       </div>
 
+      {/* TODO-226 / W0-3：入口巡检摘要带——巡检发现不属于扫描任务，列表页需能看出巡检跑过、跑出了什么 */}
+      {projectId && (
+        <PatrolSummaryStrip projectId={projectId} onOpenPatrol={() => setMainTab('entry-patrol')} />
+      )}
+
       <Tabs
         activeKey={mainTab}
         onChange={(key) => {
@@ -1502,6 +1548,7 @@ const DefectAudit: React.FC = () => {
                 isFilterVisible={isFilterVisible}
                 setIsFilterVisible={setIsFilterVisible}
                 activeFilterCount={activeFilterCount}
+                aiAuditEnabled={aiAuditEnabled}
                 setSelectedVulnerability={setSelectedVulnerability}
                 setRightTabKey={setRightTabKey}
                 fetchSourceCode={fetchSourceCode}

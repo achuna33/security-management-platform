@@ -20,7 +20,7 @@ import WorkbenchPageHeader from '../components/WorkbenchPageHeader';
 import ControlArgumentCard from '../components/entryPatrol/ControlArgumentCard';
 import { findPatrolResult } from '../components/entryPatrol/api';
 import type { PatrolResultRow } from '../components/entryPatrol/types';
-import HttpRequestTemplatePanel from '../components/HttpRequestTemplatePanel';
+import { LazyHttpRequestTemplatePanel } from '../components/HttpRequestTemplatePanel';
 import AiAuditSummaryCard from '../components/AiAuditSummaryCard';
 
 const { Title, Text } = Typography;
@@ -52,6 +52,9 @@ interface VulnerabilityDTO {
   aiAuditConclusion?: string;
   hit?: boolean;
   httpRequests?: Array<Record<string, unknown>> | null;
+  /** 入口清单路由事实 / 请求包可得性状态码（HTTP 请求面板兜底与原因说明）。 */
+  routeEvidence?: { routeUri?: string | null; routeHttpMethod?: string | null; entryLogicalId?: string | null; routeFramework?: string | null; routeSource?: string | null }[] | null;
+  httpRequestStatus?: string | null;
 }
 
 interface ProjectOption {
@@ -1178,7 +1181,7 @@ const Vulnerabilities: React.FC = () => {
                           /* §9.4 双源并排卡：HYBRID 主行同时展示污点链与巡检论证 */
                           <HybridDualEvidenceSection record={record} />
                         ) : null}
-                        <HttpRequestTemplatePanel record={record} />
+                        <LazyHttpRequestTemplatePanel record={record} />
                       </>
                     )}
                     <div>

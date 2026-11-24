@@ -12,9 +12,11 @@ import org.springframework.util.StringUtils;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * 入口路由事实解析（AVUL-SAST-00022004 整改）——把入口清单冻结
@@ -126,30 +128,108 @@ public class EntryRouteFactsService {
         return facts != null ? facts : Collections.emptyList();
     }
 
+    /**
+     * 入口路由事实（HTTP 请求面板「路由证据」兜底的数据源）：文件锚 [filePath, methodName] ∪
+     * 类锚 [classFqn, methodName] 的并集。只取事实不做裁决，也不受一致性开关约束。
+     *
+     * <p>类锚的来由：调用图节点只带类全限定名没有文件路径，SAST 行 sink 落在服务层时
+     * 链首入口（控制器方法）只能按类锚对上入口清单。</p>
+     *
+     * @return 去重后的事实（route + 动词 + 入口定位相同视为同一条）；projectId 为空或清单读失败返回空
+     */
+    public List<RouteFact> entryRouteFactsFor(Long projectId, List<String[]> fileAnchors,
+                                              List<String[]> classAnchors) {
+        if (projectId == null) {
+            return Collections.emptyList();
+        }
+        try {
+            CachedIndex indexes = indexesFor(projectId);
+            List<RouteFact> union = new ArrayList<RouteFact>();
+            Set<String> seenFacts = new LinkedHashSet<String>();
+            collectFacts(indexes.fileIndex, fileAnchors, seenFacts, union);
+            collectFacts(indexes.classIndex, classAnchors, seenFacts, union);
+            return union;
+        } catch (Exception e) {
+            log.warn("[RouteEvidence] 入口路由事实解析失败 projectId={} reason={}", projectId, e.getMessage());
+            return Collections.emptyList();
+        }
+    }
+
+    private static void collectFacts(Map<String, List<RouteFact>> index, List<String[]> anchors,
+                                     Set<String> seenFacts, List<RouteFact> union) {
+        if (anchors == null) {
+            return;
+        }
+        Set<String> seenAnchors = new LinkedHashSet<String>();
+        for (String[] anchor : anchors) {
+            if (anchor == null || anchor.length < 2
+                    || !StringUtils.hasText(anchor[0]) || !StringUtils.hasText(anchor[1])) {
+                continue;
+            }
+            String key = indexKey(anchor[0], anchor[1]);
+            if (!seenAnchors.add(key)) {
+                continue;
+            }
+            List<RouteFact> facts = index.get(key);
+            if (facts == null) {
+                continue;
+            }
+            for (RouteFact fact : facts) {
+                // 文件锚与类锚常命中同一入口（行自身就是控制器方法且又是链首），按事实去重
+                if (seenFacts.add(fact.getRoute() + "\n" + fact.getHttpMethod() + "\n"
+                        + fact.getFilePath() + "\n" + fact.getMethodName())) {
+                    union.add(fact);
+                }
+            }
+        }
+    }
+
     private Map<String, List<RouteFact>> indexFor(Long projectId) {
+        return indexesFor(projectId).fileIndex;
+    }
+
+    /** 文件锚索引与类锚索引同一次清单装载、同 TTL。 */
+    private CachedIndex indexesFor(Long projectId) {
         CachedIndex cached = indexCache.get(projectId);
         long now = System.currentTimeMillis();
         if (cached != null && now - cached.builtAt < INDEX_TTL_MS) {
-            return cached.index;
+            return cached;
         }
-        Map<String, List<RouteFact>> index = new LinkedHashMap<String, List<RouteFact>>();
+        Map<String, List<RouteFact>> fileIndex = new LinkedHashMap<String, List<RouteFact>>();
+        Map<String, List<RouteFact>> classIndex = new LinkedHashMap<String, List<RouteFact>>();
         for (EntryRecord record : entryInventoryService.loadEntries(projectId)) {
-            if (record == null || !StringUtils.hasText(record.getRoute())
-                    || !StringUtils.hasText(record.getFilePath()) || !StringUtils.hasText(record.getMethodName())) {
+            if (record == null) {
                 continue;
             }
-            String key = indexKey(record.getFilePath(), record.getMethodName());
-            List<RouteFact> facts = index.get(key);
-            if (facts == null) {
-                facts = new ArrayList<RouteFact>();
-                index.put(key, facts);
+            // 入口记录的字段各取一次并复用：audit.ai 对 scan 包的每一处方法引用都是一条架构边界
+            // 违规（ArchitectureBoundaryTest），同一个 getter 不重复调用
+            String route = record.getRoute();
+            String method = record.getMethodName();
+            if (!StringUtils.hasText(route) || !StringUtils.hasText(method)) {
+                continue;
             }
-            facts.add(new RouteFact(record.getHttpMethod(), record.getRoute(),
-                    record.getFilePath(), record.getMethodName(),
-                    acceptedParamsOf(record), paramFactsComplete(record)));
+            String file = record.getFilePath();
+            String classFqn = record.getClassFqn();
+            RouteFact fact = new RouteFact(record.getHttpMethod(), route, file, method,
+                    acceptedParamsOf(record), paramFactsComplete(record));
+            putFact(fileIndex, StringUtils.hasText(file) ? indexKey(file, method) : null, fact);
+            putFact(classIndex, StringUtils.hasText(classFqn) ? indexKey(classFqn, method) : null, fact);
         }
-        indexCache.put(projectId, new CachedIndex(index, now));
-        return index;
+        CachedIndex built = new CachedIndex(fileIndex, classIndex, now);
+        indexCache.put(projectId, built);
+        return built;
+    }
+
+    private static void putFact(Map<String, List<RouteFact>> index, String key, RouteFact fact) {
+        if (key == null) {
+            return;
+        }
+        List<RouteFact> facts = index.get(key);
+        if (facts == null) {
+            facts = new ArrayList<RouteFact>();
+            index.put(key, facts);
+        }
+        facts.add(fact);
     }
 
     /**
@@ -200,11 +280,16 @@ public class EntryRouteFactsService {
     }
 
     private static final class CachedIndex {
-        final Map<String, List<RouteFact>> index;
+        /** 文件锚索引：归一化文件路径#方法名 → 事实。 */
+        final Map<String, List<RouteFact>> fileIndex;
+        /** 类锚索引：归一化类全限定名#方法名 → 事实（同一入口同时进两个索引）。 */
+        final Map<String, List<RouteFact>> classIndex;
         final long builtAt;
 
-        CachedIndex(Map<String, List<RouteFact>> index, long builtAt) {
-            this.index = index;
+        CachedIndex(Map<String, List<RouteFact>> fileIndex, Map<String, List<RouteFact>> classIndex,
+                    long builtAt) {
+            this.fileIndex = fileIndex;
+            this.classIndex = classIndex;
             this.builtAt = builtAt;
         }
     }

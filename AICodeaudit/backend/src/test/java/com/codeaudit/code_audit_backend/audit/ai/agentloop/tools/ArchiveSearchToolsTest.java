@@ -267,4 +267,59 @@ class ArchiveSearchToolsTest {
             assertEquals(0, result.getJSONArray("paths").size());
         }
     }
+
+    // ---- TODO-227 / W2（INV-P7）：配置文件可发现——三个检索工具的扫描面纳入配置条目 ----
+
+    private ProjectArchiveSession openSessionWithConfig() throws Exception {
+        Path zipPath = tempDir.resolve("artifact-cfg.zip");
+        try (ZipOutputStream zos = new ZipOutputStream(Files.newOutputStream(zipPath), StandardCharsets.UTF_8)) {
+            zos.putNextEntry(new ZipEntry(CONFIG_ENTRY));
+            zos.write(CONFIG_SOURCE.getBytes(StandardCharsets.UTF_8));
+            zos.closeEntry();
+            zos.putNextEntry(new ZipEntry("src/main/resources/application.yml"));
+            zos.write("mall:\n  console:\n    area-patterns: /api/console/**\n".getBytes(StandardCharsets.UTF_8));
+            zos.closeEntry();
+        }
+        return ProjectArchiveSession.open(tempDir.toString(), "artifact-cfg.zip", null);
+    }
+
+    @Test
+    void 配置可发现_开启时三个检索工具都能命中配置文件() throws Exception {
+        try (ProjectArchiveSession session = openSessionWithConfig()) {
+            ProjectArchiveSession.setConfigDiscoveryEnabled(true);
+            try {
+                String discovered = ArchiveSearchTools.discoverSource(session).execute(
+                        new HashMap<String, Object>(java.util.Collections.singletonMap("query", "application.yml")));
+                assertTrue(discovered.contains("\"paths\":[\"src/main/resources/application.yml\"]"),
+                        "discover_source 按文件名命中配置: " + discovered);
+
+                String searched = ArchiveSearchTools.searchSecurityConfig(session).execute(
+                        new HashMap<String, Object>(java.util.Collections.singletonMap("query", "area-patterns")));
+                assertTrue(searched.contains("src/main/resources/application.yml#L3"),
+                        "search_security_config 命中配置里的取值: " + searched);
+
+                String grepped = ArchiveSearchTools.grepSource(session).execute(
+                        new HashMap<String, Object>(java.util.Collections.singletonMap("pattern", "area-patterns")));
+                assertTrue(grepped.contains("src/main/resources/application.yml#L3"), grepped);
+            } finally {
+                ProjectArchiveSession.setConfigDiscoveryEnabled(false);
+            }
+        }
+    }
+
+    @Test
+    void 配置可发现_关闭时三个检索工具行为不变() throws Exception {
+        try (ProjectArchiveSession session = openSessionWithConfig()) {
+            ProjectArchiveSession.setConfigDiscoveryEnabled(false);
+            String discovered = ArchiveSearchTools.discoverSource(session).execute(
+                    new HashMap<String, Object>(java.util.Collections.singletonMap("query", "application.yml")));
+            assertTrue(discovered.contains("\"matchedInInventory\":0"), discovered);
+            String searched = ArchiveSearchTools.searchSecurityConfig(session).execute(
+                    new HashMap<String, Object>(java.util.Collections.singletonMap("query", "area-patterns")));
+            assertTrue(searched.contains("NOT_FOUND"), searched);
+            String grepped = ArchiveSearchTools.grepSource(session).execute(
+                    new HashMap<String, Object>(java.util.Collections.singletonMap("pattern", "area-patterns")));
+            assertTrue(grepped.startsWith("无命中"), grepped);
+        }
+    }
 }

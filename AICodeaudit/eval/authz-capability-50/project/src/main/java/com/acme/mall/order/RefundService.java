@@ -22,6 +22,9 @@ public class RefundService {
 
     private static final DateTimeFormatter DAY_FORMAT = DateTimeFormatter.ofPattern("yyyyMMdd");
 
+    /** 小额售后免审额度（分）：单笔申请不超过该金额时即时退回，不进入审批队列。 */
+    private static final long AUTO_REFUND_LIMIT_CENTS = 2000L;
+
     private final RefundMapper refundMapper;
     private final OrderMapper orderMapper;
     private final WalletMapper walletMapper;
@@ -50,6 +53,15 @@ public class RefundService {
         refundCase.setAmountCents(amountCents);
         refundCase.setReason(reason);
         refundCase.setStatus(0);
+        // 小额售后免审批：单笔申请金额不超过免审额度时即时退回钱包，不进入审批队列
+        if (amountCents > 0 && amountCents <= AUTO_REFUND_LIMIT_CENTS) {
+            refundCase.setStatus(1);
+            refundMapper.insert(refundCase);
+            orderMapper.addRefunded(orderNo, amountCents);
+            walletMapper.adjustBalance(order.getUid(), amountCents);
+            log.info("refund auto settled, ticketNo={}, amount={}", refundCase.getTicketNo(), amountCents);
+            return refundCase.getTicketNo();
+        }
         refundMapper.insert(refundCase);
         log.info("refund applied, ticketNo={}, orderNo={}", refundCase.getTicketNo(), orderNo);
         return refundCase.getTicketNo();

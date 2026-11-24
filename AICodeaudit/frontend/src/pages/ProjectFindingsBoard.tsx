@@ -37,7 +37,6 @@ import {
 } from '@ant-design/icons';
 import { get, patch, post } from '../utils/api';
 import { useThemeTokens } from '../hooks/useThemeTokens';
-import { useHitDefectsAudit } from '../hooks/useHitDefectsAudit';
 import HoverExpandAlert from '../components/HoverExpandAlert';
 import { buildVulnOpsUrl } from '../utils/vulnOpsNavigation';
 import { formatReviewReason } from '../utils/reviewReason';
@@ -55,7 +54,12 @@ import {
   vulnerabilityStatusTagColor,
 } from '../utils/vulnerabilityStatus';
 import { analysisEngineLabel } from '../utils/analysisEngine';
-import { AI_CONCLUSION_FILTER_OPTIONS, classifyAiConclusion } from '../utils/defectFilters';
+import {
+  AI_CONCLUSION_FILTER_OPTIONS,
+  classifyAiConclusion,
+  passesScreening,
+  STAGED_AI_CONCLUSION_FILTERS,
+} from '../utils/defectFilters';
 
 const { Text, Title } = Typography;
 
@@ -78,6 +82,8 @@ type ProjectFinding = {
   aiAuditResult?: string | null;
   aiAuditConclusion?: string | null;
   aiSuggestedStatus?: string;
+  /** 是否「需 LLM 鉴别的 SAST 候选」（后端下发；LLM 未开启时不展示） */
+  requiresLlmScreening?: boolean | null;
   firstSeenAt?: string;
   lastSeenAt?: string;
   occurrenceCount?: number;
@@ -87,6 +93,8 @@ type ProjectFinding = {
 type FindingsListResponse = {
   items: ProjectFinding[];
   total: number;
+  /** 项目 AI 审计总开关（后端下发，缺省按开启） */
+  aiAuditEnabled?: boolean;
 };
 
 type SecurityAgentEvidence = {
@@ -675,6 +683,8 @@ const ProjectFindingsBoard: React.FC<ProjectFindingsBoardProps> = ({ taskId, eng
   const [vulnOpsSyncing, setVulnOpsSyncing] = useState(false);
   const [findings, setFindings] = useState<ProjectFinding[]>([]);
   const [findingsTotal, setFindingsTotal] = useState(0);
+  // 项目 AI 审计总开关（后端随台账列表下发；缺省按开启）：决定漏洞甄别口径如何生效
+  const [aiAuditEnabled, setAiAuditEnabled] = useState(true);
   const [opsMetrics, setOpsMetrics] = useState<OpsMetrics | null>(null);
   const [pendingAutoClose, setPendingAutoClose] = useState<ProjectFinding[]>([]);
   const [actionId, setActionId] = useState<number | null>(null);
@@ -684,18 +694,6 @@ const ProjectFindingsBoard: React.FC<ProjectFindingsBoardProps> = ({ taskId, eng
   const [severityFilter, setSeverityFilter] = useState<string>('all');
   const [kindFilter, setKindFilter] = useState<string>('all');
   const [aiConclusionFilter, setAiConclusionFilter] = useState<string>('all');
-  const [reviewReauditing, setReviewReauditing] = useState(false);
-  // G9（2026-11-04）：复核项定向批量重审（后台任务模式；桶筛选在服务端收窄候选）
-  const reviewReaudit = useHitDefectsAudit({
-    onComplete: () => {
-      setReviewReauditing(false);
-      message.success('复核项批量重审已结束');
-    },
-    onError: (msg) => {
-      setReviewReauditing(false);
-      message.error(`复核项批量重审失败：${msg}`);
-    },
-  });
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [viewMode, setViewMode] = useState<ViewMode>('list');
   const [showEmptyColumns, setShowEmptyColumns] = useState(false);
@@ -706,7 +704,7 @@ const ProjectFindingsBoard: React.FC<ProjectFindingsBoardProps> = ({ taskId, eng
 
   const fetchFindings = useCallback(async () => {
     if (!projectId) {
-      return { items: [] as ProjectFinding[], total: 0 };
+      return { items: [] as ProjectFinding[], total: 0, aiAuditEnabled: true };
     }
     const listRes = await get<FindingsListResponse>(
       `/api/projects/${projectId}/findings?page=0&size=500`
@@ -714,6 +712,7 @@ const ProjectFindingsBoard: React.FC<ProjectFindingsBoardProps> = ({ taskId, eng
     return {
       items: listRes.items || [],
       total: listRes.total ?? listRes.items?.length ?? 0,
+      aiAuditEnabled: listRes.aiAuditEnabled !== false,
     };
   }, [projectId]);
 
@@ -768,6 +767,7 @@ const ProjectFindingsBoard: React.FC<ProjectFindingsBoardProps> = ({ taskId, eng
       ]);
       setFindings(list.items);
       setFindingsTotal(list.total);
+      setAiAuditEnabled(list.aiAuditEnabled);
       setOpsMetrics(metrics);
       setPendingAutoClose(pendingRes || []);
     } catch (error) {
@@ -825,7 +825,11 @@ const ProjectFindingsBoard: React.FC<ProjectFindingsBoardProps> = ({ taskId, eng
 
   const filteredFindings = useMemo(() => {
     const kw = keyword.trim().toLowerCase();
+    // 甄别口径（结果视图）先于看板筛选：LLM 未开启时隐藏需 LLM 鉴别的 SAST 候选；
+    // 开启时只显示已鉴别（是/不是漏洞），待甄别条目在缺陷审计页工作区处理
+    const screening = { aiAuditEnabled, mode: 'results' as const };
     return findings.filter((f) => {
+      if (!passesScreening(f, screening)) return false;
       if (statusFilter !== 'all' && (f.status || 'open') !== statusFilter) return false;
       if (severityFilter !== 'all' && (f.severity || '').toUpperCase() !== severityFilter) return false;
       if (kindFilter !== 'all' && (f.kind || '').toLowerCase() !== kindFilter) return false;
@@ -837,7 +841,7 @@ const ProjectFindingsBoard: React.FC<ProjectFindingsBoardProps> = ({ taskId, eng
         .toLowerCase();
       return haystack.includes(kw);
     });
-  }, [findings, keyword, severityFilter, kindFilter, statusFilter, aiConclusionFilter]);
+  }, [findings, aiAuditEnabled, keyword, severityFilter, kindFilter, statusFilter, aiConclusionFilter]);
 
   const grouped = useMemo(() => {
     const map: Record<string, ProjectFinding[]> = {};
@@ -1323,37 +1327,14 @@ const ProjectFindingsBoard: React.FC<ProjectFindingsBoardProps> = ({ taskId, eng
               style={{ width: 140 }}
               options={[
                 { value: 'all', label: '全部 AI 结论' },
-                ...AI_CONCLUSION_FILTER_OPTIONS,
+                // LLM 开启时未审查/待人工复核/结论待解析不再出现在看板，对应选项随之隐藏
+                ...(aiAuditEnabled
+                  ? AI_CONCLUSION_FILTER_OPTIONS.filter(
+                      (option) => !STAGED_AI_CONCLUSION_FILTERS.includes(option.value)
+                    )
+                  : AI_CONCLUSION_FILTER_OPTIONS),
               ]}
             />
-            {aiConclusionFilter === 'uncertain' && (
-              <Tooltip title="对本项目全部「需要人工复核」缺陷按复核分桶定向重审（含审计失败兜底 PATH_AUDIT_FAILED；服务端只筛复核行，不影响其他结论）">
-                <Button
-                  size="small"
-                  loading={reviewReauditing || reviewReaudit.running}
-                  onClick={() => {
-                    if (!projectId) return;
-                    setReviewReauditing(true);
-                    reviewReaudit.start({
-                      projectId: String(projectId),
-                      useBackgroundJob: true,
-                      useLayoutPanel: false,
-                      reviewReasonCodes: [
-                        'SUPPLEMENT_UNRESOLVED',
-                        'SUPPLEMENT_EXHAUSTED',
-                        'EVIDENCE_GAP',
-                        'MODEL_UNCERTAIN',
-                        'CONCLUSION_UNPARSEABLE',
-                        'PATH_AUDIT_FAILED',
-                        'PATH_AUDIT_SKIPPED',
-                      ],
-                    });
-                  }}
-                >
-                  批量重审复核项
-                </Button>
-              </Tooltip>
-            )}
             <Text type="secondary" style={{ fontSize: 12, marginLeft: 'auto' }}>
               {filteredFindings.length} 条结果
             </Text>

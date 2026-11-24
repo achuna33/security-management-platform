@@ -103,5 +103,15 @@ public class EntryRecord {
          * 缺别名信息，参数级校验自动跳过——防 @RequestParam 别名形参被形参名误拦。
          */
         private int paramFactsVersion;
+        /**
+         * TODO-227 / W1：路径变量绑定形参名清单（@PathVariable / @PathParam）——纯事实产出，
+         * 默认口径不参与计分；scoring-v2 开启时路径变量不论命名一律视为外部标识。
+         */
+        private List<String> pathBoundParams = new ArrayList<String>();
+        /**
+         * TODO-227 / W1（scoring-v2）：读取类入口——GET 且方法名或路由含导出 / 下载 / 检索 /
+         * 列表 / 明细 / 追踪等语义词。默认口径恒 false。
+         */
+        private boolean dataScopeRead;
     }
 }

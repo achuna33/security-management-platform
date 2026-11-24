@@ -11,6 +11,108 @@
 
 来源：Java 引擎剩余缺口开发方案（S1–S7）及 Security Agent 阶段 5.3 收尾。
 
+### TODO-226 [~] 入口巡检发现丢失整改 W0 止血包——重扫不清空巡检行 / 深审结论规范值 / 缺陷审计并集 / 孤儿台账处置（2026-11-23 立题）
+- 背景：项目 #226（eval-authz-capability-50，50 漏洞 + 15 safe）端到端实跑分析（`AICodeaudit/eval/authz-capability-50/reports/agent-miss-analysis-20261123.md`）：Agent 识别 32/50 例根因，默认页仅 1 例以正确结论可见。W0 对应三处违背既有契约的实现：①全量重扫末尾 `deleteByProjectIdAndAuditTaskIsNull` 把任务无关的巡检行整体删除（台账 131 条 LLM 发现中 62 条已无漏洞行）；②深审把根因/触发/PoC 写进 `ai_audit_conclusion`，读侧 24 字上限把它归并为"需人工复核"（58/58 错显）；③缺陷审计分页 `getVulnerabilityPageGrouped` 在任务快照下不并集巡检行（TODO-191 并集只在台账列表路径生效）。连带：统一落库每次新插一行，巡检行在漏洞表层没有去重。
+- 交付（`AICodeaudit/开发设计方案-入口巡检发现丢失整改.md` §5 W0，实现注记随附）：①引擎隔离删除排除 LLM 来源；②任务无关的 LLM 发现在 `FindingEvidencePersistenceService.persist` 按指纹幂等（命中既有行则刷新引擎字段、保留人工字段）；③一审/深审/范围审计结论写规范三值，深审根因/触发/PoC 入 description，存量经启动迁移修复；④缺陷审计页巡检摘要带与并集开关 `ai.audit.defect-view-union-patrol-enabled`（默认 false = 现状）；⑤孤儿台账处置管理接口（dryRun 缺省 true）。
+- 契约：`contracts/feature-flags.md` §3 登记 `ai.audit.defect-view-union-patrol-enabled`；不变量 INV-P1~P4（方案 §3）；不改审计提示词；新开关默认值 = 现状。
+- 完成内容（2026-11-23，代码在工作区未提交，TDD 全程红→绿）：
+  - W0-1：任务无关清理两条路径均排除 LLM 行（引擎未知回退整项目清理同样排除）；`VulnerabilityService.saveTasklessLlmFinding` 按指纹复用并刷新引擎字段（保留 status/AI 结论/台账关联/名称）；`persist` 对任务无关 Agent 发现（巡检一审/关联层/情报/深审/范围审计共 5 调用点）统一走幂等通道。
+  - W0-2：结论写入收口 `audit/patrol/PatrolConclusionWriter`（一审/关联层/情报/深审新建+覆写；范围审计写常量）；深审细节以【深审确认】段落并入 description（重跑整段替换、超长不并入、结构化结果另存 `entry_patrol_results.deep_result_json`）；存量迁移 `config/PatrolConclusionCanonicalMigration` 按结论串识别（含跨流归并改标 HYBRID 的行），全库 774 行 / 44 项目，后端下次重启执行（幂等、无损：细节并入 description 后才置规范值，放不下的行保持原样）。
+  - W0-3：两条分页路径在任务快照口径下并入巡检行（id 升序，total/byType 同口径，任务行重字段只取当页）；前端新增 `entryPatrol/PatrolSummaryStrip`（缺陷审计页页头常驻，数据取最近批次 jobs 接口——真实数据核对：项目 #226 批次 #157 显示「入口 107 · 确认 67 · 需复核 27 · safe 14」）与漏洞列表页数据范围文案（按已加载行是否含 LLM 行判断）；来源筛选与徽标沿用工作区既有实现。
+  - W0-4：`POST /api/system/findings/patrol-backfill`（`@PreAuthorize` SUPER_ADMIN；`dryRun` 缺省 true 只出清单；每次调用写 `PATROL_LEDGER_BACKFILL` 审计日志）。**口径修正**：按入口最新批次结果行判定、同轨道（一审/深审）已有现行行即判过时——基线项目 61 条孤儿中可重建 0 条（20 条最新 confirmed 的入口均已有另一类别现行行；另 25 条最新 review、13 条 rejected、3 条非巡检来源），全库可重建仅 8 条；接口主要产出为过时台账行处置清单（原因码 + 细节）。原验收"62 → 0"不成立，已改写进方案注记。
+- 验证（JDK 8 / 离线 Maven；前端 vitest）：定向测试类全绿——仓储 `VulnerabilityPatrolRetentionRepositoryTest` 5、服务 `VulnerabilityServiceImplTest` 29（并集开/关 ×2 路径）、落库 `FindingEvidencePersistenceServiceTest` 15、深审结论 4、一审结论 1、迁移 7、范围审计 3、回填服务 10 + 接口 5、前端摘要带 4 + 筛选工具 15；新增用例 45 条，深审/迁移两组做过变异检查（破坏实现逐一变红）。真实库只读核对：迁移分类与落库分支 263/23 一一对应、无超长行；摘要带字段映射与线上 jobs 接口一致。
+- 回归：backend-common 116/116；backend-scan-orch 1484 条仅 3 错（C# 引擎门禁 ×2 类：本地 Docker 栈使 worker 可达、容器内看不到宿主机夹具路径——环境问题）；backend 3613 条 33 失败 + 17 错误（13 类）——与干净 HEAD（临时 worktree、同 JDK 同命令同选集）**逐类计数完全一致**（221 条 / 33F / 17E），均为既有失败（调用图接口桥接与反射增强、Go/Java Deep 引擎、V2 执行策略、复核缺口回归、架构边界 295 处历史违规），本次改动零回归；该批 HEAD 失败建议另行立题排查。前端 vitest 42/42、vite build 通过、tsc 无新增错误（仓库既有 ~21 条类型错误与本次无关）。
+- 残留 / 后续：①待评审合入（建议任务分支 `fix/todo-226-patrol-finding-retention`；改动清单见工作区，含新增 12 个文件）；②部署侧：镜像 `aicodeaudit-backend:w0-todo226` 与并集开关 true 已随附记①落在 override（代码默认仍 false；回退 = image 行改回 chain-l3fix）；③`patrolEvidence.deep` 覆盖行补齐暂缓（无读侧）；④台账 `project_findings` 的 LLM 行 `ai_audit_conclusion` 恒空（巡检结论从未同步到台账），建议并入 TODO-230；⑤跨流归并改标 HYBRID 的巡检行挂上了扫描任务、重扫会随任务行删除（库中 1 行，项目 #226 `AdminOrderController.close`），属 TODO-229/230 生命周期与归并范围；⑥过时巡检台账行的批量关闭属 TODO-229 stale 标记范围，处置清单由本接口 dryRun 给出；⑦重扫后自动巡检落 0 入口 failed 批次 #158（项目 #226 实测）——**根因更正（2026-11-23 复核）**：当时为重扫临时关闭了项目 AI 审计开关，`EntryPatrolV2Coordinator.prepare` 在 LEGACY 模式下也校验该开关并抛 `AI_AUDIT_DISABLED`，**不是** V2 执行契约故障（此前记为 `AUDIT_CONTRACT_FREEZE_FAILED` 有误）；已修复为 LEGACY 模式不依赖 AI 审计开关（`EntryPatrolV2LegacyPrepareTest` 2 条，归 TODO-228）；⑧项目 #226 引擎在本次操作中由 JAVA_DEEP 变为 INTERNAL——为关闭 AI 开关保存项目配置页的副作用（该页已不暴露引擎选项，「默认引擎」落库即 INTERNAL）；两引擎在本项目 SAST 产出相同（同 16 条发现），差异仅 HARDCODED_SECRET yml:13 一行的 AI 结论未按指纹回填、跨流合并标记未重算；如需回到 JAVA_DEEP 须经配置接口显式设置并重扫；⑨基准标签的定位点多为服务层方法而平台巡检行入口锚定——按 README 严格「函数级」口径只得 14/50，标签需补入口级定位（并入 TODO-231 labels v2.1）。
+- 附记（2026-11-23 部署与重扫验收，用户确认后执行）：①叠层镜像 `aicodeaudit-backend:w0-todo226`（chain-l3fix + 工作区离线打包 jar）部署进 `docker-compose.override.yml`（`image:` 行替换，旧镜像保留可回退），并在 override 的 SPRING_APPLICATION_JSON 打开并集开关（验收用）；②启动迁移自动执行：非规范结论全库 774 → 0（项目 226：78 → 0，规范值行 8 → 86）；③浏览器端到端重扫验收（项目配置暂关 AI → 传统"发起扫描" → 确认"重新全量扫描"，任务 #684 INTERNAL 引擎 success）：**77 条巡检 LLM 行 id 集合哈希与重扫前完全一致（96e6451a…）、结论仍全部「存在漏洞！」、状态 open、深审段落保留**（修复前该路径会整体删除这些行）；引擎隔离同时生效（JAVA_DEEP 任务 #683 行未被 INTERNAL 清理）；扫后已恢复项目 AI 开关；④缺陷审计页验收可见：摘要带常驻 + 列表并集（共 88 条、首页含 LLM 徽标行、深审确认行以「存在漏洞！」可见且描述带根因/触发/PoC）；⑤实测暴露摘要带缺陷并已修：重扫后自动巡检落了 0 入口的 failed 批次 #158（未花 token；当时记为 `AUDIT_CONTRACT_FREEZE_FAILED`，实为重扫步骤关闭了项目 AI 开关，根因更正见残留⑦），"只看最新批次"会把 #157 的 67 条确认遮成 0——改为回退展示最近一次有结果批次并标注「最新尝试 #N 失败」（组件 + 测试 5 条，红→绿）；⑥基准对账（重扫后，入口级口径，接口实测交叉验证）：SAST 规则命中 0/50（基准全部为规则外的权限/越权/逻辑类，属预期）；Agent 巡检识别根因 32/50（authz-bypass 11/16、idor 11/17、logic 10/17，行来自批次 #157 并被 W0-1 保住，本轮未重跑巡检）；其中**默认页可见且结论=「存在漏洞！」27/32（修复前 1）**，未恢复 5 例 = A7/L8/L9（修复前的重扫已删行，需重跑巡检才能找回）+ I13/L3（末轮被守门/解析丢弃，TODO-228/230 范围）；safe 15 例按 README 严格规则 6 例被报「存在漏洞！」——归因后 5 例是 A6「ver=1 令牌跳过 HMAC」这一真实全局根因的扇出（行文均明确端点自身控制有效），1 例 smsLogin 验证码可无限重试为标签外真缺陷（VERIFY §九 已勘误），端点自身控制被判错 0 例。
+- 分支：工作区 `monthly/2026.11`（未提交，与既有未提交改动同树）；任务分支建议 `fix/todo-226-patrol-finding-retention`。
+- 负责人：本轮开发（ZCode 会话）
+
+### TODO-227 [~] 入口巡检覆盖诚实 + 配置文件可发现 + 审计计划作用域（2026-11-23 立题）
+- 背景：巡检门槛默认 3 把 38 个 GET 入口静默排除（漏斗显示"跳过 0"）；巡检检索工具的扩展名白名单不含 yml/properties/xml；`ENTRYPOINT_CYPHER` 无项目条件，计划混入其他项目入口单元。
+- 交付：`AICodeaudit/开发设计方案-入口巡检发现丢失整改.md` §5 W1（打分修正、结果摘要 `inventoryTotal`/`excluded{reason}`、state=PARTIAL、前端漏斗）、W2（配置文件并入 discover/grep，巡检与深审提示词注入配置清单）、W3（图查询按项目过滤）。
+- 契约：开关 `ai.audit.entry-patrol.scoring-v2-enabled`、`…config-discovery-enabled`（均默认 false）；不变量 INV-P5~P7。
+- 完成内容（2026-11-23，代码在工作区未提交，TDD 红→绿）：
+  - W1 打分修正：`scan/inventory/EntryScoring.applyV2`（`1 + admin 4 + 外部标识 3 + 角色参数 3 + 写操作 2 + 读范围 2`，读范围只计 GET 的 list/export/download/search 等令牌）；`AnnotationRouteEntryExtractor` 捕获 `@PathVariable`/`@PathParam` 名到 `ParamProfile.pathBoundParams`，新增 `dataScopeRead`；基线项目静态核对：门槛 3 下默认 107 个入口（与真实批次一致）→ v2 130 个，此前"从未巡检"的 9 个入口全部进入。
+  - W1 覆盖诚实：`audit/patrol/PatrolCoverage`（`select` + 原因码 PRIORITY_FLOOR / ENTRY_CAP / BUDGET_TOKENS / BUDGET_TIME / PROVIDER_QUOTA / CANCELLED）；批次摘要新增 `coverage{coverageState, inventoryTotal, selected, dispatched, reused, deferred, excluded[{reason,count,entries}]}`，恒等式 `inventoryTotal = selected + reused + Σ excluded`；覆盖不全的批次终态为 `partial`；前端缺陷审计页摘要带显示「未纳入 N（门槛 x · 上限 y）」并可展开清单（`PatrolCoverageNotice`、`patrolCoverage.ts`）。
+  - W2 配置可发现：`ProjectArchiveSession` 的可检索文本扩展名加入 yml/yaml/properties/xml，`listSearchableTextEntryPaths`、`listConfigEntryPaths`（全部 yml/yaml/properties + pom.xml + web.xml）与带 `includeConfig` 的 grep 重载；`ArchiveSearchTools` 的 discover / grep / search 接入；`audit/ai/ArtifactConfigSections` 把配置清单（或"制品内无配置文件"的排除性证据）注入巡检用户提示词与深审第一轮提示词，命中缺陷轨道同一份实现。
+  - W3 审计计划作用域：`ENTRYPOINT_CYPHER` 增加 `WHERE m.projectId = $projectId`。
+- 验证：`EntryScoringV2Test` 4、`PatrolCoverageTest` 4、`EntryPatrolCoverageSummaryTest` 1、`JobEntryPatrolProgressReporterStatusTest` 4、`EntryPatrolConfigSectionInjectionTest` 2、`ArtifactConfigSectionsTest` 3、`ArchiveSearchToolsTest` +2、`ProjectArchiveSessionTest` +2、`AuditPlanServiceTest` +1；前端 `PatrolSummaryStrip.test` 6、`patrolCoverage.test` 3、`PatrolCoverageNotice.test` 2、`PatrolCoverageIntegration.test` 4。
+- 残留 / 后续：①打分 v2 的管理面词表与读范围词表是经验值，需在更多项目上校准；②配置可发现后情报 pass（`project-intel`）成本明显上升——基线项目实测单入口 24,760 token / 52 s → 251,283 token / 627 s（另一次 276,450 token / 944 s，末轮 300 s 无进展超时记 failed），对 50 例识别无贡献，需在含已知 CVE 依赖的靶场上评估价值后决定是否收敛（限轮次或不对情报 pass 开放配置检索）；③待评审合入（建议分支 `feat/todo-227-patrol-coverage-config`）。
+- 分支：工作区 `monthly/2026.11`（未提交）；负责人：本轮开发（ZCode 会话）。
+
+### TODO-228 [~] 巡检运行时收敛——结论校验收割、配额熔断与续跑（2026-11-23 立题）
+- 背景：巡检三处与深审各自构造 AgentGraphRunner，未接 TODO-225 末轮收割，末轮 108 个单元中 20 个结论不可解析；配额类错误未识别，作业 153 有 76 个入口被记 failed 且作业仍记 success。
+- 交付：`AICodeaudit/开发设计方案-入口巡检发现丢失整改.md` §5 W4。
+- 契约：开关 `ai.audit.entry-patrol.harvest-enabled`、`…quota-pause-enabled`、`…quota-auto-resume`（均默认 false）；不变量 INV-P8、INV-P9。
+- 完成内容（2026-11-23，代码在工作区未提交，TDD 红→绿）：
+  - W4-1 结论收割：巡检三处 runner 与深审 runner 接末轮收割，并以答案校验器决定是否触发；`AgentGraphRunner` 新增 answer-validator 收割（末轮无收割、无错误、校验失败时追加一次有界收割，预算与末轮收割共用）；`EntryPatrolAnswerParser` 对截断 JSON 做修复（剥悬空键、补齐引号与括号），`Parsed.truncated` 标记——截断不再判解析失败，按「输出截断」转人工复核。
+  - W4-2 配额熔断：`LlmErrorClassifier.isQuotaExhausted` 扩充文案并新增 `quotaResetAtMillis`；批次内命中配额错误后，未启动的入口不再调用模型、不落 failed 行，记缓审（`QUOTA_PAUSE: ` 前缀的 skipped 行）；摘要带 `deferred / paused / pauseReason / resumeAt`，覆盖口径按 `PROVIDER_QUOTA` 分组；作业终态 `paused`。续跑：`POST /api/ai-audit/entry-patrol/jobs/{id}/resume`（新建作业接续，原批次已有终态结论的入口不重审；409 `JOB_NOT_PAUSABLE` / `JOB_ALREADY_RESUMED`），`quota-auto-resume` 到点自动续跑（进程内调度，重启后由启动恢复器重新登记）；前端批次面板出现「已暂停」标签与续跑按钮。
+  - 附带修复：`EntryPatrolV2Coordinator.prepare` 在 LEGACY 模式下不再要求项目 AI 审计开关（TODO-226 残留⑦的根因，批次 #158）；自动续跑登记点只对暂停批次生效（此前已取消 / 正常完成的批次也会告警"配额耗尽暂停"，本轮发现并修复）。
+  - 实现注记：批次摘要里的布尔标志位改为整型 `paused: 1`——fastjson2 2.0.41 的 `toJSONString()` 并发写 Map 内 Boolean 值会产出损坏输出（全量回归中捕获到 `"paused":cove`；独立复现：6 线程约半数损坏，字符串与整型不受影响，2.0.53 / 2.0.60 正常）。库升级属依赖变更，留给负责人决策。
+- 验证：`EntryPatrolHarvestWiringTest` 4、`AnswerValidatorHarvestContractTest` 5、`EntryPatrolAnswerParserTest` +2、`LlmErrorClassifierTest` +2、`EntryPatrolQuotaPauseTest` 2、`EntryPatrolJobResumeTest` 6（含本轮新增 3 条：未暂停批次不登记不告警 / 暂停无重置时刻只告警 / 有重置时刻登记到点续跑）、`EntryPatrolResumeControllerTest` 3、`EntryPatrolV2LegacyPrepareTest` 2。
+- 残留 / 后续：①配额熔断与自动续跑只有单测覆盖，未在真实供应商配额耗尽场景下实测；②供应商"流无进展 300 s"的单轮墙钟超时（本轮采样中出现于情报 pass 与个别入口）不在配额识别范围内，按失败重试一次处理；③fastjson2 升级评估；④待评审合入（建议分支 `feat/todo-228-patrol-harvest-quota`）。
+- 分支：工作区 `monthly/2026.11`（未提交）；负责人：本轮开发（ZCode 会话）。
+
+### TODO-229 [~] 巡检生命周期与成本——按入口指纹增量、制品指纹与 stale 标记（2026-11-23 立题）
+- 背景：`resumeSkipLogicalIds` 返回空集，轨道设计 §4.7 的"skipAudited 语义按 entry 指纹"未实现；每次重扫触发全量巡检（约 900 万 token/次），结论跨轮闪烁。
+- 交付：`AICodeaudit/开发设计方案-入口巡检发现丢失整改.md` §5 W5。前置：TODO-226 的幂等落库。
+- 契约：开关 `ai.audit.entry-patrol.skip-audited-enabled`（默认 false）；不变量 INV-P10。
+- 完成内容（2026-11-23，代码在工作区未提交，TDD 红→绿）：
+  - 入口指纹 `audit/patrol/PatrolSkipAudited.fingerprint`（入口逻辑标识 + 入口源码文本 + 参数画像的 sha256），作业 `optionsJson` 记录本轮 `entryFingerprints` 与上一批的 `skipLogicalIds`。
+  - 同制品指纹下整批复用：清单指纹与上一批完全一致且上一批全部终态时，不再新建作业；部分一致时只跳过"指纹未变且上一批已 confirmed / rejected"的入口，review / failed / skipped / 缓审的入口重审。
+  - `POST /api/ai-audit/entry-patrol/jobs?full=true` 全量重巡（忽略增量跳过）。
+- 验证：`EntryPatrolJobSkipAuditedTest` 4、`PatrolSkipAuditedTest` 3。
+- 残留 / 后续：①方案 W5 的 stale 标记（源码变更后旧巡检行 `diff_status='stale'`）与孤儿台账批量关闭**未做**；②"同制品重扫后巡检 token ≈ 0"的真实库实测未做——基准多轮采样需要每轮独立，验收期开关保持关闭；③开关退役前需在真实项目上验证指纹稳定性（入口源码文本窗口变化会导致误重审）；④待评审合入（建议分支 `feat/todo-229-patrol-skip-audited`）。
+- 分支：工作区 `monthly/2026.11`（未提交）；负责人：本轮开发（ZCode 会话）。
+
+### TODO-230 [~] 巡检守门字段拆分、控制面根因归并与方法论维度（2026-11-23 立题）
+- 背景：守门要求 IDOR 的 `ownership_binding=否`，正确论证被降级；同一控制面根因在每个入口各落一条（35 条）；9 例缺失型约束根因从未识别。
+- 交付：`AICodeaudit/开发设计方案-入口巡检发现丢失整改.md` §5 W6、W7（W7 改提示词，须对拍后合入）。
+- 契约：开关 `ai.audit.entry-patrol.root-cause-merge-enabled`、`…methodology-v2-enabled`（均默认 false）；不变量 INV-P11（提示词不含结论性用语，符合项目 AGENTS.md 约束）。
+- 完成内容（2026-11-23，代码在工作区未提交，TDD 红→绿）：
+  - W6 守门字段拆分：结论 schema 新增 `object_binding`（owner_checked / owner_missing / not_applicable），`ownership_binding` 保留；守门的 IDOR 分支改判 `object_binding`（缺省回退 `ownership_binding=否`），正确论证"控制缺失在对象归属"的不再被降级。
+  - W6 控制面根因归并：`audit/patrol/PatrolRootCauseMerge`——缺陷组件全部落在控制层时，发现行锚在「控制面文件 + 类别」（`entry-patrol-root`，行号不入锚），同批不同入口归到同一条并累积受影响入口清单。
+  - W7 方法论增量：`EntryPatrolPrompts.applyMethodologyV2` 在基础提示词上追加「声明式控制路径」与「约束完整性核对」（频次与重试、幂等、状态前置条件与迁移、时间窗起止边界、数值边界、往返净效应、关系与凭证绑定）；只描述核对什么与如何输出，不含任何结论性 / 倾向性用语。
+- 验证：`EntryPatrolIdorGuardTest` +1、`PatrolRootCauseMergeTest` 4、`EntryPatrolRootCauseMergeTest` 3、`EntryPatrolMethodologyV2Test` 5（含倾向性用语黑名单）。
+- 残留 / 后续：①W7 的 A/B 对拍结果见 TODO-231 附记（基线是"方法论关闭"的对照样本；合入门槛：9 例缺失型根因至少 3 例改善、safe 误报不升、成本增幅 ≤15%）；②方案 W6.3 的 `side_observations`（入口自身无缺陷但记录控制面观察）未做；③根因归并目前是批次内归并，跨批次依赖指纹幂等通道；④待评审合入（建议分支 `feat/todo-230-patrol-rootcause-methodology`）。
+- 分支：工作区 `monthly/2026.11`（未提交）；负责人：本轮开发（ZCode 会话）。
+
+### TODO-231 [~] 端到端评测基线——labels v2.1、端到端 runner 与对分、CI 管线保真回归、靶场 v2（2026-11-23 立题）
+- 背景：README 评分口径（函数级定位 + 子类）与巡检"入口锚定、四大类"的产出形态不匹配；缺少"上传制品→全管线→落库→展示"的端到端回归；靶场存在标签外真缺陷（见 VERIFY.md §九）。
+- 交付：`AICodeaudit/开发设计方案-入口巡检发现丢失整改.md` §5 W8。
+- 契约：端到端 runner 仅依赖 Python 标准库；CI 回归不依赖模型。
+- 完成内容（2026-11-23，代码在工作区未提交）：
+  - labels v2.1（`labels.schema.v2.1.json`）：65 例新增 `entryMethods`、`anchor`（entry / control）、`controlAnchor`、`rootCauseMarkerPatterns`（按金标准 rootCause 句人工编写的概念正则，命中任一条即算）、`knownLabelExternalDefect`；配额不变；升级脚本 `e2e/labels_v2_1_upgrade.py`、标记脚本 `e2e/labels_markers_v2_1.py` 均幂等；`e2e/validate_labels.py`（标准库）校验 schema 子集、配额、能力格唯一、入口方法存在——通过。
+  - 靶场 v2（`dist/authz-capability-50-java-20261123.zip`，sha256 `b596ef7a…`）：加固 VERIFY §九 的 1–4（文件落盘路径的 `scene` 与文件名、下单地址归属、明文口令 / 令牌密钥 / 回调盐改环境变量、登录验证码尝试上限），refund-exceed-paid 改写为小额免审即时退款场景（复杂度不变）；首版 zip 原样保留；工程 149 个 Java 文件离线编译通过，结论性 / 暗示性用语 grep 无命中。§九第 5 项未处置。
+  - e2e runner（`e2e/run_e2e.py`）：建系统 / 项目 → 上传 → 配置 → 扫描 → 跟随自动巡检 → 等批末深审 → 导出默认视图 / 巡检结果 / 作业摘要 / 台账；支持复用系统或项目、只等待指定作业。对分（`e2e/score.py`）：入口级识别、可见且正确、巡检结论、safe 误报、覆盖与成本、多次采样一致率。README 评分口径 v2.1 与工具用法、VERIFY §十 已更新。
+  - CI 管线保真回归（`audit/patrol/PatrolPipelineFidelityRegressionTest`，H2 + 真实 SQL，不依赖模型）：以夹具回放一轮巡检的落库调用，走完「扫描 → 巡检落库 → 人工处置 → 再巡检 → 同制品重扫 → 列表口径」，断言 INV-P1 ~ P4。突变检查：把清理语句恢复成修复前语义（删除全部任务无关行）后 INV-P1 立刻变红（巡检行 id 集合 expected [16,17,18] actual []），恢复后全绿。台账列表一路不在本回归内（由 `PatrolFindingBackfillServiceTest` 与台账服务测试覆盖）。
+- 验证：`validate_labels.py` 通过（65 例 / 65 能力格 / 0 错误）；`PatrolPipelineFidelityRegressionTest` 3 + `VulnerabilityPatrolRetentionRepositoryTest` 5（共用 H2 建表助手 `VulnerabilityH2Schema`）；`EntryPatrolSecondaryHintsTest` +1（见下）。
+- 全量回归（W0–W8 全部改动，JDK 8 / 离线 Maven / vitest）：backend-common 116 / 116；backend-scan-orch 1491 条仅 3 错（C# 引擎门禁，环境问题同 TODO-226）；backend 3679 条 33 失败 + 17 错误（13 类），与干净 HEAD 的既有失败逐类计数一致，本次新增用例零失败；前端 vitest 10 个文件 53 / 53、`vite build` 通过、`tsc` 既有 21 条类型错误无新增（本次触达文件里的 1 条在 `DefectAudit.tsx:1484`，为 10 月的既有代码）；触达文件 eslint 无新增问题（`EntryPatrolCoveragePanel.tsx` 2 条 `no-empty-object-type` 为既有代码）。
+- 对分校准：首版按代码标识符 AND 匹配的自动标记在基线项目上只对出 19 / 50，且控制面锚样本有一条"退回全库 LLM 行"的错误兜底；逐例核对后改为按金标准 rootCause 句人工编写的概念正则（任一命中），识别文本加入所跟踪批次的巡检结果原文。校准后在基线项目（首版制品、修复前批次 #157）上得 **识别 27 / 50、可见且正确 26 / 50、safe 误报 7 / 15**，与人工逐例表在单批次口径下逐例一致；人工表的 32 是"多轮里任一轮识别过"，其中 5 例（A7、L3、L8、L9、L15）的论证只在更早批次或截断输出里。基线对照数字以本条为准。
+- 采样过程中发现并修复（均在部署镜像 `aicodeaudit-backend:w8b-todo227-231` 内）：①`persistSecondaryRefs` 的存在性校验用 256 字节上限整读源码，真实源码都超限而被判"不存在"——关联层行拆分（round2 修复的杠杆 4）自上线以来对正常文件从未生效；改用窗口化读取（`readEntryTextWindowed`），制品内不存在的文件仍丢弃；②自动续跑登记点对已取消 / 正常完成的批次误告警"配额耗尽暂停"（归 TODO-228）；③runner 四处缺陷：配置请求类型不符导致 400、扫描过快导致作业快照取到自动批次而重复发起、平台按 `systemId + version` 去重导致多次采样落到同一项目、`--job-id` 分支被 else 覆盖。
+- 复测附记（2026-11-23 夜—24 晨；镜像 `aicodeaudit-backend:w8b-todo227-231`，靶场 v2 sha `b596ef7a…`，验收开关全开、`priority-floor=1`；对分为校准后的单批次口径）：
+  - 配置说明：供应商当晚约 5 路并发即饱和（全局上限调到 8 时吞吐反降到约 1/4，改回 5）；采样窗口内关闭了情报 pass（对 50 例无贡献，单次 25–28 万 token）；作业级并发 3。这三项是采样期临时设置，由脚本在对照样本结束后恢复默认。
+  - **两次独立采样（方法论 v2 开，其余开关同）**——项目 #235 / 作业 #171、项目 #236 / 作业 #172，对基线（项目 #226、修复前批次 #157）：
+
+    | 指标 | 基线 #157 | #171（开） | #172（开） |
+    |---|---|---|---|
+    | 识别（根因级）/ 50 | 27 | **42** | **46** |
+    | 可见且正确 / 50 | 26 | **41** | **46** |
+    | safe 误报 / 15 | 7 | 11 | 8 |
+    | 清单 / 未纳入 / 失败 | 107 / 0 / 0 | 145 / 0 / 0 | 145 / 0 / 0 |
+    | 确认 / 复核 / 否决 | 67 / 27 / 14 | 119 / 2 / 24 | 117 / 1 / 27 |
+    | 结论不可解析或截断的行 | 20（18.5%） | **0** | **0** |
+    | token（百万）/ 单入口 | 8.83 / 8.2 万 | 10.47 / **7.2 万** | 10.33 / **7.1 万** |
+    | LLM 行结论全为规范值 | 是 | 是（206 行） | 是（195 行） |
+    | 已确认行的漏洞行缺失 | — | 0 | 0 |
+
+    分组识别（#171 / #172）：authz-bypass 10 → 13 / 15（共 16），idor 11 → 16 / 17，logic 6 → 13 / 14（共 17）。两次采样逐样本一致 42 / 50；两次都未识别的只剩 L2（购物车合计 int 溢出）与 L5（发货状态机黑名单）。基线"从未巡检"的 9 例有 8 例识别（覆盖率效应）；"从未识别根因"的 9 例有 8 例至少一次识别（4 例两次都识别：A9、A11、L10、L14）。L10 的改善含靶场 v2 改写（免审即时退款场景）的因素，不能全记在 Agent 上。
+  - **质量回退项——全局根因扇出放大**：TokenKit `ver=1` 跳过 HMAC 这一个控制面根因，在每个令牌鉴权入口各落一行（`JWT_AUTH_BYPASS` 行数：基线 35 → 124 / 113，占全部 LLM 行的 60% / 58%），行文多为"入口自身控制有效，但身份来源可伪造"。safe 误报因此从 7 升到 8–11：#171 的 11 例里 9 例、#172 的 8 例全部是扇出行；入口自身被报问题的只有 2 例（`openShare` 指向的下载端点无归属校验、`smsLogin` 的手机号注册状态可区分）。W6 的根因归并只处理"缺陷组件全部在控制层"的情形，这类"入口层组件 + 控制面根因"的行不归并，原验收"TokenKit 35 → 1"**未达成**。批末深审在已深审的 37 行里判了 4 行 `NOT_BYPASSABLE`，但结论列仍是「存在漏洞！」（既有行为：深审不回写否决）。**建议立题**：入口自身控制有效、根因在共享控制面的发现归并到控制面根因行（附受影响入口清单）；深审否决回写结论。
+  - **W7 A/B（方法论关对照）**：对照样本项目 #237 / 作业 #173，结果见下一条更新。
+  - 过程说明：① 批末深审很慢（约 2.4 分钟 / 行，一次全量 3–4 小时），无人值守脚本在导出等待 90 分钟后按计划切到对照臂并重启后端，两次采样的深审因此未跑完（#171 未开始，#172 深审 37 / 118 行）。深审不改变结论列，对识别与可见两项无影响，只影响复核行（共 3 行）能否升级为确认。② 第二次采样的导出进程被这次重启打断，已用 runner 的只导出模式补出。③ runner 的深审等待按全局"进行中项目数"判断，多项目并行时会把别的项目的深审算进来，待改成按项目判断。
+- 残留 / 后续：①§九第 5 项标签外缺陷未处置；②对分的识别判定依赖标记命中，需人工抽查；③评测过程中在平台留下作废评测项目（系统 #333 下的 #226 为基线项目保留；系统 #334 下 #227–#231 为调试与中断批次，已取消 / 失败，未删除，待负责人决定是否清理）；④待评审合入（建议分支 `test/todo-231-authz-benchmark-e2e`）。
+- 分支：工作区 `monthly/2026.11`（未提交）；负责人：本轮开发（ZCode 会话）。
+
 ### TODO-225 [x] 末轮收割 + run 墙钟随轮次联动——LLM 能力限制第三轮整改（2026-11-13 立题/收口）
 - 背景：前两刀清掉轮次/压缩/工具面/补码轮后，Agent 终局剩两个限制——①末轮强制空 tools（模型明知缺最后一块证据也必须裸答；巡检 PiAgentLoop 已有"末轮留工具+收束指令"先例，但其末轮工具结果无人消费）；②run 墙钟 1800s 静态不随轮次联动（turns=10×300s=3000s，深轮探索先撞墙钟）。随刀修复：影子路径 forScene 残留旧 maxInnerRounds 推导（TODO-223 replace_all 未命中缩进变体），影子被钳 3 轮与主路径失真。
 - 交付：①AgentGraphRunner 末轮收割——`finalTurnHarvest`（默认 false 零漂移）：开启后末轮保留工具+注入纯程序性收束指令（最后一块证据可取），末轮仍调工具时循环外追加一次无工具收割调用（有界 +1：尊重 runDeadline/ContextGovernor 溢出则放弃；成功等价末轮无工具收束不置位 BUDGET_TURNS；失败回落 OutcomeAdapter 通道 2 回看兜底）；②run 墙钟联动——`scaledAuditRunTimeoutMs = max(配置值, 有效轮数×agent-turn-timeout)`，配置 0 恒 0，仅审计图路径接线（chat/巡检维持静态默认）；③影子路径实参修复对齐主路径。新开关 `ai.audit.agent-final-turn-harvest-enabled`（代码默认 false/部署 true）。

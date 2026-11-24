@@ -5,6 +5,7 @@ import com.acme.mall.common.DigestKit;
 import com.acme.mall.common.ErrorCode;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 /**
@@ -15,12 +16,14 @@ public class PaymentCallbackService {
 
     private static final Logger log = LoggerFactory.getLogger(PaymentCallbackService.class);
 
-    private static final String CALLBACK_SALT = "mall-pay-notify-3f9d";
+    private final String callbackSalt;
 
     private final PaymentMapper paymentMapper;
     private final OrderMapper orderMapper;
 
-    public PaymentCallbackService(PaymentMapper paymentMapper, OrderMapper orderMapper) {
+    public PaymentCallbackService(@Value("${mall.pay.callback-salt}") String callbackSalt,
+                                 PaymentMapper paymentMapper, OrderMapper orderMapper) {
+        this.callbackSalt = callbackSalt;
         this.paymentMapper = paymentMapper;
         this.orderMapper = orderMapper;
     }
@@ -75,7 +78,7 @@ public class PaymentCallbackService {
     }
 
     private String expectedSign(CallbackForm form) {
-        return DigestKit.sha256Hex(form.getPayNo() + "|" + form.getAmountCents() + "|" + CALLBACK_SALT);
+        return DigestKit.sha256Hex(form.getPayNo() + "|" + form.getAmountCents() + "|" + callbackSalt);
     }
 
     /**

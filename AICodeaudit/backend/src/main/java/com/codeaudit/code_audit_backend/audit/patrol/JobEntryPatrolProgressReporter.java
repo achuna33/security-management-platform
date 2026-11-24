@@ -84,11 +84,36 @@ public class JobEntryPatrolProgressReporter implements EntryPatrolOrchestrator.P
             job.setSkippedCount(skipped.get());
             job.setFailedCount(failed.get());
             job.setResultSummary(summaryJson);
-            boolean cancelled = Boolean.TRUE.equals(job.getCancelRequested());
-            job.setStatus(cancelled ? EntryPatrolJob.JobStatus.cancelled : EntryPatrolJob.JobStatus.success);
+            job.setStatus(terminalStatus(Boolean.TRUE.equals(job.getCancelRequested()), summaryJson));
             job.setProgressPercent(100);
         });
         recordSession("入口巡检批次完成：" + summaryJson);
+    }
+
+    /**
+     * 批次终态（TODO-227 / W1）：用户取消 → 已取消；摘要覆盖口径为 PARTIAL（清单里有入口未纳入、
+     * 有入口失败或缓审）→ 部分完成；否则成功。摘要缺失或无法解析按成功（兼容旧摘要）。
+     */
+    static EntryPatrolJob.JobStatus terminalStatus(boolean cancelled, String summaryJson) {
+        if (cancelled) {
+            return EntryPatrolJob.JobStatus.cancelled;
+        }
+        try {
+            if (summaryJson != null && !summaryJson.trim().isEmpty()) {
+                com.alibaba.fastjson2.JSONObject summary = com.alibaba.fastjson2.JSON.parseObject(summaryJson);
+                // TODO-228 / W4-2（INV-P9）：供应商配额耗尽 → 暂停（可续跑），优先于部分完成
+                if (Boolean.TRUE.equals(summary.getBoolean("paused"))) {
+                    return EntryPatrolJob.JobStatus.paused;
+                }
+                com.alibaba.fastjson2.JSONObject coverage = summary.getJSONObject("coverage");
+                if (coverage != null && PatrolCoverage.STATE_PARTIAL.equals(coverage.getString("coverageState"))) {
+                    return EntryPatrolJob.JobStatus.partial;
+                }
+            }
+        } catch (Exception e) {
+            log.debug("[EntryPatrol] 批次摘要不可解析，按成功收尾 reason={}", e.getMessage());
+        }
+        return EntryPatrolJob.JobStatus.success;
     }
 
     private void updateJob(java.util.function.Consumer<EntryPatrolJob> mutator) {

@@ -1,7 +1,7 @@
 /**
  * 入口巡检 API 客户端（呈现设计 §7.3）。
  */
-import { get } from '../../utils/api';
+import { get, post } from '../../utils/api';
 import type {
   EntryInventoryRow, PatrolJobBrief, PatrolResultsResponse, PatrolResultRow,
 } from './types';
@@ -9,6 +9,14 @@ import type {
 /** 项目最近巡检批次（含三态计数）。 */
 export function getPatrolJobs(projectId: number | string, limit = 3): Promise<PatrolJobBrief[]> {
   return get<PatrolJobBrief[]>(`/api/ai-audit/entry-patrol/jobs?projectId=${projectId}&limit=${limit}`);
+}
+
+/**
+ * TODO-228 / W4-2（INV-P9）：续跑因供应商配额耗尽暂停的批次——新建作业接续，
+ * 原批次已有终态结论的入口不重审。非暂停批次 409、不存在 404。
+ */
+export function resumePatrolJob(jobId: number | string): Promise<{ jobId: number; resumedFromJobId: number }> {
+  return post<{ jobId: number; resumedFromJobId: number }>(`/api/ai-audit/entry-patrol/jobs/${jobId}/resume`, {});
 }
 
 /** 批次状态（含 resultSummary 汇总 JSON）。 */

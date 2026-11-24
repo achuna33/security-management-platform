@@ -401,4 +401,64 @@ class CrossStreamMergeServiceTest {
         assertTrue(sast2.getAiAuditConclusion().contains("存在漏洞"),
                 "非冲突组双轨传播照常（回归既有行为）");
     }
+
+    @Test
+    void conclusionPropagationRecordsSourceRowForReadSidePacketCarryOver() {
+        // 结论从 LLM 行传播到 SAST 主行：来源行 id 记进 crossStreamMerge.conclusionSourceId——
+        // 被合并行在列表里已折叠，读侧据此把来源行的请求包带到主行（结论与包同源同走）
+        Vulnerability sast = vuln(11L, null, "src/Ok.java", "1", "m");
+        sast.setAiAuditConclusion("需要人工复核");
+        Vulnerability llm = vuln(12L, "LLM", "src/Ok.java", "1", "m");
+        llm.setAiAuditConclusion("存在漏洞！");
+        when(vulnerabilityRepository.findByProjectId(74L)).thenReturn(Arrays.asList(sast, llm));
+        when(auditChainRepository.findByProjectIdOrderByIdAsc(74L))
+                .thenReturn(Collections.<AuditChainEntity>emptyList());
+
+        CrossStreamMergeService.MergeResult result = service.mergeProject(74L);
+
+        assertEquals(1, result.getEvidenceEntriesAppended());
+        try {
+            JsonNode merge = objectMapper.readTree(sast.getCallGraph()).path("crossStreamMerge");
+            assertEquals(12L, merge.path("conclusionSourceId").asLong(), "结论来源行须随结论一并记下");
+            assertEquals(1, merge.path("entries").size());
+        } catch (Exception e) {
+            throw new AssertionError("证据信封必须是可解析 JSON", e);
+        }
+
+        // 重跑：主行已是确认态 → 无传播、无改写，既有来源标记保留（INV-A6 幂等）
+        CrossStreamMergeService.MergeResult rerun = service.mergeProject(74L);
+        assertEquals(0, rerun.getEvidenceEntriesAppended());
+        try {
+            assertEquals(12L, objectMapper.readTree(sast.getCallGraph())
+                    .path("crossStreamMerge").path("conclusionSourceId").asLong());
+        } catch (Exception e) {
+            throw new AssertionError("证据信封必须是可解析 JSON", e);
+        }
+    }
+
+    @Test
+    void propagationWithoutMissingEntriesStillRecordsConclusionSource() {
+        // 指针已在、仅结论待传播（上一轮来源行结论为空，本轮已确认）：无新增条目也要写来源标记
+        Vulnerability sast = vuln(11L, "HYBRID", "src/Ok.java", "1", "m");
+        sast.setAiAuditConclusion("需要人工复核");
+        sast.setCallGraph("{\"schemaVersion\":\"finding-evidence/v1\",\"crossStreamMerge\":{\"version\":1,"
+                + "\"entries\":[{\"vulnerabilityId\":12,\"discoverySource\":\"LLM\"}]}}");
+        Vulnerability llm = vuln(12L, "LLM", "src/Ok.java", "1", "m");
+        llm.setAiAuditConclusion("存在漏洞！");
+        when(vulnerabilityRepository.findByProjectId(74L)).thenReturn(Arrays.asList(sast, llm));
+        when(auditChainRepository.findByProjectIdOrderByIdAsc(74L))
+                .thenReturn(Collections.<AuditChainEntity>emptyList());
+
+        CrossStreamMergeService.MergeResult result = service.mergeProject(74L);
+
+        assertEquals(0, result.getEvidenceEntriesAppended(), "指针已在，不重复追加");
+        assertTrue(sast.getAiAuditConclusion().contains("存在漏洞"));
+        try {
+            JsonNode merge = objectMapper.readTree(sast.getCallGraph()).path("crossStreamMerge");
+            assertEquals(12L, merge.path("conclusionSourceId").asLong());
+            assertEquals(1, merge.path("entries").size(), "既有指针原样保留");
+        } catch (Exception e) {
+            throw new AssertionError("证据信封必须是可解析 JSON", e);
+        }
+    }
 }

@@ -111,7 +111,61 @@ public final class LlmErrorClassifier {
                 || (raw.contains("余额不足")
                         && !raw.contains("成员余额不足")
                         && !raw.contains("成员额度不足")
-                        && !lower.contains("member balance"));
+                        && !lower.contains("member balance"))
+                // TODO-228 / W4-2：供应商"使用上限"类配额（按周期总量限用，退避重试无效——
+                // 实测作业 153：76 个入口因「已达到 5 小时的使用上限」被逐个记 failed）
+                || raw.contains("使用上限")
+                || raw.contains("用量上限")
+                || raw.contains("限额将在")
+                || lower.contains("usage limit")
+                || lower.contains("usage_limit")
+                || lower.contains("exceeded your usage");
+    }
+
+    /** 相对时长（"try again in 90 seconds" / "请在 5 分钟后重试"）→ 毫秒；不识别返回 null。 */
+    private static final java.util.regex.Pattern RELATIVE_RESET = java.util.regex.Pattern.compile(
+            "(?i)(?:try again in|retry after|reset after|请在|请于|将在)\\s*(\\d+)\\s*(milliseconds?|ms|seconds?|sec|s|minutes?|min|m|hours?|h|小时|分钟|秒)");
+    /** 绝对时刻（"限额将在 2026-11-23 20:00:00 后重置" / "resets at 2026-11-23T20:00"）。 */
+    private static final java.util.regex.Pattern ABSOLUTE_RESET = java.util.regex.Pattern.compile(
+            "(\\d{4})-(\\d{2})-(\\d{2})[T ](\\d{2}):(\\d{2})(?::(\\d{2}))?");
+
+    /**
+     * 配额重置时刻（TODO-228 / W4-2）：供应商给出绝对时刻或相对时长时解析为 epoch 毫秒（系统默认时区）；
+     * 只给窗口长度（"5 小时的使用上限"）或无时间信息时返回 null——不猜测。
+     */
+    public static Long quotaResetAtMillis(String raw) {
+        if (raw == null || raw.trim().isEmpty()) {
+            return null;
+        }
+        java.util.regex.Matcher relative = RELATIVE_RESET.matcher(raw);
+        if (relative.find()) {
+            long amount = Long.parseLong(relative.group(1));
+            String unit = relative.group(2).toLowerCase(Locale.ROOT);
+            long millis;
+            if (unit.startsWith("ms") || unit.startsWith("milli")) {
+                millis = amount;
+            } else if (unit.equals("s") || unit.startsWith("sec") || unit.equals("秒")) {
+                millis = amount * 1000L;
+            } else if (unit.equals("h") || unit.startsWith("hour") || unit.equals("小时")) {
+                millis = amount * 3600_000L;
+            } else {
+                millis = amount * 60_000L;
+            }
+            return Long.valueOf(System.currentTimeMillis() + millis);
+        }
+        java.util.regex.Matcher absolute = ABSOLUTE_RESET.matcher(raw);
+        if (absolute.find()) {
+            try {
+                int second = absolute.group(6) != null ? Integer.parseInt(absolute.group(6)) : 0;
+                java.time.LocalDateTime time = java.time.LocalDateTime.of(Integer.parseInt(absolute.group(1)),
+                        Integer.parseInt(absolute.group(2)), Integer.parseInt(absolute.group(3)),
+                        Integer.parseInt(absolute.group(4)), Integer.parseInt(absolute.group(5)), second);
+                return Long.valueOf(time.atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli());
+            } catch (Exception ignored) {
+                return null;
+            }
+        }
+        return null;
     }
 
     /**

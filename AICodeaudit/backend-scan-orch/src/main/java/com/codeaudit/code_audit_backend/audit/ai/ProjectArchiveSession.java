@@ -434,6 +434,47 @@ public class ProjectArchiveSession implements AutoCloseable {
         return SOURCE_TEXT_EXTENSIONS.contains(n.substring(dot + 1).toLowerCase(Locale.ROOT));
     }
 
+    /**
+     * TODO-227 / W2（INV-P7）：配置类文本条目——yml / yaml / properties / xml。归档检索此前只扫
+     * 源码类条目，巡检 Agent 查不到制品内的配置（如拦截器区域模式的实际取值），只能凭源码
+     * 注释推断。是否纳入检索面由 {@link #configDiscoveryEnabled} 控制。
+     */
+    private static final java.util.Set<String> CONFIG_TEXT_EXTENSIONS = new java.util.HashSet<>(
+            java.util.Arrays.asList("yml", "yaml", "properties", "xml"));
+
+    /**
+     * 配置可发现开关（进程级，对应 {@code ai.audit.entry-patrol.config-discovery-enabled}，默认 false）：
+     * 为 true 时 {@link #listSearchableTextEntryPaths} 与带 {@code includeConfig=true} 的检索
+     * 把配置条目纳入扫描面。{@link #grepSourceLines(String, int)}、{@link #countSourceTextEntries()}
+     * 与 {@link #listSourceTextEntryPaths(int)} 恒为源码口径（调用点核查不变）。
+     */
+    private static volatile boolean configDiscoveryEnabled = false;
+
+    public static void setConfigDiscoveryEnabled(boolean enabled) {
+        configDiscoveryEnabled = enabled;
+    }
+
+    public static boolean isConfigDiscoveryEnabled() {
+        return configDiscoveryEnabled;
+    }
+
+    static boolean isConfigTextEntry(String entryName) {
+        if (entryName == null) {
+            return false;
+        }
+        int dot = entryName.lastIndexOf('.');
+        if (dot < 0 || dot == entryName.length() - 1) {
+            return false;
+        }
+        return CONFIG_TEXT_EXTENSIONS.contains(entryName.substring(dot + 1).toLowerCase(Locale.ROOT));
+    }
+
+    /** 检索面判定：源码类条目恒纳入；配置类条目仅在开关开启且调用方声明纳入时纳入。 */
+    private static boolean inSearchScope(String entryName, boolean includeConfig) {
+        return isSourceTextEntry(entryName)
+                || (includeConfig && configDiscoveryEnabled && isConfigTextEntry(entryName));
+    }
+
     /** TODO-123：源码类文本条目总数（verify_no_callers 覆盖统计）。 */
     public int countSourceTextEntries() {
         if (!isZipReady()) {
@@ -472,8 +513,31 @@ public class ProjectArchiveSession implements AutoCloseable {
     }
 
     /**
-     * G16（2026-11-06 残行总结 §2.4）：配置文件条目清单（application/bootstrap/config 族
-     * yml/yaml/properties）——供审计 prompt 部署态判定主动注入；模型可按清单点名补码取全文。
+     * TODO-227 / W2：检索面条目路径清单（{@code discover_source} 的清单来源）——源码类条目，
+     * 配置可发现开关开启时并入配置类条目；上限 maxPaths。
+     */
+    public List<String> listSearchableTextEntryPaths(int maxPaths) {
+        if (!isZipReady() || maxPaths <= 0) {
+            return Collections.emptyList();
+        }
+        synchronized (zipLock) {
+            List<String> paths = new ArrayList<>();
+            Enumeration<? extends ZipEntry> en = zipFile.entries();
+            while (en.hasMoreElements() && paths.size() < maxPaths) {
+                ZipEntry ze = en.nextElement();
+                String n = ze.getName();
+                if (!ze.isDirectory() && inSearchScope(n, true)) {
+                    paths.add(ArchiveEntryUtils.normalizeEntryPath(n));
+                }
+            }
+            return paths;
+        }
+    }
+
+    /**
+     * G16（2026-11-06 残行总结 §2.4）：配置文件条目清单——供审计 prompt 部署态判定主动注入；
+     * 模型可按清单点名补码取全文。TODO-227 / W2 起不限文件名前缀：全部 yml / yaml / properties
+     * 与 pom.xml、web.xml（此前只认 application/bootstrap/config 前缀，自定义命名的配置被漏掉）。
      */
     public List<String> listConfigEntryPaths(int maxPaths) {
         if (!isZipReady() || maxPaths <= 0) {
@@ -490,10 +554,8 @@ public class ProjectArchiveSession implements AutoCloseable {
                 }
                 String lower = ArchiveEntryUtils.normalizeEntryPath(n).toLowerCase(Locale.ROOT);
                 String base = lower.substring(lower.lastIndexOf('/') + 1);
-                if ((base.startsWith("application") || base.startsWith("bootstrap")
-                        || base.startsWith("config"))
-                        && (lower.endsWith(".yml") || lower.endsWith(".yaml")
-                            || lower.endsWith(".properties"))) {
+                if (lower.endsWith(".yml") || lower.endsWith(".yaml") || lower.endsWith(".properties")
+                        || "pom.xml".equals(base) || "web.xml".equals(base)) {
                     paths.add(ArchiveEntryUtils.normalizeEntryPath(n));
                 }
             }
@@ -506,6 +568,11 @@ public class ProjectArchiveSession implements AutoCloseable {
      * 只扫源码类文本条目，超大条目跳过；上限 maxHits 条，行内容截断 240 字符。
      */
     public List<GrepHit> grepSourceLines(String token, int maxHits) {
+        return grepSourceLines(token, maxHits, false);
+    }
+
+    /** 同上；{@code includeConfig=true} 且配置可发现开关开启时扫描面并入配置类条目（TODO-227 / W2）。 */
+    public List<GrepHit> grepSourceLines(String token, int maxHits, boolean includeConfig) {
         if (!isZipReady() || token == null || token.trim().isEmpty() || maxHits <= 0) {
             return Collections.emptyList();
         }
@@ -516,7 +583,7 @@ public class ProjectArchiveSession implements AutoCloseable {
             while (en.hasMoreElements() && hits.size() < maxHits) {
                 ZipEntry ze = en.nextElement();
                 String name = ze.getName();
-                if (ze.isDirectory() || !isSourceTextEntry(name)) {
+                if (ze.isDirectory() || !inSearchScope(name, includeConfig)) {
                     continue;
                 }
                 try {
@@ -571,6 +638,12 @@ public class ProjectArchiveSession implements AutoCloseable {
      * 全部 token 达上限才提前结束遍历（单 token 满载不终止——其余 token 仍需覆盖）。
      */
     public Map<String, List<GrepHit>> grepSourceLinesMulti(List<String> tokens, int maxHitsPerToken) {
+        return grepSourceLinesMulti(tokens, maxHitsPerToken, false);
+    }
+
+    /** 同上；{@code includeConfig} 语义见 {@link #grepSourceLines(String, int, boolean)}（TODO-227 / W2）。 */
+    public Map<String, List<GrepHit>> grepSourceLinesMulti(List<String> tokens, int maxHitsPerToken,
+                                                            boolean includeConfig) {
         if (!isZipReady() || tokens == null || tokens.isEmpty() || maxHitsPerToken <= 0) {
             return Collections.emptyMap();
         }
@@ -592,7 +665,7 @@ public class ProjectArchiveSession implements AutoCloseable {
             while (en.hasMoreElements()) {
                 ZipEntry ze = en.nextElement();
                 String name = ze.getName();
-                if (ze.isDirectory() || !isSourceTextEntry(name)) {
+                if (ze.isDirectory() || !inSearchScope(name, includeConfig)) {
                     continue;
                 }
                 boolean allSaturated = true;
@@ -652,6 +725,13 @@ public class ProjectArchiveSession implements AutoCloseable {
      */
     public Map<String, List<GrepHit>> grepSourceLinesRegex(List<java.util.regex.Pattern> patterns,
                                                            int maxHitsPerToken, long deadlineMillis) {
+        return grepSourceLinesRegex(patterns, maxHitsPerToken, deadlineMillis, false);
+    }
+
+    /** 同上；{@code includeConfig} 语义见 {@link #grepSourceLines(String, int, boolean)}（TODO-227 / W2）。 */
+    public Map<String, List<GrepHit>> grepSourceLinesRegex(List<java.util.regex.Pattern> patterns,
+                                                           int maxHitsPerToken, long deadlineMillis,
+                                                           boolean includeConfig) {
         if (!isZipReady() || patterns == null || patterns.isEmpty() || maxHitsPerToken <= 0) {
             return Collections.emptyMap();
         }
@@ -669,7 +749,7 @@ public class ProjectArchiveSession implements AutoCloseable {
                 }
                 ZipEntry ze = en.nextElement();
                 String name = ze.getName();
-                if (ze.isDirectory() || !isSourceTextEntry(name)) {
+                if (ze.isDirectory() || !inSearchScope(name, includeConfig)) {
                     continue;
                 }
                 boolean allSaturated = true;

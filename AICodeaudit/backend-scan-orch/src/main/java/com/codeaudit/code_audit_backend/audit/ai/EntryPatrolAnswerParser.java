@@ -53,6 +53,12 @@ public final class EntryPatrolAnswerParser {
         private List<String> layers = new ArrayList<String>();
         private String authzDetail = "";
         private String ownershipBinding = "";
+        /**
+         * TODO-230 / W6：对象绑定——被访问对象的归属是否逐对象与当前主体校验
+         * （owner_checked / owner_missing / not_applicable）；老答案无该字段为空串。
+         * 与 ownership_binding（身份是否由服务端会话派生）是两个事实。
+         */
+        private String objectBinding = "";
         private String clientTrustViolation = "";
         /** 控制有效性（四元组扩展）：控制存在但可伪造/空转（硬编码密钥、SPI 未注入恒放行、配置死代码）=否。 */
         private String controlEffective = "";
@@ -63,6 +69,8 @@ public final class EntryPatrolAnswerParser {
         /** §9.2 证据引用清单（类型化证据项）；旧答案无该字段为空列表。 */
         private List<EvidenceRef> evidenceRefs = new ArrayList<EvidenceRef>();
         private boolean parseFailed;
+        /** TODO-228 / W4-1：输出被截断、经有限修复（补齐引号与花括号）才解析成功——字段可能不完整。 */
+        private boolean truncated;
 
         public String getVerdict() { return verdict; }
         public String getCategory() { return category; }
@@ -70,6 +78,7 @@ public final class EntryPatrolAnswerParser {
         public List<String> getLayers() { return layers; }
         public String getAuthzDetail() { return authzDetail; }
         public String getOwnershipBinding() { return ownershipBinding; }
+        public String getObjectBinding() { return objectBinding; }
         public String getClientTrustViolation() { return clientTrustViolation; }
         public String getControlEffective() { return controlEffective; }
         public String getRiskEvidence() { return riskEvidence; }
@@ -77,6 +86,7 @@ public final class EntryPatrolAnswerParser {
         public List<DefectComponent> getComponents() { return components; }
         public List<EvidenceRef> getEvidenceRefs() { return evidenceRefs; }
         public boolean isParseFailed() { return parseFailed; }
+        public boolean isTruncated() { return truncated; }
     }
 
     /** 复合缺陷的单个缺陷组件：标题 + 代码定位 + 该缺陷如何构成风险。 */
@@ -84,16 +94,28 @@ public final class EntryPatrolAnswerParser {
         private final String title;
         private final String codeRef;
         private final String why;
+        /**
+         * TODO-230 / W6：组件所在层级——control（鉴权控制面组件：拦截器/过滤器/令牌与签名工具/
+         * 安全配置）或 entry（入口及其业务实现）；老答案未标注为空串（未知取值同样归空串）。
+         */
+        private final String layer;
 
         public DefectComponent(String title, String codeRef, String why) {
+            this(title, codeRef, why, "");
+        }
+
+        public DefectComponent(String title, String codeRef, String why, String layer) {
             this.title = defaultString(title);
             this.codeRef = defaultString(codeRef);
             this.why = defaultString(why);
+            String normalized = layer == null ? "" : layer.trim().toLowerCase(Locale.ROOT);
+            this.layer = "control".equals(normalized) || "entry".equals(normalized) ? normalized : "";
         }
 
         public String getTitle() { return title; }
         public String getCodeRef() { return codeRef; }
         public String getWhy() { return why; }
+        public String getLayer() { return layer; }
     }
 
     /** 类型化证据项（呈现设计 §9.2 evidenceItems 模型的巡检来源）。 */
@@ -130,7 +152,19 @@ public final class EntryPatrolAnswerParser {
 
     public static Parsed parse(String fullAnswer) {
         Parsed parsed = new Parsed();
-        String json = extractJsonObject(fullAnswer);
+        // TODO-228 / W4-1：先按最外层 '{' 提取——旧实现在首个 '{' 不平衡时会向内找到某个平衡的内层对象
+        // （截断输出的 authz_evidence 等），把内层对象当结论解析得到空 verdict
+        String json = extractOutermostJsonObject(fullAnswer);
+        if (json == null) {
+            // 输出被截断（长 risk_evidence / 证据引用撑爆输出上限）时花括号不平衡——有限修复：
+            // 剥掉悬空的键、补齐未闭合的字符串与花括号；修复成功标记 truncated，由场景侧按证据不完整处理
+            json = repairTruncatedJsonObject(fullAnswer);
+            parsed.truncated = json != null;
+        }
+        if (json == null) {
+            // 兼容旧口径：首个 '{' 是残缺碎片、真正的结论对象在其后
+            json = extractJsonObject(fullAnswer);
+        }
         if (json == null) {
             parsed.parseFailed = true;
             return parsed;
@@ -160,6 +194,7 @@ public final class EntryPatrolAnswerParser {
             }
         }
         parsed.ownershipBinding = normalizeTri(root.getString("ownership_binding"));
+        parsed.objectBinding = normalizeObjectBinding(root.getString("object_binding"));
         parsed.clientTrustViolation = normalizeTri(root.getString("client_trust_violation"));
         parsed.controlEffective = normalizeTri(root.getString("control_effective"));
         parsed.riskEvidence = defaultString(root.getString("risk_evidence"));
@@ -188,7 +223,7 @@ public final class EntryPatrolAnswerParser {
                     item.getString("location"));
             String why = firstNonEmpty(item.getString("why"), item.getString("reason"));
             if (title != null || codeRef != null || why != null) {
-                parsed.components.add(new DefectComponent(title, codeRef, why));
+                parsed.components.add(new DefectComponent(title, codeRef, why, item.getString("layer")));
             }
         }
     }
@@ -257,6 +292,90 @@ public final class EntryPatrolAnswerParser {
         return null;
     }
 
+    /** 最外层 JSON 对象提取：只看首个 '{'；不平衡（输出被截断）返回 null，不向内层降级。 */
+    static String extractOutermostJsonObject(String text) {
+        if (text == null || text.trim().isEmpty() || text.indexOf('{') < 0) {
+            return null;
+        }
+        int start = text.indexOf('{');
+        int depth = 0;
+        boolean inString = false;
+        for (int i = start; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (inString) {
+                if (c == '\\') {
+                    i++;
+                } else if (c == '"') {
+                    inString = false;
+                }
+                continue;
+            }
+            if (c == '"') {
+                inString = true;
+            } else if (c == '{') {
+                depth++;
+            } else if (c == '}') {
+                depth--;
+                if (depth == 0) {
+                    return text.substring(start, i + 1);
+                }
+            }
+        }
+        return null;
+    }
+
+    /** 悬空的尾部键 / 分隔符（`,"key"`、`,"key":`、尾逗号）——截断点落在键值对之间时剥掉。 */
+    private static final java.util.regex.Pattern DANGLING_TAIL =
+            java.util.regex.Pattern.compile("[,\\s]*\"(?:[^\"\\\\]|\\\\.)*\"\\s*:?\\s*$");
+
+    /**
+     * 截断修复（TODO-228 / W4-1）：取首 '{' 到文本末尾的片段，剥掉悬空的键与分隔符，补齐未闭合的
+     * 字符串与花括号；补齐后仍不是合法 JSON 则返回 null（不猜测）。
+     */
+    static String repairTruncatedJsonObject(String text) {
+        if (text == null || text.indexOf('{') < 0) {
+            return null;
+        }
+        String fragment = text.substring(text.indexOf('{'));
+        java.util.regex.Matcher dangling = DANGLING_TAIL.matcher(fragment);
+        if (dangling.find()) {
+            fragment = fragment.substring(0, dangling.start());
+        }
+        int depth = 0;
+        boolean inString = false;
+        StringBuilder sb = new StringBuilder(fragment);
+        for (int i = 0; i < sb.length(); i++) {
+            char c = sb.charAt(i);
+            if (inString) {
+                if (c == '\\') {
+                    i++;
+                } else if (c == '"') {
+                    inString = false;
+                }
+                continue;
+            }
+            if (c == '"') {
+                inString = true;
+            } else if (c == '{') {
+                depth++;
+            } else if (c == '}') {
+                depth--;
+            }
+        }
+        if (inString) {
+            sb.append('"');
+        }
+        for (int i = 0; i < depth && i < 64; i++) {
+            sb.append('}');
+        }
+        try {
+            JSON.parseObject(sb.toString());
+            return sb.toString();
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
     private static String normalizeVerdict(String raw) {
         if (raw == null) {
             return "";
@@ -309,6 +428,18 @@ public final class EntryPatrolAnswerParser {
             return "INFORMATION_LEAK";
         }
         return "AUTH_BYPASS";
+    }
+
+    /** object_binding 取值归一（大小写与连字符宽容；未知/缺省为空串——守门回退 ownership_binding）。 */
+    private static String normalizeObjectBinding(String raw) {
+        if (raw == null) {
+            return "";
+        }
+        String text = raw.trim().toLowerCase(Locale.ROOT).replace('-', '_').replace(' ', '_');
+        if ("owner_checked".equals(text) || "owner_missing".equals(text) || "not_applicable".equals(text)) {
+            return text;
+        }
+        return "";
     }
 
     private static String normalizeTri(String raw) {

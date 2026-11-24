@@ -113,6 +113,18 @@ public class AgentGraphRunner {
      */
     private boolean finalTurnHarvest;
 
+    /**
+     * TODO-228 / W4-1：答案格式校验器（默认 null=不校验，行为不变）。循环自然结束、最后一份回复
+     * 无错误、未显式 emit 答案且校验不通过（叙述体 / 截断 JSON / 工具标签）时，追加一次有界
+     * 无工具收割调用——与末轮收割共用 +1 预算（整 run 至多一次收割调用）。
+     */
+    private java.util.function.Predicate<String> answerValidator;
+
+    /** TODO-228 / W4-1：答案格式收束指令（场景中性——只约束输出形态，不含任何漏洞倾向性用语）。 */
+    static final String ANSWER_FORMAT_CONVERGENCE_INSTRUCTION =
+            "上一条回复不符合约定的输出格式。基于对话中已取得的材料，仅输出一个符合输出纪律的 JSON 对象，"
+                    + "不要调用工具，不要再叙述。";
+
     /** 末轮收束指令（纯程序性描述——只约束收束行为，不含任何漏洞倾向性用语）。 */
     static final String FINAL_TURN_CONVERGENCE_INSTRUCTION =
             "这是本次审计的最后一轮。请基于以上已获取的代码证据直接给出最终 JSON 结论；"
@@ -189,6 +201,12 @@ public class AgentGraphRunner {
         return this;
     }
 
+    /** TODO-228 / W4-1：答案格式校验器（null=不校验；审计路径不传，行为不变）。 */
+    public AgentGraphRunner setAnswerValidator(java.util.function.Predicate<String> answerValidator) {
+        this.answerValidator = answerValidator;
+        return this;
+    }
+
     private void emitMessage(int turn, AuditLlmMessage message, AuditLlmResult result) {
         emitMessage(turn, message, result, null);
     }
@@ -246,6 +264,8 @@ public class AgentGraphRunner {
         com.codeaudit.code_audit_backend.audit.ai.AiAuditAnswerParser.ParsedAiAnswer latestParsed = null;
         // 整 run 墙钟预算（0=禁用）：轮边界检查——单轮帽截单次调用，这里兜住「轮轮慢」
         final long runDeadline = runTimeoutMs > 0 ? System.currentTimeMillis() + runTimeoutMs : 0L;
+        // 收割调用预算（末轮收割与格式校验收割共用，整 run 至多 1 次——有界 +1）
+        int harvestCalls = 0;
 
         for (int turn = 1; turn <= policy.getMaxTurns(); turn++) {
             if (runDeadline > 0 && System.currentTimeMillis() > runDeadline) {
@@ -424,6 +444,7 @@ public class AgentGraphRunner {
             if (contextGovernor == null || !contextGovernor.isOverflowAfterCompaction()) {
                 AuditLlmResult harvest = executeTurn(messages, new JSONArray(), listener, true);
                 llmCalls++;
+                harvestCalls++;
                 if (harvest != null) {
                     tokensInTotal += harvest.getPromptTokens() != null ? harvest.getPromptTokens().longValue() : 0;
                     tokensOutTotal += harvest.getCompletionTokens() != null ? harvest.getCompletionTokens().longValue() : 0;
@@ -439,6 +460,39 @@ public class AgentGraphRunner {
             }
         }
 
+        // TODO-228 / W4-1：答案格式校验收割——循环已自然结束、最后一份回复无错误、未显式 emit 答案，
+        // 但未通过调用方的格式校验（叙述体 / 截断 JSON / 工具标签）：追加一次无工具调用让模型按输出
+        // 纪律重新作答。与末轮收割共用 +1 预算（上面已收割过则不再追加）；收割失败或仍不符合格式
+        // 时保留原答案（不升级为错误），由场景侧按「结论不可解析」处理。
+        if (answerValidator != null && harvestCalls == 0
+                && emitAnswerArgs == null
+                && lastResult != null
+                && (lastResult.getError() == null || lastResult.getError().trim().isEmpty())
+                && (runDeadline <= 0 || System.currentTimeMillis() <= runDeadline)
+                && !passesValidator(answerValidator, lastResult.getFullAnswer())) {
+            if (contextGovernor != null) {
+                contextGovernor.beforeSend(messages);
+            }
+            if (contextGovernor == null || !contextGovernor.isOverflowAfterCompaction()) {
+                messages.add(AuditLlmMessage.user(ANSWER_FORMAT_CONVERGENCE_INSTRUCTION));
+                emitMessage(policy.getMaxTurns() + 1, messages.get(messages.size() - 1), null);
+                AuditLlmResult harvest = executeTurn(messages, new JSONArray(), listener, true);
+                llmCalls++;
+                if (harvest != null) {
+                    tokensInTotal += harvest.getPromptTokens() != null ? harvest.getPromptTokens().longValue() : 0;
+                    tokensOutTotal += harvest.getCompletionTokens() != null ? harvest.getCompletionTokens().longValue() : 0;
+                }
+                boolean harvestOk = harvest != null && !harvest.isTimedOut()
+                        && (harvest.getError() == null || harvest.getError().trim().isEmpty())
+                        && passesValidator(answerValidator, harvest.getFullAnswer());
+                if (harvestOk) {
+                    lastResult = harvest;
+                    messages.add(AuditLlmMessage.assistantTools(harvest.getFullAnswer(), harvest.getToolCalls()));
+                    emitMessage(policy.getMaxTurns() + 1, messages.get(messages.size() - 1), harvest, null);
+                }
+            }
+        }
+
         NativeAgentOutcome outcome = OutcomeAdapter.toOutcome(messages, lastResult, emitAnswerArgs, llmCalls);
         outcome.setTokensIn(tokensInTotal);
         outcome.setTokensOut(tokensOutTotal);
@@ -450,6 +504,15 @@ public class AgentGraphRunner {
             outcome.setContextCompactions(totalCompactions);
         }
         return outcome;
+    }
+
+    /** 校验器判定（校验器自身异常按不通过处理，不炸循环）。 */
+    private static boolean passesValidator(java.util.function.Predicate<String> validator, String answer) {
+        try {
+            return validator.test(answer);
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     /** Provider 是否权威判定上下文超长（wire 码优先，兼容中转站未透传码时的文案识别）。 */

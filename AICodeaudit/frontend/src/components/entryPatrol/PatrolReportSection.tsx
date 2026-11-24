@@ -1,7 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import { Alert, Table, Tag, Typography } from 'antd';
-import { getLatestPatrolResults } from './api';
-import { CATEGORY_ZH, type PatrolResultRow } from './types';
+import { getLatestPatrolResults, getPatrolJobs } from './api';
+import PatrolCoverageNotice from './PatrolCoverageNotice';
+import { CATEGORY_ZH, parsePatrolSummary, type PatrolResultRow } from './types';
+import type { PatrolCoverageInfo } from './patrolCoverage';
 
 /**
  * 批次报告巡检段（呈现设计 §4.5/PR-H4）：漏斗 + 同形态聚类 + 逐入口结果表
@@ -11,15 +13,21 @@ const PatrolReportSection: React.FC<{ projectId: number | string }> = ({ project
   const [rows, setRows] = useState<PatrolResultRow[] | null>(null);
   const [groups, setGroups] = useState<Array<{ patternKey: string; category: string; entryCount: number; entries: Array<{ methodName?: string | null }> }>>([]);
   const [state, setState] = useState<'loading' | 'ok' | 'none'>('loading');
+  const [coverage, setCoverage] = useState<PatrolCoverageInfo | null>(null);
 
   useEffect(() => {
     let alive = true;
     void (async () => {
       try {
-        const data = await getLatestPatrolResults(projectId);
+        // 最近批次的覆盖口径与结果并行取；批次摘要取不到只影响"未纳入"提示，不影响结果表
+        const [data, jobs] = await Promise.all([
+          getLatestPatrolResults(projectId),
+          getPatrolJobs(projectId, 1).catch(() => []),
+        ]);
         if (!alive) return;
         setRows(data.results ?? []);
         setGroups((data.patternGroups ?? []) as typeof groups);
+        setCoverage(parsePatrolSummary(jobs[0]?.resultSummary)?.coverage ?? null);
         setState((data.results ?? []).length > 0 ? 'ok' : 'none');
       } catch {
         if (alive) setState('none');
@@ -49,6 +57,8 @@ const PatrolReportSection: React.FC<{ projectId: number | string }> = ({ project
     <div style={{ marginTop: 20 }}>
       <Typography.Text strong style={{ display: 'block', margin: '8px 0 4px' }}>
         入口巡检（最近批次 · {rows.length} 入口）
+        {/* TODO-227 / W1：报告同样如实说明未纳入的入口（数量、原因、清单） */}
+        <PatrolCoverageNotice coverage={coverage} />
       </Typography.Text>
       <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 8 }}>
         <Tag color="red">确认 {counts.confirmed ?? 0}</Tag>

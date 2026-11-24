@@ -89,4 +89,36 @@ class LlmErrorClassifierTest {
         assertTrue(humanized.contains("压缩上下文"));
         assertTrue(LlmErrorClassifier.isProviderFailure(humanized));
     }
+
+    /**
+     * TODO-228 / W4-2（INV-P9）：供应商"使用上限"类配额错误的识别与重置时间解析。
+     * 实测（作业 153）：76 个入口因「已达到 5 小时的使用上限」被逐个记 failed，作业仍记 success。
+     */
+    @Test
+    void usageLimitErrorsAreQuotaExhaustedAndNotRateLimit() {
+        String usageLimit = "Error code: 429, with error text {\"error\":{\"code\":\"1309\","
+                + "\"message\":\"已达到 5 小时的使用上限，请稍后再试\"}}";
+        assertTrue(LlmErrorClassifier.isQuotaExhausted(usageLimit));
+        assertFalse(LlmErrorClassifier.isRateLimit(usageLimit), "使用上限不是瞬时限流，退避重试无效");
+        assertTrue(LlmErrorClassifier.isQuotaExhausted("You have exceeded your usage limit for this model."));
+        assertTrue(LlmErrorClassifier.isQuotaExhausted("限额将在 2026-11-23 20:00:00 后重置"));
+        assertFalse(LlmErrorClassifier.isQuotaExhausted("Rate limit reached for requests"),
+                "瞬时限流不误判为配额耗尽");
+        assertFalse(LlmErrorClassifier.isQuotaExhausted("Read timed out"));
+    }
+
+    @Test
+    void quotaResetTimeIsParsedWhenTheProviderStatesIt() {
+        long now = java.time.LocalDateTime.now().atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli();
+        Long explicit = LlmErrorClassifier.quotaResetAtMillis("限额将在 2026-11-23 20:00:00 后重置");
+        assertEquals(java.time.LocalDateTime.of(2026, 11, 23, 20, 0)
+                .atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli(), explicit.longValue());
+
+        Long relative = LlmErrorClassifier.quotaResetAtMillis("usage limit exceeded, please try again in 90 seconds");
+        assertTrue(relative != null && relative > now + 80_000L && relative < now + 100_000L, String.valueOf(relative));
+
+        assertEquals(null, LlmErrorClassifier.quotaResetAtMillis("已达到 5 小时的使用上限，请稍后再试"),
+                "只给了窗口长度、没给重置时刻——不猜测");
+        assertEquals(null, LlmErrorClassifier.quotaResetAtMillis(null));
+    }
 }

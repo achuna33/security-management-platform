@@ -70,8 +70,8 @@ class FindingEvidencePersistenceServiceTest {
         snapshot.put("nodes", Arrays.asList("com.foo.A.a()V", "com.foo.B.b()V"));
         snapshot.put("verdict", "PROVEN");
         finding.setChains(Collections.singletonList(snapshot));
-        when(findingEvidenceRepository.findFirstByAnalysisRunIdAndFindingFingerprintAndEngineOrderByIdAsc(
-                "run-1", "fp-1", "INTERNAL_FAST")).thenReturn(Optional.empty());
+        when(findingEvidenceRepository.findFirstByProjectIdAndAnalysisRunIdAndFindingFingerprintAndEngineOrderByIdAsc(
+                any(), eq("run-1"), eq("fp-1"), eq("INTERNAL_FAST"))).thenReturn(Optional.empty());
 
         service.persist("run-1", finding, "{}", false);
 
@@ -87,8 +87,8 @@ class FindingEvidencePersistenceServiceTest {
         snapshot.put("nodes", Arrays.asList("com.foo.A.a()V", "com.foo.B.b()V"));
         snapshot.put("sourceKind", "http-param");
         finding.setChains(Collections.singletonList(snapshot));
-        when(findingEvidenceRepository.findFirstByAnalysisRunIdAndFindingFingerprintAndEngineOrderByIdAsc(
-                "run-1", "fp-1", "INTERNAL_FAST")).thenReturn(Optional.empty());
+        when(findingEvidenceRepository.findFirstByProjectIdAndAnalysisRunIdAndFindingFingerprintAndEngineOrderByIdAsc(
+                any(), eq("run-1"), eq("fp-1"), eq("INTERNAL_FAST"))).thenReturn(Optional.empty());
 
         UnionGraphEdgeWriter writer = org.mockito.Mockito.mock(UnionGraphEdgeWriter.class);
         ReflectionTestUtils.setField(service, "unionGraphEdgeWriter", writer);
@@ -118,8 +118,8 @@ class FindingEvidencePersistenceServiceTest {
         Map<String, Object> snapshot = new LinkedHashMap<String, Object>();
         snapshot.put("nodes", Arrays.asList("com.foo.A.a()V", "com.foo.B.b()V"));
         finding.setChains(Collections.singletonList(snapshot));
-        when(findingEvidenceRepository.findFirstByAnalysisRunIdAndFindingFingerprintAndEngineOrderByIdAsc(
-                "run-1", "fp-1", "INTERNAL_FAST")).thenReturn(Optional.empty());
+        when(findingEvidenceRepository.findFirstByProjectIdAndAnalysisRunIdAndFindingFingerprintAndEngineOrderByIdAsc(
+                any(), eq("run-1"), eq("fp-1"), eq("INTERNAL_FAST"))).thenReturn(Optional.empty());
 
         // writer 为 null（单测构造）→ 图物化零路径；链落库不受影响（storeFromSnapshots 照常）
         service.persist("run-1", finding, "{}", false);
@@ -134,8 +134,8 @@ class FindingEvidencePersistenceServiceTest {
     void emptyChainsSkipChainStore_entirelyForLegacyFindings() {
         UnifiedFinding finding = finding(FindingVerdict.PROVEN);
         finding.setChains(null);
-        when(findingEvidenceRepository.findFirstByAnalysisRunIdAndFindingFingerprintAndEngineOrderByIdAsc(
-                "run-1", "fp-1", "INTERNAL_FAST")).thenReturn(Optional.empty());
+        when(findingEvidenceRepository.findFirstByProjectIdAndAnalysisRunIdAndFindingFingerprintAndEngineOrderByIdAsc(
+                any(), eq("run-1"), eq("fp-1"), eq("INTERNAL_FAST"))).thenReturn(Optional.empty());
 
         service.persist("run-1", finding, "{}", false);
 
@@ -151,8 +151,8 @@ class FindingEvidencePersistenceServiceTest {
                 + "\"chains\":[{\"relationship\":\"php0->php1\","
                 + "\"php0\":{\"properties\":{\"logicalId\":\"a\",\"entryType\":\"file\"}},"
                 + "\"php1\":{\"properties\":{\"logicalId\":\"b\"}}}]}}";
-        when(findingEvidenceRepository.findFirstByAnalysisRunIdAndFindingFingerprintAndEngineOrderByIdAsc(
-                "run-1", "fp-1", "INTERNAL_FAST")).thenReturn(Optional.empty());
+        when(findingEvidenceRepository.findFirstByProjectIdAndAnalysisRunIdAndFindingFingerprintAndEngineOrderByIdAsc(
+                any(), eq("run-1"), eq("fp-1"), eq("INTERNAL_FAST"))).thenReturn(Optional.empty());
 
         service.persist("run-1", finding, phpEnvelope, false);
 
@@ -175,8 +175,8 @@ class FindingEvidencePersistenceServiceTest {
                 + "\"chains\":[{\"entry\":{\"type\":\"HTTP_ROUTE\",\"ref\":\"WEB_REQUEST\"},"
                 + "\"nodes\":[{\"logicalId\":\"demo.Handler\"},{\"logicalId\":\"demo.Query\"}],"
                 + "\"verdict\":\"PROVEN\",\"coverage\":{\"status\":\"COMPLETE\"}}]}";
-        when(findingEvidenceRepository.findFirstByAnalysisRunIdAndFindingFingerprintAndEngineOrderByIdAsc(
-                "run-1", "fp-1", "INTERNAL_FAST")).thenReturn(Optional.empty());
+        when(findingEvidenceRepository.findFirstByProjectIdAndAnalysisRunIdAndFindingFingerprintAndEngineOrderByIdAsc(
+                any(), eq("run-1"), eq("fp-1"), eq("INTERNAL_FAST"))).thenReturn(Optional.empty());
 
         service.persist("run-1", finding, v2Envelope, false);
 
@@ -201,8 +201,8 @@ class FindingEvidencePersistenceServiceTest {
                 + "\"chains\":[{\"entry\":{\"type\":\"HTTP_ROUTE\",\"ref\":\"WEB_REQUEST\"},"
                 + "\"nodes\":[{\"logicalId\":\"demo.HandlerExec\",\"file\":\"api.go\",\"line\":38}],"
                 + "\"verdict\":\"PROVEN\",\"coverage\":{\"status\":\"COMPLETE\"}}]}";
-        when(findingEvidenceRepository.findFirstByAnalysisRunIdAndFindingFingerprintAndEngineOrderByIdAsc(
-                "run-1", "fp-1", "INTERNAL_FAST")).thenReturn(Optional.empty());
+        when(findingEvidenceRepository.findFirstByProjectIdAndAnalysisRunIdAndFindingFingerprintAndEngineOrderByIdAsc(
+                any(), eq("run-1"), eq("fp-1"), eq("INTERNAL_FAST"))).thenReturn(Optional.empty());
 
         service.persist("run-1", finding, v2Envelope, false);
 
@@ -226,8 +226,8 @@ class FindingEvidencePersistenceServiceTest {
                 + "\"chains\":[{\"entry\":{\"type\":\"HTTP_ROUTE\"},"
                 + "\"nodes\":[{\"logicalId\":\"demo.Handler\"},{\"logicalId\":\"demo.Query\"}],"
                 + "\"verdict\":\"PROVEN\",\"coverage\":{\"status\":\"COMPLETE\"}}]}";
-        when(findingEvidenceRepository.findFirstByAnalysisRunIdAndFindingFingerprintAndEngineOrderByIdAsc(
-                "run-stats-1", "fp-1", "INTERNAL_FAST")).thenReturn(Optional.empty());
+        when(findingEvidenceRepository.findFirstByProjectIdAndAnalysisRunIdAndFindingFingerprintAndEngineOrderByIdAsc(
+                any(), eq("run-stats-1"), eq("fp-1"), eq("INTERNAL_FAST"))).thenReturn(Optional.empty());
 
         service.persist("run-stats-1", finding, v2Envelope, false);
 
@@ -247,8 +247,8 @@ class FindingEvidencePersistenceServiceTest {
         finding.setConfidenceScore(null);
         finding.setProofStatus(null);
         when(vulnerabilityService.addVulnerabilityReturnId(any(VulnerabilityDTO.class), eq(42L))).thenReturn(99L);
-        when(findingEvidenceRepository.findFirstByAnalysisRunIdAndFindingFingerprintAndEngineOrderByIdAsc(
-                "run-1", "fp-1", "INTERNAL_FAST")).thenReturn(Optional.empty());
+        when(findingEvidenceRepository.findFirstByProjectIdAndAnalysisRunIdAndFindingFingerprintAndEngineOrderByIdAsc(
+                any(), eq("run-1"), eq("fp-1"), eq("INTERNAL_FAST"))).thenReturn(Optional.empty());
 
         service.persist("run-1", finding, "{}", true);
 
@@ -271,8 +271,8 @@ class FindingEvidencePersistenceServiceTest {
     void presetCandidate09SurvivesPersistCaps() {
         UnifiedFinding finding = finding(FindingVerdict.CANDIDATE);
         finding.setConfidenceScore(0.9d);
-        when(findingEvidenceRepository.findFirstByAnalysisRunIdAndFindingFingerprintAndEngineOrderByIdAsc(
-                "run-1", "fp-1", "INTERNAL_FAST")).thenReturn(Optional.empty());
+        when(findingEvidenceRepository.findFirstByProjectIdAndAnalysisRunIdAndFindingFingerprintAndEngineOrderByIdAsc(
+                any(), eq("run-1"), eq("fp-1"), eq("INTERNAL_FAST"))).thenReturn(Optional.empty());
 
         service.persist("run-1", finding, "{}", false);
 
@@ -294,8 +294,8 @@ class FindingEvidencePersistenceServiceTest {
         for (String[] c : cases) {
             UnifiedFinding finding = finding(FindingVerdict.CANDIDATE);
             finding.setEngine(c[0]);
-            when(findingEvidenceRepository.findFirstByAnalysisRunIdAndFindingFingerprintAndEngineOrderByIdAsc(
-                    "run-1", "fp-1", c[0])).thenReturn(Optional.empty());
+            when(findingEvidenceRepository.findFirstByProjectIdAndAnalysisRunIdAndFindingFingerprintAndEngineOrderByIdAsc(
+                    any(), eq("run-1"), eq("fp-1"), eq(c[0]))).thenReturn(Optional.empty());
             when(vulnerabilityService.addVulnerabilityReturnId(any(VulnerabilityDTO.class), eq(42L))).thenReturn(99L);
 
             service.persist("run-1", finding, "{}", true);
@@ -312,13 +312,141 @@ class FindingEvidencePersistenceServiceTest {
     }
 
     @Test
+    void tasklessAgentFindingGoesThroughFingerprintIdempotentChannel() {
+        // 入口巡检一审/关联层/深审/情报/范围审计：auditTaskId 为空 + 非 SAST 引擎。
+        // 这类发现不随扫描任务"先删后插"，重复确认必须复用既有漏洞行而不是再插一行
+        UnifiedFinding finding = finding(FindingVerdict.CANDIDATE);
+        finding.setAuditTaskId(null);
+        finding.setEngine("AI_PATROL");
+        when(findingEvidenceRepository.findFirstByProjectIdAndAnalysisRunIdAndFindingFingerprintAndEngineOrderByIdAsc(
+                any(), eq("entry-patrol"), eq("fp-1"), eq("AI_PATROL"))).thenReturn(Optional.empty());
+        when(vulnerabilityService.saveTasklessLlmFinding(any(VulnerabilityDTO.class))).thenReturn(900L);
+
+        Long vulnerabilityId = service.persist("entry-patrol", finding, null, true);
+
+        assertEquals(Long.valueOf(900L), vulnerabilityId);
+        ArgumentCaptor<VulnerabilityDTO> vulnerability = ArgumentCaptor.forClass(VulnerabilityDTO.class);
+        verify(vulnerabilityService).saveTasklessLlmFinding(vulnerability.capture());
+        assertEquals("LLM", vulnerability.getValue().getDiscoverySource());
+        verify(vulnerabilityService, never()).addVulnerabilityReturnId(any(VulnerabilityDTO.class), any());
+    }
+
+    @Test
+    void evidenceRowIsLocatedWithinTheFindingProject() {
+        // 同源码多项目：巡检 runId 是常量、findingKey 只含项目内相对路径，证据行必须按项目定位——
+        // 不带项目的定位会让后跑的项目把先跑项目的证据行改挂走（项目 226 实测 53 行证据被夺走）
+        UnifiedFinding finding = finding(FindingVerdict.CANDIDATE);
+        finding.setAuditTaskId(null);
+        finding.setEngine("AI_PATROL");
+        finding.setProjectId(226L);
+        com.codeaudit.code_audit_backend.model.FindingEvidence own =
+                new com.codeaudit.code_audit_backend.model.FindingEvidence();
+        own.setId(501L);
+        own.setProjectId(226L);
+        own.setAnalysisRunId("entry-patrol");
+        own.setFindingFingerprint("fp-1");
+        own.setEngine("AI_PATROL");
+        own.setVulnerabilityId(160264L);
+        when(findingEvidenceRepository.findFirstByProjectIdAndAnalysisRunIdAndFindingFingerprintAndEngineOrderByIdAsc(
+                eq(226L), eq("entry-patrol"), eq("fp-1"), eq("AI_PATROL"))).thenReturn(Optional.of(own));
+        when(vulnerabilityService.saveTasklessLlmFinding(any(VulnerabilityDTO.class))).thenReturn(160264L);
+
+        service.persist("entry-patrol", finding, null, true);
+
+        ArgumentCaptor<com.codeaudit.code_audit_backend.model.FindingEvidence> saved =
+                ArgumentCaptor.forClass(com.codeaudit.code_audit_backend.model.FindingEvidence.class);
+        verify(findingEvidenceRepository).save(saved.capture());
+        org.junit.jupiter.api.Assertions.assertSame(own, saved.getValue(), "复用本项目既有证据行，不新建");
+        assertEquals(Long.valueOf(226L), saved.getValue().getProjectId(), "证据行归属不被改挂到其它项目");
+        assertEquals(Long.valueOf(160264L), saved.getValue().getVulnerabilityId());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void attachingHttpRequestsPatchesTheEvidenceEnvelopeSanitizedAndKeepsOtherFields() {
+        // 深审覆写分支：一审落库的证据行没有请求包，深审确认后补挂（只补形态、脱敏、不动其它字段）
+        com.codeaudit.code_audit_backend.model.FindingEvidence row =
+                new com.codeaudit.code_audit_backend.model.FindingEvidence();
+        row.setId(1L);
+        row.setVulnerabilityId(160264L);
+        row.setEvidenceJson("{\"schemaVersion\":\"finding-evidence/v1\",\"coverage\":{\"reason\":\"METHOD_PATH_ONLY\"},"
+                + "\"finding\":{\"file\":\"Orders.java\",\"httpRequests\":[]}}");
+        when(findingEvidenceRepository.findByProjectIdAndVulnerabilityIdOrderByIdAsc(226L, 160264L))
+                .thenReturn(Collections.singletonList(row));
+        Map<String, Object> packet = new LinkedHashMap<String, Object>();
+        packet.put("raw", "POST /api/orders/1001/cancel HTTP/1.1\r\nHost: {{host}}\r\nAuthorization: Bearer abc.def.ghi\r\n");
+
+        int changed = service.attachHttpRequestsToVulnerabilityEvidence(226L, 160264L,
+                Collections.singletonList(packet));
+
+        assertEquals(1, changed);
+        ArgumentCaptor<Iterable<com.codeaudit.code_audit_backend.model.FindingEvidence>> saved =
+                ArgumentCaptor.forClass(Iterable.class);
+        verify(findingEvidenceRepository).saveAll(saved.capture());
+        String json = saved.getValue().iterator().next().getEvidenceJson();
+        try {
+            com.fasterxml.jackson.databind.JsonNode root = new ObjectMapper().readTree(json);
+            assertEquals("Orders.java", root.path("finding").path("file").asText(), "其它 finding 字段不动");
+            assertEquals("METHOD_PATH_ONLY", root.path("coverage").path("reason").asText(), "信封其它键不动");
+            String raw = root.path("finding").path("httpRequests").get(0).path("raw").asText();
+            assertTrue(raw.startsWith("POST /api/orders/1001/cancel HTTP/1.1\r\nHost: {{host}}\r\n"
+                    + "Authorization: [REDACTED]"), "鉴权头入库前脱敏：" + raw);
+            assertTrue(!raw.contains("abc.def.ghi"), "凭据明文不得入库");
+        } catch (Exception e) {
+            throw new AssertionError("补挂后的证据信封必须是可解析 JSON", e);
+        }
+    }
+
+    @Test
+    void attachingHttpRequestsOnlyFillsAndNeverThrows() {
+        // 已有请求包的行不覆盖；没有证据行 / 无项目 / 无包 / 信封损坏一律返回 0 且不写库
+        com.codeaudit.code_audit_backend.model.FindingEvidence withPackets =
+                new com.codeaudit.code_audit_backend.model.FindingEvidence();
+        withPackets.setVulnerabilityId(7L);
+        withPackets.setEvidenceJson("{\"finding\":{\"httpRequests\":[{\"raw\":\"GET /keep HTTP/1.1\\r\\nHost: h\\r\\n\\r\\n\"}]}}");
+        com.codeaudit.code_audit_backend.model.FindingEvidence broken =
+                new com.codeaudit.code_audit_backend.model.FindingEvidence();
+        broken.setVulnerabilityId(7L);
+        broken.setEvidenceJson("{not json");
+        when(findingEvidenceRepository.findByProjectIdAndVulnerabilityIdOrderByIdAsc(1L, 7L))
+                .thenReturn(Arrays.asList(withPackets, broken));
+        Map<String, Object> packet = new LinkedHashMap<String, Object>();
+        packet.put("raw", "POST /a HTTP/1.1\r\nHost: h\r\n\r\n");
+
+        assertEquals(0, service.attachHttpRequestsToVulnerabilityEvidence(1L, 7L, Collections.singletonList(packet)));
+        assertEquals(0, service.attachHttpRequestsToVulnerabilityEvidence(null, 7L, Collections.singletonList(packet)));
+        assertEquals(0, service.attachHttpRequestsToVulnerabilityEvidence(1L, null, Collections.singletonList(packet)));
+        assertEquals(0, service.attachHttpRequestsToVulnerabilityEvidence(1L, 7L, Collections.<Map<String, Object>>emptyList()));
+        verify(findingEvidenceRepository, never()).saveAll(any(Iterable.class));
+    }
+
+    @Test
+    void taskBoundFindingsKeepInsertChannel() {
+        // 带扫描任务的发现（SAST 引擎、AI_MEM 扫描引擎）行为不变：仍走新插通道
+        for (String engine : new String[] {"INTERNAL_FAST", "AI_MEM"}) {
+            UnifiedFinding finding = finding(FindingVerdict.CANDIDATE);
+            finding.setEngine(engine);
+            when(findingEvidenceRepository.findFirstByProjectIdAndAnalysisRunIdAndFindingFingerprintAndEngineOrderByIdAsc(
+                    any(), eq("run-1"), eq("fp-1"), eq(engine))).thenReturn(Optional.empty());
+            when(vulnerabilityService.addVulnerabilityReturnId(any(VulnerabilityDTO.class), eq(42L))).thenReturn(99L);
+
+            Long vulnerabilityId = service.persist("run-1", finding, null, true);
+
+            assertEquals(Long.valueOf(99L), vulnerabilityId, "engine=" + engine);
+            verify(vulnerabilityService).addVulnerabilityReturnId(any(VulnerabilityDTO.class), eq(42L));
+            verify(vulnerabilityService, never()).saveTasklessLlmFinding(any(VulnerabilityDTO.class));
+            org.mockito.Mockito.clearInvocations(vulnerabilityService);
+        }
+    }
+
+    @Test
     void javaDeepFindingWithoutBreakdownGetsStaticFormulaInEvidenceJson() throws Exception {
         UnifiedFinding finding = finding(FindingVerdict.CANDIDATE);
         finding.setEngine("JAVA_DEEP");
         finding.setConfidenceScore(0.45d);
         finding.setScoreBreakdown(null);
-        when(findingEvidenceRepository.findFirstByAnalysisRunIdAndFindingFingerprintAndEngineOrderByIdAsc(
-                "run-deep", "fp-1", "JAVA_DEEP")).thenReturn(Optional.empty());
+        when(findingEvidenceRepository.findFirstByProjectIdAndAnalysisRunIdAndFindingFingerprintAndEngineOrderByIdAsc(
+                any(), eq("run-deep"), eq("fp-1"), eq("JAVA_DEEP"))).thenReturn(Optional.empty());
 
         service.persist("run-deep", finding, "{}", false);
 
@@ -334,8 +462,8 @@ class FindingEvidencePersistenceServiceTest {
         UnifiedFinding finding = finding(FindingVerdict.PROVEN);
         finding.setEngine("GO_DEEP");
         finding.setAlgorithmVersion("go-deep-ast-taint/3");
-        when(findingEvidenceRepository.findFirstByAnalysisRunIdAndFindingFingerprintAndEngineOrderByIdAsc(
-                "run-go", "fp-1", "GO_DEEP")).thenReturn(Optional.empty());
+        when(findingEvidenceRepository.findFirstByProjectIdAndAnalysisRunIdAndFindingFingerprintAndEngineOrderByIdAsc(
+                any(), eq("run-go"), eq("fp-1"), eq("GO_DEEP"))).thenReturn(Optional.empty());
 
         service.persist("run-go", finding, "{}", false);
 

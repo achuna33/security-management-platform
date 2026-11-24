@@ -112,17 +112,17 @@ class HitDefectAuditOrchestratorCandidateTest {
     }
 
     @Test
-    void 非秘密范式CANDIDATE_仍被默认阈值拦截_回归() {
-        VulnerabilityDTO weakPassword = vulnerability(32L, Boolean.TRUE, "WEAK_PASSWORD");
-        weakPassword.setProofStatus("CANDIDATE");
+    void 污点型CANDIDATE_仍被默认阈值拦截_回归() {
+        // 控制范式（WEAK_PASSWORD 等）已改走 isControlParadigmCandidate 旁路，见下方用例；
+        // 污点型仍按置信度阈值准入：CANDIDATE(0.45) < 默认阈值 0.5，被拦
         VulnerabilityDTO sqli = vulnerability(33L, Boolean.TRUE, "SQL_INJECTION");
         sqli.setProofStatus("CANDIDATE");
 
         List<VulnerabilityDTO> selected = HitDefectAuditOrchestrator.selectCandidates(
-                Arrays.asList(weakPassword, sqli), Collections.emptySet(), 0.5D,
+                Collections.singletonList(sqli), Collections.emptySet(), 0.5D,
                 AiAuditScopeFilter.inactive(), false, false);
 
-        assertTrue(selected.isEmpty(), "控制范式/污点型的 CANDIDATE(0.45) 仍应被默认阈值 0.5 拦截");
+        assertTrue(selected.isEmpty(), "污点型的 CANDIDATE(0.45) 仍应被默认阈值 0.5 拦截");
     }
 
     @Test
@@ -153,6 +153,73 @@ class HitDefectAuditOrchestratorCandidateTest {
                 AiAuditScopeFilter.inactive(), false, false);
 
         assertTrue(selected.isEmpty(), "有 confidenceScore 的走原置信度逻辑");
+    }
+
+    @Test
+    void 秘密范式落库兜底分数_仍享受旁路() {
+        // 主落库入口 ConfidenceScoreDefaults.applyBeforePersist 对缺失分数按 verdict 查表补齐
+        // （CANDIDATE→0.45），读回时 confidenceScore 恒非空——只判 null 会让旁路永不生效
+        VulnerabilityDTO filledByFramework = vulnerability(38L, Boolean.TRUE, "HARDCODED_CREDENTIALS");
+        filledByFramework.setProofStatus("CANDIDATE");
+        filledByFramework.setConfidenceScore(0.45D);
+
+        assertEquals(Collections.singletonList(38L), ids(HitDefectAuditOrchestrator.selectCandidates(
+                Collections.singletonList(filledByFramework), Collections.emptySet(), 0.5D,
+                AiAuditScopeFilter.inactive(), false, false)), "兜底刻度等同「无显式分数」，旁路应生效");
+    }
+
+    // ── 控制范式（越权/鉴权绕过等）批量准入旁路 ──
+
+    @Test
+    void 控制范式SAST候选_低于阈值仍进批量() {
+        // 控制缺失型没有 sink，污点三段论结构性不适用——verdict/confidence 只是落库兜底刻度，
+        // 不构成「不值得审」的依据；判定语义在 AI 侧，一律准入（污点型同分仍被拦）
+        VulnerabilityDTO idor = candidate(51L, "IDOR");
+        VulnerabilityDTO authBypass = candidate(52L, "AUTH_BYPASS");
+        VulnerabilityDTO weakPassword = candidate(53L, "WEAK_PASSWORD");
+        VulnerabilityDTO sqli = candidate(54L, "SQL_INJECTION");
+        List<VulnerabilityDTO> findings = Arrays.asList(idor, authBypass, weakPassword, sqli);
+
+        assertEquals(Arrays.asList(51L, 52L, 53L), ids(HitDefectAuditOrchestrator.selectCandidates(
+                findings, Collections.emptySet(), 0.5D, AiAuditScopeFilter.inactive(), false, false)));
+
+        // 阈值调到顶也不受影响：旁路不看置信度
+        assertEquals(Arrays.asList(51L, 52L, 53L), ids(HitDefectAuditOrchestrator.selectCandidates(
+                findings, Collections.emptySet(), 1.0D, AiAuditScopeFilter.inactive(), false, false)));
+    }
+
+    @Test
+    void 控制范式旁路_仍受skipAudited与高级范围过滤约束() {
+        VulnerabilityDTO audited = candidate(61L, "IDOR");
+        audited.setAiAuditConclusion("不是漏洞！");
+        VulnerabilityDTO pending = candidate(62L, "AUTH_BYPASS");
+        List<VulnerabilityDTO> findings = Arrays.asList(audited, pending);
+
+        // skipAudited：已有结论的不重复进增量批次；force 时才重审
+        assertEquals(Collections.singletonList(62L), ids(HitDefectAuditOrchestrator.selectCandidates(
+                findings, Collections.emptySet(), 0.5D, AiAuditScopeFilter.inactive(), true, false)));
+        assertEquals(Arrays.asList(61L, 62L), ids(HitDefectAuditOrchestrator.selectCandidates(
+                findings, Collections.emptySet(), 0.5D, AiAuditScopeFilter.inactive(), true, true)));
+
+        // 高级范围过滤是项目的显式选择，旁路不得越过
+        ProjectConfigDTO sqlOnly = new ProjectConfigDTO();
+        sqlOnly.setAiAuditFilterVulnTypes("SQL_INJECTION");
+        assertTrue(HitDefectAuditOrchestrator.selectCandidates(
+                Collections.singletonList(pending), Collections.emptySet(), 0.5D,
+                AiAuditScopeFilter.fromConfig(sqlOnly), false, false).isEmpty(),
+                "类型白名单未包含控制范式时，批量范围仍应被收窄");
+    }
+
+    @Test
+    void 巡检来源的控制范式行_不走SAST候选旁路() {
+        // 巡检/合并来源的行自身已带 Agent 结论，不属于「待鉴别的 SAST 候选」
+        VulnerabilityDTO patrolIdor = candidate(71L, "IDOR");
+        patrolIdor.setDiscoverySource("LLM");
+        patrolIdor.setConfidenceScore(0.3D);
+
+        assertTrue(HitDefectAuditOrchestrator.selectCandidates(
+                Collections.singletonList(patrolIdor), Collections.emptySet(), 0.5D,
+                AiAuditScopeFilter.inactive(), false, false).isEmpty());
     }
 
     @Test
@@ -541,6 +608,14 @@ class HitDefectAuditOrchestratorCandidateTest {
         vulnerability.setId(id);
         vulnerability.setHit(hit);
         vulnerability.setType(type);
+        return vulnerability;
+    }
+
+    /** 落库兜底形态的候选：verdict=CANDIDATE、confidence=静态刻度 0.45（低于默认阈值）。 */
+    private VulnerabilityDTO candidate(Long id, String type) {
+        VulnerabilityDTO vulnerability = vulnerability(id, Boolean.TRUE, type);
+        vulnerability.setProofStatus("CANDIDATE");
+        vulnerability.setConfidenceScore(0.45D);
         return vulnerability;
     }
 

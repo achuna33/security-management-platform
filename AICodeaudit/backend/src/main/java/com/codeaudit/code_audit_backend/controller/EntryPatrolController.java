@@ -127,10 +127,13 @@ public class EntryPatrolController {
     public ResponseEntity<?> startJob(@RequestParam Long projectId,
                                       @RequestParam(required = false) Integer concurrency,
                                       @RequestParam(required = false) Integer priorityFloor,
-                                      @RequestParam(required = false) Integer maxEntries) {
+                                      @RequestParam(required = false) Integer maxEntries,
+                                      @RequestParam(required = false, defaultValue = "false") boolean full) {
         try {
-            EntryPatrolJobService.PatrolJobStartResult result =
-                    entryPatrolJobService.createAndStart(projectId, concurrency, priorityFloor, maxEntries);
+            // full=true：全量重巡（TODO-229 / W5——忽略增量跳过，已终态且指纹未变的入口也重审）
+            EntryPatrolJobService.PatrolJobStartResult result = full
+                    ? entryPatrolJobService.createAndStart(projectId, concurrency, priorityFloor, maxEntries, true)
+                    : entryPatrolJobService.createAndStart(projectId, concurrency, priorityFloor, maxEntries);
             Map<String, Object> body = new java.util.HashMap<String, Object>();
             body.put("jobId", result.getJobId());
             body.put("chatSessionId", result.getChatSessionId() != null ? result.getChatSessionId() : "");
@@ -162,6 +165,35 @@ public class EntryPatrolController {
     @GetMapping("/queue-metrics")
     public ResponseEntity<Map<String, Object>> queueMetrics() {
         return ResponseEntity.ok(entryPatrolJobService.queueMetrics());
+    }
+
+    /**
+     * TODO-228 / W4-2（INV-P9）：续跑因供应商配额耗尽暂停的批次——新建作业接续，原批次已有终态结论
+     * 的入口不重审。错误体带稳定原因码：JOB_NOT_FOUND（404）/ JOB_NOT_PAUSABLE、JOB_ALREADY_RESUMED（409）。
+     */
+    @PostMapping("/jobs/{jobId}/resume")
+    public ResponseEntity<Map<String, Object>> resume(@PathVariable Long jobId) {
+        Map<String, Object> body = new java.util.HashMap<String, Object>();
+        try {
+            EntryPatrolJobService.PatrolJobStartResult result = entryPatrolJobService.resume(jobId);
+            body.put("jobId", result.getJobId());
+            body.put("chatSessionId", result.getChatSessionId() != null ? result.getChatSessionId() : "");
+            body.put("resumedFromJobId", jobId);
+            return ResponseEntity.ok(body);
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.status(404).body(reasonBody("JOB_NOT_FOUND", e.getMessage()));
+        } catch (IllegalStateException e) {
+            String message = e.getMessage() != null ? e.getMessage() : "JOB_NOT_PAUSABLE";
+            String reasonCode = message.split(":", 2)[0].trim();
+            return ResponseEntity.status(409).body(reasonBody(reasonCode, message));
+        }
+    }
+
+    private static Map<String, Object> reasonBody(String code, String message) {
+        Map<String, Object> body = new java.util.HashMap<String, Object>();
+        body.put("code", code);
+        body.put("message", message);
+        return body;
     }
 
     @PostMapping("/jobs/{jobId}/cancel")

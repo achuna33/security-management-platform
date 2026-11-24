@@ -68,11 +68,13 @@ public class EntryPatrolV2Coordinator {
     public FrozenJob prepare(Long projectId, Long jobId, Long mainTokenBudget, Integer maxEntries) throws IOException {
         ProjectConfig config = configurations.findByProjectId(projectId);
         if (config == null) throw new IllegalArgumentException("PROJECT_CONFIG_NOT_FOUND");
-        if (Boolean.FALSE.equals(config.getAiAuditEnabled())) throw new IllegalStateException("AI_AUDIT_DISABLED");
         AuditContractMode mode = AuditContractMode.parse(config.getAiAuditContractMode());
         FrozenJob frozen = new FrozenJob();
         frozen.setMode(mode.name());
+        // TODO-228 / W4：LEGACY 契约的巡检不依赖项目「AI 审计」开关（项目巡检开关显式 TRUE 即授权，
+        // 见 EntryPatrolAutoListener）；该开关只在 V2 模式下才是硬前置（模型与预算绑定）
         if (mode == AuditContractMode.LEGACY) return frozen;
+        if (Boolean.FALSE.equals(config.getAiAuditEnabled())) throw new IllegalStateException("AI_AUDIT_DISABLED");
         frozen.setDispatchPolicyVersion(AuditUnitSchedulingPolicy.VERSION);
         long budget = mode == AuditContractMode.SHADOW_V2
                 ? AuditContractMode.shadowBudget(config.getAiAuditShadowTokenBudget())

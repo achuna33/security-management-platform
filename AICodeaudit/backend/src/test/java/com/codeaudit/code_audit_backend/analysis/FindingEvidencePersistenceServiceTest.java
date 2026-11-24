@@ -60,8 +60,8 @@ class FindingEvidencePersistenceServiceTest {
     void persistsCanonicalVerdictAndEvidenceMetadata() {
         UnifiedFinding finding = finding(FindingVerdict.PROVEN);
         when(vulnerabilityService.addVulnerabilityReturnId(any(VulnerabilityDTO.class), eq(42L))).thenReturn(99L);
-        when(findingEvidenceRepository.findFirstByAnalysisRunIdAndFindingFingerprintAndEngineOrderByIdAsc(
-                "run-1", "fp-1", "INTERNAL_FAST")).thenReturn(Optional.empty());
+        when(findingEvidenceRepository.findFirstByProjectIdAndAnalysisRunIdAndFindingFingerprintAndEngineOrderByIdAsc(
+                any(), eq("run-1"), eq("fp-1"), eq("INTERNAL_FAST"))).thenReturn(Optional.empty());
 
         Long vulnerabilityId = service.persist("run-1", finding, "{\"relationship\":\"x->z\"}", true);
 
@@ -86,8 +86,8 @@ class FindingEvidencePersistenceServiceTest {
     @Test
     void keepsFilteredCandidateAsEvidenceWithoutCreatingVulnerability() {
         UnifiedFinding finding = finding(FindingVerdict.CANDIDATE);
-        when(findingEvidenceRepository.findFirstByAnalysisRunIdAndFindingFingerprintAndEngineOrderByIdAsc(
-                "run-1", "fp-1", "INTERNAL_FAST")).thenReturn(Optional.empty());
+        when(findingEvidenceRepository.findFirstByProjectIdAndAnalysisRunIdAndFindingFingerprintAndEngineOrderByIdAsc(
+                any(), eq("run-1"), eq("fp-1"), eq("INTERNAL_FAST"))).thenReturn(Optional.empty());
 
         Long vulnerabilityId = service.persist("run-1", finding, "{}", false);
 
@@ -105,8 +105,8 @@ class FindingEvidencePersistenceServiceTest {
         finding.setConfidenceScore(null);
         finding.setProofStatus(null);
         when(vulnerabilityService.addVulnerabilityReturnId(any(VulnerabilityDTO.class), eq(42L))).thenReturn(99L);
-        when(findingEvidenceRepository.findFirstByAnalysisRunIdAndFindingFingerprintAndEngineOrderByIdAsc(
-                "run-1", "fp-1", "INTERNAL_FAST")).thenReturn(Optional.empty());
+        when(findingEvidenceRepository.findFirstByProjectIdAndAnalysisRunIdAndFindingFingerprintAndEngineOrderByIdAsc(
+                any(), eq("run-1"), eq("fp-1"), eq("INTERNAL_FAST"))).thenReturn(Optional.empty());
 
         service.persist("run-1", finding, "{}", true);
 
@@ -129,8 +129,8 @@ class FindingEvidencePersistenceServiceTest {
     void presetCandidate09SurvivesPersistCaps() {
         UnifiedFinding finding = finding(FindingVerdict.CANDIDATE);
         finding.setConfidenceScore(0.9d);
-        when(findingEvidenceRepository.findFirstByAnalysisRunIdAndFindingFingerprintAndEngineOrderByIdAsc(
-                "run-1", "fp-1", "INTERNAL_FAST")).thenReturn(Optional.empty());
+        when(findingEvidenceRepository.findFirstByProjectIdAndAnalysisRunIdAndFindingFingerprintAndEngineOrderByIdAsc(
+                any(), eq("run-1"), eq("fp-1"), eq("INTERNAL_FAST"))).thenReturn(Optional.empty());
 
         service.persist("run-1", finding, "{}", false);
 
@@ -144,8 +144,8 @@ class FindingEvidencePersistenceServiceTest {
         UnifiedFinding finding = finding(FindingVerdict.PROVEN);
         finding.setEngine("GO_DEEP");
         finding.setAlgorithmVersion("go-deep-ast-taint/3");
-        when(findingEvidenceRepository.findFirstByAnalysisRunIdAndFindingFingerprintAndEngineOrderByIdAsc(
-                "run-go", "fp-1", "GO_DEEP")).thenReturn(Optional.empty());
+        when(findingEvidenceRepository.findFirstByProjectIdAndAnalysisRunIdAndFindingFingerprintAndEngineOrderByIdAsc(
+                any(), eq("run-go"), eq("fp-1"), eq("GO_DEEP"))).thenReturn(Optional.empty());
 
         service.persist("run-go", finding, "{}", false);
 
@@ -159,8 +159,8 @@ class FindingEvidencePersistenceServiceTest {
         UnifiedFinding finding = finding(FindingVerdict.PROVEN);
         finding.setEngine("JAVA_DEEP");
         finding.setAlgorithmVersion("java-deep-semantic/1");
-        when(findingEvidenceRepository.findFirstByAnalysisRunIdAndFindingFingerprintAndEngineOrderByIdAsc(
-                "run-java-deep", "fp-1", "JAVA_DEEP")).thenReturn(Optional.empty());
+        when(findingEvidenceRepository.findFirstByProjectIdAndAnalysisRunIdAndFindingFingerprintAndEngineOrderByIdAsc(
+                any(), eq("run-java-deep"), eq("fp-1"), eq("JAVA_DEEP"))).thenReturn(Optional.empty());
 
         service.persist("run-java-deep", finding, "{}", false);
 

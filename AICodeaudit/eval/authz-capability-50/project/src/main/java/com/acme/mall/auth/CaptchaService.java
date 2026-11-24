@@ -7,6 +7,8 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDateTime;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * 短信验证码发送与核销。
@@ -18,6 +20,9 @@ public class CaptchaService {
 
     /** 登录验证码单手机号每日发送上限 */
     private static final int LOGIN_DAILY_LIMIT = 5;
+    private static final int LOGIN_VERIFY_MAX_ATTEMPTS = 5;
+    /** 登录验证码逐条计数的连续输错次数（验证码 id → 次数）。 */
+    private final ConcurrentHashMap<Long, AtomicInteger> loginWrongCounts = new ConcurrentHashMap<Long, AtomicInteger>();
 
     private static final int EXPIRE_MINUTES = 5;
 
@@ -55,8 +60,16 @@ public class CaptchaService {
             throw new BizException(ErrorCode.PARAM_INVALID, "验证码已过期");
         }
         if (!latest.getCode().equals(code)) {
+            // 同一条验证码连续输错达到上限即作废，需重新获取后再试
+            int wrong = loginWrongCounts.computeIfAbsent(latest.getId(), id -> new AtomicInteger()).incrementAndGet();
+            if (wrong >= LOGIN_VERIFY_MAX_ATTEMPTS) {
+                captchaMapper.markUsed(latest.getId());
+                loginWrongCounts.remove(latest.getId());
+                throw new BizException(ErrorCode.TOO_MANY, "验证码错误次数过多，已失效，请重新获取");
+            }
             throw new BizException(ErrorCode.PARAM_INVALID, "验证码不正确");
         }
+        loginWrongCounts.remove(latest.getId());
         captchaMapper.markUsed(latest.getId());
     }
 

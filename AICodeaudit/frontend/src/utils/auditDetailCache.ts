@@ -12,6 +12,9 @@ export type AuditDetailPayload = {
   aiAuditConclusion?: string | null;
   reviewReasonCode?: string | null;
   httpRequests?: Array<Record<string, unknown>> | null;
+  /** 入口清单路由事实 + 请求包可得性状态码（无请求包时的路由模板兜底与原因说明）。 */
+  routeEvidence?: import('../utils/httpRequestTemplate').HttpRouteEvidence[] | null;
+  httpRequestStatus?: string | null;
 };
 
 const MAX_ENTRIES = 16;

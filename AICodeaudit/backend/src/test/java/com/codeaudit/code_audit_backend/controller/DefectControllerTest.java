@@ -159,6 +159,69 @@ class DefectControllerTest {
                 .andExpect(status().isNotFound());
     }
 
+    // ── 漏洞甄别口径：行级 requiresLlmScreening 与项目开关 aiAuditEnabled ──
+
+    @Test
+    void rowsCarryScreeningFlagAndResponseCarriesAiAuditSwitch() throws Exception {
+        VulnerabilityDTO idor = new VulnerabilityDTO();
+        idor.setId(103L);
+        idor.setProjectId(PROJECT_ID);
+        idor.setType("IDOR — 越权访问漏洞");
+        VulnerabilityDTO patrolIdor = new VulnerabilityDTO();
+        patrolIdor.setId(104L);
+        patrolIdor.setProjectId(PROJECT_ID);
+        patrolIdor.setType("IDOR");
+        patrolIdor.setDiscoverySource("LLM");
+        VulnerabilityDTO sqli = new VulnerabilityDTO();
+        sqli.setId(105L);
+        sqli.setProjectId(PROJECT_ID);
+        sqli.setType("SQL_INJECTION");
+
+        when(componentScanQueryService.getComponentSummary(PROJECT_ID, null, AnalysisEngineCodes.INTERNAL))
+                .thenReturn(Collections.emptyMap());
+        when(vulnerabilityService.getVulnerabilityPage(
+                PROJECT_ID, null, AnalysisEngineCodes.INTERNAL, 0, 500))
+                .thenReturn(pagedResult(idor, patrolIdor, sqli));
+        com.codeaudit.code_audit_backend.dto.ProjectConfigDTO config =
+                new com.codeaudit.code_audit_backend.dto.ProjectConfigDTO();
+        config.setAiAuditEnabled(Boolean.FALSE);
+        when(projectConfigService.getProjectConfigByProjectId(PROJECT_ID)).thenReturn(config);
+
+        // 接口层只打标记不过滤：三类行照常下发，由展示页面按开关决定隐藏
+        mockMvc.perform(get("/api/defects")
+                        .param("projectId", "7")
+                        .param("page", "0")
+                        .param("size", "500"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.aiAuditEnabled").value(false))
+                .andExpect(jsonPath("$.defects.length()").value(3))
+                .andExpect(jsonPath("$.defects[0].requiresLlmScreening").value(true))
+                .andExpect(jsonPath("$.defects[1].requiresLlmScreening").value(false))
+                .andExpect(jsonPath("$.defects[2].requiresLlmScreening").value(false));
+    }
+
+    @Test
+    void missingProjectConfigCountsAsAiAuditEnabled() throws Exception {
+        VulnerabilityDTO idor = new VulnerabilityDTO();
+        idor.setId(106L);
+        idor.setProjectId(PROJECT_ID);
+        idor.setType("AUTH_BYPASS");
+        when(componentScanQueryService.getComponentSummary(PROJECT_ID, null, AnalysisEngineCodes.INTERNAL))
+                .thenReturn(Collections.emptyMap());
+        when(vulnerabilityService.getVulnerabilityPage(
+                PROJECT_ID, null, AnalysisEngineCodes.INTERNAL, 0, 500))
+                .thenReturn(pagedResult(idor));
+
+        // 项目配置缺省（mock 返回 null）按开启：NULL 按开启，与开关门禁同口径
+        mockMvc.perform(get("/api/defects")
+                        .param("projectId", "7")
+                        .param("page", "0")
+                        .param("size", "500"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.aiAuditEnabled").value(true))
+                .andExpect(jsonPath("$.defects[0].requiresLlmScreening").value(true));
+    }
+
     private com.codeaudit.code_audit_backend.dto.VulnerabilityPageDTO pagedResult(VulnerabilityDTO... items) {
         // VulnerabilityPageDTO 为简单聚合体，反射构造避免测试对 orch 模块内部构造器的硬依赖
         try {

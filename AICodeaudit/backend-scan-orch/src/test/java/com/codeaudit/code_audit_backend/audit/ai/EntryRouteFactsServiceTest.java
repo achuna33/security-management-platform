@@ -88,4 +88,62 @@ class EntryRouteFactsServiceTest {
         assertTrue(service.routeFactsForAnchors(null, Collections.singletonList(
                         new String[]{"src/A.java", "a"})).isEmpty(), "无 projectId 不裁决");
     }
+
+    // ── 路由证据（HTTP 请求面板兜底数据源）：文件锚 ∪ 类锚 ──
+
+    private static EntryRecord controller(String classFqn, String method, String file, String route) {
+        EntryRecord record = entry(file, method, route);
+        record.setClassFqn(classFqn);
+        return record;
+    }
+
+    @Test
+    void 路由证据_链首入口按类锚命中_重复锚去重() {
+        // SAST 行 sink 在服务层（文件锚不命中入口清单），链首控制器节点只有类全限定名
+        when(entryInventoryService.loadEntries(1L)).thenReturn(Arrays.asList(
+                controller("com.acme.resource.FileController", "avatar",
+                        "src/main/java/com/acme/resource/FileController.java", "/api/resource/file/avatar"),
+                entry("src/A.java", "a", "/a")));
+
+        List<PocRouteConsistency.RouteFact> facts = service.entryRouteFactsFor(1L,
+                Collections.singletonList(new String[]{"src/main/java/com/acme/service/FileStorageService.java", "save"}),
+                Arrays.asList(new String[]{"com.acme.resource.FileController", "avatar"},
+                        new String[]{"com.acme.resource.FileController", "avatar"}));
+
+        assertEquals(1, facts.size(), "只有类锚命中控制器入口，重复类锚去重");
+        assertEquals("/api/resource/file/avatar", facts.get(0).getRoute());
+        assertEquals("src/main/java/com/acme/resource/FileController.java", facts.get(0).getFilePath());
+    }
+
+    @Test
+    void 路由证据_行自身即链首时按事实去重_不受一致性开关约束() {
+        when(entryInventoryService.loadEntries(1L)).thenReturn(Collections.singletonList(
+                controller("com.acme.resource.FileController", "avatar",
+                        "src/main/java/com/acme/resource/FileController.java", "/api/resource/file/avatar")));
+
+        assertEquals(1, service.entryRouteFactsFor(1L,
+                Collections.singletonList(new String[]{"src/main/java/com/acme/resource/FileController.java", "avatar"}),
+                Collections.singletonList(new String[]{"com.acme.resource.FileController", "avatar"})).size(),
+                "文件锚与类锚命中同一入口只算一条");
+
+        // 一致性裁决受开关约束，路由事实不受——二者语义不同
+        ReflectionTestUtils.setField(service, "enabled", false);
+        assertEquals(1, service.entryRouteFactsFor(1L, Collections.<String[]>emptyList(),
+                Collections.singletonList(new String[]{"com.acme.resource.FileController", "avatar"})).size());
+        assertTrue(service.routeFactsForAnchors(1L, Collections.singletonList(
+                new String[]{"src/main/java/com/acme/resource/FileController.java", "avatar"})).isEmpty(),
+                "一致性裁决仍受开关约束");
+    }
+
+    @Test
+    void 路由证据_无项目或清单读失败返回空() {
+        when(entryInventoryService.loadEntries(9L)).thenThrow(new IllegalStateException("entry_inventory 不存在"));
+
+        assertTrue(service.entryRouteFactsFor(null,
+                Collections.singletonList(new String[]{"src/A.java", "a"}), null).isEmpty());
+        assertTrue(service.entryRouteFactsFor(9L,
+                Collections.singletonList(new String[]{"src/A.java", "a"}), null).isEmpty(),
+                "scan-orch 独立部署无入口清单表时降级为无路由证据");
+        assertTrue(service.entryRouteFactsFor(1L, null, null).isEmpty());
+    }
 }

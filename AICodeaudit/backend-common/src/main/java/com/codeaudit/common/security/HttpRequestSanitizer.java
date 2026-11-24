@@ -97,6 +97,7 @@ public final class HttpRequestSanitizer {
             return null;
         }
         String value = clip(raw, MAX_PACKET_CHARS);
+        value = repairDoubleEscaped(value);
         value = HEADER.matcher(value).replaceAll("$1" + REDACTED);
         value = BEARER.matcher(value).replaceAll("Bearer " + REDACTED);
         value = BASIC.matcher(value).replaceAll("Basic " + REDACTED);
@@ -104,6 +105,30 @@ public final class HttpRequestSanitizer {
         value = USER_INFO.matcher(value).replaceAll("$1" + REDACTED + "@");
         value = JSON_SECRET.matcher(value).replaceAll("$1" + REDACTED + "$3");
         return clip(value, MAX_PACKET_CHARS);
+    }
+
+    /**
+     * Repair a model packet whose newlines were double-escaped (the whole raw
+     * string arrived as literal {@code \n}/{@code \"} sequences with no real
+     * line break). Applied only in that unambiguous shape: a packet that keeps
+     * any real CR/LF can legitimately embed literal escapes inside a JSON body,
+     * so it is left untouched. Repair runs before redaction so the line-anchored
+     * header patterns see real lines instead of swallowing escaped boundaries.
+     */
+    static String repairDoubleEscaped(String value) {
+        if (value == null) {
+            return null;
+        }
+        if (value.indexOf('\n') >= 0 || value.indexOf('\r') >= 0
+                || !(value.contains("\\n") || value.contains("\\r"))) {
+            return value;
+        }
+        return value
+                .replace("\\r\\n", "\r\n")
+                .replace("\\n", "\n")
+                .replace("\\r", "\r")
+                .replace("\\t", "\t")
+                .replace("\\\"", "\"");
     }
 
     private static void appendValues(List<Map<String, Object>> result, Object value,

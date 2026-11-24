@@ -13,6 +13,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -45,8 +46,13 @@ public class AuditPlanService {
     public static final String MODE_SAST_ONLY = "SAST_ONLY";
     public static final String MODE_STRUCTURED = "STRUCTURED";
 
+    /**
+     * TODO-227 / W3（INV-P6）：按项目过滤且过滤先于 LIMIT。此前无项目条件、LIMIT 500 先截断——
+     * 多项目共库时其他项目的入口占满名额并混入本项目的审计计划（实测 108 个外来单元）。
+     */
     private static final String ENTRYPOINT_CYPHER =
             "MATCH (e:EntryPoint)-[:EXPOSES]->(m:Method) "
+                    + "WHERE m.projectId = $projectId "
                     + "RETURN m.key AS methodKey, m.logicalId AS logicalId, e.type AS type, e.ref AS ref "
                     + "LIMIT 500";
 
@@ -276,7 +282,9 @@ public class AuditPlanService {
             return units;
         }
         try {
-            List<Map<String, Object>> rows = neo4jService.executeQuery(ENTRYPOINT_CYPHER);
+            Map<String, Object> parameters = new HashMap<String, Object>();
+            parameters.put("projectId", projectId);
+            List<Map<String, Object>> rows = neo4jService.executeQuery(ENTRYPOINT_CYPHER, parameters);
             if (rows == null) {
                 return units;
             }

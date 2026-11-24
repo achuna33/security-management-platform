@@ -67,6 +67,14 @@ public interface EntryPatrolResultRepository extends JpaRepository<EntryPatrolRe
             + "WHERE r3.projectId = :projectId AND r3.logicalId = r.logicalId)")
     List<EntryPatrolResult> findLatestRowsPerLogicalId(@Param("projectId") Long projectId);
 
+    /** 证据补建用：项目内指向某漏洞行的一审结果行（vulnerability_id），新批次在前。 */
+    List<EntryPatrolResult> findByProjectIdAndVulnerabilityIdOrderByIdDesc(
+            @Param("projectId") Long projectId, @Param("vulnerabilityId") Long vulnerabilityId);
+
+    /** 证据补建用：项目内由某漏洞行承载的深审新建结果行（deep_vulnerability_id），新批次在前。 */
+    List<EntryPatrolResult> findByProjectIdAndDeepVulnerabilityIdOrderByIdDesc(
+            @Param("projectId") Long projectId, @Param("deepVulnerabilityId") Long deepVulnerabilityId);
+
     /** 批次累计 token（job 状态 tokenUsed 字段数据源，TODO-163 成本记账同源）。 */
     @Query("SELECT COALESCE(SUM(r.tokens), 0) FROM EntryPatrolResult r WHERE r.jobId = :jobId")
     long sumTokensByJobId(@Param("jobId") Long jobId);

@@ -36,8 +36,8 @@ class JavaDeepEvidenceAiContractTest {
 
         when(vulnerabilityService.addVulnerabilityReturnId(any(VulnerabilityDTO.class), eq(42L)))
                 .thenReturn(99L);
-        when(evidenceRepository.findFirstByAnalysisRunIdAndFindingFingerprintAndEngineOrderByIdAsc(
-                "run-contract", "sast:1001:Demo.java:4:run", "JAVA_DEEP"))
+        when(evidenceRepository.findFirstByProjectIdAndAnalysisRunIdAndFindingFingerprintAndEngineOrderByIdAsc(
+                any(), eq("run-contract"), eq("sast:1001:Demo.java:4:run"), eq("JAVA_DEEP")))
                 .thenReturn(Optional.empty());
         when(evidenceRepository.save(any(FindingEvidence.class))).thenAnswer(invocation -> {
             FindingEvidence value = invocation.getArgument(0);

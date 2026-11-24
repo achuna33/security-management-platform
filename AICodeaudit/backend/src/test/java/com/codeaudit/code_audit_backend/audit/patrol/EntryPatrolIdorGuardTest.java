@@ -46,4 +46,42 @@ class EntryPatrolIdorGuardTest {
         assertNotNull(EntryPatrolOrchestrator.evidenceGuard(parsed),
                 "AUTH_BYPASS + authz=是 仍应被拦截（保持原有守门纪律）");
     }
+
+    // ---- TODO-230 / W6：守门字段拆分——身份来源与对象绑定是两个事实 ----
+
+    /**
+     * 背景（I13 类）：模型把「身份是否由服务端会话派生」填进了 ownership_binding，
+     * 而论证本身已充分说明对象归属未逐对象校验——正确的 IDOR 论证被守门降为复核。
+     * 新增 object_binding（对象归属是否逐对象与当前主体校验），IDOR 守门改判该字段；
+     * 老答案没有该字段时回退 ownership_binding（向后兼容）。
+     */
+    @Test
+    void objectBindingSplitsIdentitySourceFromObjectOwnership() {
+        EntryPatrolAnswerParser.Parsed split = parse(
+                "{\"verdict\":\"存在漏洞\",\"vuln_category\":\"IDOR\","
+                + "\"authz_present\":\"是\",\"ownership_binding\":\"是\","
+                + "\"object_binding\":\"owner_missing\","
+                + "\"risk_evidence\":\"好友可见分支调用 existsAnyRelation（任意方向任意关系类型命中即为真），"
+                + "已登录用户可读取无有效好友关系的他人动态\"}");
+        assertEquals("owner_missing", split.getObjectBinding());
+        assertNull(EntryPatrolOrchestrator.evidenceGuard(split),
+                "身份由服务端派生（ownership=是）但对象归属未逐对象校验——IDOR 论证应通过守门");
+
+        EntryPatrolAnswerParser.Parsed checked = parse(
+                "{\"verdict\":\"存在漏洞\",\"vuln_category\":\"IDOR\","
+                + "\"authz_present\":\"是\",\"ownership_binding\":\"否\","
+                + "\"object_binding\":\"owner_checked\","
+                + "\"risk_evidence\":\"订单详情在服务层按当前登录人比对属主后才返回，风险论证文本长度足够\"}");
+        assertEquals("owner_checked", checked.getObjectBinding());
+        assertNotNull(EntryPatrolOrchestrator.evidenceGuard(checked),
+                "对象归属已逐对象校验 → 即便 ownership=否 也不得确认为 IDOR");
+
+        EntryPatrolAnswerParser.Parsed notApplicable = parse(
+                "{\"verdict\":\"存在漏洞\",\"vuln_category\":\"IDOR\",\"object_binding\":\"not_applicable\"}");
+        assertEquals("not_applicable", notApplicable.getObjectBinding());
+
+        EntryPatrolAnswerParser.Parsed legacy = parse(
+                "{\"verdict\":\"存在漏洞\",\"vuln_category\":\"IDOR\",\"ownership_binding\":\"否\"}");
+        assertEquals("", legacy.getObjectBinding(), "老答案无该字段——守门回退 ownership_binding");
+    }
 }

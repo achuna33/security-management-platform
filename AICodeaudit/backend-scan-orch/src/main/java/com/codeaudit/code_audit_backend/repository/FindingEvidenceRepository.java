@@ -37,8 +37,16 @@ public interface FindingEvidenceRepository extends JpaRepository<FindingEvidence
 
     List<FindingEvidence> findByProjectIdAndProofStatusOrderByIdAsc(Long projectId, String proofStatus);
 
-    Optional<FindingEvidence> findFirstByAnalysisRunIdAndFindingFingerprintAndEngineOrderByIdAsc(
-            String analysisRunId, String findingFingerprint, String engine);
+    /**
+     * 证据行定位（项目内，落库幂等键）：(projectId, analysisRunId, findingFingerprint, engine)。
+     *
+     * <p>projectId 不可省：任务无关的 Agent 发现（入口巡检 / 范围审计 / 深审）的 runId 是常量
+     * （{@code entry-patrol} 等），findingKey 只含项目内相对路径——同一份源码导入成多个项目时，
+     * 不带项目的定位会让后跑的项目把先跑项目的证据行改挂到自己名下（项目 226 实测 53 行证据
+     * 被后续导入的同源项目夺走）。</p>
+     */
+    Optional<FindingEvidence> findFirstByProjectIdAndAnalysisRunIdAndFindingFingerprintAndEngineOrderByIdAsc(
+            Long projectId, String analysisRunId, String findingFingerprint, String engine);
 
     Optional<FindingEvidence> findFirstByVulnNoOrderByIdDesc(String vulnNo);
 

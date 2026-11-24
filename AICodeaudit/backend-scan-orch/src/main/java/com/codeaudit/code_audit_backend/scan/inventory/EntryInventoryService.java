@@ -60,6 +60,14 @@ public class EntryInventoryService {
     @Value("${ai.audit.interceptor-coverage.enabled:true}")
     private boolean interceptorCoverageEnabled;
 
+    /**
+     * TODO-227 / W1：入口打分修正口径（{@link EntryScoring}）——路径变量一律算外部标识、读取类入口加权、
+     * 运维/审核语义管理面信号。只影响巡检排序，不影响任何结论；清单随下次扫描重算。
+     * 默认 false=原口径。
+     */
+    @Value("${ai.audit.entry-patrol.scoring-v2-enabled:false}")
+    private boolean scoringV2Enabled;
+
     private final com.codeaudit.code_audit_backend.scan.config.StrutsXmlEntryParser strutsXmlEntryParser =
             new com.codeaudit.code_audit_backend.scan.config.StrutsXmlEntryParser();
     private final com.codeaudit.code_audit_backend.scan.config.WebXmlEntryParser webXmlEntryParser =
@@ -350,7 +358,7 @@ public class EntryInventoryService {
                         break;
                     }
                     String javaText = readText(zip, entry);
-                    entries.addAll(AnnotationRouteEntryExtractor.extract(javaText, name));
+                    entries.addAll(AnnotationRouteEntryExtractor.extract(javaText, name, scoringV2Enabled));
                     // TODO-212/PR-H（TODO-220）：非 HTTP 入口并轨（开关默认关——清单形态零变化）
                     if (nonHttpEntriesEnabled) {
                         entries.addAll(NonHttpEntryExtractor.extract(javaText, name));
@@ -457,9 +465,9 @@ public class EntryInventoryService {
                 || name.endsWith(".py");
     }
 
-    private static List<EntryRecord> extractByExtension(String name, String source, String path) {
+    private List<EntryRecord> extractByExtension(String name, String source, String path) {
         if (name.endsWith(".java")) {
-            return AnnotationRouteEntryExtractor.extract(source, path);
+            return AnnotationRouteEntryExtractor.extract(source, path, scoringV2Enabled);
         }
         if (name.endsWith(".go")) {
             return GoSourceEntryExtractor.extract(source, path);

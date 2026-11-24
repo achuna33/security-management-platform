@@ -528,4 +528,72 @@ class ProjectArchiveSessionTest {
             org.junit.jupiter.api.Assertions.assertTrue(windowed.contains("源码超限已窗口化"));
         }
     }
+
+    // ---- TODO-227 / W2：配置文件可发现（INV-P7）----
+
+    /**
+     * 背景：归档检索只扫源码类条目，yml / properties / xml 不在扫描面——巡检 Agent 查不到
+     * 制品内的配置（如拦截器区域模式的实际取值），只能凭源码注释推断。开关
+     * {@code ai.audit.entry-patrol.config-discovery-enabled} 开启时检索面纳入配置条目；
+     * 关闭时行为不变；{@code verify_no_callers} 用的单 token 检索与源码计数始终只看源码。
+     */
+    @Test
+    void 配置文件可发现_开关开启时检索面纳入配置条目_关闭时行为不变() throws Exception {
+        Path artifact = tempDir.resolve("cfg.zip");
+        try (ZipOutputStream zos = new ZipOutputStream(Files.newOutputStream(artifact))) {
+            putEntry(zos, "src/main/java/com/xq/App.java",
+                    "class App { void run() {} }".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            putEntry(zos, "src/main/resources/application.yml",
+                    "mall:\n  console:\n    area-patterns: /api/console/**\n".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            putEntry(zos, "src/main/webapp/WEB-INF/web.xml",
+                    "<web-app><security-constraint/></web-app>".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        }
+        try (ProjectArchiveSession session = ProjectArchiveSession.open(
+                tempDir.toString(), "cfg.zip", new DefaultCodeParser())) {
+            ProjectArchiveSession.setConfigDiscoveryEnabled(false);
+            assertTrue(session.listSearchableTextEntryPaths(100).stream()
+                    .noneMatch(path -> path.endsWith(".yml")), "开关关闭：配置条目不在检索面");
+            assertTrue(session.grepSourceLinesMulti(java.util.Arrays.asList("area-patterns"), 10, true)
+                    .get("area-patterns").isEmpty(), "开关关闭：调用方要求纳入配置也不纳入");
+
+            ProjectArchiveSession.setConfigDiscoveryEnabled(true);
+            assertTrue(session.listSearchableTextEntryPaths(100).containsAll(java.util.Arrays.asList(
+                    "src/main/java/com/xq/App.java", "src/main/resources/application.yml",
+                    "src/main/webapp/WEB-INF/web.xml")));
+            assertEquals("src/main/resources/application.yml",
+                    session.grepSourceLinesMulti(java.util.Arrays.asList("area-patterns"), 10, true)
+                            .get("area-patterns").get(0).getEntryPath());
+            assertEquals("src/main/webapp/WEB-INF/web.xml",
+                    session.grepSourceLinesRegex(java.util.Arrays.asList(
+                                    java.util.regex.Pattern.compile("security-constraint")), 10,
+                            System.currentTimeMillis() + 5000L, true)
+                            .get("security-constraint").get(0).getEntryPath());
+
+            assertTrue(session.grepSourceLines("area-patterns", 10).isEmpty(),
+                    "调用点核查（verify_no_callers）口径不变：仍只扫源码");
+            assertEquals(1, session.countSourceTextEntries(), "源码计数口径不变");
+        } finally {
+            ProjectArchiveSession.setConfigDiscoveryEnabled(false);
+        }
+    }
+
+    /** 配置清单不限文件名前缀：全部 yml / yaml / properties 与 pom.xml、web.xml 都在清单内。 */
+    @Test
+    void 配置清单不限文件名前缀_含全部yml与properties及pom与webxml() throws Exception {
+        Path artifact = tempDir.resolve("cfg-list.zip");
+        try (ZipOutputStream zos = new ZipOutputStream(Files.newOutputStream(artifact))) {
+            putEntry(zos, "config/custom-routes.yml", "routes: {}".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            putEntry(zos, "deploy/settings.properties", "key=value".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            putEntry(zos, "pom.xml", "<project/>".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            putEntry(zos, "WEB-INF/web.xml", "<web-app/>".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            putEntry(zos, "static/style.css", "body{}".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            putEntry(zos, "logs/app.log", "x".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        }
+        try (ProjectArchiveSession session = ProjectArchiveSession.open(
+                tempDir.toString(), "cfg-list.zip", new DefaultCodeParser())) {
+            assertEquals(java.util.Arrays.asList("config/custom-routes.yml", "deploy/settings.properties",
+                            "pom.xml", "WEB-INF/web.xml"),
+                    session.listConfigEntryPaths(50));
+        }
+    }
 }

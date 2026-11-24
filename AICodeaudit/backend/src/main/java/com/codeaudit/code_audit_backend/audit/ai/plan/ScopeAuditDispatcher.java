@@ -9,6 +9,7 @@ import com.codeaudit.code_audit_backend.analysis.AnalysisEngineCodes;
 import com.codeaudit.code_audit_backend.analysis.FindingEvidencePersistenceService;
 import com.codeaudit.code_audit_backend.analysis.FindingVerdict;
 import com.codeaudit.code_audit_backend.analysis.UnifiedFinding;
+import com.codeaudit.code_audit_backend.audit.ai.AiAuditAnswerParser;
 import com.codeaudit.code_audit_backend.audit.ai.ProjectArchiveSession;
 import com.codeaudit.code_audit_backend.audit.ai.agentloop.AgentGraphRunner;
 import com.codeaudit.code_audit_backend.audit.ai.agentloop.AgentToolbox;
@@ -218,7 +219,8 @@ public class ScopeAuditDispatcher {
         }
         try {
             vulnerabilityRepository.findById(vulnerabilityId).ifPresent(v -> {
-                v.setAiAuditConclusion("存在漏洞（scope 审计 Agent 确认）");
+                // TODO-226：只写白名单规范值（读侧归一与精确匹配消费方口径一致；来源由 rule_code 承担）
+                v.setAiAuditConclusion(AiAuditAnswerParser.CONCLUSION_VULNERABLE);
                 vulnerabilityRepository.save(v);
             });
         } catch (Exception e) {

@@ -18,6 +18,7 @@ import {
 } from '../utils/chainDispositions';
 import { PartitionOutlined } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
+import { useHitDefectsAudit } from '../hooks/useHitDefectsAudit';
 import {
   Card,
   Tabs,
@@ -204,6 +205,8 @@ type DefectAuditContentProps = {
   isFilterVisible: boolean;
   setIsFilterVisible: React.Dispatch<React.SetStateAction<boolean>>;
   activeFilterCount: number;
+  /** 项目 AI 审计总开关：关闭时不展示「批量重审复核项」（整批判定入口已被开关拒绝） */
+  aiAuditEnabled: boolean;
 
   setSelectedVulnerability: React.Dispatch<React.SetStateAction<DefectAuditRecord | null>>;
   setRightTabKey: React.Dispatch<React.SetStateAction<string>>;
@@ -1319,6 +1322,7 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
     isFilterVisible,
     setIsFilterVisible,
     activeFilterCount,
+    aiAuditEnabled,
     setSelectedVulnerability,
     setRightTabKey,
     fetchSourceCode,
@@ -1331,6 +1335,20 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
     totalDefects,
     setDefects,
   } = props;
+  // G9：复核项定向批量重审（后台任务模式；桶筛选在服务端收窄候选）。
+  // 入口从发现看板挪到这里：看板在 LLM 开启后只显示已鉴别条目，「需人工复核」行不再可见，
+  // 而工作区保留全量——重审与人工判定都在这里进行
+  const [reviewReauditing, setReviewReauditing] = useState(false);
+  const reviewReaudit = useHitDefectsAudit({
+    onComplete: () => {
+      setReviewReauditing(false);
+      message.success('复核项批量重审已结束');
+    },
+    onError: (msg) => {
+      setReviewReauditing(false);
+      message.error(`复核项批量重审失败：${msg}`);
+    },
+  });
   // S2/TODO-070 PR-3：选中漏洞的链级处置（拉取失败/无链不渲染——与现状一致）
   const [selectedChainDispositions, setSelectedChainDispositions] = useState<ChainDispositionView[] | null>(null);
   // AI 评审结果默认折叠（长 Markdown 不撑爆详情面板），展开状态不随切换漏洞重置
@@ -2108,6 +2126,36 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
                     aria-label="筛选配置"
                   />
                 </Popover>
+              </div>
+            )}
+
+            {aiAuditEnabled && projectId && (
+              <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                <Tooltip title="对本项目全部「需要人工复核」缺陷按复核分桶定向重审（含审计失败兜底 PATH_AUDIT_FAILED；服务端只筛复核行，不影响其他结论）">
+                  <Button
+                    size="small"
+                    loading={reviewReauditing || reviewReaudit.running}
+                    onClick={() => {
+                      setReviewReauditing(true);
+                      reviewReaudit.start({
+                        projectId: String(projectId),
+                        useBackgroundJob: true,
+                        useLayoutPanel: false,
+                        reviewReasonCodes: [
+                          'SUPPLEMENT_UNRESOLVED',
+                          'SUPPLEMENT_EXHAUSTED',
+                          'EVIDENCE_GAP',
+                          'MODEL_UNCERTAIN',
+                          'CONCLUSION_UNPARSEABLE',
+                          'PATH_AUDIT_FAILED',
+                          'PATH_AUDIT_SKIPPED',
+                        ],
+                      });
+                    }}
+                  >
+                    批量重审复核项
+                  </Button>
+                </Tooltip>
               </div>
             )}
 

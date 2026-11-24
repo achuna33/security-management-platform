@@ -3177,28 +3177,8 @@ public class HitDefectAuditOrchestrator {
      * 清单为空时明示「制品内无配置文件」（G6 排除性证据同款语义：配置态不可判有据）。
      */
     private String appendArtifactConfigSection(String prompt, ProjectArchiveSession archiveSession) {
-        try {
-            if (archiveSession == null || !archiveSession.isZipReady()) {
-                return prompt;
-            }
-            List<String> configs = archiveSession.listConfigEntryPaths(8);
-            StringBuilder sb = new StringBuilder("\n\n<artifact_config_files>\n");
-            if (configs.isEmpty()) {
-                sb.append("已检索全部制品条目：制品内无 application/bootstrap/config 族配置文件——")
-                        .append("配置态（开关/密钥/鉴权规则）不在制品内，不可作为判定依据，")
-                        .append("如需部署态结论请明示「依赖部署配置，需人工确认」而非悬置。\n");
-            } else {
-                sb.append("制品内配置文件（判定配置态时请按下列路径点名补码获取全文，不要凭猜测）：\n");
-                for (String c : configs) {
-                    sb.append("- ").append(c).append('\n');
-                }
-            }
-            sb.append("</artifact_config_files>");
-            return prompt + sb;
-        } catch (Exception e) {
-            log.debug("配置清单注入失败（不影响审计）：{}", e.getMessage());
-            return prompt;
-        }
+        // TODO-227 / W2：抽到共享 ArtifactConfigSections（巡检 / 深审轨道复用同一清单段）
+        return com.codeaudit.code_audit_backend.audit.ai.ArtifactConfigSections.append(prompt, archiveSession);
     }
 
     private String appendChainContractSection(String prompt, Long defectId,
@@ -4960,10 +4940,12 @@ public class HitDefectAuditOrchestrator {
                 .filter(v -> !explicitSelection
                         || (v.getId() != null && normalizedSelectedIds.contains(v.getId())))
                 // 显式指定漏洞时允许进入；批量范围按污点可信度阈值准入
-                // （手动勾选与 SCA 组件漏洞不受阈值限制；hit 布尔旁路已由置信度机制取代）。
+                // （手动勾选、SCA 组件漏洞、秘密范式与控制范式旁路不受阈值限制；
+                // hit 布尔旁路已由置信度机制取代）。
                 .filter(v -> explicitSelection
                         || isScaVulnerability(v)
                         || isSecretParadigmCandidate(v)
+                        || isControlParadigmCandidate(v)
                         || effectiveAuditConfidence(v) >= confidenceThreshold)
                 // 高级范围过滤（危害等级/漏洞类型/Web 输入源）：仅约束批量范围，与阈值旁路同口径
                 // ——显式点名漏洞不受限；未配置（未激活）全放行。
@@ -5008,15 +4990,46 @@ public class HitDefectAuditOrchestrator {
      * <p>制品检测器产出的硬编码告警是单节点链，verdict=CANDIDATE（静态刻度 0.45）低于
      * 默认批量阈值 0.5，导致该族默认进不了批量 AI 审计（只能显式点名/降阈值）。该族的
      * 语义裁决在 AI 侧（秘密存在性三问：值真实∧用作凭证∧生产暴露），置信度门槛对其
-     * 降为「有引擎显式 CANDIDATE 命中」即可——PROVEN/有 confidenceScore 走原逻辑不受影响，
-     * INCONCLUSIVE/SANITIZED/NOT_REACHABLE 等否定或存疑 verdict 仍被拦。</p>
+     * 降为「有引擎显式 CANDIDATE 命中」即可——PROVEN/有检测器显式 confidenceScore 走原逻辑
+     * 不受影响，INCONCLUSIVE/SANITIZED/NOT_REACHABLE 等否定或存疑 verdict 仍被拦。</p>
+     *
+     * <p>「无显式分数」须包含落库兜底填入的静态刻度：主落库入口
+     * {@code ConfidenceScoreDefaults.applyBeforePersist} 对缺失分数一律按 verdict 查表补齐
+     * （CANDIDATE→0.45），存量行读回时 confidenceScore 恒非空——只判 null 会让旁路永不生效。</p>
      */
     static boolean isSecretParadigmCandidate(VulnerabilityDTO vuln) {
         return vuln != null
                 && AuditParadigmRouting.isSecretParadigm(vuln.getType())
-                && vuln.getConfidenceScore() == null
+                && hasNoExplicitConfidence(vuln)
                 && vuln.getProofStatus() != null && !vuln.getProofStatus().trim().isEmpty()
                 && FindingVerdict.CANDIDATE == FindingVerdict.resolve(vuln.getProofStatus(), null);
+    }
+
+    /** 置信度是否为「无显式分数」：null，或恰为落库兜底填入的 CANDIDATE 静态刻度（0.45）。 */
+    private static boolean hasNoExplicitConfidence(VulnerabilityDTO vuln) {
+        Double score = vuln.getConfidenceScore();
+        if (score == null) {
+            return true;
+        }
+        double fallback = com.codeaudit.code_audit_backend.audit.cpg.taint.TaintConfidencePolicy
+                .staticVerdictConfidence(FindingVerdict.CANDIDATE);
+        // 落库读回的分数与常量可能有浮点精度差异，按容差比较
+        return Math.abs(score.doubleValue() - fallback) < 1e-6D;
+    }
+
+    /**
+     * 控制范式批量准入旁路（判定与 {@link DefectScreeningPolicy} 同源）。
+     *
+     * <p>控制缺失型候选没有 sink，污点三段论结构性不适用——其 verdict/confidence 只是
+     * 落库兜底刻度，不构成「不值得审」的依据。判定语义在 AI 侧（控制存在性三问），故凡属
+     * 「需 LLM 鉴别的 SAST 候选」一律准入，不看置信度阈值；与展示侧「项目关闭 AI 审计时
+     * 隐藏」共用同一判定（{@code DefectScreeningPolicyTest#展示侧与准入侧判定同源} 锁定不漂移），
+     * 否则会出现「关闭时看不见、开启后也没人审」的静默丢失。仍受 skipAudited 与高级范围
+     * 过滤约束（见 {@link #selectCandidates} 后续过滤链）。</p>
+     */
+    static boolean isControlParadigmCandidate(VulnerabilityDTO vuln) {
+        return vuln != null
+                && DefectScreeningPolicy.requiresLlmScreening(vuln.getType(), vuln.getDiscoverySource());
     }
 
     private static boolean isInconclusiveFinding(VulnerabilityDTO vuln) {
