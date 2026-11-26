@@ -139,7 +139,120 @@ class AuditTargetGrouperTest {
                         Arrays.<VulnerabilityAuditPath>asList(), 20));
     }
 
+    // ── W1（AVUL-SAST-00022004 复发形态整改）：组键入口锚化 ────────────────────
+
+    @Test
+    void entryAnchoredKeyKeepsSameEntryChainsTogether() {
+        AuditTargetGrouper anchored = grouperWith(headAnchorResolver(true));
+        // 两条同入口（avatar）全链、中段不同：锚命中且相同 → 照旧折叠为一组
+        List<AuditTargetGrouper.PathAuditGroup> groups = anchored.groupTargets(Arrays.asList(
+                member(vuln(501L), path(51L, 3, chain(
+                        "com.acme.resource.FileController.avatar(...)V", "m1()V", "sink()V"))),
+                member(vuln(502L), path(52L, 3, chain(
+                        "com.acme.resource.FileController.avatar(...)V", "m2()V", "sink()V")))));
+
+        assertEquals(1, groups.size());
+        assertEquals(2, groups.get(0).size());
+    }
+
+    @Test
+    void differentEntryFullChainsStaySeparateUnderAnchoredKey() {
+        AuditTargetGrouper anchored = grouperWith(headAnchorResolver(true));
+        // avatar 与 upload 两条不同入口全链：锚不同 → 不同组
+        List<AuditTargetGrouper.PathAuditGroup> groups = anchored.groupTargets(Arrays.asList(
+                member(vuln(511L), path(61L, 3, chain(
+                        "com.acme.resource.FileController.avatar(...)V", "m()V", "sink()V"))),
+                member(vuln(512L), path(62L, 3, chain(
+                        "com.acme.resource.FileController.upload(...)V", "m()V", "sink()V")))));
+
+        assertEquals(2, groups.size());
+    }
+
+    @Test
+    void truncatedChainsWithFactsAvailableBecomeSolo() {
+        AuditTargetGrouper anchored = grouperWith(nullAnchorResolver(true));
+        // 整改核心场景（00022004 复发形态）：两条截断链（save → write，无 Controller 节点）
+        // 旧口径下 root/sink 全同会折叠成一组并共享 POC；入口事实可得但链上无命中 → 各自 solo
+        List<AuditTargetGrouper.PathAuditGroup> groups = anchored.groupTargets(Arrays.asList(
+                member(vuln(521L), path(71L, 2, chain(
+                        "com.acme.resource.FileStorageService.save(...)V", "java.nio.file.Files.write(...)V"))),
+                member(vuln(522L), path(72L, 2, chain(
+                        "com.acme.resource.FileStorageService.save(...)V", "java.nio.file.Files.write(...)V")))));
+
+        assertEquals(2, groups.size());
+        for (AuditTargetGrouper.PathAuditGroup group : groups) {
+            assertEquals(1, group.size());
+        }
+    }
+
+    @Test
+    void truncatedChainsFallBackToLegacyKeyWhenFactsUnavailable() {
+        // 事实不可得（清单空/服务缺席/开关关）→ 回落旧口径：同 root/sink 截断链仍折叠成组
+        // （诚实面：无事实不裁决，成本与行为不变）
+        AuditTargetGrouper noFacts = grouperWith(nullAnchorResolver(false));
+        List<AuditTargetGrouper.PathAuditGroup> groups = noFacts.groupTargets(Arrays.asList(
+                member(vuln(531L), path(81L, 2, chain(
+                        "com.acme.resource.FileStorageService.save(...)V", "java.nio.file.Files.write(...)V"))),
+                member(vuln(532L), path(82L, 2, chain(
+                        "com.acme.resource.FileStorageService.save(...)V", "java.nio.file.Files.write(...)V")))));
+
+        assertEquals(1, groups.size());
+    }
+
+    @Test
+    void absentResolverFallsBackToLegacyKey() {
+        // 解析器缺席（未装配）= 整改前行为：同 root/sink 仍成组（既有测试基线回归保障）
+        AuditTargetGrouper legacy = new AuditTargetGrouper(extractor);
+        List<AuditTargetGrouper.PathAuditGroup> groups = legacy.groupTargets(Arrays.asList(
+                member(vuln(541L), path(91L, 2, chain(
+                        "com.acme.resource.FileStorageService.save(...)V", "java.nio.file.Files.write(...)V"))),
+                member(vuln(542L), path(92L, 2, chain(
+                        "com.acme.resource.FileStorageService.save(...)V", "java.nio.file.Files.write(...)V")))));
+
+        assertEquals(1, groups.size());
+    }
+
     // ---- fixtures ----
+
+    /** 带 stub 解析器的组器：available 控制事实可得性，anchorOf 取链首为锚（全链形态）。 */
+    private AuditTargetGrouper grouperWith(ChainEntryAnchorResolver resolver) {
+        AuditTargetGrouper grouper = new AuditTargetGrouper(extractor);
+        grouper.entryAnchorResolver = resolver;
+        return grouper;
+    }
+
+    /** 全链 stub：锚 = 链首节点 logicalSignature（链首即入口的形态，与旧链首口径同值）。 */
+    private static ChainEntryAnchorResolver headAnchorResolver(final boolean available) {
+        return new ChainEntryAnchorResolver() {
+            @Override
+            public boolean entryFactsAvailable(Long projectId) {
+                return available;
+            }
+
+            @Override
+            public String entryAnchorOf(Long projectId, List<CallChainNode> nodes) {
+                if (!available || nodes == null || nodes.isEmpty()) {
+                    return null;
+                }
+                return nodes.get(0).getLogicalSignature();
+            }
+        };
+    }
+
+    /** 截断链 stub：事实可得时也无命中（恒 null）；available=false 模拟清单空/服务缺席。 */
+    private static ChainEntryAnchorResolver nullAnchorResolver(final boolean available) {
+        return new ChainEntryAnchorResolver() {
+            @Override
+            public boolean entryFactsAvailable(Long projectId) {
+                return available;
+            }
+
+            @Override
+            public String entryAnchorOf(Long projectId, List<CallChainNode> nodes) {
+                return null;
+            }
+        };
+    }
 
     private static AuditTargetGrouper.GroupMember member(VulnerabilityDTO vuln, VulnerabilityAuditPath path) {
         return new AuditTargetGrouper.GroupMember(vuln, path, 1);

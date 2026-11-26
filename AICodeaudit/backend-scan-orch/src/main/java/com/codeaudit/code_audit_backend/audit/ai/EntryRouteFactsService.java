@@ -119,6 +119,25 @@ public class EntryRouteFactsService {
         }
     }
 
+    /**
+     * 项目入口清单是否非空（缓存索引口径，文件锚与类锚任一非空即可得）。
+     * 供链路入口锚解析（AVUL-SAST-00022004 复发形态整改 W1）判「事实可得」：
+     * 清单空 = 无事实可区分入口，组键/派生守门回落旧口径（诚实面：无事实不裁决）。
+     */
+    public boolean hasEntries(Long projectId) {
+        if (projectId == null) {
+            return false;
+        }
+        try {
+            CachedIndex indexes = indexesFor(projectId);
+            return !indexes.fileIndex.isEmpty() || !indexes.classIndex.isEmpty();
+        } catch (Exception e) {
+            log.warn("[PocRouteConsistency] 入口清单可得性判定失败 projectId={} reason={}",
+                    projectId, e.getMessage());
+            return false;
+        }
+    }
+
     private List<RouteFact> lookup(Long projectId, String file, String methodName) {
         if (!StringUtils.hasText(file) || !StringUtils.hasText(methodName)) {
             return Collections.emptyList();

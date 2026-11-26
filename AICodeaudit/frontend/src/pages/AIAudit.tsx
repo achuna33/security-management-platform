@@ -3,7 +3,7 @@ import DebriefModal from '../components/DebriefModal';
 import BatchReportModal from '../components/BatchReportModal';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
-import { Button, Drawer, Input, Modal, Select, Space, Spin, Tag, Typography, message as antdMessage } from 'antd';
+import { Button, Drawer, Input, Modal, Select, Space, Tag, Typography, message as antdMessage } from 'antd';
 import HoverExpandAlert from '../components/HoverExpandAlert';
 import AiAuditLogsPanel from './settings/AiAuditLogsPanel';
 import { canViewAiAuditLogs } from '../utils/authz';
@@ -19,8 +19,7 @@ import {
   ThunderboltOutlined,
   ArrowLeftOutlined,
 } from '@ant-design/icons';
-import { get, post, del, patch, createAuthEventSource, getToken } from '../utils/api';
-import { formatStepMs } from '../utils/executionSteps';
+import { get, post, del, patch, createAuthEventSource } from '../utils/api';
 import { hasMenu } from '../utils/authz';
 import { useHitDefectsAudit, type HitDefectsDonePayload } from '../hooks/useHitDefectsAudit';
 import ChatSessionPanel, { type ChatSessionSummary } from '../components/ChatSessionPanel';
@@ -28,76 +27,22 @@ import BatchExecutionPanel from '../components/BatchExecutionPanel';
 import BatchAuditSessionView from '../components/BatchAuditSessionView';
 import PatrolSessionView from '../components/entryPatrol/PatrolSessionView';
 import DualTrackSummaryStrip from '../components/entryPatrol/DualTrackSummaryStrip';
-import VulnFindingsTable, { type VulnScriptResult } from '../components/VulnFindingsTable';
-import ReactMarkdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
+import type { VulnScriptResult } from '../components/VulnFindingsTable';
 import { useThemeTokens } from '../hooks/useThemeTokens';
 import { createStreamBuffer } from '../hooks/useStreamFlush';
-import LazyDetails from '../components/LazyDetails';
-import { buildAiAuditGlobalCss, buildAiAuditTokens, type AiAuditTokens } from '../themes/aiAuditStyles';
+import ChatVirtualMessageList, { CHAT_LIST_FIRST_INDEX_BASE } from '../components/chat/ChatVirtualMessageList';
+import {
+  createIncrementalNoiseFilter,
+  isModelFailureText,
+  stripWorkflowNoise,
+} from '../utils/chatMessage';
+import type { ChatMessage, ToolTraceEntry } from '../types/chatMessage';
+import { buildAiAuditGlobalCss, buildAiAuditTokens } from '../themes/aiAuditStyles';
 
-/** 过滤上游流式控制事件名（历史遗留 Dify 命名，兼容旧记录） */
-const WORKFLOW_NOISE_RE = /(?:workflow_started|workflow_finished|node_started|node_finished|message_end)+/gi;
-function stripWorkflowNoise(text: string): string {
-  const cleaned = text.replace(WORKFLOW_NOISE_RE, '');
-  return cleaned.trim();
-}
-
-function isModelFailureText(text: string | null | undefined): boolean {
-  if (!text) return false;
-  const t = text.trim();
-  if (!t) return false;
-  return (
-    t.includes('工作流执行失败') ||
-    t.includes('没有可用的模型供应商') ||
-    t.includes('模型供应商 API Key') ||
-    t.includes('模型供应商额度不足') ||
-    t.includes('指定的模型不存在') ||
-    t.includes('模型不存在') ||
-    t.includes('模型调用触发限流') ||
-    t.includes('Dify 工作流执行失败') ||
-    t.includes('模型未返回有效内容') ||
-    /has no provider supported/i.test(t) ||
-    /PluginInvokeError/i.test(t)
-  );
-}
-
-/** 模型类错误对最终用户的指引（配置入口在项目配置页，本页无配置能力） */
-const MODEL_FAILURE_GUIDE = '请到「应用列表 → 目标系统 → 项目配置 → 扫描策略」检查审计/RAG 模型绑定后，在下方输入框重试。';
-
-// ── 长内容惰性渲染（内存整改 C1，见《开发设计方案-前端大内容内存崩溃整改.md》§3.3）────
-// 内嵌缺陷审计会把完整 prompt/answer 写进消息（数据不截断），但 DOM 若随之线性膨胀
-// 即崩溃主因——超阈值消息默认只挂载预览，首次展开才全文渲染，收起即释放 DOM。
-const LAZY_CONTENT_THRESHOLD = 6 * 1024;
-const LAZY_PREVIEW_CHARS = 2048;
+// 长内容惰性渲染（LazyContent）与消息行（ChatMessageRow）已抽至 components/chat/*；
+// 消息共享类型在 types/chatMessage.ts，纯函数在 utils/chatMessage.ts。
 /** 历史分页页大小（P1）：首屏只拉最近一页，更早的按需 prepend */
 const CHAT_HISTORY_PAGE_SIZE = 50;
-
-const LazyContent: React.FC<{ text: string; theme: AiAuditTokens; isStreaming?: boolean }> = ({ text, theme, isStreaming }) => {
-  const [expanded, setExpanded] = useState(false);
-  // 流式气泡始终直出（正在打字的内容不宜折叠；写放大已由 SSE 合帧节流控制）
-  if (isStreaming || text.length <= LAZY_CONTENT_THRESHOLD) {
-    return (
-      <div className="audit-markdown">
-        <ReactMarkdown remarkPlugins={[remarkGfm]}>{text}</ReactMarkdown>
-      </div>
-    );
-  }
-  return (
-    <>
-      <div className="audit-markdown">
-        <ReactMarkdown remarkPlugins={[remarkGfm]}>{expanded ? text : `${text.slice(0, LAZY_PREVIEW_CHARS)}\n\n…（预览截断）`}</ReactMarkdown>
-      </div>
-      <Button
-        size="small"
-        style={{ height: 24, fontSize: 11, marginTop: 6, color: theme.accent, borderColor: theme.borderSub }}
-        onClick={() => setExpanded((v) => !v)}
-      >
-        {expanded ? '收起完整内容' : `展开完整内容（共 ${text.length.toLocaleString()} 字符）`}
-      </Button>
-    </>
-  );
-};
 
 // ── 类型 ─────────────────────────────────────────────────────────────────────
 type SystemOption = { id: number; systemName: string };
@@ -111,77 +56,8 @@ type AiAuditIncomingSystemInfo = {
   sastSummary?: { total?: number; high?: number; medium?: number; low?: number };
 };
 type DefectsApiResponse = { total: number; defects: Array<{ severity?: string }> };
-/** chat Agent 工具循环轨迹项（SSE tool 事件实时 upsert / 历史行 toolTrace 字段回放） */
-type ToolTraceEntry = {
-  seq: number;
-  turn?: number;
-  tool: string;
-  args?: string;
-  status: 'running' | 'done' | 'error';
-  durationMs?: number;
-  error?: string;
-};
-type ChatMessage = {
-  id: string;
-  /** 后端消息行 id（complete 事件 message_id / 历史行 id）：消息级能力（技能产物下载）的定位键 */
-  backendId?: number;
-  role: 'user' | 'assistant';
-  category?: 'prompt' | 'response' | 'progress' | 'system' | 'error';
-  content: string;
-  thinking?: string;
-  timestamp: string;
-  /** Agent 循环工具轨迹（chat-agent-loop 开启时本轮回复调用过的工具及其状态/耗时） */
-  toolTrace?: ToolTraceEntry[];
-  /** 对话技能命中（SSE skill_hit 事件回传 / 历史行 skillHit 字段；本轮回复被注入了对应技能规则段） */
-  skillHit?: {
-    skillIds: string[];
-    skills: Array<{ id: string; name: string; version?: string }>;
-    matchedKeywords: string[];
-    dataContexts?: string[];
-    scriptResult?: VulnScriptResult;
-    /** 消息级产物摘要（脚本声明 data.export 时存在）：完整 CSV 报告可经消息 id 下载 */
-    export?: { filename?: string; rows?: number };
-  };
-  modelSnapshot?: {
-    llmModelAudit?: string | null;
-    llmModelAuditProvider?: string | null;
-    llmModelRag?: string | null;
-    llmModelRagProvider?: string | null;
-  };
-};
 
 type ChatScene = 'audit_chat' | 'stream_chat' | 'defect_audit' | 'all';
-
-/** Agent 工具卡片展示元数据（未登记工具按通用 🔧 样式兜底） */
-const TOOL_CARD_META: Record<string, { icon: string; label: string }> = {
-  rag_search: { icon: '📚', label: '知识库检索' },
-  get_project_context: { icon: '📦', label: '读取项目数据' },
-  list_findings: { icon: '🗂️', label: '查询漏洞台账' },
-  get_current_model: { icon: '🤖', label: '查询当前模型' },
-};
-
-/** 消息级技能产物下载：后端把脚本声明的 data.export 渲染成完整 CSV（BOM/分节），鉴权 fetch + blob 落地 */
-const downloadSkillExport = async (backendId: number, fallbackName?: string) => {
-  try {
-    const response = await fetch(`/api/ai-audit/chat/messages/${backendId}/skill-export`, {
-      headers: { Authorization: `Bearer ${getToken() || ''}` },
-    });
-    if (!response.ok) throw new Error(response.status === 404 ? '该消息无完整产物（脚本未声明导出）' : '导出失败');
-    const disposition = response.headers.get('Content-Disposition') || '';
-    const named = disposition.match(/filename="([^"]+)"/);
-    const blob = await response.blob();
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = named?.[1] || fallbackName || `skill-export-${new Date().toISOString().slice(0, 10)}.csv`;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    URL.revokeObjectURL(url);
-  } catch (err) {
-    antdMessage.error(err instanceof Error ? err.message : '导出失败');
-  }
-};
 
 // ── 工具 ─────────────────────────────────────────────────────────────────────
 const normalizeSystems = (payload: unknown): SystemOption[] => {
@@ -207,34 +83,6 @@ const nowHHMM = () => {
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 };
 
-const THINK_OPEN_TAG = '<think>';
-const THINK_CLOSE_TAG = '</think>';
-
-type ParsedThink = { content: string; thinking?: string; thinkClosed: boolean };
-const parseThinkFromContent = (rawContent: string, explicitThinking?: string): ParsedThink => {
-  let content = rawContent || '';
-  const thinkingParts: string[] = [];
-  content = content.replace(/<think>([\s\S]*?)<\/think>/g, (_, inner: string) => {
-    if (inner.trim()) thinkingParts.push(inner.trim());
-    return '';
-  });
-  let thinkClosed = true;
-  const openIndex = content.lastIndexOf(THINK_OPEN_TAG);
-  if (openIndex >= 0) {
-    const thoughtTail = content.slice(openIndex + THINK_OPEN_TAG.length);
-    if (thoughtTail.trim()) thinkingParts.push(thoughtTail.trim());
-    content = content.slice(0, openIndex);
-    thinkClosed = false;
-  }
-  if (explicitThinking?.trim()) thinkingParts.unshift(explicitThinking.trim());
-  const mergedThinking = thinkingParts.join('\n').trim();
-  return {
-    content: content.replaceAll(THINK_OPEN_TAG, '').replaceAll(THINK_CLOSE_TAG, '').trim(),
-    thinking: mergedThinking || undefined,
-    thinkClosed: thinkClosed || !mergedThinking,
-  };
-};
-
 const WELCOME_MSG: ChatMessage = {
   id: 'welcome',
   role: 'assistant',
@@ -243,10 +91,6 @@ const WELCOME_MSG: ChatMessage = {
 };
 
 // ── 小组件 ─────────────────────────────────────────────────────────────
-const Dot = ({ color }: { color: string }) => (
-  <span style={{ display: 'inline-block', width: 6, height: 6, borderRadius: '50%', background: color, flexShrink: 0 }} />
-);
-
 const Pill = ({
   className = '',
   children,
@@ -486,25 +330,14 @@ const AIAudit: React.FC = () => {
   /** hit-defects 流式缓冲：避免 message_complete 与下一轮 thinking_start 竞态导致内容丢失 */
   const defectStreamContentRef = useRef('');
   const defectStreamThinkingRef = useRef('');
+  /** 内嵌缺陷审计的流式噪声过滤（整改 ②）：增量折叠，替代「每 chunk 对累积全文重跑全局正则」的 O(L²) */
+  const defectNoiseFilterRef = useRef<ReturnType<typeof createIncrementalNoiseFilter> | null>(null);
+  if (defectNoiseFilterRef.current == null) defectNoiseFilterRef.current = createIncrementalNoiseFilter();
   const [streamDetailExpanded, setStreamDetailExpanded] = useState(false);
   const streamDetailExpandedRef = useRef(false);
-  const chatScrollRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
-  const shouldAutoScrollRef = useRef(true);
-
-  useEffect(() => {
-    const el = chatScrollRef.current;
-    if (!el) return;
-    const onScroll = () => { shouldAutoScrollRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80; };
-    onScroll();
-    el.addEventListener('scroll', onScroll);
-    return () => el.removeEventListener('scroll', onScroll);
-  }, []);
-
-  useEffect(() => {
-    const el = chatScrollRef.current;
-    if (el && shouldAutoScrollRef.current) el.scrollTop = el.scrollHeight;
-  }, [messages, streamingContent, streamingThinking]);
+  /** 虚拟列表 prepend 锚（整改 ③）：数据首项绝对序号，「加载更早消息」时按新增条数递减（Virtuoso 要求保持正数，从大基数起步） */
+  const [historyFirstIndex, setHistoryFirstIndex] = useState(CHAT_LIST_FIRST_INDEX_BASE);
 
   const userId = useMemo(() => {
     const uid = systemInfo?.userId;
@@ -530,9 +363,11 @@ const AIAudit: React.FC = () => {
       const category = typeof item?.category === 'string'
         ? (item.category as ChatMessage['category'])
         : (role === 'assistant' && isModelFailureText(content) ? 'error' : undefined);
+      // id 必须跨刷新稳定（虚拟列表按 id 作 item key；Date.now() 会导致历史刷新后整表重挂载）
+      const backendId = typeof item?.id === 'number' ? item.id : undefined;
       return {
-        id: `h-${idx}-${String(item?.id ?? Date.now())}`,
-        backendId: typeof item?.id === 'number' ? item.id : undefined,
+        id: backendId != null ? `h-${backendId}` : `h-idx-${idx}`,
+        backendId,
         role,
         category,
         content,
@@ -620,6 +455,9 @@ const AIAudit: React.FC = () => {
       const mapped = history.length > 0 ? mapHistoryToMessages(history) : [];
       const localActive = lastLocalMessageAtRef.current > requestStartedAt;
       if (!force && (isBusy() || localActive)) return;
+      // 整体替换式刷新（非 prepend；通过上方 busy/本地活跃守卫后才到达）：
+      // 虚拟列表 prepend 锚同步回到基数，与被替换的消息数组保持一致
+      setHistoryFirstIndex(CHAT_LIST_FIRST_INDEX_BASE);
       // 未确认兜底合并：本轮回复/错误尚未落库（异常收口/连接中断/后台仍在跑）时，
       // 历史刷新保留本地已流出的内容；后端一旦补上对应记录（含后台慢跑完成后的落库），
       // 本地兜底让位，避免重复展示。
@@ -681,6 +519,7 @@ const AIAudit: React.FC = () => {
       if (chatHistoryReqSeqRef.current !== reqSeq) return;
       if (force && !isBusy()) {
         setMessages([WELCOME_MSG]);
+        setHistoryFirstIndex(CHAT_LIST_FIRST_INDEX_BASE);
         setConversationId(null);
         lastLocalMessageAtRef.current = 0;
       }
@@ -693,7 +532,8 @@ const AIAudit: React.FC = () => {
 
   /**
    * 加载更早消息（P1 分页 prepend）：按 backendId 去重后前插；
-   * 保持滚动锚点（prepend 会把内容向下推，记录前后 scrollHeight 差值补偿）。
+   * 滚动锚点由虚拟列表的 firstItemIndex 锚定（prepend 时递减，Virtuoso 自动
+   * 保持视口稳定——替代原 scrollHeight 差值手动补偿）。
    */
   const loadEarlierMessages = useCallback(async () => {
     if (loadingEarlier) return;
@@ -720,22 +560,19 @@ const AIAudit: React.FC = () => {
       }
       historyPageRef.current = nextPage;
       setHistoryHasMore(Boolean(data?.hasMore));
-      const el = chatScrollRef.current;
-      const prevHeight = el?.scrollHeight ?? 0;
-      setMessages((prev) => {
-        const existKeys = new Set(prev.map((m) => (m.backendId != null ? `b:${m.backendId}` : m.id)));
-        const fresh = mapped.filter((m) => !existKeys.has(m.backendId != null ? `b:${m.backendId}` : m.id));
-        return fresh.length > 0 ? [...fresh, ...prev] : prev;
-      });
-      window.requestAnimationFrame(() => {
-        if (el) el.scrollTop += el.scrollHeight - prevHeight;
-      });
+      const existKeys = new Set(messages.map((m) => (m.backendId != null ? `b:${m.backendId}` : m.id)));
+      const fresh = mapped.filter((m) => !existKeys.has(m.backendId != null ? `b:${m.backendId}` : m.id));
+      if (fresh.length > 0) {
+        setMessages((prev) => [...fresh, ...prev]);
+        // prepend 锚递减：虚拟列表据此保持视口不跳动
+        setHistoryFirstIndex((v) => v - fresh.length);
+      }
     } catch {
       antdMessage.error('加载更早消息失败');
     } finally {
       setLoadingEarlier(false);
     }
-  }, [loadingEarlier, chatSceneView, userId, resolvedSystemId, resolvedProjectId, mapHistoryToMessages]);
+  }, [loadingEarlier, chatSceneView, userId, resolvedSystemId, resolvedProjectId, mapHistoryToMessages, messages]);
 
   const handleSend = useCallback(() => {
     if (chatSceneView !== 'audit_chat') {
@@ -777,11 +614,24 @@ const AIAudit: React.FC = () => {
     let currentSkillHit: ChatMessage['skillHit'];
     // 本轮流式期间的 Agent 工具轨迹（SSE tool 事件 upsert → finalize 时转挂到最终消息）
     let currentToolTrace: ToolTraceEntry[] = [];
+    // 工具轨迹合帧（整改 ④）：Agent 循环 running→done 事件成对密集到达，逐事件
+    // setState 会放大整列表重渲染；攒 120ms 一次提交（finalize 前清表防迟到回写）
+    let toolTraceTimer: number | null = null;
+    const scheduleToolTraceCommit = () => {
+      if (toolTraceTimer != null) return;
+      toolTraceTimer = window.setTimeout(() => {
+        toolTraceTimer = null;
+        setStreamingToolTrace([...currentToolTrace]);
+      }, 120);
+    };
     // complete 事件回传的落库消息 id（消息级产物下载立即可用，不必等历史刷新）
     let backendMessageId: number | undefined;
     // 流式合帧缓冲（内存整改 C2）：thinking/answer chunk 批量应用，避免每 chunk 触发
     // setState → ReactMarkdown 整段重解析的写放大；finalize 前强制 flush 保证零丢帧
     type StreamOp = { kind: 'thinking' | 'answer' | 'full'; text: string };
+    // 流式噪声过滤增量化（整改 ②）：只对新增片段跑正则，替代「每帧对累积全文重跑
+    // 全局替换」的 O(L²)；finalize 折叠残余，最终文本与全量清洗逐字节一致
+    const noiseFilter = createIncrementalNoiseFilter();
     const streamBuf = createStreamBuffer<StreamOp>((ops) => {
       if (ops.length === 0) return;
       let thinkingDelta = '';
@@ -794,9 +644,9 @@ const AIAudit: React.FC = () => {
       }
       if (thinkingDelta) setStreamingThinking((prev) => (prev ?? '') + thinkingDelta);
       if (fullText != null) {
-        setStreamingContent(stripWorkflowNoise(fullText));
+        setStreamingContent(noiseFilter.replace(fullText));
       } else if (answerDelta) {
-        setStreamingContent((prev) => stripWorkflowNoise((prev ?? '') + answerDelta));
+        setStreamingContent(noiseFilter.push(answerDelta));
       }
     });
     const finalizeOnce = (opts?: { errorText?: string }) => {
@@ -805,6 +655,12 @@ const AIAudit: React.FC = () => {
       // 收口前冲刷合帧缓冲：残余 chunk 先落 streaming state，再由下方嵌套读取捕获
       streamBuf.flush();
       streamBuf.dispose();
+      if (toolTraceTimer != null) {
+        window.clearTimeout(toolTraceTimer);
+        toolTraceTimer = null;
+      }
+      // 增量噪声过滤收口：折叠残余 overlap，下方嵌套读取拿到与全量清洗一致的结果
+      setStreamingContent(noiseFilter.finalize());
       sendingRef.current = false;
       setStreamingContent((finalContent) => {
         setStreamingThinking((finalThinking) => {
@@ -930,7 +786,7 @@ const AIAudit: React.FC = () => {
           ...currentToolTrace.filter((t) => t.seq !== seq),
           entry,
         ].sort((a, b) => a.seq - b.seq);
-        setStreamingToolTrace(currentToolTrace);
+        scheduleToolTraceCommit();
       } catch {}
     });
     es.addEventListener('complete', (e) => { try { const d = JSON.parse((e as MessageEvent).data); if (d.conversation_id) setConversationId(d.conversation_id); if (typeof d.session_id === 'number') applyActiveSessionId(d.session_id); if (typeof d.message_id === 'number') backendMessageId = d.message_id; } catch {} finalizeOnce(); });
@@ -962,58 +818,12 @@ const AIAudit: React.FC = () => {
     activeChatFinalizeRef.current?.();
   }, []);
 
-  /** Agent 工具轨迹卡片（流式/历史共用视觉语言：running 蓝 spinner → done 绿 ✓+时长 → error 红 ✗） */
-  const renderToolTrace = (entries: ToolTraceEntry[]) => (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginBottom: 8 }}>
-      {entries.map((entry) => {
-        const meta = TOOL_CARD_META[entry.tool] ?? { icon: '🔧', label: entry.tool };
-        const isRunning = entry.status === 'running';
-        const isDone = entry.status === 'done';
-        const tone = isRunning ? '#1677ff' : isDone ? '#52c41a' : '#ff4d4f';
-        return (
-          <LazyDetails
-            key={entry.seq}
-            style={{
-              border: `1px solid ${isRunning ? 'rgba(22,119,255,0.45)' : T.borderSub}`,
-              borderLeft: `2px solid ${tone}`,
-              borderRadius: T.radius,
-              background: T.bgSurface,
-              padding: '4px 10px',
-              fontSize: 11,
-              fontFamily: T.fontMono,
-            }}
-            summary={(
-              <>
-                <span style={{ fontSize: 12 }}>{meta.icon}</span>
-                <span style={{ color: T.text, fontWeight: 600 }}>{meta.label}</span>
-                {entry.args && entry.args !== '{}' && (
-                  <span style={{ color: T.textMuted, opacity: 0.75, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 320 }}>
-                    {entry.args}
-                  </span>
-                )}
-                <span style={{ marginLeft: 'auto', display: 'inline-flex', alignItems: 'center', gap: 6, color: tone }}>
-                  {isRunning && <Spin size="small" />}
-                  {isDone && <span>✓ {formatStepMs(entry.durationMs)}</span>}
-                  {entry.status === 'error' && <span title={entry.error}>✗ 失败</span>}
-                </span>
-              </>
-            )}
-            summaryStyle={{ display: 'flex', alignItems: 'center', gap: 8 }}
-          >
-            {(entry.args || entry.error) && (
-              <div style={{ marginTop: 6, whiteSpace: 'pre-wrap', wordBreak: 'break-all', color: T.textSub, lineHeight: 1.6 }}>
-                {entry.args && <div>参数：{entry.args}</div>}
-                {entry.error && <div style={{ color: '#ff4d4f' }}>错误：{entry.error}</div>}
-              </div>
-            )}
-          </LazyDetails>
-        );
-      })}
-    </div>
-  );
-
   const flushDefectStreamToMessages = useCallback(() => {
-    const content = defectStreamContentRef.current;
+    // 增量噪声过滤收口（整改 ②）：折叠残余与全量清洗一致后落消息；
+    // 随即 reset——多轮审计（补码/修复轮）下一轮 flush 不得复读上一轮已折叠文本
+    const filter = defectNoiseFilterRef.current;
+    const content = filter ? filter.finalize() : defectStreamContentRef.current;
+    filter?.reset();
     const thinking = defectStreamThinkingRef.current;
     defectStreamContentRef.current = '';
     defectStreamThinkingRef.current = '';
@@ -1097,6 +907,7 @@ const AIAudit: React.FC = () => {
         flushDefectStreamToMessages();
         defectStreamContentRef.current = '';
         defectStreamThinkingRef.current = '';
+        defectNoiseFilterRef.current?.reset();
         setStreamingThinking('');
         setStreamingContent('');
         setIsSending(true);
@@ -1106,7 +917,8 @@ const AIAudit: React.FC = () => {
         setStreamingThinking(defectStreamThinkingRef.current);
       },
       onAnswer: (chunk) => {
-        const next = stripWorkflowNoise(defectStreamContentRef.current + chunk);
+        // 增量噪声过滤（整改 ②）：每 chunk 只清洗新增片段，替代对累积全文重跑正则
+        const next = defectNoiseFilterRef.current?.push(chunk) ?? '';
         defectStreamContentRef.current = next;
         setStreamingContent(next);
       },
@@ -1197,6 +1009,7 @@ const AIAudit: React.FC = () => {
       chatBusyRef.current.hitDefects = false;
       defectStreamContentRef.current = '';
       defectStreamThinkingRef.current = '';
+      defectNoiseFilterRef.current?.reset();
       setStreamingContent(null);
       setStreamingThinking(null);
       setStreamingSkillHit(undefined);
@@ -1408,225 +1221,44 @@ const AIAudit: React.FC = () => {
     window.requestAnimationFrame(() => inputRef.current?.focus());
   }, []);
 
-  // ── 消息渲染 ─────────────────────────────────────────────────────────
-  const renderBubble = (msg: ChatMessage, isStreaming = false) => {
-    const isUser = msg.role === 'user';
-    const parsed = parseThinkFromContent(msg.content, msg.thinking);
-    const showThinking = Boolean(parsed.thinking);
-    const thinkingOpen = isStreaming && showThinking && !parsed.thinkClosed;
+  // ── 消息渲染（整改 ①③：memo 行组件 + 虚拟列表）───────────────────────
+  /** 错误气泡「重试」回填：最近失败提问优先，历史错误兜底取会话内最后一条用户消息 */
+  const lastUserPromptText = useMemo(() => {
+    for (let i = visibleMessages.length - 1; i >= 0; i -= 1) {
+      const m = visibleMessages[i];
+      if (m.role === 'user' && m.content.trim()) return m.content;
+    }
+    return undefined;
+  }, [visibleMessages]);
+  const retryPromptText = lastFailedPrompt ?? lastUserPromptText;
+  const handleRetryFill = useCallback((text: string) => {
+    setInputValue(text);
+    window.requestAnimationFrame(() => inputRef.current?.focus());
+  }, []);
 
-    const categoryDot =
-      msg.category === 'error' ? T.red :
-      msg.category === 'prompt' ? T.blue :
-      msg.category === 'response' ? T.green :
-      msg.category === 'progress' ? T.orange :
-      msg.category === 'system' ? T.textMuted : 'transparent';
-
-    const isErrorMsg = !isUser && msg.category === 'error';
-    const modelFailure = isErrorMsg && isModelFailureText(parsed.content);
-
-    const roleLabel = isUser ? 'you' : 'audit';
-    const modelMeta: string[] = [];
-    const pushModelMeta = (label: string, model?: string | null, provider?: string | null) => {
-      const name = model?.trim();
-      if (!name) return;
-      const vendor = provider?.trim();
-      modelMeta.push(vendor ? `${label}: ${name} (${vendor})` : `${label}: ${name}`);
+  /** 流式/等待占位尾部项（合入虚拟列表数据，参与窗口化与贴底跟随） */
+  const streamingBubbleActive = streamingContent !== null || streamingThinking !== null || streamingToolTrace.length > 0;
+  const pendingBubbleActive = isSending && streamingContent === null && streamingThinking === null && streamingToolTrace.length === 0;
+  const streamingMsg = useMemo<ChatMessage | null>(() => {
+    if (!streamingBubbleActive) return null;
+    return {
+      id: 'streaming',
+      role: 'assistant',
+      content: streamingContent ?? '',
+      thinking: streamingThinking ?? undefined,
+      skillHit: streamingSkillHit,
+      toolTrace: streamingToolTrace.length > 0 ? streamingToolTrace : undefined,
+      timestamp: nowHHMM(),
     };
-    pushModelMeta('审计模型', msg.modelSnapshot?.llmModelAudit, msg.modelSnapshot?.llmModelAuditProvider);
-    pushModelMeta('RAG 模型', msg.modelSnapshot?.llmModelRag, msg.modelSnapshot?.llmModelRagProvider);
-
-    // 内容卡片仅在确有内容（thinking/正文/模型快照/错误）时渲染，杜绝空白卡片
-    const showCard = showThinking || modelMeta.length > 0 || Boolean(parsed.content) || isErrorMsg;
-
-    return (
-      <div key={msg.id} className={`audit-message-row ${isUser ? 'is-user' : ''}`}>
-        <div className="audit-message-badge">
-          <div
-            title={isUser ? '我们发送' : 'AI 审计回复'}
-            style={{
-              minWidth: 42,
-              height: 22,
-              padding: '0 9px',
-              borderRadius: 999,
-              background: isUser ? T.accentDim : T.bgSurface,
-              border: `1px solid ${isUser ? T.accent : T.borderSub}`,
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-            }}
-          >
-            <span
-              style={{
-                fontSize: 9,
-                fontFamily: T.fontMono,
-                fontWeight: 700,
-                letterSpacing: '0.06em',
-                color: isUser ? T.text : T.textSub,
-                textTransform: 'lowercase',
-              }}
-            >
-              {roleLabel}
-            </span>
-          </div>
-        </div>
-
-        <div className={`audit-message-body ${isUser ? 'is-user' : ''}`}>
-          <div className="audit-message-meta">
-            {msg.category && <Dot color={categoryDot} />}
-            <span
-              style={{
-                fontSize: 10,
-                fontFamily: T.fontMono,
-                fontWeight: 600,
-                letterSpacing: '0.06em',
-                color: isUser ? T.textSub : T.textMuted,
-                textTransform: 'lowercase',
-              }}
-            >
-              {roleLabel}
-            </span>
-            <span style={{ fontSize: 10, fontFamily: T.fontMono, color: T.textMuted, opacity: 0.55 }}>{msg.timestamp}</span>
-          </div>
-
-          {!isUser && msg.skillHit && msg.skillHit.skills.length > 0 && (
-            <div
-              title={`本轮回复已注入命中的审计技能规则段（命中关键词：${msg.skillHit.matchedKeywords.join('、') || '—'}）${msg.skillHit.dataContexts && msg.skillHit.dataContexts.length > 0 ? `；已注入项目数据：${msg.skillHit.dataContexts.join('、')}` : ''}；明细见项目「AI 审计日志」`}
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 6,
-                marginBottom: 6,
-                padding: '2px 10px',
-                borderRadius: 999,
-                border: `1px solid ${T.accent}`,
-                background: T.accentDim,
-                fontSize: 11,
-                fontFamily: T.fontMono,
-                color: T.text,
-                cursor: 'default',
-              }}
-            >
-              <ThunderboltOutlined style={{ color: T.accent, fontSize: 11 }} />
-              <span>
-                已命中技能：{msg.skillHit.skills.map((s) => s.name || s.id).join(' / ')}
-              </span>
-            </div>
-          )}
-
-          {!isUser && msg.skillHit?.scriptResult && (
-            <VulnFindingsTable
-              result={msg.skillHit.scriptResult}
-              theme={T}
-              exportInfo={msg.skillHit.export}
-              onDownload={msg.skillHit.export && msg.backendId != null
-                ? () => void downloadSkillExport(msg.backendId as number, msg.skillHit?.export?.filename)
-                : undefined}
-            />
-          )}
-
-          {!isUser && msg.toolTrace && msg.toolTrace.length > 0 && renderToolTrace(msg.toolTrace)}
-
-          {showCard && (
-          <div className={`audit-message-card ${isUser ? 'is-user' : ''} ${msg.category ? `is-${msg.category}` : ''}`}>
-            {showThinking && (
-              <LazyDetails
-                open={thinkingOpen}
-                style={{ marginBottom: 10 }}
-                summary={thinkingOpen ? '▾ thinking...' : '▸ show thinking'}
-                summaryStyle={{
-                  fontSize: 10,
-                  color: T.textMuted,
-                  fontFamily: T.fontMono,
-                  letterSpacing: '0.05em',
-                }}
-              >
-                <pre className="audit-message-thinking">
-                  {parsed.thinking}
-                </pre>
-              </LazyDetails>
-            )}
-            <div
-              style={{
-                fontSize: 13,
-                lineHeight: 1.75,
-                whiteSpace: 'pre-wrap',
-                wordBreak: 'break-word',
-                fontFamily: T.fontSans,
-                color: isUser ? T.textSub : T.text,
-              }}
-            >
-              {modelMeta.length > 0 && (
-                <div
-                  style={{
-                    marginBottom: 10,
-                    padding: '8px 10px',
-                    borderRadius: T.radius,
-                    background: T.bgPanel,
-                    border: `1px solid ${T.borderSub}`,
-                    fontSize: 11,
-                    lineHeight: 1.65,
-                    color: T.textMuted,
-                    fontFamily: T.fontMono,
-                    whiteSpace: 'pre-wrap',
-                  }}
-                >
-                  {modelMeta.join('\n')}
-                </div>
-              )}
-              {isErrorMsg ? (
-                <>
-                  <div style={{ fontWeight: 700, color: T.red, marginBottom: 6 }}>
-                    {modelFailure ? 'AI 审计模型当前不可用' : '请求出错'}
-                  </div>
-                  {modelFailure && (
-                    <div style={{ fontSize: 12, color: T.textSub, marginBottom: 8, lineHeight: 1.7 }}>
-                      {MODEL_FAILURE_GUIDE}
-                    </div>
-                  )}
-                  <LazyDetails
-                    style={{ marginBottom: 8 }}
-                    summary="▸ 技术详情"
-                    summaryStyle={{
-                      fontSize: 10,
-                      color: T.textMuted,
-                      fontFamily: T.fontMono,
-                      letterSpacing: '0.05em',
-                    }}
-                  >
-                    <pre className="audit-message-thinking">{parsed.content}</pre>
-                  </LazyDetails>
-                  {!isStreaming && (() => {
-                    // 本轮失败记住的原文优先；历史错误兜底取会话里最后一条用户提问
-                    const retryText = lastFailedPrompt
-                      ?? [...visibleMessages].reverse().find((m) => m.role === 'user' && m.content.trim())?.content;
-                    if (!retryText?.trim()) return null;
-                    return (
-                      <Button
-                        size="small"
-                        style={{ height: 26, fontSize: 12 }}
-                        onClick={() => {
-                          setInputValue(retryText);
-                          window.requestAnimationFrame(() => inputRef.current?.focus());
-                        }}
-                      >
-                        重试（回填输入框）
-                      </Button>
-                    );
-                  })()}
-                </>
-              ) : (
-                <>
-                  <LazyContent text={parsed.content} theme={T} isStreaming={isStreaming} />
-                  {isStreaming && <span className="cursor-blink" />}
-                </>
-              )}
-            </div>
-          </div>)}
-        </div>
-      </div>
-    );
-  };
+  }, [streamingBubbleActive, streamingContent, streamingThinking, streamingSkillHit, streamingToolTrace]);
+  const pendingMsg = useMemo<ChatMessage | null>(
+    () => (pendingBubbleActive ? { id: 'pending', role: 'assistant', content: '', timestamp: nowHHMM() } : null),
+    [pendingBubbleActive]
+  );
+  const chatListItems = useMemo(() => {
+    const tail = streamingMsg ?? pendingMsg;
+    return tail ? [...visibleMessages, tail] : visibleMessages;
+  }, [visibleMessages, streamingMsg, pendingMsg]);
 
   // ── 批量审计动态会话 ────────────────────────────────────────────────────
   /** 当前选中会话为 batch_audit:{jobId} 时，消息区切换为批次过程视图（进度/思考流/工具调用） */
@@ -1909,62 +1541,29 @@ const AIAudit: React.FC = () => {
                 </div>
               )}
 
-              <div ref={chatScrollRef} className="audit-message-list audit-scroll">
-                {historyHasMore && (
-                  <div style={{ display: 'flex', justifyContent: 'center', padding: '6px 0 10px' }}>
-                    <Button
-                      size="small"
-                      loading={loadingEarlier}
-                      style={{ height: 26, fontSize: 12, color: T.textSub, borderColor: T.borderSub }}
-                      onClick={() => { void loadEarlierMessages(); }}
-                    >
-                      加载更早消息
-                    </Button>
-                  </div>
-                )}
-                {visibleMessages.map((m) => renderBubble(m))}
-
-                {(streamingContent !== null || streamingThinking !== null || streamingToolTrace.length > 0) && renderBubble(
-                  { id: 'streaming', role: 'assistant', content: streamingContent ?? '', thinking: streamingThinking ?? undefined, skillHit: streamingSkillHit, toolTrace: streamingToolTrace.length > 0 ? streamingToolTrace : undefined, timestamp: nowHHMM() },
-                  true,
-                )}
-                {isSending && streamingContent === null && streamingThinking === null && streamingToolTrace.length === 0 && (
-                  <div className="audit-message-row">
-                    <div className="audit-message-badge">
-                      <div
-                        title="AI 审计回复"
-                        style={{
-                          minWidth: 42,
-                          height: 22,
-                          padding: '0 9px',
-                          borderRadius: 999,
-                          background: T.bgSurface,
-                          border: `1px solid ${T.borderSub}`,
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                        }}
+              <div className="audit-message-list audit-scroll">
+                <ChatVirtualMessageList
+                  key={activeChatSessionId ?? 'draft'}
+                  items={chatListItems}
+                  streamingId={streamingMsg != null ? streamingMsg.id : null}
+                  pendingId={pendingMsg != null ? pendingMsg.id : null}
+                  firstItemIndex={historyFirstIndex}
+                  theme={T}
+                  retryPrompt={retryPromptText}
+                  onRetry={handleRetryFill}
+                  header={historyHasMore ? (
+                    <div style={{ display: 'flex', justifyContent: 'center', padding: '6px 0 10px' }}>
+                      <Button
+                        size="small"
+                        loading={loadingEarlier}
+                        style={{ height: 26, fontSize: 12, color: T.textSub, borderColor: T.borderSub }}
+                        onClick={() => { void loadEarlierMessages(); }}
                       >
-                        <span style={{ fontSize: 9, fontFamily: T.fontMono, fontWeight: 700, letterSpacing: '0.06em', color: T.textSub, textTransform: 'lowercase' }}>
-                          audit
-                        </span>
-                      </div>
+                        加载更早消息
+                      </Button>
                     </div>
-                    <div className="audit-message-body">
-                      <div className="audit-message-meta">
-                        <Dot color={T.orange} />
-                        <span style={{ fontSize: 10, fontFamily: T.fontMono, fontWeight: 600, letterSpacing: '0.06em', color: T.textMuted, textTransform: 'lowercase' }}>
-                          audit
-                        </span>
-                        <span style={{ fontSize: 10, fontFamily: T.fontMono, color: T.textMuted, opacity: 0.55 }}>{nowHHMM()}</span>
-                      </div>
-                      <div className="audit-message-card is-system" style={{ display: 'flex', alignItems: 'center', gap: 8, color: T.textMuted }}>
-                        <Spin size="small" />
-                        <span>thinking...</span>
-                      </div>
-                    </div>
-                  </div>
-                )}
+                  ) : null}
+                />
               </div>
 
               {(hitDefectsRunning || streamDetailExpanded) && (

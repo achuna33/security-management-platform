@@ -4,6 +4,7 @@ import com.alibaba.fastjson2.JSON;
 import com.codeaudit.code_audit_backend.dto.VulnerabilityDTO;
 import com.codeaudit.code_audit_backend.model.VulnerabilityAuditPath;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 
@@ -25,13 +26,23 @@ import java.util.Map;
  * 语义问题，组内选最深代表路径开一次会话，其余路径由 PathVerdictDeriver 派生回填。</p>
  *
  * <p>不参与分组（各自成组、走原有单 target 行为）：SCA 组件漏洞、无可解析节点的合成
- * 路径、路径级点名审计（pathScoped）。</p>
+ * 路径、路径级点名审计（pathScoped）；AVUL-SAST-00022004 复发形态整改 W1 起新增——
+ * 入口事实可得（入口清单非空）但链上无任何节点命中入口清单的截断链（真实入口不可辨，
+ * 同 root/sink 不再代表同入口，组化会让不同 Controller 入口共享同一 POC）。</p>
  */
 @Component
 @RequiredArgsConstructor
 public class AuditTargetGrouper {
 
     private final CallChainCodeExtractor callChainCodeExtractor;
+
+    /**
+     * 入口锚解析（AVUL-SAST-00022004 复发形态整改 W1）：组键 root 槽位从「链首」锚化为
+     * 「链上第一个命中入口清单的节点」。required=false——服务缺席/开关关时字段为 null，
+     * {@link #rootSlotOf} 回落旧口径（链首），行为与整改前一致；非 final 以保持既有构造签名。
+     */
+    @Autowired(required = false)
+    ChainEntryAnchorResolver entryAnchorResolver;
 
     /** 组内成员（漏洞行 + 其一条路径 + 该行的路径总数，用于 SSE 载荷还原）。 */
     public static final class GroupMember {
@@ -120,20 +131,33 @@ public class AuditTargetGrouper {
     }
 
     /**
-     * 成员的语义组键；路径无可解析节点（合成路径/空图）时返回 null（不参与合并）。
+     * 成员的语义组键；返回 null 时不参与合并（各自 solo）：
+     * <ul>
+     *   <li>路径无可解析节点（合成路径/空图）——既有口径；</li>
+     *   <li>整改 W1 新增：入口事实可得（清单非空）但链上无任何节点命中入口清单——
+     *       截断链（链根≠入口）真实入口不可辨，不组化，各自开会话，防止不同 Controller
+     *       入口的链共享同一 POC（00022004 复发形态）。</li>
+     * </ul>
      */
     public String semanticKeyOf(GroupMember entry) {
         if (entry == null || entry.getPath() == null || entry.getVulnerability() == null) {
             return null;
         }
-        String[] rootSink = rootSinkOf(entry.getPath());
-        if (rootSink == null) {
+        if (!StringUtils.hasText(entry.getPath().getCallGraphJson())) {
+            return null;
+        }
+        List<CallChainNode> nodes = callChainCodeExtractor.parseCallChainNodes(entry.getPath().getCallGraphJson());
+        if (nodes.isEmpty()) {
             return null;
         }
         VulnerabilityDTO vuln = entry.getVulnerability();
         Long projectId = vuln.getProjectId() != null ? vuln.getProjectId() : Long.valueOf(0L);
-        return semanticGroupKey(projectId, findingKeyOf(vuln), rootSink[0], rootSink[1],
-                vuln.getProofStatus());
+        String rootSlot = rootSlotOf(projectId, nodes);
+        if (rootSlot == null) {
+            return null;
+        }
+        return semanticGroupKey(projectId, findingKeyOf(vuln), rootSlot,
+                nodes.get(nodes.size() - 1).getLogicalSignature(), vuln.getProofStatus());
     }
 
     /** finding 身份：findingId 优先，回退指纹（两类都缺时用文件+方法+类型，保证组内同源）。 */
@@ -150,16 +174,16 @@ public class AuditTargetGrouper {
         return "loc:" + vuln.getFile() + "|" + vuln.getMethodName() + "|" + vuln.getType();
     }
 
-    /** 路径 root/sink 的 logicalSignature（[root, sink]）；不可解析返回 null。 */
-    String[] rootSinkOf(VulnerabilityAuditPath path) {
-        if (path == null || !StringUtils.hasText(path.getCallGraphJson())) {
-            return null;
+    /**
+     * 组键 root 槽位（整改 W1 入口锚化）：链上第一个命中入口清单的节点。
+     * 事实不可得（解析器缺席/开关关/清单空）→ 回落旧口径 = 链首 logicalSignature（成本与行为不变）；
+     * 事实可得但无命中（截断链）→ null（调用方不组化）。
+     */
+    String rootSlotOf(Long projectId, List<CallChainNode> nodes) {
+        if (entryAnchorResolver == null || !entryAnchorResolver.entryFactsAvailable(projectId)) {
+            return nodes.get(0).getLogicalSignature();
         }
-        List<CallChainNode> nodes = callChainCodeExtractor.parseCallChainNodes(path.getCallGraphJson());
-        if (nodes.isEmpty()) {
-            return null;
-        }
-        return new String[]{nodes.get(0).getLogicalSignature(), nodes.get(nodes.size() - 1).getLogicalSignature()};
+        return entryAnchorResolver.entryAnchorOf(projectId, nodes);
     }
 
     static String semanticGroupKey(Long projectId, String findingKey, String root, String sink, String proofStatus) {

@@ -26,6 +26,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BiConsumer;
+import java.util.function.Predicate;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 import java.util.zip.ZipInputStream;
@@ -510,6 +512,36 @@ public class ProjectArchiveSession implements AutoCloseable {
             }
             return paths;
         }
+    }
+
+    /**
+     * 按条目流式读取归档内容（只读）：对 pathFilter 命中的非目录条目，以条目输入流回调 consumer，
+     * 条目名为 {@link ArchiveEntryUtils#normalizeEntryPath} 归一后的路径。供代码规模统计这类
+     * 只需顺序读取条目的轻量用途，调用方不必关心制品定位与归档格式。
+     *
+     * @return 归档是否可用；不可用（会话未就绪）时没有回调
+     */
+    public boolean forEachEntry(Predicate<String> pathFilter, BiConsumer<String, InputStream> consumer)
+            throws IOException {
+        if (!isZipReady() || pathFilter == null || consumer == null) {
+            return false;
+        }
+        synchronized (zipLock) {
+            Enumeration<? extends ZipEntry> en = zipFile.entries();
+            while (en.hasMoreElements()) {
+                ZipEntry ze = en.nextElement();
+                String name = ArchiveEntryUtils.normalizeEntryPath(ze.getName());
+                if (ze.isDirectory() || !pathFilter.test(name)) {
+                    continue;
+                }
+                try (InputStream in = zipFile.getInputStream(ze)) {
+                    if (in != null) {
+                        consumer.accept(name, in);
+                    }
+                }
+            }
+        }
+        return true;
     }
 
     /**

@@ -102,7 +102,8 @@ const handleHttpAuthFailure = async (
   throw parseApiErrorBody(body, response.status);
 };
 
-const parseApiErrorFromResponse = async (response: Response): Promise<ApiError> => {
+/** 失败响应 → 可读的 ApiError（JSON 错误包取 message，纯文本取原文，空响应用通用文案）。无副作用，附件下载类请求复用。 */
+export const parseApiErrorFromResponse = async (response: Response): Promise<ApiError> => {
   const contentType = response.headers.get('content-type') || '';
   try {
     if (contentType.includes('application/json')) {

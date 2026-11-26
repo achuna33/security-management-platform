@@ -15,6 +15,7 @@ import java.util.Collections;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.when;
 
@@ -44,6 +45,21 @@ class EntryRouteFactsServiceTest {
         record.setRoute(route);
         record.setHttpMethod("POST");
         return record;
+    }
+
+    @Test
+    void 清单可得性_非空为真_空或异常为假() {
+        // AVUL-SAST-00022004 复发形态整改 W1：组键入口锚化判「事实可得」的事实源
+        when(entryInventoryService.loadEntries(1L)).thenReturn(Collections.singletonList(
+                entry("src/main/java/com/acme/resource/FileController.java", "avatar", "/api/resource/file/avatar")));
+        assertTrue(service.hasEntries(1L), "清单非空 → 事实可得");
+
+        when(entryInventoryService.loadEntries(2L)).thenReturn(Collections.<EntryRecord>emptyList());
+        assertFalse(service.hasEntries(2L), "清单空 → 事实不可得");
+
+        when(entryInventoryService.loadEntries(3L)).thenThrow(new RuntimeException("db down"));
+        assertFalse(service.hasEntries(3L), "读清单失败 → 事实不可得（诚实面）");
+        assertFalse(service.hasEntries(null), "项目缺失 → 事实不可得");
     }
 
     @Test

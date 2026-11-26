@@ -1344,3 +1344,42 @@ body {
   background: color-mix(in srgb, var(--color-status-warning) 5%, transparent);
 }
 
+/* ── 漏洞报告导出弹窗：报告内容说明（两类输出各自包含什么） ── */
+.vuln-report-export__legend {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  background: var(--color-bg-muted, #f8fafc);
+  border: 1px solid var(--color-border-subtle, #e5e9f0);
+  border-radius: var(--radius-md, 10px);
+}
+
+.vuln-report-export__legend-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 20px;
+  color: var(--color-text-secondary, #647084);
+}
+
+.vuln-report-export__legend-row .ant-tag {
+  flex: none;
+  margin: 0;
+  margin-top: 1px;
+}
+
+.vuln-report-export__option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.vuln-report-export__option-hint {
+  margin-left: auto;
+  padding-left: 12px;
+  color: var(--color-text-tertiary, #7c8798);
+  font-size: 12px;
+}
+
