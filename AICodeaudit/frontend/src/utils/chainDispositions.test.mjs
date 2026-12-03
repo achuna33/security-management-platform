@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
-import { foldChainDispositions, 
+import {
+  chainDispositionSummaryText,
+  foldChainDispositions, 
   chainEvidenceText,
   hasSupersetViolationMarker,
   matchChainDisposition,
@@ -49,7 +51,7 @@ assert.equal(matchChainDisposition([], chains), null);
 assert.equal(matchChainDisposition(['com.foo.A.a()V'], []), null);
 assert.equal(matchChainDisposition(['com.foo.A.a()V'], null), null);
 
-// 汇总计数（含未处置）
+// 汇总计数（含未处置；没给路径清单时不数「对应得上」的链）
 const summary = summarizeChainDispositions([
   { chainId: 'a', verdict: 'CONFIRMED' },
   { chainId: 'b', verdict: 'REFUTED' },
@@ -57,14 +59,33 @@ const summary = summarizeChainDispositions([
   { chainId: 'd', verdict: null },
   { chainId: 'e', verdict: 'WEIRD' },
 ]);
-assert.deepEqual(summary, { total: 5, CONFIRMED: 1, REFUTED: 1, INCONCLUSIVE: 1, undisposed: 2 });
+assert.deepEqual(summary, { total: 5, CONFIRMED: 1, REFUTED: 1, INCONCLUSIVE: 1, undisposed: 2, matched: 0 });
 assert.deepEqual(summarizeChainDispositions(null), {
   total: 0,
   CONFIRMED: 0,
   REFUTED: 0,
   INCONCLUSIVE: 0,
   undisposed: 0,
+  matched: 0,
 });
+
+// 汇总 + 路径清单：数出节点序列与某条路径一致的链（与 matchChainDisposition 同一比较口径）
+const matched = summarizeChainDispositions(chains, [
+  { nodeKeys: ['com.foo.A.a()V', 'com.foo.B.b()V'] },
+  { nodeKeys: ['com.foo.X.x()V'] },
+  { nodeKeys: null },
+]);
+assert.equal(matched.total, 2);
+assert.equal(matched.matched, 1, '只有链 a 对得上');
+assert.equal(summarizeChainDispositions(chains, []).matched, 0);
+assert.equal(
+  chainDispositionSummaryText({ ...matched, undisposed: 0 }, '左侧路径'),
+  '链处置：确认 1 · 已否决 1 · 存疑 0 · 待处理 0（共 2 条链，其中 1 条对应左侧路径）',
+);
+assert.equal(
+  chainDispositionSummaryText(summary),
+  '链处置：确认 1 · 已否决 1 · 存疑 1 · 待处理 2（共 5 条链）',
+);
 
 // 折叠分组：同 eqClassKey 归类，无键各自成类，有判定者优先当代表元
 const foldable = [

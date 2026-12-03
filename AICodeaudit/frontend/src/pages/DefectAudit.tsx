@@ -83,6 +83,7 @@ import {
   getCachedSource,
   setCachedSource,
 } from '../utils/sourceCodeCache';
+import { emptyLocateMeta, parseLocateMeta, type SourceLocateMeta } from '../utils/methodLocation';
 import VulnerabilityAiAuditDrawer, {
   type AuditPathScope,
 } from '../components/VulnerabilityAiAuditDrawer';
@@ -101,6 +102,8 @@ import { syncToVulnOps } from '../api/findings';
 import type { QueueFilters } from '../components/finding/queue/queueTypes';
 import type { DefectAuditRecord, DefectTypeOption, SastRuleType } from '../types/defectAudit';
 import { resolveDefectDisplayLocation } from '../utils/defectLocation';
+import type { AiEvidenceRef } from '../components/finding/detail/aiConclusionModel';
+import { describeLocateParams, parseLocateTarget, type LocateTarget } from '../utils/defectAuditDeepLink';
 
 const { Title, Text } = Typography;
 
@@ -138,14 +141,6 @@ const resolveAuditTab = (raw: string | null): AuditTabKey => {
   const alias = TAB_ALIASES[raw];
   if (alias) return alias.tab;
   return (AUDIT_TAB_KEYS as string[]).includes(raw) ? (raw as AuditTabKey) : 'overview';
-};
-type LocateTarget = { findingId: number; snapshotId?: number | null };
-const parseLocateTarget = (params: URLSearchParams): LocateTarget | null => {
-  const raw = params.get('findingId');
-  const findingId = Number(raw);
-  if (!raw || !Number.isFinite(findingId)) return null;
-  const rawSnapshot = Number(params.get('snapshotId'));
-  return { findingId, snapshotId: Number.isFinite(rawSnapshot) && rawSnapshot > 0 ? rawSnapshot : null };
 };
 
 /**
@@ -212,6 +207,8 @@ const DefectAuditLoading: React.FC<{ tokens: ReturnType<typeof useThemeTokens> }
 export type FetchSourceCodeOptions = {
   methodName?: string;
   calleeLogicalId?: string;
+  /** 调用方方法 logicalId：混淆类同名重载多时，后端据此把调用点定位限定到对应重载 */
+  callerLogicalId?: string;
   primaryLine?: number;
   /** 强制重新请求（跳过 LRU / 同 class 复用） */
   forceRefresh?: boolean;
@@ -220,6 +217,8 @@ export type FetchSourceCodeOptions = {
    * C# 等源码项目 className 是类名片段、按 FQN 检索必然落空，须带路径直读条目。
    */
   entryName?: string;
+  /** 每次返回（含缓存命中）都回调调用点定位元数据：匹配级别 / 未定位时的同名调用，供界面如实提示 */
+  onMeta?: (meta: SourceLocateMeta) => void;
 };
 
 type ProjectConfigLite = {
@@ -253,6 +252,10 @@ const DefectAudit: React.FC = () => {
   const locateTickRef = useRef(0);
   const [locateTick, setLocateTick] = useState(0);
   const [locateRequest, setLocateRequest] = useState<{ defectId: number; nonce: number } | null>(null);
+  /** AI 审计抽屉里点「对应路径 ③」：转成路径选中请求交给缺陷细节分析（nonce 变化即选中一次） */
+  const [pathSelectRequest, setPathSelectRequest] = useState<{ defectId: number; pathKey: string; hopIndex?: number; nonce: number } | null>(null);
+  /** AI 审计抽屉里点链级证据位置：转成证据定位请求交给缺陷细节分析的代码面板（nonce 变化即定位一次） */
+  const [evidenceLocateRequest, setEvidenceLocateRequest] = useState<{ ref: AiEvidenceRef; nonce: number } | null>(null);
   /** 漏洞报告导出弹窗（扫描概览页头入口） */
   const [reportOpen, setReportOpen] = useState(false);
   /** 发出定位请求后的让路窗口：此间不执行"选中项被筛掉时清空" */
@@ -290,6 +293,9 @@ const DefectAudit: React.FC = () => {
   const [sourceCode, setSourceCode] = useState<string>('');
   /** 源码加载失败原因（null=正常）；非空时代码面板渲染错误态而非把报错文案当源码展示 */
   const [sourceLoadError, setSourceLoadError] = useState<string | null>(null);
+  /** 源码正在向后端获取（缓存未命中时；首次反编译可达十几秒）——代码面板据此显示加载态 */
+  const [sourceLoading, setSourceLoading] = useState(false);
+  const sourceLoadingCountRef = useRef(0);
   /** 当前代码面板对应的类名/Go 文件路径（供「跳转到定义」等按当前文件解析） */
   const [currentSourceClass, setCurrentSourceClass] = useState<string | null>(null);
   const [projectConfig, setProjectConfig] = useState<ProjectConfigLite | null>(null);
@@ -478,13 +484,23 @@ const DefectAudit: React.FC = () => {
       methodName: resolvedOptions.methodName,
       calleeLogicalId: resolvedOptions.calleeLogicalId,
       entryName: resolvedOptions.entryName,
+      callerLogicalId: resolvedOptions.callerLogicalId,
     });
+    const emitMeta = (entry: { callSiteLine: number; decompiled: boolean; locateMeta?: SourceLocateMeta }) => {
+      if (!resolvedOptions.onMeta) return;
+      resolvedOptions.onMeta(
+        entry.locateMeta ?? { ...emptyLocateMeta(entry.decompiled), callSiteLine: entry.callSiteLine }
+      );
+    };
+    let counted = false;
+    let fetchStartedAt = 0;
 
     try {
       if (!resolvedOptions.forceRefresh) {
         const exact = getCachedSource(cacheKey);
         if (exact) {
           applySourceContent(projectId, className, exact.content, exact.decompiled);
+          emitMeta(exact);
           return exact.callSiteLine;
         }
 
@@ -499,6 +515,7 @@ const DefectAudit: React.FC = () => {
         ) {
           // 无 calleeLogicalId 时可用前端按方法名定位次高亮，无需再拉整文件
           if (!resolvedOptions.calleeLogicalId) {
+            emitMeta({ callSiteLine: 0, decompiled: loaded.decompiled });
             return 0;
           }
           // 需要后端 callSiteLine：继续请求，但下方 apply 会跳过相同 content
@@ -513,6 +530,7 @@ const DefectAudit: React.FC = () => {
             callSiteLine: 0,
             decompiled: classCached.decompiled,
           });
+          emitMeta({ callSiteLine: 0, decompiled: classCached.decompiled });
           return 0;
         }
         if (classCached && resolvedOptions.calleeLogicalId) {
@@ -534,6 +552,9 @@ const DefectAudit: React.FC = () => {
       if (resolvedOptions.calleeLogicalId) {
         params.set('calleeLogicalId', resolvedOptions.calleeLogicalId);
       }
+      if (resolvedOptions.callerLogicalId) {
+        params.set('callerLogicalId', resolvedOptions.callerLogicalId);
+      }
       if (resolvedOptions.primaryLine && resolvedOptions.primaryLine > 0) {
         params.set('primaryLine', String(resolvedOptions.primaryLine));
       }
@@ -541,6 +562,11 @@ const DefectAudit: React.FC = () => {
         params.set('entryName', resolvedOptions.entryName);
       }
       const token = localStorage.getItem('token');
+      // 真正向后端取（缓存未命中）才算一次加载：用于加载态与耗时留痕；缓存命中的提前返回不经过这里
+      fetchStartedAt = performance.now();
+      sourceLoadingCountRef.current += 1;
+      counted = true;
+      setSourceLoading(true);
       const response = await fetch(
         `/api/code-inspect/file-content?${params.toString()}`,
         token ? { headers: { Authorization: `Bearer ${token}` } } : undefined
@@ -567,13 +593,19 @@ const DefectAudit: React.FC = () => {
             : 0;
       const normalizedCallSite = callSiteLine > 0 ? callSiteLine : 0;
       const decompiled = data.decompiled === true;
-      setCachedSource(cacheKey, { content, callSiteLine: normalizedCallSite, decompiled });
+      const locateMeta: SourceLocateMeta = {
+        callSiteLine: normalizedCallSite,
+        ...parseLocateMeta(data),
+        decompiled,
+      };
+      setCachedSource(cacheKey, { content, callSiteLine: normalizedCallSite, decompiled, locateMeta });
       // 同步一份无 method 维度的 class 级缓存，便于后续跳转复用正文
       setCachedSource(
         buildSourceCacheKey({ projectId, className }),
         { content, callSiteLine: 0, decompiled }
       );
       applySourceContent(projectId, className, content, decompiled);
+      resolvedOptions.onMeta?.(locateMeta);
       return normalizedCallSite;
     } catch (error) {
       console.error('获取源代码失败:', error);
@@ -585,7 +617,15 @@ const DefectAudit: React.FC = () => {
       setSourceCode('');
       setCurrentSourceClass(className);
       setSourceLoadError(`${messageText}（${className}）`);
+      resolvedOptions.onMeta?.(emptyLocateMeta(false));
       return 0;
+    } finally {
+      if (counted) {
+        sourceLoadingCountRef.current = Math.max(0, sourceLoadingCountRef.current - 1);
+        if (sourceLoadingCountRef.current === 0) setSourceLoading(false);
+        // 取源码耗时留痕（DevTools → Performance 里按名称 source-fetch 可见）：区分首次反编译与缓存后的耗时
+        performance.measure(`source-fetch ${className}`, { start: fetchStartedAt, end: performance.now() });
+      }
     }
   };
 
@@ -910,7 +950,7 @@ const DefectAudit: React.FC = () => {
 
   /** 工作队列 / 概览的「看证据」：进工作台并定位到该漏洞的快照行 */
   const openAudit = useCallback((target: LocateTarget) => {
-    locateTargetRef.current = target;
+    locateTargetRef.current = { findingId: target.findingId ?? null, snapshotId: target.snapshotId ?? null };
     locateTickRef.current += 1;
     setLocateTick(locateTickRef.current);
     switchTab('defect');
@@ -1226,24 +1266,29 @@ const DefectAudit: React.FC = () => {
     void locateTick;
     const target = locateTargetRef.current;
     if (!target) return;
-    const hit = (target.snapshotId != null ? defects.find((d) => d.id === target.snapshotId) : undefined)
-      ?? defects.find((d) => d.findingId === target.findingId);
+    const bySnapshot = target.snapshotId != null
+      ? defects.find((d) => d.id === target.snapshotId)
+      : undefined;
+    const byFinding = target.findingId != null
+      ? defects.find((d) => d.findingId === target.findingId)
+      : undefined;
+    // findingId 里填了快照行 id（参数类型填错）：也能对上，定位后说明一声
+    const bySnapshotAsFinding = target.findingId != null
+      ? defects.find((d) => d.id === target.findingId && d.findingId !== target.findingId)
+      : undefined;
+    const hit = bySnapshot ?? byFinding ?? bySnapshotAsFinding;
     if (hit) {
       locateTargetRef.current = null;
       locateGuardRef.current = Date.now() + 1500;
       setLocateRequest((prev) => ({ defectId: hit.id, nonce: (prev?.nonce ?? 0) + 1 }));
-      // 从 URL 摘掉定位参数，避免刷新后重复触发。
-      // 只有确实带着定位参数时才写 URL：无条件调用会把闭包里的旧地址（例如上一个页签）写回去
-      const currentParams = searchParamsRef.current;
-      if (currentParams.has('findingId') || currentParams.has('snapshotId')) {
-        const next = new URLSearchParams(currentParams);
-        next.delete('findingId');
-        next.delete('snapshotId');
-        setSearchParams(next, { replace: true });
+      // 地址不在这里改：选中后由下面的「地址同步」统一写成 findingId（规范成台账 id）并摘掉 snapshotId，
+      // 两处同时写地址会以后写的为准，把对方刚摘掉的参数又带回去
+      if (bySnapshotAsFinding && !bySnapshot && !byFinding) {
+        message.info(`findingId=${target.findingId} 是快照行 id，不是漏洞台账 id；已按这条快照行定位（它的台账 id 是 ${hit.findingId ?? '空'}）`);
       }
       return;
     }
-    // 全量加载完仍未找到：如实说明，不假装定位成功
+    // 全量加载完仍未找到：如实说明是哪个参数没对上，不假装定位成功
     if (
       hasLoadedDefects
       && !loading
@@ -1252,7 +1297,9 @@ const DefectAudit: React.FC = () => {
       && mainTab === 'defect'
     ) {
       locateTargetRef.current = null;
-      message.info('该漏洞在本次扫描结果里没有可展示的快照行，请在工作队列里查看它的处置信息');
+      message.info(
+        `本次扫描结果里没有 ${describeLocateParams({ findingId: target.findingId ?? null, snapshotId: target.snapshotId ?? null })} 对应的漏洞：findingId 填漏洞编号里的数字（台账 id），snapshotId 填快照行 id；也可以到工作队列按漏洞编号查找`
+      );
       // 同样摘掉定位参数，免得刷新后再提示一次
       const stale = searchParamsRef.current;
       if (stale.has('findingId') || stale.has('snapshotId')) {
@@ -1263,6 +1310,36 @@ const DefectAudit: React.FC = () => {
       }
     }
   }, [defects, hasLoadedDefects, loading, defectsLoadProgress, defectQueryKey, mainTab, locateTick, setSearchParams]);
+
+  // 选中漏洞后把 findingId、tab 写进地址（replace）：刷新或把地址发给别人都能回到同一条漏洞。
+  // snapshotId 只用于一次性定位，选中后由 findingId 表达，这里统一摘掉；
+  // 定位进行中不动 findingId；没有选中（被筛掉 / 手动取消）时摘掉
+  const selectedFindingId = selectedVulnerability?.findingId ?? null;
+  useEffect(() => {
+    if (mainTab !== 'defect') return;
+    const next = new URLSearchParams(searchParamsRef.current);
+    let changed = false;
+    if (next.has('snapshotId')) {
+      next.delete('snapshotId');
+      changed = true;
+    }
+    if (selectedFindingId == null) {
+      if (next.get('findingId') != null && !locateTargetRef.current) {
+        next.delete('findingId');
+        changed = true;
+      }
+    } else {
+      if (next.get('findingId') !== String(selectedFindingId)) {
+        next.set('findingId', String(selectedFindingId));
+        changed = true;
+      }
+      if (next.get('tab') !== 'defect') {
+        next.set('tab', 'defect');
+        changed = true;
+      }
+    }
+    if (changed) setSearchParams(next, { replace: true });
+  }, [selectedFindingId, mainTab, setSearchParams]);
 
   // callGraph 按需加载：列表行不再携带（单行 30KB+），选中漏洞时单条拉取回填记录，
   // 侧栏路径展开 / 跳转导航 / 路径选择等消费方自动可见
@@ -1605,9 +1682,12 @@ const DefectAudit: React.FC = () => {
           >
             审计
           </Button>
+          {/* 「详情」按行触发（打开的是本行的 AI 审计，不是左栏当前选中的漏洞）：按钮上说明清楚 */}
           <Button
             size="small"
             icon={<EyeOutlined />}
+            title="打开本行漏洞的 AI 审计内容（不是左栏当前选中的那条）"
+            aria-label="详情：打开本行漏洞的 AI 审计内容"
             style={{ fontSize: 11, height: 24, padding: '0 8px' }}
             onClick={() => openAiAuditDrawer(record)}
           >
@@ -1873,6 +1953,7 @@ const DefectAudit: React.FC = () => {
                 setDefects={setDefects}
                 sourceCode={sourceCode}
                 sourceLoadError={sourceLoadError}
+                sourceLoading={sourceLoading}
                 componentSummary={componentSummary}
                 taskId={scanScope.taskId}
                 engine={scanScope.engine}
@@ -1884,6 +1965,8 @@ const DefectAudit: React.FC = () => {
                 notifyApplicable={taskScope.notifyApplicable}
                 onNotify={notifyToVulnOps}
                 locateRequest={locateRequest}
+                pathSelectRequest={pathSelectRequest}
+                evidenceLocateRequest={evidenceLocateRequest}
                 onStartAiAudit={startSingleAiAudit}
                 onStartPathAiAudit={startSinglePathAiAudit}
               />
@@ -1944,6 +2027,22 @@ const DefectAudit: React.FC = () => {
         pathScope={auditPathScope}
         pathAuditRevision={pathAuditRevision}
         lastPathSaved={lastPathSaved}
+        onSelectChainPath={(defectId, pathKey, _displayIndex, nodeIndex) => {
+          setPathSelectRequest((prev) => ({
+            defectId,
+            pathKey,
+            // 抽屉画布里点的是某个节点时，定位到该节点；只点「对应路径」时停在路径第一跳
+            hopIndex: nodeIndex ?? 0,
+            nonce: (prev?.nonce ?? 0) + 1,
+          }));
+          // 抽屉有遮罩：关掉才能看到缺陷细节分析里选中的路径
+          closeAuditDrawer();
+        }}
+        onLocateEvidence={(ref) => {
+          setEvidenceLocateRequest((prev) => ({ ref, nonce: (prev?.nonce ?? 0) + 1 }));
+          // 同上：定位结果在抽屉遮罩下面的代码面板里
+          closeAuditDrawer();
+        }}
       />
     </div>
   );

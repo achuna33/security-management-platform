@@ -470,6 +470,8 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
   // ── 退出登录 ──────────────────────────────────────────────────────────────
   const handleLogout = () => {
     clearAuthContext();
+    // 通知依赖登录态的地方重新取数（如漏洞运营集成状态），不沿用上一位用户的结论
+    window.dispatchEvent(new Event('authz-updated'));
     navigate('/login');
   };
 

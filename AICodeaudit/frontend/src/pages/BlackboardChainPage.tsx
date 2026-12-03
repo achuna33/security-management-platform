@@ -28,6 +28,12 @@ import TaintChainForceCanvas from '../components/TaintChainForceCanvas';
 import BlackboardSummaryBadge from '../components/BlackboardSummaryBadge';
 import { get } from '../utils/api';
 import { severityLabel } from '../utils/severityDisplay';
+import {
+  extractMethodBlock,
+  findMethodDefinitionLine,
+  jvmParamTypesOf,
+  parseNodeKey,
+} from '../utils/methodLocation';
 
 /** TODO-130：chain-context 端点视图（实时邻域 + 审计轨迹）。 */
 interface ChainContextNeighbor {
@@ -74,7 +80,7 @@ const ENTRY_TYPE_META: Record<string, { label: string; color: string }> = {
   UNKNOWN: { label: '未知', color: 'default' },
 };
 
-/** TODO-132：节点源码定位（node-source 端点）。 */
+/** TODO-132：节点源码定位（node-source 端点；内容库没有时回退到制品反编译源码）。 */
 interface NodeSourceView {
   found?: boolean;
   path?: string;
@@ -84,7 +90,51 @@ interface NodeSourceView {
   endLine?: number;
   methodSource?: string;
   message?: string;
+  /** true = 内容库里找到了类文件，但其中没有该方法的声明（名称 / 参数类型对不上） */
+  methodLocated?: boolean;
+  /** true = 来自上传制品的 .class 反编译（非项目原始源码），行号是反编译文本行 */
+  decompiled?: boolean;
 }
+
+/**
+ * 内容库里没有该类时（依赖包里的一类类只以 .class 形式存在），从上传的制品取反编译源码并定位方法块。
+ * 与漏洞审计页代码面板走同一个接口，保证两个视图展示的是同一份文本。
+ */
+const locateNodeInArtifact = async (
+  projectId: string,
+  nodeKey: string
+): Promise<{ status: 'found' | 'not-found' | 'error'; view?: NodeSourceView }> => {
+  const parsed = parseNodeKey(nodeKey);
+  if (!parsed) return { status: 'not-found' };
+  try {
+    const data = await get<{ content?: string; filename?: string; decompiled?: boolean }>(
+      `/api/code-inspect/file-content?projectId=${encodeURIComponent(projectId)}&className=${encodeURIComponent(parsed.className)}`
+    );
+    const content = typeof data?.content === 'string' && data.content !== '暂无代码内容' ? data.content : '';
+    if (!content) return { status: 'not-found' };
+    const paramTypes = jvmParamTypesOf(nodeKey);
+    const definitionLine = parsed.methodName
+      ? findMethodDefinitionLine(content, { methodName: parsed.methodName, paramTypes })
+      : 0;
+    const block = definitionLine > 0 ? extractMethodBlock(content, definitionLine) : null;
+    return {
+      status: 'found',
+      view: {
+        found: true,
+        decompiled: data?.decompiled === true,
+        path: data?.filename || parsed.className,
+        classFqn: parsed.className,
+        signature: block?.text.split('\n')[0]?.trim(),
+        startLine: block?.startLine,
+        endLine: block?.endLine,
+        methodSource: block?.text,
+        methodLocated: Boolean(block),
+      },
+    };
+  } catch {
+    return { status: 'error' };
+  }
+};
 
 const { Text, Title } = Typography;
 
@@ -93,6 +143,18 @@ interface DefectStateHint {
   severity?: string;
   file?: string;
   line?: string | number;
+  /** 漏洞台账 id：返回审计页时按它恢复选中 */
+  findingId?: number;
+}
+
+/** /api/vulnerabilities/{id} 里页头用到的字段（直接用地址打开时没有路由 state，按快照行 id 取） */
+interface DefectMetaView {
+  vulnNo?: string | null;
+  findingId?: number | null;
+  severity?: string | null;
+  file?: string | null;
+  line?: string | number | null;
+  methodName?: string | null;
 }
 
 const VERDICT_ICON: Record<string, React.ReactNode> = {
@@ -107,7 +169,11 @@ const BlackboardChainPage: React.FC = () => {
   const location = useLocation();
   const defectId = searchParams.get('defectId');
   const projectId = searchParams.get('projectId');
+  const systemId = searchParams.get('systemId');
+  const findingIdParam = searchParams.get('findingId');
   const defectHint = ((location.state as { defect?: DefectStateHint } | null)?.defect ?? {}) as DefectStateHint;
+  /** 直接用地址打开（刷新 / 分享链接）时没有路由 state：按快照行 id 取漏洞编号、严重度、文件 */
+  const [defectMeta, setDefectMeta] = React.useState<DefectMetaView | null>(null);
 
   const [chains, setChains] = React.useState<ChainDispositionView[] | null>(null);
   const [loading, setLoading] = React.useState(true);
@@ -129,7 +195,27 @@ const BlackboardChainPage: React.FC = () => {
     setNodeSourceLoading(true);
     get<NodeSourceView>(`/api/ai-audit/projects/${projectId}/node-source?key=${encodeURIComponent(selectedNode.key)}`)
       .then((data) => {
-        if (!cancelled) setNodeSource(data ?? null);
+        if (cancelled) return null;
+        const primary = data ?? null;
+        if (primary?.found) {
+          setNodeSource(primary);
+          return null;
+        }
+        // 内容库源码里没有（依赖包里的一类类只以 .class 形式存在）：回退到上传制品的反编译源码，
+        // 与漏洞审计页代码面板同一个接口——同一节点在两个视图里看到同一份文本
+        return locateNodeInArtifact(projectId, selectedNode.key).then((fallback) => {
+          if (cancelled) return;
+          if (fallback.status === 'found' && fallback.view) {
+            setNodeSource(fallback.view);
+            return;
+          }
+          const base = primary?.message ?? '项目源码中未定位到该类（可能为依赖库或第三方方法）。';
+          setNodeSource({
+            found: false,
+            message:
+              fallback.status === 'not-found' ? `${base} 上传的制品中也没有找到该类。` : base,
+          });
+        });
       })
       .catch(() => {
         if (!cancelled) setNodeSource(null);
@@ -261,6 +347,21 @@ const BlackboardChainPage: React.FC = () => {
     };
   }, [defectId]);
 
+  React.useEffect(() => {
+    if (!defectId || defectHint.label) return;
+    let cancelled = false;
+    get<DefectMetaView>(`/api/vulnerabilities/${defectId}`)
+      .then((data) => {
+        if (!cancelled && data) setDefectMeta(data);
+      })
+      .catch(() => {
+        // 取不到就保留「漏洞 #id」兜底，不编造标题
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [defectId, defectHint.label]);
+
   if (!defectId) {
     return (
       <div style={{ padding: 24 }}>
@@ -270,8 +371,29 @@ const BlackboardChainPage: React.FC = () => {
   }
 
   const active = (chains ?? []).find((c) => c.chainId === activeChainId) ?? (chains ?? [])[0] ?? null;
+  // 页头：路由 state（从审计页进入）优先；直接打开时用按快照行 id 取到的漏洞编号 / 严重度 / 文件；都没有才退回「漏洞 #id」
+  const header: DefectStateHint = defectHint.label
+    ? defectHint
+    : defectMeta
+      ? {
+          label: `${defectMeta.methodName ?? ''} ${defectMeta.vulnNo ?? ''}`.trim() || undefined,
+          severity: defectMeta.severity ?? undefined,
+          file: defectMeta.file ?? undefined,
+          line: defectMeta.line ?? undefined,
+          findingId: defectMeta.findingId ?? undefined,
+        }
+      : {};
+  // 返回审计页：原样带回进入时的 systemId，并带上漏洞台账 id——审计页按 findingId 恢复选中。
   // 集成方把 /defect-audit 的默认落点改成了「扫描概览」页签：这里指向漏洞审计工作台，需显式带 tab=defect
-  const backUrl = projectId ? `/defect-audit?projectId=${projectId}&tab=defect` : '/defect-audit';
+  const backQuery = new URLSearchParams();
+  if (projectId) backQuery.set('projectId', projectId);
+  if (systemId) backQuery.set('systemId', systemId);
+  backQuery.set('tab', 'defect');
+  const backFindingId = defectHint.findingId
+    ?? defectMeta?.findingId
+    ?? (findingIdParam && /^\d+$/.test(findingIdParam) ? Number(findingIdParam) : null);
+  if (backFindingId != null) backQuery.set('findingId', String(backFindingId));
+  const backUrl = `/defect-audit?${backQuery.toString()}`;
 
   return (
     <div style={{ padding: '16px 20px' }}>
@@ -296,17 +418,17 @@ const BlackboardChainPage: React.FC = () => {
             />
             <LinkOutlined style={{ color: '#1677ff' }} />
             <Title level={5} style={{ margin: 0, ellipsis: true }}>
-              {defectHint.label || `漏洞 #${defectId}`}
+              {header.label || `漏洞 #${defectId}`}
             </Title>
             {/* 严重程度用统一词表：此前直接显示 HIGH / MEDIUM 等英文枚举 */}
-            {defectHint.severity && (
-              <Tag color={['CRITICAL', 'HIGH'].includes(String(defectHint.severity).toUpperCase()) ? 'red' : 'orange'}>
-                {severityLabel(defectHint.severity)}
+            {header.severity && (
+              <Tag color={['CRITICAL', 'HIGH'].includes(String(header.severity).toUpperCase()) ? 'red' : 'orange'}>
+                {severityLabel(header.severity)}
               </Tag>
             )}
-            {defectHint.file && (
+            {header.file && (
               <Text type="secondary" style={{ fontSize: 12 }} ellipsis>
-                {defectHint.file}{defectHint.line ? `:${defectHint.line}` : ''}
+                {header.file}{header.line ? `:${header.line}` : ''}
               </Text>
             )}
           </Col>
@@ -522,7 +644,7 @@ const BlackboardChainPage: React.FC = () => {
                 {(active.refuteReason || (active.evidenceRefs?.length ?? 0) > 0 || active.note) && (
                   <Card size="small" title={<span style={{ fontSize: 13 }}>判定依据</span>} style={{ marginTop: 12 }} styles={{ body: { padding: '8px 16px' } }}>
                     {active.refuteReason && (
-                      <Text style={{ fontSize: 12, display: 'block', marginBottom: 6 }}>否决依据：{active.refuteReason}</Text>
+                      <Text style={{ fontSize: 12, display: 'block', marginBottom: 6 }}>已否决依据：{active.refuteReason}</Text>
                     )}
                     {(active.evidenceRefs ?? []).map((ref, i) => (
                       <Text key={i} code style={{ fontSize: 11, marginRight: 10 }}>
@@ -593,13 +715,24 @@ const BlackboardChainPage: React.FC = () => {
                   <Text code style={{ fontSize: 11 }}>
                     {nodeSource.path}{nodeSource.startLine != null ? `:L${nodeSource.startLine}-${nodeSource.endLine ?? '?'}` : ''}
                   </Text>
+                  {nodeSource.decompiled && (
+                    <div>
+                      <Text type="secondary" style={{ fontSize: 11 }}>
+                        制品反编译源码（与漏洞审计页代码面板是同一份文本；行号为反编译文本行，与扫描记录的原始源码行号不逐行对应）
+                      </Text>
+                    </div>
+                  )}
                   {nodeSource.methodSource ? (
                     <pre style={{
                       marginTop: 6, maxHeight: 420, overflow: 'auto', fontSize: 11.5, lineHeight: 1.55,
                       background: '#f7f9fb', border: '1px solid #e9edf2', borderRadius: 8, padding: '10px 12px',
                     }}>{nodeSource.methodSource}</pre>
                   ) : (
-                    <Text type="secondary" style={{ fontSize: 11 }}>已定位文件，方法体块未入内容库（可整类补码后重试）。</Text>
+                    <Text type="secondary" style={{ fontSize: 11 }}>
+                      {nodeSource.methodLocated === false
+                        ? '已定位到类文件，但其中没有该方法的声明（名称或参数类型与链节点不一致）。'
+                        : '已定位文件，方法体块未入内容库（可整类补码后重试）。'}
+                    </Text>
                   )}
                 </div>
               ) : (

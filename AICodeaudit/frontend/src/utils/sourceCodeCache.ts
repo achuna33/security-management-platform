@@ -3,11 +3,15 @@
  * key 维度：projectId + className + methodName (+ calleeLogicalId)
  */
 
+import type { SourceLocateMeta } from './methodLocation';
+
 export type SourceCodeCacheEntry = {
   content: string;
   callSiteLine: number;
   /** 内容来自 .class 反编译时为 true：展示行号与字节码行号错位，行号锚定需退化为文本锚定 */
   decompiled: boolean;
+  /** 调用点定位元数据（匹配级别 / 未定位时的同名调用）；未带 calleeLogicalId 的请求没有 */
+  locateMeta?: SourceLocateMeta;
   charCount: number;
   lineCount: number;
   fetchedAt: number;
@@ -20,6 +24,8 @@ export type SourceCacheKeyParts = {
   calleeLogicalId?: string;
   /** 归档内真实路径直读（C# 类名片段场景）：不同文件不得共用同 class 缓存 */
   entryName?: string;
+  /** 调用方方法 logicalId（同名重载消歧）：同一调用方类/方法的不同重载，调用点结果不同 */
+  callerLogicalId?: string;
 };
 
 const MAX_ENTRIES = 16;
@@ -55,7 +61,8 @@ export const buildSourceCacheKey = (parts: SourceCacheKeyParts): string => {
   const method = parts.methodName?.trim() || '';
   const callee = parts.calleeLogicalId?.trim() || '';
   const entry = parts.entryName?.trim() || '';
-  return `${parts.projectId}\u0000${parts.className}\u0000${entry}\u0000${method}\u0000${callee}`;
+  const caller = parts.callerLogicalId?.trim() || '';
+  return `${parts.projectId}\u0000${parts.className}\u0000${entry}\u0000${method}\u0000${callee}\u0000${caller}`;
 };
 
 export const buildClassCachePrefix = (projectId: string, className: string): string =>
@@ -138,12 +145,13 @@ export const getCachedContentForClass = (
 
 export const setCachedSource = (
   key: string,
-  payload: { content: string; callSiteLine?: number; decompiled?: boolean }
+  payload: { content: string; callSiteLine?: number; decompiled?: boolean; locateMeta?: SourceLocateMeta }
 ): SourceCodeCacheEntry => {
   const entry: SourceCodeCacheEntry = {
     content: payload.content,
     callSiteLine: payload.callSiteLine && payload.callSiteLine > 0 ? payload.callSiteLine : 0,
     decompiled: payload.decompiled === true,
+    locateMeta: payload.locateMeta,
     charCount: payload.content.length,
     lineCount: countLines(payload.content),
     fetchedAt: Date.now(),

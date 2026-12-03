@@ -412,7 +412,7 @@ const BlackboardProjectPage: React.FC = () => {
               <span style={{ fontFamily: MONO, fontSize: 20, fontWeight: 700, lineHeight: '22px', color: T.status.warning, marginLeft: 10 }}>{stat.review}</span>
               <span style={{ fontSize: 11, color: T.text.tertiary, marginTop: 7 }}>待审</span>
               <span style={{ fontFamily: MONO, fontSize: 20, fontWeight: 700, lineHeight: '22px', color: T.status.success, marginLeft: 10 }}>{stat.refuted}</span>
-              <span style={{ fontSize: 11, color: T.text.tertiary, marginTop: 7 }}>否决</span>
+              <span style={{ fontSize: 11, color: T.text.tertiary, marginTop: 7 }}>已否决</span>
             </div>
             <div style={{ padding: '8px 10px 6px', borderBottom: `1px solid ${T.border.divider}` }}>
               <Input

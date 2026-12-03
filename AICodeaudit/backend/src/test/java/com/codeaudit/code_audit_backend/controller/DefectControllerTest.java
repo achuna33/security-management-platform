@@ -240,4 +240,40 @@ class DefectControllerTest {
             throw new IllegalStateException(e);
         }
     }
+
+    @Test
+    void callGraphWithSiblingChainsMarksTruncatedWhenMoreExist() throws Exception {
+        VulnerabilityDTO detail = new VulnerabilityDTO();
+        detail.setId(16654L);
+        detail.setCallGraph("{\"relationship\":\"a->b\"}");
+        when(vulnerabilityService.getVulnerabilityDetail(16654L)).thenReturn(detail);
+        when(vulnerabilityService.findSiblingCallGraphs(16654L, 20))
+                .thenReturn(Arrays.asList("{\"relationship\":\"c->d\"}"));
+        when(vulnerabilityService.countSiblingCallGraphs(16654L)).thenReturn(67L);
+
+        mockMvc.perform(get("/api/defects/16654/callGraph").param("includeSiblingChains", "1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.callGraph").value(
+                        org.hamcrest.Matchers.containsString("\"truncated\":true")))
+                .andExpect(jsonPath("$.callGraph").value(
+                        org.hamcrest.Matchers.containsString("\"total\":68")));
+    }
+
+    @Test
+    void callGraphWithSiblingChainsNotTruncatedWhenAllFit() throws Exception {
+        VulnerabilityDTO detail = new VulnerabilityDTO();
+        detail.setId(16679L);
+        detail.setCallGraph("{\"relationship\":\"a->b\"}");
+        when(vulnerabilityService.getVulnerabilityDetail(16679L)).thenReturn(detail);
+        when(vulnerabilityService.findSiblingCallGraphs(16679L, 20))
+                .thenReturn(Arrays.asList("{\"relationship\":\"c->d\"}"));
+        when(vulnerabilityService.countSiblingCallGraphs(16679L)).thenReturn(1L);
+
+        mockMvc.perform(get("/api/defects/16679/callGraph").param("includeSiblingChains", "1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.callGraph").value(
+                        org.hamcrest.Matchers.containsString("\"truncated\":false")))
+                .andExpect(jsonPath("$.callGraph").value(
+                        org.hamcrest.Matchers.containsString("\"total\":2")));
+    }
 }

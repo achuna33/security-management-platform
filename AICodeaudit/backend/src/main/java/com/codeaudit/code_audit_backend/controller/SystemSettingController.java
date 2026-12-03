@@ -17,9 +17,13 @@ import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.HashMap;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
@@ -46,8 +50,20 @@ public class SystemSettingController {
     private static final Pattern SENSITIVE_KEY_PATTERN =
             Pattern.compile("(?i).*(API_KEY|PASSWORD|SECRET|TOKEN).*");
 
+    /**
+     * 键名带敏感词、但并不是密钥的配置（数值项），按键名精确放行、不脱敏——
+     * 否则管理员经接口读到的只是占位符，和真正的密钥混在一起（2026-12-03 TODO-241 角色验证时发现）。
+     * 只放行这几个确切的键，同前缀的其它键仍按密钥处理。
+     */
+    private static final Set<String> NON_SECRET_KEYS_WITH_SENSITIVE_WORDS = Collections.unmodifiableSet(
+            new HashSet<>(Arrays.asList(
+                    "security.passwordExpiryDays",
+                    "security.auth.token-expiration-ms")));
+
     static boolean isSensitiveKey(String settingKey) {
-        return settingKey != null && SENSITIVE_KEY_PATTERN.matcher(settingKey).matches();
+        return settingKey != null
+                && !NON_SECRET_KEYS_WITH_SENSITIVE_WORDS.contains(settingKey)
+                && SENSITIVE_KEY_PATTERN.matcher(settingKey).matches();
     }
 
     /** 密钥不回显，编辑页拿不到明文：回传占位符或留空都表示「保持原值」，不能当成清空。 */

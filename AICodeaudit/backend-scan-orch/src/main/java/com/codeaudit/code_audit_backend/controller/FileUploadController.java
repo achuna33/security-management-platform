@@ -767,6 +767,20 @@ public class FileUploadController {
         }
     }
 
+    /** 兼容旧签名（单测直调）：不带调用方 logicalId。 */
+    public ResponseEntity<?> getJarFileContent(
+            String filename,
+            String entryName,
+            String projectId,
+            boolean sourceProject,
+            String className,
+            String methodName,
+            String calleeLogicalId,
+            int primaryLine) {
+        return getJarFileContent(filename, entryName, projectId, sourceProject,
+                className, methodName, calleeLogicalId, null, primaryLine);
+    }
+
     @GetMapping("/jar-file-content")
     public ResponseEntity<?> getJarFileContent(
             @RequestParam(required = false) String filename,
@@ -776,6 +790,7 @@ public class FileUploadController {
             @RequestParam(required = false) String className,
             @RequestParam(required = false) String methodName,
             @RequestParam(required = false) String calleeLogicalId,
+            @RequestParam(required = false) String callerLogicalId,
             @RequestParam(required = false, defaultValue = "0") int primaryLine) {
         try {
             // ── 1. 确定 JAR 文件路径 ──
@@ -843,20 +858,20 @@ public class FileUploadController {
                     }
                     if (resolvedEntry == null) {
                         StringBuilder message = new StringBuilder();
-                        message.append("File not found in archive: ").append(className);
+                        message.append("制品中未找到该类：").append(className);
                         if (methodName != null && !methodName.isEmpty()) {
-                            message.append(" (method: ").append(methodName).append(")");
+                            message.append("（方法：").append(methodName).append("）");
                         }
-                        message.append("\nSearched in: ").append(effectivePath.getFileName());
+                        message.append("\n已检索的制品：").append(effectivePath.getFileName());
                         if (sourceProjectMode && !searchPolicy.sdkSourceSearchEnabled) {
-                            message.append("\nSource project mode: SDK/JAR source search disabled for this project");
-                            message.append("\nPlease enable \"搜索 SDK/JAR 源码\" in the project configuration if this class belongs to a project SDK jar.");
+                            message.append("\n源码项目模式下未启用 SDK/JAR 源码检索");
+                            message.append("\n如该类属于项目依赖的 SDK jar，请在项目配置中开启「搜索 SDK/JAR 源码」。");
                         } else if (sourceProjectMode) {
-                            message.append("\nSource project mode: SDK/JAR source search enabled, but no matching entry was found");
+                            message.append("\n源码项目模式下已启用 SDK/JAR 源码检索，但没有匹配的条目");
                         } else {
-                            message.append("\nStrategies tried: exact FQN, common prefixes (BOOT-INF/WEB-INF/classes),")
-                                    .append(" FQN suffix, simple name, nested JARs,")
-                                    .append(" .java source, direct subclass with method");
+                            message.append("\n已尝试的检索策略：完整类名、常用前缀（BOOT-INF/WEB-INF/classes）、")
+                                    .append("类名后缀、简单类名、嵌套 JAR、")
+                                    .append(".java 源码、含该方法的直接子类");
                         }
                         return ResponseEntity.status(HttpStatus.NOT_FOUND)
                                 .body(errorBody(ErrorCode.NOT_FOUND, message.toString()));
@@ -906,7 +921,7 @@ public class FileUploadController {
                             }
                             return ResponseEntity.ok(buildJarFileContentResponse(
                                     content, classEntryInNested, classEntry.getSize(),
-                                    "nested:" + nestedJarEntry, methodName, calleeLogicalId, primaryLine,
+                                    "nested:" + nestedJarEntry, methodName, callerLogicalId, calleeLogicalId, primaryLine,
                                     decompiled, decoded == null ? null : decoded.charsetName));
                         }
                     } finally {
@@ -941,7 +956,7 @@ public class FileUploadController {
                     }
                     return ResponseEntity.ok(buildJarFileContentResponse(
                             content, resolvedEntry, entry.getSize(),
-                            null, methodName, calleeLogicalId, primaryLine,
+                            null, methodName, callerLogicalId, calleeLogicalId, primaryLine,
                             decompiled, decoded == null ? null : decoded.charsetName));
                 }
             }
@@ -954,7 +969,7 @@ public class FileUploadController {
     }
 
     private Map<String, Object> buildJarFileContentResponse(String content, String filename, long size,
-            String source, String callerMethodName, String calleeLogicalId, int primaryLine,
+            String source, String callerMethodName, String callerLogicalId, String calleeLogicalId, int primaryLine,
             boolean decompiled, String charsetName) {
         Map<String, Object> response = new HashMap<>();
         response.put("content", content);
@@ -968,9 +983,27 @@ public class FileUploadController {
             response.put("source", source);
         }
         if (calleeLogicalId != null && !calleeLogicalId.isEmpty()) {
-            int callSiteLine = CallSiteLineLocator.locate(
-                    content, callerMethodName, calleeLogicalId, primaryLine);
-            response.put("callSiteLine", callSiteLine);
+            CallSiteLineLocator.Location location = CallSiteLineLocator.locateDetailed(
+                    content, callerMethodName, callerLogicalId, calleeLogicalId, primaryLine);
+            response.put("callSiteLine", location.getLine());
+            if (location.getLine() > 0) {
+                // NAME_ONLY：接收者类型未证实，仅方法名 + 实参个数一致——前端须如实标注
+                response.put("callSiteMatch", location.getMatchLevel().name());
+            } else {
+                // 未定位的原因：调用方方法自身不是合法 Java / 同名调用多处无法消歧（给出候选行）/
+                // 同名但实参个数与调用图记录不一致（给出近似命中）
+                response.put("callSiteParseFailed", location.isCallerMethodUnparsed());
+                response.put("callSiteAmbiguous", location.isAmbiguous());
+                response.put("callSiteCandidates", location.getCandidateLines());
+                List<Map<String, Object>> nearMisses = new ArrayList<>();
+                for (CallSiteLineLocator.NearMiss nearMiss : location.getNearMisses()) {
+                    Map<String, Object> item = new HashMap<>();
+                    item.put("line", nearMiss.getLine());
+                    item.put("argCount", nearMiss.getArgCount());
+                    nearMisses.add(item);
+                }
+                response.put("callSiteNearMisses", nearMisses);
+            }
         }
         if (decompiled) {
             // 展示内容由 .class 反编译生成：行号与字节码行号（调用图/漏洞行号）错位，

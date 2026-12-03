@@ -347,13 +347,13 @@ class AuditChainStoreServiceTest {
         v1a.setVerdict("INCONCLUSIVE");
         AuditChainVerdictEntity v1b = new AuditChainVerdictEntity();
         v1b.setVerdict("CONFIRMED"); // c1 最新
-        when(verdictRepository.findByChainEntityIdOrderByIdAsc(11L))
+        when(verdictRepository.findByChainIdOrderByIdAsc("c1"))
                 .thenReturn(Arrays.asList(v1a, v1b));
         AuditChainVerdictEntity v2 = new AuditChainVerdictEntity();
         v2.setVerdict("REFUTED");
-        when(verdictRepository.findByChainEntityIdOrderByIdAsc(12L))
+        when(verdictRepository.findByChainIdOrderByIdAsc("c2"))
                 .thenReturn(Collections.singletonList(v2));
-        when(verdictRepository.findByChainEntityIdOrderByIdAsc(13L))
+        when(verdictRepository.findByChainIdOrderByIdAsc("c3"))
                 .thenReturn(Collections.<AuditChainVerdictEntity>emptyList()); // c3 未处置
 
         java.util.Map<String, Integer> summary = service.verdictSummary(99L);
@@ -362,5 +362,44 @@ class AuditChainStoreServiceTest {
         assertEquals(Integer.valueOf(1), summary.get("REFUTED"));
         assertEquals(Integer.valueOf(0), summary.get("INCONCLUSIVE"));
         assertEquals(Integer.valueOf(1), summary.get("undisposed"));
+        // 汇总与链列表同口径：按链身份查判定，不再按链行 id 查
+        verify(verdictRepository, never()).findByChainEntityIdOrderByIdAsc(anyLong());
+    }
+
+    @Test
+    void verdictSummary_判定挂在同chainId的另一条链行上时也算数() {
+        // 本漏洞的链行自己没有判定；同 chainId 的另一条链行（如项目级链行）上有「已否决」
+        AuditChainEntity ownRow = new AuditChainEntity();
+        ownRow.setId(21L);
+        ownRow.setChainId("shared-chain");
+        when(chainRepository.findByVulnerabilityIdOrderByIdAsc(77L))
+                .thenReturn(Collections.singletonList(ownRow));
+        AuditChainVerdictEntity onOtherRow = new AuditChainVerdictEntity();
+        onOtherRow.setChainId("shared-chain");
+        onOtherRow.setVerdict("REFUTED");
+        when(verdictRepository.findByChainIdOrderByIdAsc("shared-chain"))
+                .thenReturn(Collections.singletonList(onOtherRow));
+
+        java.util.Map<String, Integer> summary = service.verdictSummary(77L);
+        assertEquals(Integer.valueOf(1), summary.get("total"));
+        assertEquals(Integer.valueOf(1), summary.get("REFUTED"));
+        assertEquals(Integer.valueOf(0), summary.get("undisposed"));
+    }
+
+    @Test
+    void verdictSummary_没有链身份的存量链行退回按链行id查() {
+        AuditChainEntity legacy = new AuditChainEntity();
+        legacy.setId(31L);
+        legacy.setChainId("  ");
+        when(chainRepository.findByVulnerabilityIdOrderByIdAsc(88L))
+                .thenReturn(Collections.singletonList(legacy));
+        AuditChainVerdictEntity v = new AuditChainVerdictEntity();
+        v.setVerdict("INCONCLUSIVE");
+        when(verdictRepository.findByChainEntityIdOrderByIdAsc(31L))
+                .thenReturn(Collections.singletonList(v));
+
+        java.util.Map<String, Integer> summary = service.verdictSummary(88L);
+        assertEquals(Integer.valueOf(1), summary.get("INCONCLUSIVE"));
+        assertEquals(Integer.valueOf(0), summary.get("undisposed"));
     }
 }

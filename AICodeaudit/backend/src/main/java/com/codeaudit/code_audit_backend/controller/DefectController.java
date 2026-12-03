@@ -235,9 +235,12 @@ public class DefectController {
             if (includeSiblingChains && vulnerability.getCallGraph() != null
                     && !vulnerability.getCallGraph().trim().isEmpty()) {
                 List<String> siblings = vulnerabilityService.findSiblingCallGraphs(id, SIBLING_CHAIN_LIMIT);
+                // 兄弟链路已按上限取过：另有总数才能标注「还有更多」
+                long totalSiblings = vulnerabilityService.countSiblingCallGraphs(id);
                 if (!siblings.isEmpty()) {
                     vulnerability.setCallGraph(com.codeaudit.code_audit_backend.audit.ai.AuditTargetGrouper
-                            .appendChainsToCallGraphJson(vulnerability.getCallGraph(), siblings, SIBLING_CHAIN_LIMIT));
+                            .appendChainsToCallGraphJson(vulnerability.getCallGraph(), siblings,
+                                    SIBLING_CHAIN_LIMIT, totalSiblings));
                 }
             }
             Map<String, Object> body = new java.util.HashMap<>();

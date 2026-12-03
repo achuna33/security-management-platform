@@ -1,0 +1,1434 @@
+[
+ {
+  "vulnNo": "16617",
+  "rowTitle": "待处理 | l.b()  L185 | org.jeecg.modules.jmreport.desreport.util.l",
+  "nodeCount": 2,
+  "nodes": [
+   "1borg.jeecg.modules.jmreport.desreport.util.l来源",
+   "2execjava.lang.Runtime污点源"
+  ],
+  "results": [
+   {
+    "hop": 1,
+    "node": "1borg.jeecg.modules.jmreport.desreport.util.l来源",
+    "file": "desreport.util.l",
+    "fileOk": true,
+    "primary": {
+     "line": 142,
+     "role": "primary",
+     "text": "private static String b(String drive) {"
+    },
+    "defLineExpected": 142,
+    "defOk": true,
+    "notFoundNotice": null,
+    "callLineExpected": null,
+    "secondary": [
+     {
+      "line": 152,
+      "role": "secondary",
+      "text": "Process p = Runtime.getRuntime().exec(\"cscript //NoLogo \" + file.getPath());"
+     }
+    ],
+    "notices": [
+     "调用点按方法名与实参个数匹配，接收者类型未证实"
+    ],
+    "header": "l.b() L152· 反编译文本行",
+    "badge": "L152",
+    "total": 492,
+    "dead": false,
+    "clickMs": 11127,
+    "scrollNotes": []
+   },
+   {
+    "hop": 2,
+    "node": "2execjava.lang.Runtime污点源",
+    "file": "desreport.util.l",
+    "fileOk": true,
+    "primary": {
+     "line": 142,
+     "role": "primary",
+     "text": "private static String b(String drive) {"
+    },
+    "defLineExpected": 142,
+    "defOk": true,
+    "notFoundNotice": null,
+    "callLineExpected": null,
+    "secondary": [
+     {
+      "line": 152,
+      "role": "secondary",
+      "text": "Process p = Runtime.getRuntime().exec(\"cscript //NoLogo \" + file.getPath());"
+     }
+    ],
+    "notices": [
+     "调用点按方法名与实参个数匹配，接收者类型未证实"
+    ],
+    "header": "l.b() L152· 反编译文本行",
+    "badge": "L152",
+    "total": 492,
+    "dead": false,
+    "clickMs": 2608,
+    "scrollNotes": []
+   }
+  ],
+  "pageErrors": []
+ },
+ {
+  "vulnNo": "16618",
+  "rowTitle": "待处理 | l.c()  L389 | org.jeecg.modules.jmreport.desreport.util.l",
+  "nodeCount": 2,
+  "nodes": [
+   "1corg.jeecg.modules.jmreport.desreport.util.l来源",
+   "2execjava.lang.Runtime污点源"
+  ],
+  "results": [
+   {
+    "hop": 1,
+    "node": "1corg.jeecg.modules.jmreport.desreport.util.l来源",
+    "file": "desreport.util.l",
+    "fileOk": true,
+    "primary": {
+     "line": 287,
+     "role": "primary",
+     "text": "private static String c(String execStr) {"
+    },
+    "defLineExpected": 287,
+    "defOk": true,
+    "notFoundNotice": null,
+    "callLineExpected": null,
+    "secondary": [
+     {
+      "line": 292,
+      "role": "secondary",
+      "text": "process = Runtime.getRuntime().exec(execStr);"
+     }
+    ],
+    "notices": [
+     "调用点按方法名与实参个数匹配，接收者类型未证实"
+    ],
+    "header": "l.c() L292· 反编译文本行",
+    "badge": "L292",
+    "total": 492,
+    "dead": false,
+    "clickMs": 16844,
+    "scrollNotes": []
+   },
+   {
+    "hop": 2,
+    "node": "2execjava.lang.Runtime污点源",
+    "file": "desreport.util.l",
+    "fileOk": true,
+    "primary": {
+     "line": 287,
+     "role": "primary",
+     "text": "private static String c(String execStr) {"
+    },
+    "defLineExpected": 287,
+    "defOk": true,
+    "notFoundNotice": null,
+    "callLineExpected": null,
+    "secondary": [
+     {
+      "line": 292,
+      "role": "secondary",
+      "text": "process = Runtime.getRuntime().exec(execStr);"
+     }
+    ],
+    "notices": [
+     "调用点按方法名与实参个数匹配，接收者类型未证实"
+    ],
+    "header": "l.c() L292· 反编译文本行",
+    "badge": "L292",
+    "total": 492,
+    "dead": false,
+    "clickMs": 2643,
+    "scrollNotes": []
+   }
+  ],
+  "pageErrors": []
+ },
+ {
+  "vulnNo": "16623",
+  "rowTitle": "待处理 | d.a() ·19 条链路行  L51 | org.jeecg.modules.jmreport.desreport.util.d | 同一漏洞编号在本任务里有 19 条链路行（每链一行，列表已折叠为一条）；展开后按节点序列去重列出调用图路径，最多 21 条",
+  "nodeCount": 13,
+  "nodes": [
+   "1aorg.jeecg.modules.jmreport.automate.b.a来源",
+   "2autoExportorg.jeecg.modules.jmreport.automate.service.a.a跟踪",
+   "3aorg.jeecg.modules.jmreport.automate.a.a跟踪",
+   "4exportMoreorg.jeecg.modules.jmreport.desreport.service.a.q跟踪",
+   "5aorg.jeecg.modules.jmreport.b.a.a.a跟踪",
+   "6aorg.jeecg.modules.jmreport.b.a.b.a跟踪",
+   "7aorg.jeecg.modules.jmreport.b.a.b.a跟踪",
+   "8corg.jeecg.modules.jmreport.b.a.b.a跟踪",
+   "9aorg.jeecg.modules.jmreport.b.a.b.a跟踪",
+   "10aorg.jeecg.modules.jmreport.b.a.b.a跟踪",
+   "11aorg.jeecg.modules.jmreport.b.a.b.a跟踪",
+   "12aorg.jeecg.modules.jmreport.desreport.util.d跟踪",
+   "13<init>java.io.FileOutputStream污点源"
+  ],
+  "results": [
+   {
+    "hop": 1,
+    "node": "1aorg.jeecg.modules.jmreport.automate.b.a来源",
+    "file": "automate.b.a",
+    "fileOk": true,
+    "primary": {
+     "line": 78,
+     "role": "primary",
+     "text": "public Result<?> a(@RequestBody JimuReportAutoExportVO jimuReportAutoExportVO) {"
+    },
+    "defLineExpected": 78,
+    "defOk": true,
+    "notFoundNotice": null,
+    "callLineExpected": null,
+    "secondary": [
+     {
+      "line": 83,
+      "role": "secondary",
+      "text": "return this.jimuReportAutoService.autoExport(jimuReportAutoExportVO);"
+     }
+    ],
+    "notices": [
+     "调用点按方法名与实参个数匹配，接收者类型未证实"
+    ],
+    "header": null,
+    "badge": "L51",
+    "total": 192,
+    "dead": false,
+    "clickMs": 1236,
+    "scrollNotes": []
+   },
+   {
+    "hop": 2,
+    "node": "2autoExportorg.jeecg.modules.jmreport.automate.service.a.a跟踪",
+    "file": "service.a.a",
+    "fileOk": true,
+    "primary": {
+     "line": 148,
+     "role": "primary",
+     "text": "public Result<?> autoExport(JimuReportAutoExportVO jimuReportAutoExportVO) {"
+    },
+    "defLineExpected": 148,
+    "defOk": true,
+    "notFoundNotice": null,
+    "callLineExpected": 149,
+    "secondary": [
+     {
+      "line": 149,
+      "role": "secondary",
+      "text": "Result result = this.autoAsyncTasks.a(jimuReportAutoExportVO);"
+     }
+    ],
+    "notices": [],
+    "header": null,
+    "badge": "L51",
+    "total": 489,
+    "dead": false,
+    "clickMs": 709,
+    "scrollNotes": []
+   },
+   {
+    "hop": 3,
+    "node": "3aorg.jeecg.modules.jmreport.automate.a.a跟踪",
+    "file": "automate.a.a",
+    "fileOk": true,
+    "primary": {
+     "line": 228,
+     "role": "primary",
+     "text": "public Result<?> a(JimuReportAutoExportVO jimuReportAutoExportVO) {"
+    },
+    "defLineExpected": 228,
+    "defOk": true,
+    "notFoundNotice": null,
+    "callLineExpected": null,
+    "secondary": [
+     {
+      "line": 244,
+      "role": "secondary",
+      "text": "this.jmReportExportService.exportMore(exportParams, null, null, downloadPath);"
+     }
+    ],
+    "notices": [
+     "调用点按方法名与实参个数匹配，接收者类型未证实"
+    ],
+    "header": null,
+    "badge": "L51",
+    "total": 634,
+    "dead": false,
+    "clickMs": 1483,
+    "scrollNotes": []
+   },
+   {
+    "hop": 4,
+    "node": "4exportMoreorg.jeecg.modules.jmreport.desreport.service.a.q跟踪",
+    "file": "service.a.q",
+    "fileOk": true,
+    "primary": {
+     "line": 169,
+     "role": "primary",
+     "text": "public void exportMore(JSONArray jsonArray, HttpServletRequest request, HttpServletResponse response, String downloadPath) {"
+    },
+    "defLineExpected": 169,
+    "defOk": true,
+    "notFoundNotice": null,
+    "callLineExpected": 220,
+    "secondary": [
+     {
+      "line": 220,
+      "role": "secondary",
+      "text": "exportHandler.a(downloadPath, finalFileName);"
+     }
+    ],
+    "notices": [],
+    "header": null,
+    "badge": "L51",
+    "total": 423,
+    "dead": false,
+    "clickMs": 2029,
+    "scrollNotes": []
+   },
+   {
+    "hop": 5,
+    "node": "5aorg.jeecg.modules.jmreport.b.a.a.a跟踪",
+    "file": "a.a.a",
+    "fileOk": true,
+    "primary": {
+     "line": 12,
+     "role": "primary",
+     "text": "public void a(String var1, String var2) throws IOException;"
+    },
+    "defLineExpected": 12,
+    "defOk": true,
+    "notFoundNotice": null,
+    "callLineExpected": null,
+    "secondary": [],
+    "notices": [
+     "未定位到",
+     "调用点（本方法内没有匹配的调用表达式）",
+     "该节点是接口/抽象方法声明，无方法体（第 12 行）"
+    ],
+    "header": null,
+    "badge": "L51",
+    "total": 14,
+    "dead": false,
+    "clickMs": 1350,
+    "scrollNotes": []
+   },
+   {
+    "hop": 6,
+    "node": "6aorg.jeecg.modules.jmreport.b.a.b.a跟踪",
+    "file": "a.b.a",
+    "fileOk": true,
+    "primary": {
+     "line": 203,
+     "role": "primary",
+     "text": "public void a(String filePath, String fileName) throws IOException {"
+    },
+    "defLineExpected": 203,
+    "defOk": true,
+    "notFoundNotice": null,
+    "callLineExpected": null,
+    "secondary": [
+     {
+      "line": 214,
+      "role": "secondary",
+      "text": "try (XWPFDocument doc = this.a();"
+     }
+    ],
+    "notices": [],
+    "header": null,
+    "badge": "L51",
+    "total": 914,
+    "dead": false,
+    "clickMs": 286,
+    "scrollNotes": []
+   },
+   {
+    "hop": 7,
+    "node": "7aorg.jeecg.modules.jmreport.b.a.b.a跟踪",
+    "file": "a.b.a",
+    "fileOk": true,
+    "primary": {
+     "line": 220,
+     "role": "primary",
+     "text": "private XWPFDocument a() {"
+    },
+    "defLineExpected": 220,
+    "defOk": true,
+    "notFoundNotice": null,
+    "callLineExpected": 229,
+    "secondary": [
+     {
+      "line": 229,
+      "role": "secondary",
+      "text": "this.c(doc);"
+     }
+    ],
+    "notices": [],
+    "header": null,
+    "badge": "L51",
+    "total": 914,
+    "dead": false,
+    "clickMs": 3184,
+    "scrollNotes": []
+   },
+   {
+    "hop": 8,
+    "node": "8corg.jeecg.modules.jmreport.b.a.b.a跟踪",
+    "file": "a.b.a",
+    "fileOk": true,
+    "primary": {
+     "line": 371,
+     "role": "primary",
+     "text": "private void c(XWPFDocument doc) {"
+    },
+    "defLineExpected": 371,
+    "defOk": true,
+    "notFoundNotice": null,
+    "callLineExpected": null,
+    "secondary": [
+     {
+      "line": 429,
+      "role": "secondary",
+      "text": "this.a(wordTableCell, xwpfTableRow, realRowHeight);"
+     }
+    ],
+    "notices": [],
+    "header": null,
+    "badge": "L51",
+    "total": 914,
+    "dead": false,
+    "clickMs": 3234,
+    "scrollNotes": []
+   },
+   {
+    "hop": 9,
+    "node": "9aorg.jeecg.modules.jmreport.b.a.b.a跟踪",
+    "file": "a.b.a",
+    "fileOk": true,
+    "primary": {
+     "line": 528,
+     "role": "primary",
+     "text": "private void a(d wordTableCell, XWPFTableRow xwpfTableRow, int cellHeight) {"
+    },
+    "defLineExpected": 528,
+    "defOk": true,
+    "notFoundNotice": null,
+    "callLineExpected": null,
+    "secondary": [
+     {
+      "line": 542,
+      "role": "secondary",
+      "text": "this.a(wordTableCell, cell, cellHeight);"
+     }
+    ],
+    "notices": [],
+    "header": null,
+    "badge": "L51",
+    "total": 914,
+    "dead": false,
+    "clickMs": 3243,
+    "scrollNotes": []
+   },
+   {
+    "hop": 10,
+    "node": "10aorg.jeecg.modules.jmreport.b.a.b.a跟踪",
+    "file": "a.b.a",
+    "fileOk": true,
+    "primary": {
+     "line": 545,
+     "role": "primary",
+     "text": "private void a(d wordTableCell, XWPFTableCell cell, int cellHeight) {"
+    },
+    "defLineExpected": 545,
+    "defOk": true,
+    "notFoundNotice": null,
+    "callLineExpected": 565,
+    "secondary": [
+     {
+      "line": 565,
+      "role": "secondary",
+      "text": "this.a(cell, text, width, cellHeight);"
+     }
+    ],
+    "notices": [],
+    "header": null,
+    "badge": "L51",
+    "total": 914,
+    "dead": false,
+    "clickMs": 3213,
+    "scrollNotes": []
+   },
+   {
+    "hop": 11,
+    "node": "11aorg.jeecg.modules.jmreport.b.a.b.a跟踪",
+    "file": "a.b.a",
+    "fileOk": true,
+    "primary": {
+     "line": 868,
+     "role": "primary",
+     "text": "private void a(XWPFTableCell cell, String text, int cellWidth, int cellHeight) {"
+    },
+    "defLineExpected": 868,
+    "defOk": true,
+    "notFoundNotice": null,
+    "callLineExpected": null,
+    "secondary": [],
+    "notices": [
+     "未定位到",
+     "调用点：本方法内有同名调用 1 处（5 个实参），与调用图记录的 4 个形参不一致"
+    ],
+    "header": null,
+    "badge": "L51",
+    "total": 914,
+    "dead": false,
+    "clickMs": 3190,
+    "scrollNotes": []
+   },
+   {
+    "hop": 12,
+    "node": "12aorg.jeecg.modules.jmreport.desreport.util.d跟踪",
+    "file": "desreport.util.d",
+    "fileOk": true,
+    "primary": {
+     "line": 35,
+     "role": "primary",
+     "text": "public static byte[] a(String htmText, String saveImageLocation, int width, int height) {"
+    },
+    "defLineExpected": 35,
+    "defOk": true,
+    "notFoundNotice": null,
+    "callLineExpected": 46,
+    "secondary": [
+     {
+      "line": 46,
+      "role": "secondary",
+      "text": "BufferedOutputStream bos = new BufferedOutputStream(new FileOutputStream(saveImageLocation));"
+     }
+    ],
+    "notices": [],
+    "header": "d.a() L46· 反编译文本行",
+    "badge": "L46",
+    "total": 90,
+    "dead": false,
+    "clickMs": 3288,
+    "scrollNotes": []
+   },
+   {
+    "hop": 13,
+    "node": "13<init>java.io.FileOutputStream污点源",
+    "file": "desreport.util.d",
+    "fileOk": true,
+    "primary": {
+     "line": 35,
+     "role": "primary",
+     "text": "public static byte[] a(String htmText, String saveImageLocation, int width, int height) {"
+    },
+    "defLineExpected": 35,
+    "defOk": true,
+    "notFoundNotice": null,
+    "callLineExpected": 46,
+    "secondary": [
+     {
+      "line": 46,
+      "role": "secondary",
+      "text": "BufferedOutputStream bos = new BufferedOutputStream(new FileOutputStream(saveImageLocation));"
+     }
+    ],
+    "notices": [],
+    "header": "d.a() L46· 反编译文本行",
+    "badge": "L46",
+    "total": 90,
+    "dead": false,
+    "clickMs": 675,
+    "scrollNotes": []
+   }
+  ],
+  "pageErrors": []
+ },
+ {
+  "vulnNo": "16679",
+  "rowTitle": "待处理 | i.a() ·2 条链路行  L39 | org.jeecg.modules.jmreport.desreport.util.i | 同一漏洞编号在本任务里有 2 条链路行（每链一行，列表已折叠为一条）；展开后按节点序列去重列出调用图路径，最多 21 条",
+  "nodeCount": 5,
+  "nodes": [
+   "1corg.jeecg.modules.jmreport.desreport.b.h来源",
+   "2queryMapByCodeorg.jeecg.modules.jmreport.desreport.service.IJmReportMapService跟踪",
+   "3queryMapByCodeorg.jeecg.modules.jmreport.desreport.service.a.r跟踪",
+   "4aorg.jeecg.modules.jmreport.desreport.util.i跟踪",
+   "5writejava.io.Writer污点源"
+  ],
+  "results": [
+   {
+    "hop": 1,
+    "node": "1corg.jeecg.modules.jmreport.desreport.b.h来源",
+    "file": "desreport.b.h",
+    "fileOk": true,
+    "primary": {
+     "line": 103,
+     "role": "primary",
+     "text": "public Result<?> c(HttpServletRequest request, @RequestBody JmReportMap mapSource) {"
+    },
+    "defLineExpected": 103,
+    "defOk": true,
+    "notFoundNotice": null,
+    "callLineExpected": 105,
+    "secondary": [
+     {
+      "line": 105,
+      "role": "secondary",
+      "text": "JmReportMap one = this.jmReportMapService.queryMapByCode(mapSource.getName(), org.jeecg.modules.jmreport.common.constant.a.b.toString(), map"
+     }
+    ],
+    "notices": [],
+    "header": null,
+    "badge": "L39",
+    "total": 109,
+    "dead": false,
+    "clickMs": 711,
+    "scrollNotes": []
+   },
+   {
+    "hop": 2,
+    "node": "2queryMapByCodeorg.jeecg.modules.jmreport.desreport.service.IJmReportMapService跟踪",
+    "file": "desreport.service.IJmReportMapService",
+    "fileOk": true,
+    "primary": {
+     "line": 20,
+     "role": "primary",
+     "text": "public JmReportMap queryMapByCode(String var1, String var2, String var3, String var4);"
+    },
+    "defLineExpected": 20,
+    "defOk": true,
+    "notFoundNotice": null,
+    "callLineExpected": null,
+    "secondary": [],
+    "notices": [
+     "未定位到",
+     "调用点（本方法内没有匹配的调用表达式）",
+     "该节点是接口/抽象方法声明，无方法体（第 20 行）"
+    ],
+    "header": null,
+    "badge": "L39",
+    "total": 22,
+    "dead": false,
+    "clickMs": 481,
+    "scrollNotes": []
+   },
+   {
+    "hop": 3,
+    "node": "3queryMapByCodeorg.jeecg.modules.jmreport.desreport.service.a.r跟踪",
+    "file": "service.a.r",
+    "fileOk": true,
+    "primary": {
+     "line": 68,
+     "role": "primary",
+     "text": "public JmReportMap queryMapByCode(String name, String delFlag, String mapType, String label) {"
+    },
+    "defLineExpected": 68,
+    "defOk": true,
+    "notFoundNotice": null,
+    "callLineExpected": 89,
+    "secondary": [
+     {
+      "line": 89,
+      "role": "secondary",
+      "text": "i.a((String)JSONObject.toJSONString(reportMap), (String)path, (String)(name + \".json\"));"
+     }
+    ],
+    "notices": [],
+    "header": null,
+    "badge": "L39",
+    "total": 95,
+    "dead": false,
+    "clickMs": 199,
+    "scrollNotes": []
+   },
+   {
+    "hop": 4,
+    "node": "4aorg.jeecg.modules.jmreport.desreport.util.i跟踪",
+    "file": "desreport.util.i",
+    "fileOk": true,
+    "primary": {
+     "line": 35,
+     "role": "primary",
+     "text": "public static void a(String jsonStr, String path, String name) {"
+    },
+    "defLineExpected": 35,
+    "defOk": true,
+    "notFoundNotice": null,
+    "callLineExpected": null,
+    "secondary": [
+     {
+      "line": 43,
+      "role": "secondary",
+      "text": "write.write(jsonStr);"
+     }
+    ],
+    "notices": [],
+    "header": "i.a() L43· 反编译文本行",
+    "badge": "L43",
+    "total": 101,
+    "dead": false,
+    "clickMs": 397,
+    "scrollNotes": []
+   },
+   {
+    "hop": 5,
+    "node": "5writejava.io.Writer污点源",
+    "file": "desreport.util.i",
+    "fileOk": true,
+    "primary": {
+     "line": 35,
+     "role": "primary",
+     "text": "public static void a(String jsonStr, String path, String name) {"
+    },
+    "defLineExpected": 35,
+    "defOk": true,
+    "notFoundNotice": null,
+    "callLineExpected": null,
+    "secondary": [
+     {
+      "line": 43,
+      "role": "secondary",
+      "text": "write.write(jsonStr);"
+     }
+    ],
+    "notices": [],
+    "header": "i.a() L43· 反编译文本行",
+    "badge": "L43",
+    "total": 101,
+    "dead": false,
+    "clickMs": 644,
+    "scrollNotes": []
+   }
+  ],
+  "pageErrors": []
+ },
+ {
+  "vulnNo": "16736",
+  "rowTitle": "待处理 | JimuReportScriptTools.probe() ·10 条链路行  L498 | org.jeecg.modules.jmreport.ai.skill.tools.JimuReportScriptTools | 同一漏洞编号在本任务里有 10 条链路行（每链一行，列表已折叠为一条）；展开后按节点序列去重列出调用图路径，最多 21 条",
+  "nodeCount": 12,
+  "nodes": [
+   "1corg.jeecg.modules.jmreport.ai.a.a来源",
+   "2routeStreamorg.jeecg.modules.jmreport.ai.service.IJimuAiAssistantService跟踪",
+   "3routeStreamorg.jeecg.modules.jmreport.ai.service.impl.a跟踪",
+   "4aorg.jeecg.modules.jmreport.ai.service.impl.a跟踪",
+   "5aorg.jeecg.modules.jmreport.ai.service.impl.a跟踪",
+   "6aorg.jeecg.modules.jmreport.ai.service.impl.a跟踪",
+   "7aorg.jeecg.modules.jmreport.ai.service.impl.a跟踪",
+   "8createReportFromConfigorg.jeecg.modules.jmreport.ai.skill.tools.JimuReportScriptTools跟踪",
+   "9runScriptorg.jeecg.modules.jmreport.ai.skill.tools.JimuReportScriptTools跟踪",
+   "10resolvePythonOrNullorg.jeecg.modules.jmreport.ai.skill.tools.JimuReportScriptTools跟踪",
+   "11probeorg.jeecg.modules.jmreport.ai.skill.tools.JimuReportScriptTools跟踪",
+   "12startjava.lang.ProcessBuilder污点源"
+  ],
+  "results": [
+   {
+    "hop": 1,
+    "node": "1corg.jeecg.modules.jmreport.ai.a.a来源",
+    "file": "ai.a.a",
+    "fileOk": true,
+    "primary": {
+     "line": 186,
+     "role": "primary",
+     "text": "public SseEmitter c(@RequestBody Map<String, Object> params) {"
+    },
+    "defLineExpected": 186,
+    "defOk": true,
+    "notFoundNotice": null,
+    "callLineExpected": 187,
+    "secondary": [
+     {
+      "line": 187,
+      "role": "secondary",
+      "text": "return this.aiStreamService.routeStream(\"genChart\", params);"
+     }
+    ],
+    "notices": [],
+    "header": null,
+    "badge": "L498",
+    "total": 287,
+    "dead": false,
+    "clickMs": 2003,
+    "scrollNotes": []
+   },
+   {
+    "hop": 2,
+    "node": "2routeStreamorg.jeecg.modules.jmreport.ai.service.IJimuAiAssistantService跟踪",
+    "file": "ai.service.IJimuAiAssistantService",
+    "fileOk": true,
+    "primary": {
+     "line": 20,
+     "role": "primary",
+     "text": "public SseEmitter routeStream(String var1, Map<String, Object> var2);"
+    },
+    "defLineExpected": 20,
+    "defOk": true,
+    "notFoundNotice": null,
+    "callLineExpected": null,
+    "secondary": [],
+    "notices": [
+     "未定位到",
+     "调用点（本方法内没有匹配的调用表达式）",
+     "该节点是接口/抽象方法声明，无方法体（第 20 行）"
+    ],
+    "header": null,
+    "badge": "L498",
+    "total": 22,
+    "dead": false,
+    "clickMs": 1253,
+    "scrollNotes": []
+   },
+   {
+    "hop": 3,
+    "node": "3routeStreamorg.jeecg.modules.jmreport.ai.service.impl.a跟踪",
+    "file": "service.impl.a",
+    "fileOk": true,
+    "primary": {
+     "line": 304,
+     "role": "primary",
+     "text": "public SseEmitter routeStream(String bizType, Map<String, Object> params) {"
+    },
+    "defLineExpected": 304,
+    "defOk": true,
+    "notFoundNotice": null,
+    "callLineExpected": null,
+    "secondary": [
+     {
+      "line": 339,
+      "role": "secondary",
+      "text": "return this.a(bizType, requirements, datasetStructure, reportId, token, baseUrl, aiUser, tenantId, images, selectedCell, selectedSheetId, up"
+     }
+    ],
+    "notices": [],
+    "header": null,
+    "badge": "L498",
+    "total": 1238,
+    "dead": false,
+    "clickMs": 233,
+    "scrollNotes": []
+   },
+   {
+    "hop": 4,
+    "node": "4aorg.jeecg.modules.jmreport.ai.service.impl.a跟踪",
+    "file": "service.impl.a",
+    "fileOk": true,
+    "primary": {
+     "line": 342,
+     "role": "primary",
+     "text": "public SseEmitter a(String bizType, String requirements, String datasetStructure, String reportId, String token, String baseUrl, String aiUs"
+    },
+    "defLineExpected": 342,
+    "defOk": true,
+    "notFoundNotice": null,
+    "callLineExpected": null,
+    "secondary": [],
+    "notices": [
+     "未定位到",
+     "调用点：本方法内有同名调用 5 处（0 / 2 / 3 / 6 个实参），与调用图记录的 15 个形参不一致"
+    ],
+    "header": null,
+    "badge": "L498",
+    "total": 1238,
+    "dead": false,
+    "clickMs": 4033,
+    "scrollNotes": []
+   },
+   {
+    "hop": 5,
+    "node": "5aorg.jeecg.modules.jmreport.ai.service.impl.a跟踪",
+    "file": "service.impl.a",
+    "fileOk": true,
+    "primary": null,
+    "defLineExpected": null,
+    "defOk": null,
+    "notFoundNotice": true,
+    "callLineExpected": null,
+    "secondary": [
+     {
+      "line": 414,
+      "role": "secondary",
+      "text": "this.a(bizType, requirements, datasetStructure, sink, aiUser, images);"
+     }
+    ],
+    "notices": [
+     "未在当前文件找到方法声明：a"
+    ],
+    "header": null,
+    "badge": "L498",
+    "total": 1238,
+    "dead": false,
+    "clickMs": 4108,
+    "scrollNotes": []
+   },
+   {
+    "hop": 6,
+    "node": "6aorg.jeecg.modules.jmreport.ai.service.impl.a跟踪",
+    "file": "service.impl.a",
+    "fileOk": true,
+    "primary": {
+     "line": 456,
+     "role": "primary",
+     "text": "private void a(String bizType, String requirements, String datasetStructure, Consumer<JSONObject> sink, String aiUser, List<String> images) "
+    },
+    "defLineExpected": 456,
+    "defOk": true,
+    "notFoundNotice": null,
+    "callLineExpected": null,
+    "secondary": [
+     {
+      "line": 587,
+      "role": "secondary",
+      "text": "this.a(finalText, bizType, requirements, datasetStructure, sink);"
+     }
+    ],
+    "notices": [],
+    "header": null,
+    "badge": "L498",
+    "total": 1238,
+    "dead": false,
+    "clickMs": 4014,
+    "scrollNotes": []
+   },
+   {
+    "hop": 7,
+    "node": "7aorg.jeecg.modules.jmreport.ai.service.impl.a跟踪",
+    "file": "service.impl.a",
+    "fileOk": true,
+    "primary": {
+     "line": 722,
+     "role": "primary",
+     "text": "private void a(String finalText, String bizType, String requirements, String datasetStructure, Consumer<JSONObject> sink) {"
+    },
+    "defLineExpected": 722,
+    "defOk": true,
+    "notFoundNotice": null,
+    "callLineExpected": null,
+    "secondary": [
+     {
+      "line": 752,
+      "role": "secondary",
+      "text": "this.scriptTools.createReportFromConfig(cfg);"
+     }
+    ],
+    "notices": [],
+    "header": null,
+    "badge": "L498",
+    "total": 1238,
+    "dead": false,
+    "clickMs": 4014,
+    "scrollNotes": []
+   },
+   {
+    "hop": 8,
+    "node": "8createReportFromConfigorg.jeecg.modules.jmreport.ai.skill.tools.JimuReportScriptTools跟踪",
+    "file": "skill.tools.JimuReportScriptTools",
+    "fileOk": true,
+    "primary": {
+     "line": 68,
+     "role": "primary",
+     "text": "public String createReportFromConfig(@ToolParam(description=\"creator JSON \\u914d\\u7f6e\\uff0c\\u542b datasets/table/chart \\u7b49\\uff0c\\u683c\\u"
+    },
+    "defLineExpected": 68,
+    "defOk": true,
+    "notFoundNotice": null,
+    "callLineExpected": null,
+    "secondary": [
+     {
+      "line": 87,
+      "role": "secondary",
+      "text": "ScriptOutcome outcome = this.runScript(CREATOR, JimuReportScriptTools.normalizeConfig(configJson));"
+     }
+    ],
+    "notices": [],
+    "header": "JimuReportScriptTools.probe() L498· 扫描行号",
+    "badge": "L498",
+    "total": 467,
+    "dead": false,
+    "clickMs": 4018,
+    "scrollNotes": []
+   },
+   {
+    "hop": 9,
+    "node": "9runScriptorg.jeecg.modules.jmreport.ai.skill.tools.JimuReportScriptTools跟踪",
+    "file": "skill.tools.JimuReportScriptTools",
+    "fileOk": true,
+    "primary": {
+     "line": 146,
+     "role": "primary",
+     "text": "private ScriptOutcome runScript(String scriptFile, String preparedConfig) {"
+    },
+    "defLineExpected": 146,
+    "defOk": true,
+    "notFoundNotice": null,
+    "callLineExpected": null,
+    "secondary": [],
+    "notices": [
+     "调用点",
+     "未定位：该方法的反编译文本不是合法 Java，无法解析出调用表达式"
+    ],
+    "header": "JimuReportScriptTools.probe() L498· 扫描行号",
+    "badge": "L498",
+    "total": 467,
+    "dead": false,
+    "clickMs": 1361,
+    "scrollNotes": []
+   },
+   {
+    "hop": 10,
+    "node": "10resolvePythonOrNullorg.jeecg.modules.jmreport.ai.skill.tools.JimuReportScriptTools跟踪",
+    "file": "skill.tools.JimuReportScriptTools",
+    "fileOk": true,
+    "primary": {
+     "line": 400,
+     "role": "primary",
+     "text": "private String resolvePythonOrNull() {"
+    },
+    "defLineExpected": 400,
+    "defOk": true,
+    "notFoundNotice": null,
+    "callLineExpected": null,
+    "secondary": [],
+    "notices": [
+     "未定位到",
+     "调用点：本方法内有 2 处同名调用（第 409、414 行），无法确定是哪一处"
+    ],
+    "header": "JimuReportScriptTools.probe() L498· 扫描行号",
+    "badge": "L498",
+    "total": 467,
+    "dead": false,
+    "clickMs": 1361,
+    "scrollNotes": []
+   },
+   {
+    "hop": 11,
+    "node": "11probeorg.jeecg.modules.jmreport.ai.skill.tools.JimuReportScriptTools跟踪",
+    "file": "skill.tools.JimuReportScriptTools",
+    "fileOk": true,
+    "primary": {
+     "line": 421,
+     "role": "primary",
+     "text": "private static boolean probe(String cmd) {"
+    },
+    "defLineExpected": 421,
+    "defOk": true,
+    "notFoundNotice": null,
+    "callLineExpected": null,
+    "secondary": [
+     {
+      "line": 423,
+      "role": "secondary",
+      "text": "Process p = new ProcessBuilder(cmd, \"--version\").redirectErrorStream(true).start();"
+     }
+    ],
+    "notices": [
+     "调用点按方法名与实参个数匹配，接收者类型未证实"
+    ],
+    "header": "JimuReportScriptTools.probe() L423· 反编译文本行",
+    "badge": "L423",
+    "total": 467,
+    "dead": false,
+    "clickMs": 1364,
+    "scrollNotes": []
+   },
+   {
+    "hop": 12,
+    "node": "12startjava.lang.ProcessBuilder污点源",
+    "file": "skill.tools.JimuReportScriptTools",
+    "fileOk": true,
+    "primary": {
+     "line": 421,
+     "role": "primary",
+     "text": "private static boolean probe(String cmd) {"
+    },
+    "defLineExpected": 421,
+    "defOk": true,
+    "notFoundNotice": null,
+    "callLineExpected": null,
+    "secondary": [
+     {
+      "line": 423,
+      "role": "secondary",
+      "text": "Process p = new ProcessBuilder(cmd, \"--version\").redirectErrorStream(true).start();"
+     }
+    ],
+    "notices": [
+     "调用点按方法名与实参个数匹配，接收者类型未证实"
+    ],
+    "header": "JimuReportScriptTools.probe() L423· 反编译文本行",
+    "badge": "L423",
+    "total": 467,
+    "dead": false,
+    "clickMs": 2705,
+    "scrollNotes": []
+   }
+  ],
+  "pageErrors": []
+ },
+ {
+  "vulnNo": "16749",
+  "rowTitle": "待处理 | a.a()  L1942 | org.jeecg.modules.jmreport.desreport.b.a",
+  "nodeCount": 2,
+  "nodes": [
+   "1aorg.jeecg.modules.jmreport.desreport.b.a来源",
+   "2getConnectionjava.sql.DriverManager污点源"
+  ],
+  "results": [
+   {
+    "hop": 1,
+    "node": "1aorg.jeecg.modules.jmreport.desreport.b.a来源",
+    "file": "desreport.b.a",
+    "fileOk": true,
+    "primary": {
+     "line": 1391,
+     "role": "primary",
+     "text": "1391    public Result a(@RequestBody JmreportDynamicDataSourceVo dbSource, HttpServletRequest req) {"
+    },
+    "defLineExpected": 1391,
+    "defOk": true,
+    "notFoundNotice": null,
+    "callLineExpected": 1435,
+    "secondary": [
+     {
+      "line": 1435,
+      "role": "secondary",
+      "text": "1435            conn = DriverManager.getConnection(dbUrl, dbSource.getDbUsername(), dbSource.getDbPassword());"
+     }
+    ],
+    "notices": [],
+    "header": "a.a() L1435· 反编译文本行",
+    "badge": "L1435",
+    "total": 0,
+    "dead": false,
+    "clickMs": 217,
+    "scrollNotes": [
+     "def@scroll rows=71"
+    ]
+   },
+   {
+    "hop": 2,
+    "node": "2getConnectionjava.sql.DriverManager污点源",
+    "file": "desreport.b.a",
+    "fileOk": true,
+    "primary": {
+     "line": 1391,
+     "role": "primary",
+     "text": "1391    public Result a(@RequestBody JmreportDynamicDataSourceVo dbSource, HttpServletRequest req) {"
+    },
+    "defLineExpected": 1391,
+    "defOk": true,
+    "notFoundNotice": null,
+    "callLineExpected": 1435,
+    "secondary": [
+     {
+      "line": 1435,
+      "role": "secondary",
+      "text": "1435            conn = DriverManager.getConnection(dbUrl, dbSource.getDbUsername(), dbSource.getDbPassword());"
+     }
+    ],
+    "notices": [],
+    "header": "a.a() L1435· 反编译文本行",
+    "badge": "L1435",
+    "total": 0,
+    "dead": false,
+    "clickMs": 280,
+    "scrollNotes": [
+     "def@scroll rows=71"
+    ]
+   }
+  ],
+  "pageErrors": []
+ },
+ {
+  "vulnNo": "16647",
+  "rowTitle": "待处理 | i.b() ·2 条链路行  L74 | org.jeecg.modules.jmreport.desreport.util.i | 同一漏洞编号在本任务里有 2 条链路行（每链一行，列表已折叠为一条）；展开后按节点序列去重列出调用图路径，最多 21 条",
+  "nodeCount": 6,
+  "nodes": [
+   "1corg.jeecg.modules.jmreport.desreport.b.h来源",
+   "2queryMapByCodeorg.jeecg.modules.jmreport.desreport.service.IJmReportMapService跟踪",
+   "3queryMapByCodeorg.jeecg.modules.jmreport.desreport.service.a.r跟踪",
+   "4aorg.jeecg.modules.jmreport.desreport.util.i跟踪",
+   "5borg.jeecg.modules.jmreport.desreport.util.i跟踪",
+   "6<init>java.io.FileInputStream污点源"
+  ],
+  "results": [
+   {
+    "hop": 1,
+    "node": "1corg.jeecg.modules.jmreport.desreport.b.h来源",
+    "file": "desreport.b.h",
+    "fileOk": true,
+    "primary": {
+     "line": 103,
+     "role": "primary",
+     "text": "public Result<?> c(HttpServletRequest request, @RequestBody JmReportMap mapSource) {"
+    },
+    "defLineExpected": 103,
+    "defOk": true,
+    "notFoundNotice": null,
+    "callLineExpected": 105,
+    "secondary": [
+     {
+      "line": 105,
+      "role": "secondary",
+      "text": "JmReportMap one = this.jmReportMapService.queryMapByCode(mapSource.getName(), org.jeecg.modules.jmreport.common.constant.a.b.toString(), map"
+     }
+    ],
+    "notices": [],
+    "header": null,
+    "badge": "L74",
+    "total": 109,
+    "dead": false,
+    "clickMs": 845,
+    "scrollNotes": []
+   },
+   {
+    "hop": 2,
+    "node": "2queryMapByCodeorg.jeecg.modules.jmreport.desreport.service.IJmReportMapService跟踪",
+    "file": "desreport.service.IJmReportMapService",
+    "fileOk": true,
+    "primary": {
+     "line": 20,
+     "role": "primary",
+     "text": "public JmReportMap queryMapByCode(String var1, String var2, String var3, String var4);"
+    },
+    "defLineExpected": 20,
+    "defOk": true,
+    "notFoundNotice": null,
+    "callLineExpected": null,
+    "secondary": [],
+    "notices": [
+     "未定位到",
+     "调用点（本方法内没有匹配的调用表达式）",
+     "该节点是接口/抽象方法声明，无方法体（第 20 行）"
+    ],
+    "header": null,
+    "badge": "L74",
+    "total": 22,
+    "dead": false,
+    "clickMs": 595,
+    "scrollNotes": []
+   },
+   {
+    "hop": 3,
+    "node": "3queryMapByCodeorg.jeecg.modules.jmreport.desreport.service.a.r跟踪",
+    "file": "service.a.r",
+    "fileOk": true,
+    "primary": {
+     "line": 68,
+     "role": "primary",
+     "text": "public JmReportMap queryMapByCode(String name, String delFlag, String mapType, String label) {"
+    },
+    "defLineExpected": 68,
+    "defOk": true,
+    "notFoundNotice": null,
+    "callLineExpected": null,
+    "secondary": [
+     {
+      "line": 70,
+      "role": "secondary",
+      "text": "String jsonStr = new i().a(path, name + \".json\");"
+     }
+    ],
+    "notices": [],
+    "header": null,
+    "badge": "L74",
+    "total": 95,
+    "dead": false,
+    "clickMs": 221,
+    "scrollNotes": []
+   },
+   {
+    "hop": 4,
+    "node": "4aorg.jeecg.modules.jmreport.desreport.util.i跟踪",
+    "file": "desreport.util.i",
+    "fileOk": true,
+    "primary": {
+     "line": 53,
+     "role": "primary",
+     "text": "public String a(String path, String name) {"
+    },
+    "defLineExpected": 53,
+    "defOk": true,
+    "notFoundNotice": null,
+    "callLineExpected": 56,
+    "secondary": [
+     {
+      "line": 56,
+      "role": "secondary",
+      "text": "jsonStr = this.b(path, name);"
+     }
+    ],
+    "notices": [],
+    "header": "i.b() L74· 扫描行号",
+    "badge": "L74",
+    "total": 101,
+    "dead": false,
+    "clickMs": 430,
+    "scrollNotes": []
+   },
+   {
+    "hop": 5,
+    "node": "5borg.jeecg.modules.jmreport.desreport.util.i跟踪",
+    "file": "desreport.util.i",
+    "fileOk": true,
+    "primary": {
+     "line": 61,
+     "role": "primary",
+     "text": "public String b(String path, String name) {"
+    },
+    "defLineExpected": 61,
+    "defOk": true,
+    "notFoundNotice": null,
+    "callLineExpected": 63,
+    "secondary": [
+     {
+      "line": 63,
+      "role": "secondary",
+      "text": "BufferedInputStream stream = new BufferedInputStream(new FileInputStream(path + File.separator + name));"
+     }
+    ],
+    "notices": [],
+    "header": "i.b() L63· 反编译文本行",
+    "badge": "L63",
+    "total": 101,
+    "dead": false,
+    "clickMs": 667,
+    "scrollNotes": []
+   },
+   {
+    "hop": 6,
+    "node": "6<init>java.io.FileInputStream污点源",
+    "file": "desreport.util.i",
+    "fileOk": true,
+    "primary": {
+     "line": 61,
+     "role": "primary",
+     "text": "public String b(String path, String name) {"
+    },
+    "defLineExpected": 61,
+    "defOk": true,
+    "notFoundNotice": null,
+    "callLineExpected": 63,
+    "secondary": [
+     {
+      "line": 63,
+      "role": "secondary",
+      "text": "BufferedInputStream stream = new BufferedInputStream(new FileInputStream(path + File.separator + name));"
+     }
+    ],
+    "notices": [],
+    "header": "i.b() L63· 反编译文本行",
+    "badge": "L63",
+    "total": 101,
+    "dead": false,
+    "clickMs": 649,
+    "scrollNotes": []
+   }
+  ],
+  "pageErrors": []
+ },
+ {
+  "vulnNo": "16650",
+  "rowTitle": "待处理 | a.f()  L935 | org.jeecg.modules.jmreport.desreport.b.a",
+  "nodeCount": 2,
+  "nodes": [
+   "1forg.jeecg.modules.jmreport.desreport.b.a来源",
+   "2<init>java.io.FileInputStream污点源"
+  ],
+  "results": [
+   {
+    "hop": 1,
+    "node": "1forg.jeecg.modules.jmreport.desreport.b.a来源",
+    "file": "desreport.b.a",
+    "fileOk": true,
+    "primary": {
+     "line": 740,
+     "role": "primary",
+     "text": "740    public void f(HttpServletRequest request, HttpServletResponse response) {"
+    },
+    "defLineExpected": 740,
+    "defOk": true,
+    "notFoundNotice": null,
+    "callLineExpected": 766,
+    "secondary": [
+     {
+      "line": 766,
+      "role": "secondary",
+      "text": "766            inputStream = new BufferedInputStream(new FileInputStream((String)imgurl));"
+     }
+    ],
+    "notices": [],
+    "header": "a.f() L766· 反编译文本行",
+    "badge": "L766",
+    "total": 0,
+    "dead": false,
+    "clickMs": 515,
+    "scrollNotes": []
+   },
+   {
+    "hop": 2,
+    "node": "2<init>java.io.FileInputStream污点源",
+    "file": "desreport.b.a",
+    "fileOk": true,
+    "primary": {
+     "line": 740,
+     "role": "primary",
+     "text": "740    public void f(HttpServletRequest request, HttpServletResponse response) {"
+    },
+    "defLineExpected": 740,
+    "defOk": true,
+    "notFoundNotice": null,
+    "callLineExpected": 766,
+    "secondary": [
+     {
+      "line": 766,
+      "role": "secondary",
+      "text": "766            inputStream = new BufferedInputStream(new FileInputStream((String)imgurl));"
+     }
+    ],
+    "notices": [],
+    "header": "a.f() L766· 反编译文本行",
+    "badge": "L766",
+    "total": 0,
+    "dead": false,
+    "clickMs": 205,
+    "scrollNotes": []
+   }
+  ],
+  "pageErrors": []
+ },
+ {
+  "vulnNo": "16559",
+  "rowTitle": "待处理 | yml · 硬编码凭证  L52 | jimureport-example/src/main/resources/application-sqlserver.yml",
+  "nodeCount": 1,
+  "nodes": [
+   "1HARDCODED_CREDENTIALSjimureport-example/src/main/resources/application-sqlserver.yml命中项"
+  ],
+  "results": [
+   {
+    "hop": 1,
+    "node": "1HARDCODED_CREDENTIALSjimureport-example/src/main/resources/application-sqlserver.yml命中项",
+    "file": "resources/application-sqlserver.yml",
+    "fileOk": true,
+    "primary": {
+     "line": 52,
+     "role": "primary",
+     "text": "signatureSecret: 8eb822f33347bfd3558fef0cd366b8e58bb8b7228d10fd35"
+    },
+    "defLineExpected": null,
+    "defOk": null,
+    "notFoundNotice": null,
+    "callLineExpected": null,
+    "secondary": [],
+    "notices": [],
+    "header": null,
+    "badge": "L52",
+    "total": 63,
+    "dead": false,
+    "clickMs": 1306,
+    "scrollNotes": []
+   }
+  ],
+  "pageErrors": []
+ }
+]

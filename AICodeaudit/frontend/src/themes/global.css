@@ -826,6 +826,14 @@ body {
   line-height: 16px;
 }
 
+.defect-sidebar-paths__more {
+  padding: 0 8px 4px 12px;
+  color: var(--defect-row-path-subtitle, var(--color-text-tertiary, #71809b));
+  font-size: 10px;
+  line-height: 14px;
+  font-variant-numeric: tabular-nums;
+}
+
 .defect-sidebar-path {
   width: calc(100% - 4px);
   height: 44px;

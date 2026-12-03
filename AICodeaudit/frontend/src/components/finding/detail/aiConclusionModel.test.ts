@@ -8,7 +8,9 @@ import {
   buildAiCardModel,
   calibrationLine,
   chainEvidenceRefs,
+  describeEvidenceLocate,
   describePathSplit,
+  evidenceFileToClassName,
   reviewActionOf,
 } from './aiConclusionModel';
 
@@ -167,8 +169,31 @@ describe('AI 结论卡的 9 种状态', () => {
     expect(
       chainEvidenceRefs([{ chainId: 'c1', evidenceRefs: [{ file: 'A.java', lineStart: 16, lineEnd: 18 }] }, { chainId: 'c2' }])
     ).toEqual([
-      { key: 'chain-c1-0', file: 'A.java', functionName: null, snippet: null, description: null, line: 16, lineEnd: 18 },
+      { key: 'chain-c1-0', file: 'A.java', functionName: null, snippet: null, description: null, line: 16, lineEnd: 18, chainId: 'c1' },
     ]);
+  });
+
+  it('证据文件路径转类全名：Java 源码路径按类名取源码，其它路径原样保留', () => {
+    expect(evidenceFileToClassName('org/jeecg/modules/jmreport/desreport/util/i.java')).toBe(
+      'org.jeecg.modules.jmreport.desreport.util.i'
+    );
+    expect(evidenceFileToClassName('/jimu-module/src/main/java/org/jeecg/a/b.java')).toBe('org.jeecg.a.b');
+    expect(evidenceFileToClassName('src/main/java/com/x/Y.java')).toBe('com.x.Y');
+    // 已经是类全名、或非 Java 文件：不转换（返回 null，调用方按原样使用）
+    expect(evidenceFileToClassName('org.jeecg.modules.jmreport.desreport.util.i')).toBeNull();
+    expect(evidenceFileToClassName('jimureport/src/main/resources/application.yml')).toBeNull();
+    expect(evidenceFileToClassName('')).toBeNull();
+    expect(evidenceFileToClassName(null)).toBeNull();
+  });
+
+  it('链级证据的定位说明写明行号口径，不假装按行号高亮', () => {
+    expect(describeEvidenceLocate({ line: 8, lineEnd: 9 }, 'a')).toBe(
+      'AI 引用 L8-9 是它读到的片段内的行号，与这里显示的源码不逐行对应，未按行号高亮；已打开所在类并定位到链节点方法 a 的声明行'
+    );
+    expect(describeEvidenceLocate({ line: 19, lineEnd: 19 }, null)).toBe(
+      'AI 引用 L19 是它读到的片段内的行号，与这里显示的源码不逐行对应，未按行号高亮；已打开所在类（本链没有落在该类的节点，未定位到方法）'
+    );
+    expect(describeEvidenceLocate({ line: null, lineEnd: null }, 'run')).toMatch(/^证据不带可用的行号；/);
   });
 
   it('固定文案不折叠', () => {

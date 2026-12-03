@@ -1,0 +1,83 @@
+[
+ {
+  "vulnNo": "16654",
+  "sidebar": {
+   "rowTitle": "j.a() ·68 条链路行",
+   "rowTooltip": "待处理 | j.a() ·68 条链路行  L49 | org.jeecg.modules.jmreport.common.util.j -> FileOutputStream.<init>() | 同一漏洞编号在本任务里有 68 条链路行（每链一行，列表已折叠为一条）；展开后按节点序列去重列出调用图路径，最多 21 条",
+   "heading": "调用图路径 (21+)",
+   "headingTooltip": "还有未列出的同级链：仅列出前 21 条（同漏洞编号共 68 条链路行）；同一漏洞编号下的链路行按节点序列去重后列出（主链在前），一次最多列出 21 条",
+   "more": "仅列出前 21 条（同漏洞编号共 68 条链路行）",
+   "pathCount": 21,
+   "selectedIndex": 1
+  },
+  "chainPanel": {
+   "headingText": "漏洞细节分析链处置确认 0已否决 10存疑 0待处理 0共 10 条链，其中 4 条对应调用图路径 调用链路",
+   "chainTags": [
+    "确认 0",
+    "已否决 10",
+    "存疑 0",
+    "待处理 0"
+   ],
+   "nodeCount": 13,
+   "firstNode": "1org.jeecg.modules.jmreport.automate.b.a.b来源",
+   "lastNode": "13java.io.FileOutputStream.<init>污点源",
+   "dispositionTag": "链处置：已否决"
+  },
+  "detail": {
+   "sidebarRows": [
+    "1a.b() -> FileOutputStream.<init>()13 个节点 · 最长调用链",
+    "2a.a() -> FileOutputStream.<init>()8 个节点",
+    "3a.a() -> FileOutputStream.<init>()8 个节点",
+    "4a.a() -> FileOutputStream.<init>()9 个节点",
+    "5a.b() -> FileOutputStream.<init>()8 个节点",
+    "6a.b() -> FileOutputStream.<init>()8 个节点",
+    "7a.b() -> FileOutputStream.<init>()9 个节点",
+    "8a.b() -> Files.newOutputStream()10 个节点",
+    "9a.b() -> FileOutputStream.<init>()11 个节点",
+    "10a.b() -> FileOutputStream.<init>()12 个节点",
+    "11a.b() -> Files.newOutputStream()11 个节点",
+    "12a.b() -> FileOutputStream.<init>()12 个节点",
+    "13a.d() -> Files.newOutputStream()8 个节点",
+    "14a.d() -> FileOutputStream.<init>()9 个节点",
+    "15a.d() -> FileOutputStream.<init>()10 个节点",
+    "16a.d() -> Files.newOutputStream()9 个节点",
+    "17a.d() -> FileOutputStream.<init>()10 个节点",
+    "18a.d() -> FileOutputStream.<init>()11 个节点",
+    "19a.a() -> Files.newOutputStream()9 个节点",
+    "20a.a() -> FileOutputStream.<init>()10 个节点",
+    "21a.a() -> FileOutputStream.<init>()11 个节点"
+   ],
+   "note": "调用图路径 21+ 条 · 引擎整体结论：证据不足 79%（未分解到单条路径）",
+   "truncated": "仅列出前 21 条（同漏洞编号共 68 条链路行）",
+   "footnote": "无逐链证据的路径不代表走通，也不代表不可达。引擎整体结论针对整条链路，没有分解到单条路径。",
+   "chainSummary": "链处置确认 0 · 已否决 10 · 存疑 0 · 待处理 0共 10 条链，其中 4 条对应路径清单（21 条调用图路径）。按后端保存的调用链逐条计数，与下面的逐路径审计结论不是同一来源，条数不要求一致。",
+   "perPathTitle": "逐路径审计结论AI 审计单元 1 条",
+   "aiMeta": "审计于 2026/11/10 06:37:39 · 任务 #361 · AI 审计路径 1 条",
+   "pathRows": [
+    "①b→…→<init>13 节点无逐链证据AI 已否决",
+    "②a→…→<init>8 节点无逐链证据待处理",
+    "③a→…→<init>8 节点无逐链证据待处理",
+    "④a→…→<init>9 节点无逐链证据待处理",
+    "⑤b→…→<init>8 节点无逐链证据待处理",
+    "⑥b→…→<init>8 节点无逐链证据待处理",
+    "⑦b→…→<init>9 节点无逐链证据待处理",
+    "⑧b→…→newOutputStream10 节点无逐链证据待处理",
+    "⑨b→…→<init>11 节点无逐链证据待处理",
+    "⑩b→…→<init>12 节点无逐链证据AI 已否决",
+    "⑪b→…→newOutputStream11 节点无逐链证据AI 已否决",
+    "⑫b→…→<init>12 节点无逐链证据AI 已否决",
+    "⑬d→…→newOutputStream8 节点无逐链证据待处理",
+    "⑭d→…→<init>9 节点无逐链证据待处理",
+    "⑮d→…→<init>10 节点无逐链证据待处理",
+    "⑯d→…→newOutputStream9 节点无逐链证据待处理",
+    "⑰d→…→<init>10 节点无逐链证据待处理",
+    "⑱d→…→<init>11 节点无逐链证据待处理",
+    "⑲a→…→newOutputStream9 节点无逐链证据待处理",
+    "⑳a→…→<init>10 节点无逐链证据待处理",
+    "(21)a→…→<init>11 节点无逐链证据待处理"
+   ],
+   "actionSuggestion": "AI 建议处置为误报采"
+  },
+  "pageErrors": []
+ }
+]

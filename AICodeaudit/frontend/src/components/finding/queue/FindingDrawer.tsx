@@ -292,11 +292,11 @@ const DrawerBody: React.FC<FindingDrawerProps> = ({ projectId, findingId, row: p
             },
             {
               key: 'path',
-              label: '路径',
+              label: '污点路径',
               children: (
                 <span style={numericStyle}>
-                  {paths ?? (row.pathTotal ? `1 条路径` : '没有路径信息')}
-                  {row.chainCount ? ` · 快照行 ${row.chainCount}` : ''}
+                  {paths ?? (row.pathTotal ? `${row.pathTotal} 条污点路径` : '没有路径信息')}
+                  {row.chainCount ? ` · 链路行 ${row.chainCount}` : ''}
                 </span>
               ),
             },

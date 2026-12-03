@@ -215,7 +215,7 @@ const FindingActionBar: React.FC<FindingActionBarProps> = ({
       {suggestionActive && (
         <span style={{ marginLeft: 'auto', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
           <Tag color="purple" style={{ margin: 0, fontSize: 11, lineHeight: '18px' }}>
-            AI 建议{vulnerabilityStatusLabel(normalizeStatus(aiSuggestedStatus) ?? undefined)}
+            AI 建议处置为{vulnerabilityStatusLabel(normalizeStatus(aiSuggestedStatus) ?? undefined)}
           </Tag>
           <Tooltip
             title={

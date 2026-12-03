@@ -7,12 +7,15 @@ import {
   vulnerabilityStatusLabel,
 } from '../utils/vulnerabilityStatus';
 import type { ThemeTokens } from '../themes/types';
+import type { DefectLineNote } from '../utils/methodLocation';
 
 const { Text } = Typography;
 
 const AI_AUDIT_MENU_KEY = '__ai_audit__';
 const EXPANDED_PATHS_HEADER_HEIGHT = 34;
 const EXPANDED_PATH_ITEM_HEIGHT = 48;
+/** 截断提示行「仅列出前 N 条（共 M 条链路行）」 */
+const EXPANDED_PATHS_MORE_HEIGHT = 18;
 
 export type DefectSidebarItem = {
   id: number;
@@ -23,6 +26,8 @@ export type DefectSidebarItem = {
   shortClassName: string;
   displayTitle: string;
   displaySubtitle: string;
+  /** 同漏洞编号下的链路行数（列表折叠后只留代表行）；无分组或只有一行时为 null */
+  chainCount?: number | null;
 };
 
 export type DefectSidebarPath = {
@@ -31,13 +36,20 @@ export type DefectSidebarPath = {
   subtitle: string;
 };
 
+/** 路径清单的截断事实：只认接口的 truncated 标志；total 为同漏洞编号下的链路行数（未知为 null）。 */
+export type DefectSidebarPathCoverage = { truncated: boolean; total: number | null };
+
 type DefectSidebarVirtualListProps = {
   items: DefectSidebarItem[];
   selectedId?: number | null;
   /** 选中条目的展示行号覆盖：反编译内容上字节码行号与文本错位，用文本锚定行替代 */
   selectedLineOverride?: number | null;
+  /** 选中条目的行号口径说明（反编译文本行 / 扫描记录行号），进悬停提示 */
+  selectedLineNote?: DefectLineNote | null;
   expandedItemId?: number | null;
   expandedPaths?: DefectSidebarPath[];
+  /** 展开行的路径清单是否被截断（同级链超过上限）；截断时列表下方提示「仅列出前 N 条」 */
+  expandedPathCoverage?: DefectSidebarPathCoverage | null;
   selectedPathKey?: string | null;
   tokens: ThemeTokens;
   canUpdateStatus: boolean;
@@ -58,11 +70,13 @@ const DefectSidebarRow = memo(function DefectSidebarRow({
   item,
   selected,
   lineOverride,
+  lineNote,
   tokens,
   canUpdateStatus,
   statusDotColor,
   onSelect,
   expandedPaths,
+  pathCoverage,
   selectedPathKey,
   onPathSelect,
   onStatusChange,
@@ -73,11 +87,15 @@ const DefectSidebarRow = memo(function DefectSidebarRow({
   selected: boolean;
   /** 反编译文本锚定行（仅选中行传入）：优先于记录携带的字节码行号 */
   lineOverride?: number;
+  /** 行号口径说明（仅选中行传入）：说明展示的行号来自反编译文本还是扫描记录 */
+  lineNote?: DefectLineNote | null;
   tokens: ThemeTokens;
   canUpdateStatus: boolean;
   statusDotColor: (status: string | undefined) => string;
   onSelect: (id: number) => void;
   expandedPaths?: DefectSidebarPath[];
+  /** 路径清单的截断事实（仅展开行传入） */
+  pathCoverage?: DefectSidebarPathCoverage | null;
   selectedPathKey?: string | null;
   onPathSelect?: (id: number, pathKey: string) => void;
   onStatusChange: (id: number, status: string) => void;
@@ -88,7 +106,15 @@ const DefectSidebarRow = memo(function DefectSidebarRow({
     typeof lineOverride === 'number' && lineOverride > 0 ? lineOverride : item.line;
   const lineLabel = shownLine > 0 ? `L${shownLine}` : '';
   const titleText = `${item.displayTitle}${lineLabel ? `  ${lineLabel}` : ''}`;
-  const tooltipText = [vulnerabilityStatusLabel(item.status), titleText, item.displaySubtitle]
+  const tooltipText = [
+    vulnerabilityStatusLabel(item.status),
+    titleText,
+    item.displaySubtitle,
+    item.chainCount != null
+      ? `同一漏洞编号在本任务里有 ${item.chainCount} 条链路行（每链一行，列表已折叠为一条）；展开后按节点序列去重列出调用图路径，最多 21 条`
+      : null,
+    lineNote?.note,
+  ]
     .filter(Boolean)
     .join(' | ');
 
@@ -114,7 +140,13 @@ const DefectSidebarRow = memo(function DefectSidebarRow({
         </Text>
       </div>
       {lineLabel && (
-        <span className="defect-sidebar-row__line" style={{ color: tokens.color.text.tertiary }}>
+        <span
+          className="defect-sidebar-row__line"
+          style={{
+            color: tokens.color.text.tertiary,
+            borderBottom: lineNote ? '1px dashed' : undefined,
+          }}
+        >
           {lineLabel}
         </span>
       )}
@@ -167,8 +199,19 @@ const DefectSidebarRow = memo(function DefectSidebarRow({
       {headerWithMenu}
       {selected && expandedPaths && expandedPaths.length > 0 && (
         <div className="defect-sidebar-paths">
-          <div className="defect-sidebar-paths__heading">
-            调用路径 ({expandedPaths.length})
+          <div
+            className="defect-sidebar-paths__heading"
+            title={
+              pathCoverage?.truncated
+                ? `还有未列出的同级链：仅列出前 ${expandedPaths.length} 条${
+                    pathCoverage.total != null ? `（同漏洞编号共 ${pathCoverage.total} 条链路行）` : ''
+                  }；同一漏洞编号下的链路行按节点序列去重后列出（主链在前），一次最多列出 21 条`
+                : '同一漏洞编号下的链路行按节点序列去重后列出（主链在前）；一次最多列出 21 条'
+            }
+          >
+            {/* 截断时序号带「+」：提示行在清单末尾，清单长时要滚动才看得到 */}
+            调用图路径 ({expandedPaths.length}
+            {pathCoverage?.truncated ? '+' : ''})
           </div>
           {expandedPaths.map((path, index) => {
             const pathButton = (
@@ -219,6 +262,12 @@ const DefectSidebarRow = memo(function DefectSidebarRow({
               </Dropdown>
             );
           })}
+          {pathCoverage?.truncated && (
+            <div className="defect-sidebar-paths__more">
+              仅列出前 {expandedPaths.length} 条
+              {pathCoverage.total != null ? `（同漏洞编号共 ${pathCoverage.total} 条链路行）` : '（还有未列出的链路行）'}
+            </div>
+          )}
         </div>
       )}
     </div>
@@ -229,8 +278,10 @@ const DefectSidebarVirtualList: React.FC<DefectSidebarVirtualListProps> = ({
   items,
   selectedId,
   selectedLineOverride,
+  selectedLineNote,
   expandedItemId,
   expandedPaths,
+  expandedPathCoverage = null,
   selectedPathKey,
   tokens,
   canUpdateStatus,
@@ -246,6 +297,12 @@ const DefectSidebarVirtualList: React.FC<DefectSidebarVirtualListProps> = ({
   const containerRef = useRef<HTMLDivElement>(null);
   const [scrollTop, setScrollTop] = useState(0);
   const overscan = 6;
+  // 展开行里路径清单占的高度：标题 + 每条路径 + （截断时的）提示行
+  const expandedPathsHeight = expandedPaths && expandedPaths.length > 0
+    ? EXPANDED_PATHS_HEADER_HEIGHT
+      + expandedPaths.length * EXPANDED_PATH_ITEM_HEIGHT
+      + (expandedPathCoverage?.truncated ? EXPANDED_PATHS_MORE_HEIGHT : 0)
+    : 0;
 
   const onScroll = useCallback((e: React.UIEvent<HTMLDivElement>) => {
     setScrollTop(e.currentTarget.scrollTop);
@@ -255,10 +312,7 @@ const DefectSidebarVirtualList: React.FC<DefectSidebarVirtualListProps> = ({
     if (selectedId == null || !containerRef.current) return;
     const index = items.findIndex((item) => item.id === selectedId);
     if (index < 0) return;
-    const expandedHeight =
-      expandedItemId != null && expandedPaths && expandedPaths.length > 0
-        ? EXPANDED_PATHS_HEADER_HEIGHT + expandedPaths.length * EXPANDED_PATH_ITEM_HEIGHT
-        : 0;
+    const expandedHeight = expandedItemId != null ? expandedPathsHeight : 0;
     const top = items.slice(0, index).reduce(
       (offset, item) => offset + itemHeight + (item.id === expandedItemId ? expandedHeight : 0),
       0
@@ -271,13 +325,10 @@ const DefectSidebarVirtualList: React.FC<DefectSidebarVirtualListProps> = ({
     } else if (bottom > viewBottom) {
       containerRef.current.scrollTop = bottom - containerRef.current.clientHeight;
     }
-  }, [expandedItemId, expandedPaths, selectedId, items, itemHeight]);
+  }, [expandedItemId, expandedPathsHeight, selectedId, items, itemHeight]);
 
   const { visibleRows, totalHeight } = useMemo(() => {
-    const expandedHeight =
-      expandedItemId != null && expandedPaths && expandedPaths.length > 0
-        ? EXPANDED_PATHS_HEADER_HEIGHT + expandedPaths.length * EXPANDED_PATH_ITEM_HEIGHT
-        : 0;
+    const expandedHeight = expandedItemId != null ? expandedPathsHeight : 0;
     const rowHeights = items.map((item) =>
       item.id === expandedItemId ? itemHeight + expandedHeight : itemHeight
     );
@@ -319,7 +370,7 @@ const DefectSidebarVirtualList: React.FC<DefectSidebarVirtualListProps> = ({
     };
   }, [
     expandedItemId,
-    expandedPaths,
+    expandedPathsHeight,
     itemHeight,
     items,
     maxHeight,
@@ -371,11 +422,13 @@ const DefectSidebarVirtualList: React.FC<DefectSidebarVirtualListProps> = ({
                 item={item}
                 selected={selectedId === item.id}
                 lineOverride={selectedId === item.id ? selectedLineOverride : undefined}
+                lineNote={selectedId === item.id ? selectedLineNote ?? null : undefined}
                 tokens={tokens}
                 canUpdateStatus={canUpdateStatus}
                 statusDotColor={statusDotColor}
                 onSelect={onSelect}
                 expandedPaths={item.id === expandedItemId ? expandedPaths : undefined}
+                pathCoverage={item.id === expandedItemId ? expandedPathCoverage : undefined}
                 selectedPathKey={selectedPathKey}
                 onPathSelect={onPathSelect}
                 onStatusChange={onStatusChange}

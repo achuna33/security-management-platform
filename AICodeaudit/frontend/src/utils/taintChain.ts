@@ -1,6 +1,7 @@
 /**
  * 13-污点链画布：链处置 → 画布模型适配器（纯函数，可单测）。
  * 角色标注：首节点=SOURCE（用户可控入口）、尾节点=SINK、证据文件匹配节点=SANITIZER；
+ * 角色的展示文字与审计页节点列表同一套叫法（来源 / 跟踪 / 净化点 / 污点源），图标保留 ▲ ●。
  * 链命运：CONFIRMED=贯通 / REFUTED=截断（净化点后断开）/ 其他=待定。
  */
 
@@ -145,7 +146,8 @@ export function toTaintChainModel(chain: {
   }
 
   if (nodes.length === 1) {
-    // 单节点链：SAST 深度 0 路径仅含 sink 方法本身——标 SINK（不假装有入口）
+    // 单节点链：SAST 深度 0 路径仅含 sink 方法本身——角色仍是 SINK（不假装有入口），
+    // 展示文字由 taintNodeTag 标「命中项」，不叫「污点源」
     nodes[0].role = 'SINK';
   }
   if (nodes.length > 0) {
@@ -155,10 +157,18 @@ export function toTaintChainModel(chain: {
   return { nodes, fate, verdict, refuteReason: chain.refuteReason ?? null, cutIndex };
 }
 
-/** 角色展示元数据（颜色/图标/标签）。 */
+/** 角色展示元数据（颜色/图标/标签）：文字与审计页节点列表同一套叫法。 */
 export const TAINT_ROLE_META: Record<TaintRole, { label: string; color: string; tag: string }> = {
-  SOURCE: { label: 'SOURCE 用户可控入口', color: '#1677ff', tag: '▲ SOURCE' },
-  PROPAGATE: { label: '传播', color: '#8c96a4', tag: '→' },
-  SANITIZER: { label: '净化点', color: '#fa8c16', tag: '⏹ SANITIZER' },
-  SINK: { label: 'SINK 污点汇聚', color: '#f5222d', tag: '● SINK' },
+  SOURCE: { label: '来源', color: '#1677ff', tag: '▲ 来源' },
+  PROPAGATE: { label: '跟踪', color: '#8c96a4', tag: '→' },
+  SANITIZER: { label: '净化点', color: '#fa8c16', tag: '⏹ 净化点' },
+  SINK: { label: '污点源', color: '#f5222d', tag: '● 污点源' },
 };
+
+/** 单节点链（深度 0 路径）的唯一节点：既不是入口也不是汇聚点，标「命中项」。 */
+export const SINGLE_NODE_TAG = '命中项';
+
+/** 节点角标文字：单节点链标「命中项」，其余按角色（图标 + 中文）。 */
+export function taintNodeTag(node: Pick<TaintNode, 'role'>, singleNode: boolean): string {
+  return singleNode ? SINGLE_NODE_TAG : TAINT_ROLE_META[node.role].tag;
+}

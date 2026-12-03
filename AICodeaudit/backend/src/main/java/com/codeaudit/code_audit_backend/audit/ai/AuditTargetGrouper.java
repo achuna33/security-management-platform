@@ -235,6 +235,18 @@ public class AuditTargetGrouper {
     public static String appendChainsToCallGraphJson(String representativeCallGraphJson,
                                                      List<String> memberCallGraphJsons,
                                                      int maxPaths) {
+        return appendChainsToCallGraphJson(representativeCallGraphJson, memberCallGraphJsons, maxPaths, -1L);
+    }
+
+    /**
+     * 带兄弟链路总数的版本：成员列表在上游已按上限取过，单看列表长度永远看不出「还有更多」。
+     * totalAvailable 是同 finding 兄弟链路的总数（不含代表行；未知传负数）——
+     * 比实际装入的成员多时同样标注 truncated，并写入 total（含代表行的路径总数）供界面提示。
+     */
+    public static String appendChainsToCallGraphJson(String representativeCallGraphJson,
+                                                     List<String> memberCallGraphJsons,
+                                                     int maxPaths,
+                                                     long totalAvailable) {
         if (!StringUtils.hasText(representativeCallGraphJson)
                 || memberCallGraphJsons == null || memberCallGraphJsons.isEmpty()) {
             return representativeCallGraphJson;
@@ -264,9 +276,16 @@ public class AuditTargetGrouper {
         if (appended == 0) {
             return representativeCallGraphJson;
         }
+        if (totalAvailable > appended) {
+            truncated = true;
+        }
         Map<String, Object> callerGraph = new LinkedHashMap<String, Object>();
         callerGraph.put("chains", chains);
         callerGraph.put("truncated", truncated);
+        if (totalAvailable >= 0) {
+            // 路径总数 = 代表行 1 条 + 兄弟链路
+            callerGraph.put("total", totalAvailable + 1);
+        }
         root.put("mapperCallerGraph", callerGraph);
         return JSON.toJSONString(root);
     }

@@ -524,7 +524,7 @@ const BatchReportModal: React.FC<BatchReportModalProps> = ({
       render: (s?: DefectRow['chainSummary']) =>
         s ? (
           <Text style={{ fontSize: 11 }}>
-            确认 {s.CONFIRMED ?? 0} / 否决 {s.REFUTED ?? 0} / 存疑 {s.INCONCLUSIVE ?? 0}
+            确认 {s.CONFIRMED ?? 0} / 已否决 {s.REFUTED ?? 0} / 存疑 {s.INCONCLUSIVE ?? 0}
             {(s.undisposed ?? 0) > 0 && <Text type="secondary"> / 待处理 {s.undisposed}</Text>}
           </Text>
         ) : (
@@ -659,6 +659,9 @@ const BatchReportModal: React.FC<BatchReportModalProps> = ({
                     },
                   }}
                 />
+                <Text type="secondary" style={{ display: 'block', fontSize: 11, marginTop: 4 }}>
+                  「位置」列的行号是扫描记录的原始源码行号。仅上传 class / jar 制品的项目，审计页代码面板展示的是反编译文本，行号不逐行对应，请以审计页代码面板的高亮位置为准。
+                </Text>
               </>
             ) : (
               <Alert type="info" showIcon message="暂无已审计的漏洞" style={{ marginBottom: 12 }} />

@@ -4,6 +4,7 @@ import { FileTextOutlined } from '@ant-design/icons';
 import { useThemeTokens } from '../../../hooks/useThemeTokens';
 import { formatDateTime } from '../../../utils/dateTime';
 import { VERDICT_META } from '../../../utils/verdictDisplay';
+import type { ChainDispositionSummary } from '../../../utils/chainDispositions';
 import { AiConclusionTag, ReasonBucketTag, VerdictTag } from '../primitives';
 import AiAuditSummaryCard from '../../AiAuditSummaryCard';
 import {
@@ -43,6 +44,13 @@ type AiConclusionCardProps = {
   onExpand?: () => void;
   /** 链级处置自带的证据引用（有行号） */
   chainEvidence?: AiEvidenceRef[];
+  /**
+   * 链处置汇总（按后端保存的调用链计数）。与下面「逐路径 · 审计结论」不是同一来源：
+   * 后者来自 AI 审计单元（pathResults），两边条数不要求一致，所以分开写。
+   */
+  chainSummary?: ChainDispositionSummary | null;
+  /** 路径清单（调用图路径）的条数：链处置汇总用它说明「对应路径清单」的口径 */
+  chainPathTotal?: number;
   onStartAiAudit?: () => void;
   /** 「人工判断」：把视图带回动作栏 */
   onJumpToActionBar?: () => void;
@@ -92,6 +100,8 @@ const AiConclusionCard: React.FC<AiConclusionCardProps> = ({
   compact = false,
   onExpand,
   chainEvidence,
+  chainSummary = null,
+  chainPathTotal,
   onStartAiAudit,
   onJumpToActionBar,
   onLocateEvidence,
@@ -267,7 +277,7 @@ const AiConclusionCard: React.FC<AiConclusionCardProps> = ({
         }}
       >
         {metaParts.join(' · ')}
-        {model.paths.length > 0 ? ` · ${model.paths.length} 条路径` : ''}
+        {model.paths.length > 0 ? ` · AI 审计路径 ${model.paths.length} 条` : ''}
         {model.mixedModel ? ' · 各路径结论来自不同模型/轮次' : ''}
       </div>
 
@@ -404,11 +414,32 @@ const AiConclusionCard: React.FC<AiConclusionCardProps> = ({
             </Section>
           </div>
 
+          {chainSummary && chainSummary.total > 0 && (
+            <div style={{ ...divider, marginTop: 4, display: 'flex', alignItems: 'flex-start', gap: 8, padding: '3px 0' }}>
+              <span style={{ width: 44, flex: 'none', fontSize: 12, lineHeight: '20px', color: tokens.color.text.tertiary }}>
+                链处置
+              </span>
+              <div style={{ flex: 1, minWidth: 0, fontSize: 12, lineHeight: '20px', fontVariantNumeric: 'tabular-nums' }}>
+                <div style={{ color: tokens.color.text.primary }}>
+                  确认 {chainSummary.CONFIRMED} · 已否决 {chainSummary.REFUTED} · 存疑 {chainSummary.INCONCLUSIVE} · 待处理 {chainSummary.undisposed}
+                </div>
+                <div style={{ color: tokens.color.text.secondary }}>
+                  共 {chainSummary.total} 条链，其中 {chainSummary.matched} 条对应路径清单
+                  {chainPathTotal != null ? `（${chainPathTotal} 条调用图路径）` : ''}
+                  。按后端保存的调用链逐条计数，与下面的逐路径审计结论不是同一来源，条数不要求一致。
+                </div>
+              </div>
+            </div>
+          )}
+
           {model.paths.length > 0 && (
             <div style={{ ...divider, marginTop: 4 }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 2 }}>
-                <span style={{ width: 44, flex: 'none', color: tokens.color.text.tertiary }}>路径处置</span>
-                <span style={{ fontSize: 12, fontWeight: 600, color: tokens.color.text.primary }}>逐路径</span>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 2, flexWrap: 'wrap' }}>
+                <span style={{ width: 44, flex: 'none', color: tokens.color.text.tertiary }}>逐路径</span>
+                <span style={{ fontSize: 12, fontWeight: 600, color: tokens.color.text.primary }}>审计结论</span>
+                <Tooltip title="按 AI 审计单元逐条给出（pathResults）；审计单元与上面的链处置、左侧的调用图路径不是同一口径，条数与序号不保证一一对应">
+                  <span style={{ fontSize: 12, color: tokens.color.text.tertiary }}>AI 审计单元 {model.paths.length} 条</span>
+                </Tooltip>
                 {model.pathNote && (
                   <span style={{ color: tokens.color.status.warning, fontVariantNumeric: 'tabular-nums' }}>{model.pathNote}</span>
                 )}

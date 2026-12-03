@@ -8,7 +8,7 @@
 import React from 'react';
 import { Tag } from 'antd';
 import type { TaintChainModel, TaintNode } from '../utils/taintChain';
-import { TAINT_ROLE_META, nodeLabelOf } from '../utils/taintChain';
+import { TAINT_ROLE_META, nodeLabelOf, taintNodeTag } from '../utils/taintChain';
 
 const NODE_W = 168;
 const NODE_H = 62;
@@ -46,9 +46,10 @@ const MAX_NEIGHBOR_CHIPS = 3;
 const CHIP_H = 26;
 const CHIP_GAP = 4;
 
+/** 链命运图例：文字与节点角色叫法一致（来源 / 跟踪 / 净化点 / 污点源）。 */
 const FATE_TEXT: Record<string, string> = {
-  FLOWING: '贯通（用户可控内容可到达 SINK）',
-  CUT: '截断（净化点阻断，不可达 SINK）',
+  FLOWING: '贯通（用户可控内容可到达污点源）',
+  CUT: '截断（净化点阻断，到不了污点源）',
   PENDING: '待定（待处理/存疑）',
 };
 
@@ -84,7 +85,12 @@ const TaintChainCanvas: React.FC<{
   selectedKey?: string | null;
   /** TODO-133：布局持久化键（defectId:chainId/视图）；提供时拖拽布局存 localStorage。 */
   layoutKey?: string;
-}> = ({ chain, overlay, onSelectNode, selectedKey, layoutKey }) => {
+  /**
+   * 最小缩放（0–1）：窄容器里不再无限缩小（缩到 0.4 节点文字就没法看了），
+   * 画布根节点保持 `布局宽度 × minScale` 的宽度，由外层容器横向滚动。
+   */
+  minScale?: number;
+}> = ({ chain, overlay, onSelectNode, selectedKey, layoutKey, minScale }) => {
   const { nodes, fate, cutIndex, verdict } = chain;
   const outerRef = React.useRef<HTMLDivElement>(null);
   const [scale, setScale] = React.useState(1);
@@ -246,7 +252,9 @@ const TaintChainCanvas: React.FC<{
     <div
       ref={outerRef}
       style={{
-        width: '100%',
+        // 带 minScale：根节点至少占「布局宽度 × minScale」，窄容器里由外层横向滚动，而不是把节点缩到看不清
+        width: minScale ? `${Math.ceil(width * minScale)}px` : '100%',
+        minWidth: minScale ? '100%' : undefined,
         height: height * scale,
         background: 'linear-gradient(180deg, #fbfcfe 0%, #f7f9fb 100%)',
         backgroundImage: 'radial-gradient(#dde2e9 1px, transparent 1px)',
@@ -341,7 +349,7 @@ const TaintChainCanvas: React.FC<{
             >
               <div style={{ height: 3.5, background: meta.color }} />
               <div style={{ padding: '5px 9px 0 9px', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                <span style={{ fontSize: 8.5, fontWeight: 700, letterSpacing: 1, color: meta.color }}>{meta.tag}</span>
+                <span style={{ fontSize: 8.5, fontWeight: 700, letterSpacing: 1, color: meta.color }}>{taintNodeTag(n, nodes.length === 1)}</span>
                 {n.role === 'SOURCE' && n.entryType && n.entryType !== 'UNKNOWN' && (
                   <span style={{ fontSize: 8, color: '#8c96a4' }}>{n.entryType}</span>
                 )}

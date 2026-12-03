@@ -307,6 +307,10 @@ public class AuditChainStoreService {
     /**
      * 链级判定汇总（S2 双发布载荷）：按「每链取最新判定」统计
      * {total, CONFIRMED, REFUTED, INCONCLUSIVE, undisposed}——无判定的链计 undisposed。
+     * <p>
+     * 判定按链身份（chainId）全局取、写入序取尾，与链列表接口（AuditChainViewController#defectChains）
+     * 同一口径：判定挂在同 chainId 的另一条链行上时（如项目级链行），这里同样算数。
+     * 只查本漏洞链行自己的判定会让汇总显示「待处理」而链列表显示「已否决」。
      */
     public Map<String, Integer> verdictSummary(Long vulnerabilityId) {
         Map<String, Integer> summary = new java.util.LinkedHashMap<String, Integer>();
@@ -318,12 +322,23 @@ public class AuditChainStoreService {
         List<AuditChainEntity> chains = vulnerabilityId == null
                 ? Collections.<AuditChainEntity>emptyList()
                 : chainRepository.findByVulnerabilityIdOrderByIdAsc(vulnerabilityId);
+        // 同一 chainId 在本漏洞下只出现一次时无差别；重复出现时也只查一遍
+        Map<String, String> latestByChainId = new java.util.HashMap<String, String>();
         for (AuditChainEntity chain : chains) {
             summary.put("total", Integer.valueOf(summary.get("total").intValue() + 1));
-            List<AuditChainVerdictEntity> verdicts =
-                    verdictRepository.findByChainEntityIdOrderByIdAsc(chain.getId());
-            String latest = verdicts.isEmpty() ? null
-                    : verdicts.get(verdicts.size() - 1).getVerdict();
+            String chainId = chain.getChainId();
+            String latest;
+            if (chainId != null && !chainId.trim().isEmpty()) {
+                latest = latestByChainId.get(chainId);
+                if (latest == null && !latestByChainId.containsKey(chainId)) {
+                    latest = latestVerdictName(findVerdictsByChainId(chainId));
+                    latestByChainId.put(chainId, latest);
+                }
+            } else {
+                // 没有链身份的存量链行：退回按链行 id 查
+                latest = latestVerdictNameOfEntities(
+                        verdictRepository.findByChainEntityIdOrderByIdAsc(chain.getId()));
+            }
             if (latest == null || !summary.containsKey(latest)) {
                 summary.put("undisposed", Integer.valueOf(summary.get("undisposed").intValue() + 1));
             } else {
@@ -331,6 +346,23 @@ public class AuditChainStoreService {
             }
         }
         return summary;
+    }
+
+    /** 全部判定里写入序最后一条的判定名（无判定或判定名为空时返回 null）。 */
+    private static String latestVerdictName(List<ChainVerdict> verdicts) {
+        if (verdicts == null || verdicts.isEmpty()) {
+            return null;
+        }
+        ChainVerdict latest = verdicts.get(verdicts.size() - 1);
+        return latest != null && latest.getVerdict() != null ? latest.getVerdict().name() : null;
+    }
+
+    private static String latestVerdictNameOfEntities(List<AuditChainVerdictEntity> verdicts) {
+        if (verdicts == null || verdicts.isEmpty()) {
+            return null;
+        }
+        AuditChainVerdictEntity latest = verdicts.get(verdicts.size() - 1);
+        return latest != null ? latest.getVerdict() : null;
     }
 
     public List<AuditChain> findByVulnerabilityId(Long vulnerabilityId) {

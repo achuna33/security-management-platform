@@ -14,8 +14,42 @@ export type CallGraphRecord = {
     limit?: number;
     maxDepth?: number;
     truncated?: boolean;
+    /** 未截断时的路径总数（含主链；同级链被上限截断时由接口给出） */
+    total?: number;
   };
   [key: string]: unknown;
+};
+
+export type CallGraphPathCoverage = {
+  /** 实际列出的路径条数（主链 + 同级链按节点序列去重后） */
+  shown: number;
+  /** 还有同级链没列出来（只认接口的 truncated 标志） */
+  truncated: boolean;
+  /** 同漏洞编号下的链路行数（含代表行）；接口没给为 null */
+  total: number | null;
+};
+
+/**
+ * 路径清单有没有被截断：只认接口的 truncated / total，不按条数推断——
+ * 链路行按节点序列去重后，列出条数本来就可能少于链路行数。
+ */
+export const describeCallGraphPathCoverage = (
+  callGraphJson: string | null | undefined,
+  shown: number
+): CallGraphPathCoverage | null => {
+  if (!callGraphJson) return null;
+  let raw: CallGraphRecord;
+  try {
+    raw = JSON.parse(callGraphJson) as CallGraphRecord;
+  } catch {
+    return null;
+  }
+  const meta = raw.mapperCallerGraph;
+  if (!meta) return null;
+  const total = typeof meta.total === 'number' && Number.isFinite(meta.total) && meta.total > 0
+    ? Math.floor(meta.total)
+    : null;
+  return { shown, truncated: meta.truncated === true, total };
 };
 
 export type CallGraphPathItem = {

@@ -6,8 +6,10 @@ import type { DefectAuditRecord } from '../../../types/defectAudit';
 import type { FindingStatus } from '../../../types/finding';
 import { formatDateTime } from '../../../utils/dateTime';
 import { notifyStatusShown, resolveNextStep, type NextStepResult } from '../../../utils/nextStep';
-import type { ChainDispositionView } from '../../../utils/chainDispositions';
+import { summarizeChainDispositions, type ChainDispositionView } from '../../../utils/chainDispositions';
+import { describeCallGraphPathCoverage } from '../../../utils/callGraphPaths';
 import { displayVulnerabilityMethod } from '../../../utils/defectLocation';
+import type { DefectLineNote } from '../../../utils/methodLocation';
 import { formatVulnerabilityType, getVulnerabilityTypeLabel } from '../../../utils/vulnerabilityTypeDisplay';
 import { severityLabel } from '../../../utils/severityDisplay';
 import { normalizeDiscoverySource } from '../../../utils/defectFilters';
@@ -34,7 +36,12 @@ import {
   statusOrDefault,
   type DispositionKind,
 } from './dispositionModel';
-import { buildPathList, summarizePathList } from './pathListModel';
+import {
+  buildPathList,
+  engineOverallText,
+  summarizePathList,
+  type PathListSummary,
+} from './pathListModel';
 import { useAiCalibration } from './useAiCalibration';
 import { useFindingLedger } from './useFindingLedger';
 import { recordResolutionType } from './useFindingDisposition';
@@ -111,6 +118,8 @@ type FindingDetailPanelProps = {
   requestPanel: React.ReactNode;
   /** 调用栈上一跳 / 下一跳（现有实现，保持不变） */
   hopNavigation?: React.ReactNode;
+  /** 行号口径说明（反编译文本行 / 扫描记录行号），透传给吸顶摘要 */
+  lineNote?: DefectLineNote | null;
   chainDispositions: ChainDispositionView[] | null;
   selectedPathKey: string | null;
   /** 「修复建议」一行：规则建议优先，其次回填 AI 的；都没有为 null */
@@ -151,6 +160,7 @@ const FindingDetailPanel: React.FC<FindingDetailPanelProps> = ({
   codeViewer,
   requestPanel,
   hopNavigation,
+  lineNote,
   chainDispositions,
   selectedPathKey,
   repairAdvice,
@@ -241,7 +251,30 @@ const FindingDetailPanel: React.FC<FindingDetailPanelProps> = ({
     () => buildPathList(record.callGraph, record.pathChains, chainDispositions),
     [record.callGraph, record.pathChains, chainDispositions]
   );
-  const pathSummary = summarizePathList(pathItems, record.pathTotal, record.pathCompleted);
+  // 路径清单是否被截断：只认接口的 truncated 标志（同级链超过上限）
+  const pathCoverage = useMemo(
+    () => describeCallGraphPathCoverage(record.callGraph, pathItems.length),
+    [record.callGraph, pathItems.length]
+  );
+  // 引擎通道：有逐链证据才写走通数；没有时如实写引擎对整条链路的判定（与页头引擎标签同口径），并注明未分解到单条路径
+  const pathSummary = useMemo<PathListSummary>(
+    () =>
+      summarizePathList(pathItems, {
+        pathTotal: record.pathTotal,
+        truncated: Boolean(pathCoverage?.truncated),
+        totalAvailable: pathCoverage?.total ?? null,
+        engineOverall: engineOverallText(step.engine, record.confidenceScore),
+      }),
+    [pathItems, record.pathTotal, record.confidenceScore, step.engine, pathCoverage]
+  );
+  // 链处置汇总（按后端保存的调用链计数）：与「逐路径审计结论」（来自 AI 审计单元）是两个来源，分开写
+  const chainSummary = useMemo(
+    () =>
+      chainDispositions && chainDispositions.length > 0
+        ? summarizeChainDispositions(chainDispositions, pathItems)
+        : null,
+    [chainDispositions, pathItems]
+  );
   const chainEvidence = useMemo(() => chainEvidenceRefs(chainDispositions), [chainDispositions]);
   const previousStatus = useMemo(
     () => previousStatusFromActivity(activity.activities),
@@ -356,6 +389,8 @@ const FindingDetailPanel: React.FC<FindingDetailPanelProps> = ({
         findingId={findingId}
         canUpdate={canUpdate}
         chainEvidence={chainEvidence}
+        chainSummary={chainSummary}
+        chainPathTotal={pathItems.length}
         onStartAiAudit={onStartAiAudit}
         onJumpToActionBar={jumpToActionBar}
         onLocateEvidence={onLocateEvidence}
@@ -559,6 +594,8 @@ const FindingDetailPanel: React.FC<FindingDetailPanelProps> = ({
           onToggleLeft={() => setLeftCollapsed((value) => !value)}
           hopNavigation={hopNavigation}
           actionBar={actionBar}
+          lineNote={lineNote}
+          onOpenAiAudit={onStartAiAudit}
         />
       </div>
 

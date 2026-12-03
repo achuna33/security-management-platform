@@ -1,17 +1,16 @@
 import React from 'react';
 import { Tag, Tooltip, Typography } from 'antd';
 import { useThemeTokens } from '../../../hooks/useThemeTokens';
-import type { PathListItem, PathListSummary } from './pathListModel';
+import { pathBadge, type PathListItem, type PathListSummary } from './pathListModel';
 
 const { Text } = Typography;
 
-const CIRCLED = ['①', '②', '③', '④', '⑤', '⑥', '⑦', '⑧', '⑨', '⑩', '⑪', '⑫', '⑬', '⑭', '⑮', '⑯', '⑰', '⑱', '⑲', '⑳'];
 const MONO = 'var(--font-mono, ui-monospace, monospace)';
 
 /**
- * 路径清单：每条调用链一行，两个独立通道并排——
- * 引擎通道（走通 / 断于第 N 跳 / 被净化切断，来自逐链证据）与 AI 通道（确认 / 已否决 / 存疑 / 待处理）。
- * 没有逐链证据时写「无逐链证据」，不猜。
+ * 路径清单：每条调用图路径一行，两个独立通道并排——
+ * 引擎通道（走通 / 断于第 N 跳 / 被净化切断，来自逐链证据）与 AI 通道（链处置：确认 / 已否决 / 存疑 / 待处理）。
+ * 没有逐链证据时写「无逐链证据」，不猜；引擎对整条链路的判定写在清单头部，并注明没有分解到单条路径。
  */
 const PathList: React.FC<{
   items: PathListItem[];
@@ -29,6 +28,15 @@ const PathList: React.FC<{
       <div style={{ fontSize: 12, color: tokens.color.text.tertiary, marginBottom: 4, fontVariantNumeric: 'tabular-nums' }}>
         {summary.note}
       </div>
+      {summary.truncated && (
+        <div
+          style={{ fontSize: 11, color: tokens.color.text.secondary, marginBottom: 4, fontVariantNumeric: 'tabular-nums' }}
+          title="同一漏洞编号下的链路行一次最多列出 21 条（主链 + 20 条同级链）"
+        >
+          仅列出前 {summary.total} 条
+          {summary.totalAvailable != null ? `（同漏洞编号共 ${summary.totalAvailable} 条链路行）` : '（还有未列出的链路行）'}
+        </div>
+      )}
       {items.map((item) => {
         const selected = item.key === selectedPathKey;
         return (
@@ -53,7 +61,7 @@ const PathList: React.FC<{
             }}
           >
             <span style={{ fontFamily: MONO, color: tokens.color.text.secondary, flex: 'none', width: 16, fontSize: 12 }}>
-              {CIRCLED[item.index - 1] ?? `#${item.index}`}
+              {pathBadge(item.index)}
             </span>
             <span
               style={{
@@ -70,7 +78,7 @@ const PathList: React.FC<{
               {item.compactLabel || item.label}
             </span>
             <span style={{ fontSize: 11, color: tokens.color.text.tertiary, flex: 'none', fontVariantNumeric: 'tabular-nums' }}>
-              {item.hopCount} 跳
+              {item.hopCount} 节点
             </span>
             {item.taintStatus ? (
               <Tooltip title={item.taintStatus.title ?? '引擎的逐链污点判定'}>
@@ -79,29 +87,44 @@ const PathList: React.FC<{
                 </Tag>
               </Tooltip>
             ) : (
-              <Tooltip title="这条路径没有逐链污点证据，引擎未给出走通 / 断链判定">
+              <Tooltip
+                title={
+                  summary.engineOverall
+                    ? `引擎没有对这条路径单独给出污点判定；上面的引擎整体结论（${summary.engineOverall}）针对整条链路，未分解到单条路径`
+                    : '这条路径没有逐链污点证据，引擎未给出走通 / 断链判定'
+                }
+              >
                 <Tag style={{ ...tagStyle, color: tokens.color.text.tertiary, borderColor: tokens.color.border.default }}>
                   无逐链证据
                 </Tag>
               </Tooltip>
             )}
             {item.aiLabel ? (
-              <Tooltip title="AI 对这条路径的处置结论，与引擎的走通 / 断链是两个独立通道">
+              <Tooltip title="链处置里与这条路径节点序列一致的调用链的结论；与引擎的走通 / 断链是两个独立通道">
                 <Tag color={item.aiColor ?? undefined} style={tagStyle}>
                   AI {item.aiLabel}
                 </Tag>
               </Tooltip>
             ) : (
-              <Tooltip title="AI 尚未对这条路径单独给出处置结论">
+              <Tooltip
+                title={
+                  item.chainMatched
+                    ? '链处置里对应的调用链尚未给出结论'
+                    : '链处置里没有与这条路径节点序列一致的调用链：可能是这条链没有进入 AI 审计，也可能是节点键形态不同；不强行匹配'
+                }
+              >
                 <Tag style={{ ...tagStyle, color: tokens.color.text.tertiary, borderColor: tokens.color.border.default }}>待处理</Tag>
               </Tooltip>
             )}
           </button>
         );
       })}
-      <Text type="secondary" style={{ fontSize: 11, display: 'block', marginTop: 2 }}>
-        无逐链证据的路径不代表走通，也不代表不可达。
-      </Text>
+      {summary.withTaint < items.length && (
+        <Text type="secondary" style={{ fontSize: 11, display: 'block', marginTop: 2 }}>
+          无逐链证据的路径不代表走通，也不代表不可达。
+          {summary.engineOverall ? '引擎整体结论针对整条链路，没有分解到单条路径。' : ''}
+        </Text>
+      )}
     </div>
   );
 };

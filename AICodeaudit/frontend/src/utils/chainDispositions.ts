@@ -48,7 +48,7 @@ export const CHAIN_VIOLATION_MARKER = '<!--CHAIN_CONTRACT:CHAIN_SUPERSET_VIOLATI
 /** 违规标记计数项 → 用户可读名称（parseViolationMarker 返回的 key） */
 export const CHAIN_VIOLATION_KIND_LABELS: Record<string, string> = {
   missing: '待处理的调用链',
-  refutedNoEvidence: '否决缺少证据',
+  refutedNoEvidence: '已否决缺少证据',
 };
 
 export interface ChainEvidenceRefView {
@@ -126,10 +126,10 @@ function normalizeNodeKey(key: unknown): string {
  * 后端链节点与前端路径节点同为 logicalId 序列（Java stainClassTrack / PHP reach nodes），
  * 顺序与空白归一后逐项比较；不匹配返回 null（不强猜）。
  */
-export function matchChainDisposition(
+export function matchChainDisposition<T extends Pick<ChainDispositionView, 'nodeKeys'>>(
   pathNodes: unknown,
-  chains: ChainDispositionView[] | null | undefined,
-): ChainDispositionView | null {
+  chains: T[] | null | undefined,
+): T | null {
   if (!chains || chains.length === 0) return null;
   const pathKeys = (Array.isArray(pathNodes) ? pathNodes : [])
     .map(normalizeNodeKey)
@@ -175,11 +175,27 @@ export function foldChainDispositions(
   });
 }
 
-/** 链级处置计数文案（确认 n / 已否决 m / 存疑 k），供区块标题汇总 */
+export interface ChainDispositionSummary {
+  total: number;
+  CONFIRMED: number;
+  REFUTED: number;
+  INCONCLUSIVE: number;
+  undisposed: number;
+  /** 节点序列能对应到给定路径清单的链数（没给路径清单时为 0） */
+  matched: number;
+}
+
+/**
+ * 链级处置计数（确认 n / 已否决 m / 存疑 k / 待处理），供区块标题汇总。
+ * 给了 paths（展示中的调用图路径，节点键序列）时一并数出能对应上的链数：
+ * 链按后端保存的调用链逐条计数，路径清单来自调用图，两边条数不必相等，对不上的不强行匹配。
+ */
 export function summarizeChainDispositions(
   chains: ChainDispositionView[] | null | undefined,
-): { total: number; CONFIRMED: number; REFUTED: number; INCONCLUSIVE: number; undisposed: number } {
-  const result = { total: 0, CONFIRMED: 0, REFUTED: 0, INCONCLUSIVE: 0, undisposed: 0 };
+  paths?: Array<{ nodeKeys?: string[] | null }> | null,
+): ChainDispositionSummary {
+  const result: ChainDispositionSummary = { total: 0, CONFIRMED: 0, REFUTED: 0, INCONCLUSIVE: 0, undisposed: 0, matched: 0 };
+  const pathList = (paths ?? []).filter((path) => Array.isArray(path.nodeKeys) && path.nodeKeys.length > 0);
   for (const chain of chains || []) {
     result.total += 1;
     const verdict = chain.verdict;
@@ -188,6 +204,21 @@ export function summarizeChainDispositions(
     } else {
       result.undisposed += 1;
     }
+    if (pathList.some((path) => matchChainDisposition(path.nodeKeys, [chain]))) {
+      result.matched += 1;
+    }
   }
   return result;
+}
+
+/**
+ * 汇总文案：「链处置：确认 x · 已否决 y · 存疑 z · 待处理 w（共 N 条链，其中 M 条对应<pathNoun>）」。
+ * pathNoun 说明路径清单在哪（如「左侧路径列表」）；不给时只写总数。
+ */
+export function chainDispositionSummaryText(summary: ChainDispositionSummary, pathNoun?: string | null): string {
+  const head = `链处置：确认 ${summary.CONFIRMED} · 已否决 ${summary.REFUTED} · 存疑 ${summary.INCONCLUSIVE} · 待处理 ${summary.undisposed}`;
+  const tail = pathNoun
+    ? `（共 ${summary.total} 条链，其中 ${summary.matched} 条对应${pathNoun}）`
+    : `（共 ${summary.total} 条链）`;
+  return `${head}${tail}`;
 }

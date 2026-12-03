@@ -104,7 +104,7 @@ describe('AI 结论卡', () => {
     expect(screen.getAllByText('AI 结论辅助判断，高危需人工终审。').length).toBeGreaterThan(0);
   });
 
-  it('有结论：结论标签、置信、三段与逐路径处置都在，固定文案不折叠', async () => {
+  it('有结论：结论标签、置信、三段与逐路径审计结论都在，固定文案不折叠', async () => {
     const located = renderPanel(record({ findingId: 9, status: 'open', proofStatus: 'PROVEN', aiAuditResult: aggregateResult, aiAuditConclusion: '存在漏洞' }));
     // 窄屏（jsdom 无 matchMedia）下 AI 卡先折叠成三行：第二行优先提示「结论可能过期」，固定文案可见
     expect(await screen.findByText('置信 86%')).toBeTruthy();
@@ -346,7 +346,7 @@ describe('动作栏与布局', () => {
     expect(onOpenDisposition).toHaveBeenCalledWith('confirm_assign');
   });
 
-  it('有 AI 建议且与当前状态不同：显示「AI 建议已确认 [采纳]」，1 击采纳', () => {
+  it('有 AI 建议且与当前状态不同：显示「AI 建议处置为已确认 [采纳]」，1 击采纳', () => {
     const onAcceptSuggestion = vi.fn();
     render(
       <ThemeProvider>
@@ -363,7 +363,7 @@ describe('动作栏与布局', () => {
         />
       </ThemeProvider>
     );
-    expect(screen.getByText('AI 建议已确认')).toBeTruthy();
+    expect(screen.getByText('AI 建议处置为已确认')).toBeTruthy();
     expect(screen.getByText('AI 未能给出终局结论')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '采 纳' }));
     expect(onAcceptSuggestion).toHaveBeenCalledTimes(1);

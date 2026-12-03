@@ -214,6 +214,22 @@ class SystemSettingControllerAuthorizationTest {
         assertEquals("codestore", copy.getSettingType());
     }
 
+    @Test
+    void numericSettingsWhoseNamesContainSensitiveWordsStayReadable() {
+        // 键名带 PASSWORD / TOKEN、但只是数值配置：不能按密钥遮住（否则管理员读到的只是占位符）
+        assertFalse(SystemSettingController.isSensitiveKey("security.passwordExpiryDays"));
+        assertFalse(SystemSettingController.isSensitiveKey("security.auth.token-expiration-ms"));
+        SystemSetting expiry = setting("security.passwordExpiryDays", "90", "security");
+        assertEquals("90", SystemSettingController.masked(expiry).getSettingValue());
+        SystemSetting ttl = setting("security.auth.token-expiration-ms", "604800000", "security");
+        assertEquals("604800000", SystemSettingController.masked(ttl).getSettingValue());
+
+        // 只放行这几个确切的键：同前缀的其它键仍按密钥处理
+        assertTrue(SystemSettingController.isSensitiveKey("security.passwordExpiryDays.secret"));
+        assertTrue(SystemSettingController.isSensitiveKey("security.auth.token-expiration-ms.bak"));
+        assertTrue(SystemSettingController.isSensitiveKey("vuln-ops.sync-token"));
+    }
+
     private static void authenticate(String... authorities) {
         java.util.List<SimpleGrantedAuthority> granted = new java.util.ArrayList<>();
         for (String authority : authorities) {

@@ -14,6 +14,8 @@ type CallGraphNodeInfo = {
   line: number;
   /** 进入该节点的 CALLS 边行号（共享逻辑 sink 如 Logger.error 的调用点定位来源）。 */
   callSiteLine?: number;
+  /** 节点逻辑签名（JVM 形态带参数描述符）：同名重载靠它区分。 */
+  logicalId?: string;
 };
 
 export type ResolvedDefectLocation = CallGraphNodeInfo & {
@@ -133,6 +135,7 @@ const nodeInfo = (node: unknown): CallGraphNodeInfo => {
       || positiveLine(properties.startLine)
       || positiveLine(properties.line),
     callSiteLine: positiveLine(properties.callSiteLine),
+    logicalId: typeof properties.logicalId === 'string' ? properties.logicalId : undefined,
   };
 };
 
@@ -242,6 +245,7 @@ const callGraphLocations = (
           className: callerHop.className,
           methodName: callerHop.methodName || sink.methodName,
           line: sink.callSiteLine ?? 0,
+          logicalId: callerHop.logicalId,
         }
       : null;
   const sinkIsFileBacked = Boolean(callSitePrimary) || sinkHasOwnLocation;
@@ -299,6 +303,7 @@ export const resolveDefectDisplayLocation = (
     className: resolvedClass,
     methodName: resolvedMethod,
     line: resolvedLine,
+    logicalId: primary.logicalId,
     simpleClassName: resolvedSimpleClass,
     displayTitle: title,
     displaySubtitle: subtitle,

@@ -4,6 +4,7 @@ import {
   callGraphNodeCompactDisplayName,
   callGraphPathKey,
   callGraphPathNodes,
+  describeCallGraphPathCoverage,
   resolveCallGraphForPath,
   selectLongestCallGraph,
   type CallGraphRecord,
@@ -38,6 +39,7 @@ import {
   Select,
   Checkbox,
   Popover,
+  Spin,
 } from 'antd';
 import {
   AuditOutlined,
@@ -51,13 +53,19 @@ import {
   SearchOutlined,
   SettingOutlined,
   DownOutlined,
+  CopyOutlined,
+  LoadingOutlined,
 } from '@ant-design/icons';
 import CodeBlock from '../components/CodeBlock';
 import HttpRequestTemplatePanel from '../components/HttpRequestTemplatePanel';
 import FindingDetailPanel from '../components/finding/detail/FindingDetailPanel';
 import DispositionModal from '../components/finding/detail/DispositionModal';
 import { useFindingDisposition, type DispositionRequest } from '../components/finding/detail/useFindingDisposition';
-import type { AiEvidenceRef } from '../components/finding/detail/aiConclusionModel';
+import {
+  describeEvidenceLocate,
+  evidenceFileToClassName,
+  type AiEvidenceRef,
+} from '../components/finding/detail/aiConclusionModel';
 import { findSnippetLine } from '../components/finding/detail/snippetLocate';
 import TaskDetectionLine from '../components/finding/overview/TaskDetectionLine';
 import { describeSubmitError } from '../components/finding/detail/submitError';
@@ -72,7 +80,9 @@ import {
 import DefectSidebarVirtualList, {
   type DefectSidebarItem,
   type DefectSidebarPath,
+  type DefectSidebarPathCoverage,
 } from '../components/DefectSidebarVirtualList';
+import { buildPathList } from '../components/finding/detail/pathListModel';
 import VirtualizedCodeViewer from '../components/VirtualizedCodeViewer';
 import { get } from '../utils/api';
 import { hasPermission } from '../utils/authz';
@@ -120,8 +130,17 @@ import {
 } from '../utils/javaSymbolNavigate';
 import { resolveDefectDisplayLocation, isFileScopeMethod } from '../utils/defectLocation';
 import {
+  describeCallSiteNotice,
+  describeDefectLine,
+  extractMethodBlock,
   findMethodDefinitionLine,
+  findMethodOccurrenceLine,
+  findTypeDeclarationLine,
   jvmParamTypesOf,
+  parseNodeKey,
+  type DefectLineNote,
+  type LocateNotice,
+  type SourceLocateMeta,
 } from '../utils/methodLocation';
 
 const { Text } = Typography;
@@ -291,6 +310,8 @@ type DefectAuditContentProps = {
   sourceCode: string;
   /** 源码加载失败原因（null=正常）；非空时代码面板渲染错误态，报错文案不混入代码正文 */
   sourceLoadError: string | null;
+  /** 源码正在向后端获取（首次反编译可达十几秒）；代码面板据此显示加载态 */
+  sourceLoading?: boolean;
   componentSummary?: { totalComponents?: number; totalComponentVulns?: number };
   taskId?: number;
   engine?: string;
@@ -304,6 +325,10 @@ type DefectAuditContentProps = {
   onRequestScan?: () => void;
   /** 深链定位：父组件给出目标快照行；nonce 变化即触发一次选中并展开详情 */
   locateRequest?: { defectId: number; nonce: number } | null;
+  /** 路径选中请求：父组件给出目标调用图路径（AI 审计抽屉里点「对应路径 ③」）；nonce 变化即在缺陷细节分析里选中该路径 */
+  pathSelectRequest?: { defectId: number; pathKey: string; nonce: number; hopIndex?: number } | null;
+  /** 证据定位请求：父组件给出链级证据（AI 审计抽屉里点的）；nonce 变化即在代码面板定位一次 */
+  evidenceLocateRequest?: { ref: AiEvidenceRef; nonce: number } | null;
   /** 切到「漏洞运营」页签：摘要里的台账处置进度由此进入台账本身 */
   onOpenOpsBoard?: () => void;
   /** 工作台摘要同源数字（与扫描概览「本次扫描检出」同一份台账范围；DefectAudit 调一次 hook 传下来）。 */
@@ -428,9 +453,35 @@ const csharpNodeEntryName = (hop: CallGraphNodeInfo): string | undefined => {
   return path || hop.file || undefined;
 };
 
+/** 主高亮之后找「同名调用点」：第一处同名出现（调用点、定义行都算），纯文本锚定 */
 const findMethodLineInCode = (code: string, methodName: string, afterLine = 0): number =>
-  // 旧口径保留：无参数期望的首个词边界命中（调用点也算）
-  findMethodDefinitionLine(code, { methodName, afterLine });
+  findMethodOccurrenceLine(code, methodName, afterLine);
+
+/** 无自有源码、只能看调用方的库类包前缀（末跳汇点） */
+const LIBRARY_CLASS_PREFIXES = [
+  'java.', 'javax.', 'jakarta.', 'org.springframework.', 'org.apache.', 'com.alibaba.',
+  'com.baomidou.', 'com.google.', 'io.', 'lombok.', 'kotlin.', 'scala.', 'groovy.', 'cn.hutool.',
+];
+const looksLikeLibraryClass = (className: string | null | undefined): boolean =>
+  !!className && LIBRARY_CLASS_PREFIXES.some((prefix) => className.startsWith(prefix));
+
+/** 代码面板标题栏的类名短标签：点分类取末 3 段，路径类取末 2 段 */
+const shortSourceClassLabel = (className: string): string => {
+  if (className.includes('/')) {
+    return className.split('/').filter(Boolean).slice(-2).join('/');
+  }
+  const segments = className.split('.').filter(Boolean);
+  return segments.length > 3 ? segments.slice(-3).join('.') : className;
+};
+
+/** 复制到剪贴板（节点行 / 证据位置 / 代码面板类名的复制图标共用） */
+const copyText = (text: string, doneTip: string) => {
+  navigator.clipboard.writeText(text).then(() => {
+    message.success(doneTip);
+  }).catch(() => {
+    message.error('复制失败，请手动复制');
+  });
+};
 
 const readPositiveInt = (value: unknown): number => {
   if (typeof value === 'number' && Number.isFinite(value) && value > 0) return value;
@@ -560,10 +611,11 @@ const toSidebarItem = (defect: {
   let displayTitle = fileScope && typeLabel
     ? `${location.displayTitle} · ${typeLabel}`
     : location.displayTitle;
-  // finding 级去重：同漏洞编号折叠后代表行标注链路数，用户可知一条记录含多条链
+  // finding 级去重：同漏洞编号折叠后，代表行标注链路行数（每链一行；与展开后的调用图路径条数不是一个口径）
   const chainCount = Number(defect.chainCount);
-  if (Number.isFinite(chainCount) && chainCount > 1) {
-    displayTitle = `${displayTitle} ·${chainCount}链`;
+  const hasChainCount = Number.isFinite(chainCount) && chainCount > 1;
+  if (hasChainCount) {
+    displayTitle = `${displayTitle} ·${chainCount} 条链路行`;
   }
   return {
     id: defect.id,
@@ -574,6 +626,7 @@ const toSidebarItem = (defect: {
     shortClassName: location.simpleClassName,
     displayTitle,
     displaySubtitle: location.displaySubtitle,
+    chainCount: hasChainCount ? chainCount : null,
   };
 };
 
@@ -598,6 +651,7 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
     endLine: number;
   } | null>(null);
   const codeContainerRef = useRef<HTMLDivElement>(null);
+  const lastScrollClassRef = useRef<string | null>(null);
   const gotoTargetRef = useRef<DefectGotoTarget | null>(null);
   const {
     searchParams: currentSearchParams,
@@ -635,19 +689,40 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
     [loadedSourceRef]
   );
 
-  // 反编译文本锚定行登记：类::方法 → 该类反编译文本中的精确行。
-  // 侧栏角标等展示位用它与代码块行号对齐（记录携带的是字节码行号，反编译场景错位）
+  /** 目标类最近一次取源码是否失败（fetchSourceCode 失败时正文置空、decompiled=false）。 */
+  const sourceLoadFailedFor = useCallback(
+    (className: string): boolean => {
+      const meta = loadedSourceRef.current;
+      return !!meta && meta.className === className && meta.content === '';
+    },
+    [loadedSourceRef]
+  );
+
+  // 反编译文本锚定行登记：类::方法(参数类型) → 该类反编译文本中调用下一跳的行。
+  // 页头与侧栏角标用它与代码块行号对齐（记录携带的是字节码行号，反编译场景错位）。
+  // 键里带参数类型：同名重载（a(String,String,String) 与 a(String,String)）各有各的调用行
   const [textAnchorByClassMethod, setTextAnchorByClassMethod] = useState<Map<string, number>>(
     new Map()
   );
-  const textAnchorKey = (className?: string | null, methodName?: string | null) =>
-    className && methodName
-      ? `${String(className).trim().toLowerCase()}::${String(methodName).trim().toLowerCase()}`
-      : null;
+  const textAnchorKey = (
+    className?: string | null,
+    methodName?: string | null,
+    logicalId?: string | null
+  ) => {
+    if (!className || !methodName) return null;
+    const params = paramTypesOfNodeLogicalId(logicalId);
+    const signature = params ? `(${params.map((type) => type.toLowerCase()).join(',')})` : '';
+    return `${String(className).trim().toLowerCase()}::${String(methodName).trim().toLowerCase()}${signature}`;
+  };
   const recordTextAnchor = useCallback(
-    (className: string | null | undefined, methodName: string | null | undefined, line: number) => {
+    (
+      className: string | null | undefined,
+      methodName: string | null | undefined,
+      logicalId: string | null | undefined,
+      line: number
+    ) => {
       if (!(line > 0)) return;
-      const key = textAnchorKey(className, methodName);
+      const key = textAnchorKey(className, methodName, logicalId);
       if (!key) return;
       setTextAnchorByClassMethod((prev) => {
         if (prev.get(key) === line) return prev;
@@ -664,17 +739,38 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
   }, [props.taskId, props.engine]);
 
   const lookupTextAnchor = useCallback(
-    (className?: string | null, methodName?: string | null): number | null =>
-      textAnchorByClassMethod.get(textAnchorKey(className, methodName) ?? '') ?? null,
+    (
+      className?: string | null,
+      methodName?: string | null,
+      logicalId?: string | null
+    ): number | null =>
+      textAnchorByClassMethod.get(textAnchorKey(className, methodName, logicalId) ?? '') ?? null,
     [textAnchorByClassMethod]
   );
 
-  // 选中漏洞的侧栏角标行号：反编译类上有文本锚定时替代字节码行号
-  const selectedSidebarLineOverride = useMemo(() => {
+  // 选中漏洞的行号口径（CL-08）：扫描记录的行号是原始源码行，反编译文本里没有逐行映射。
+  // 该类反编译文本里已定位到调用点时，页头与左栏角标都改展示调用点行并标明来源；
+  // 还没定位到时行号照旧，但标明它与当前文本不逐行对应。
+  const selectedLineNote: DefectLineNote | null = useMemo(() => {
     const sv = props.selectedVulnerability;
     if (!sv) return null;
-    return lookupTextAnchor(sv.className || sv.file, sv.methodName);
-  }, [props.selectedVulnerability, lookupTextAnchor]);
+    const location = resolveDefectDisplayLocation(sv);
+    return describeDefectLine(
+      location.line,
+      lookupTextAnchor(location.className, location.methodName, location.logicalId),
+      isDecompiledSource(location.className)
+    );
+    // currentSourceCode / currentSourceClass 仅作重算触发：源码加载后 loadedSourceRef 才更新，而 ref 不触发渲染
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    props.selectedVulnerability,
+    lookupTextAnchor,
+    isDecompiledSource,
+    currentSourceCode,
+    props.currentSourceClass,
+  ]);
+  const selectedSidebarLineOverride =
+    selectedLineNote?.source === 'decompiled' ? selectedLineNote.displayLine : null;
 
   const handleCodeWindowModeChange = useCallback(
     (info: {
@@ -758,6 +854,22 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
     };
   }, [currentSearchParams, props.taskId, props.engine]);
 
+  // 代码面板标题栏的定位提示：callSiteNotice 由反编译跳转在拿到调用点结果后写入，
+  // primaryNotice 由 pending 解析 effect 在主高亮解析后写入；每次新的高亮意图先清空
+  const [callSiteNotice, setCallSiteNotice] = useState<LocateNotice | null>(null);
+  const [primaryNotice, setPrimaryNotice] = useState<LocateNotice | null>(null);
+  const locateMetaRef = useRef<SourceLocateMeta | null>(null);
+  // 取源码超过 300ms 才显示加载提示：命中缓存的跳转不闪
+  const [sourceLoadingLong, setSourceLoadingLong] = useState(false);
+  useEffect(() => {
+    if (!props.sourceLoading) {
+      setSourceLoadingLong(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setSourceLoadingLong(true), 300);
+    return () => window.clearTimeout(timer);
+  }, [props.sourceLoading]);
+
   const applyCodeHighlight = (
     primaryLine: number,
     primaryMethod?: string,
@@ -769,6 +881,8 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
     } else {
       setActiveCallChainHop(null);
     }
+    setCallSiteNotice(null);
+    setPrimaryNotice(null);
 
     const targets: HighlightTarget[] = [];
     const pending: PendingHighlight[] = [];
@@ -887,7 +1001,8 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
     }
 
     if (target.kind === 'same-file-method') {
-      const line = findMethodLineInCode(currentSourceCode, target.methodName);
+      // 「跳转到定义」要的是定义行：只认定义形态，不落到同名调用上
+      const line = findMethodDefinitionLine(currentSourceCode, { methodName: target.methodName });
       if (line > 0) {
         applyCodeHighlight(line, target.methodName);
       } else {
@@ -904,13 +1019,30 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
 
     const methodName = target.kind === 'class-method' ? target.methodName : undefined;
     applyCodeHighlight(0, methodName);
-    const callSiteLine = await fetchSourceCodeForProject(projectId, target.className, {
+    await fetchSourceCodeForProject(projectId, target.className, {
       methodName,
     });
-    if (callSiteLine > 0) {
-      applyCodeHighlight(callSiteLine, methodName);
+    // 新文件已加载：同步解析并高亮——方法落到定义行，类型落到类型声明行。
+    // 目标文件此前已加载时正文不会变化、pending 不会重跑，必须在这里直接解析
+    const loaded = loadedSourceRef.current;
+    const code =
+      loaded && loaded.projectId === projectId && loaded.className === target.className
+        ? loaded.content
+        : '';
+    if (methodName) {
+      const definitionLine = code ? findMethodDefinitionLine(code, { methodName }) : 0;
+      if (definitionLine > 0) {
+        applyCodeHighlight(definitionLine, methodName);
+      }
+    } else {
+      const typeLine = code ? findTypeDeclarationLine(code, target.className) : 0;
+      if (typeLine > 0) {
+        applyCodeHighlight(typeLine);
+      } else if (code) {
+        message.info(`未在 ${target.className} 中找到类型声明`);
+      }
     }
-  }, [currentSearchParams, currentSourceCode, fetchSourceCodeForProject, handleGoToGoDefinition]);
+  }, [currentSearchParams, currentSourceCode, fetchSourceCodeForProject, handleGoToGoDefinition, loadedSourceRef]);
 
   const navigateCallChainHop = (
     projectId: string,
@@ -956,7 +1088,9 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
         name?: string;
       } | undefined;
       const prevHop = extractCallGraphNodeInfo(prevNode);
-      if (callSiteLine > 0 && prevHop.className) {
+      // 边上没有调用行号时，只有库类汇点才走「打开调用方」：项目内方法的末跳仍优先打开它自己的文件
+      const librarySink = looksLikeLibraryClass(filePath);
+      if ((callSiteLine > 0 || librarySink) && prevHop.className) {
         // sink 节点的 logicalId 交给后端在调用方源码里做 AST 调用点定位：
         // 反编译内容上行号错位，文本锚定是唯一可信的精确定位方式
         const sinkLogicalId =
@@ -976,21 +1110,37 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
         void fetchSourceCode(projectId, prevHop.className, {
           methodName: prevHop.methodName || undefined,
           calleeLogicalId: sinkLogicalId,
+          callerLogicalId: prevHop.logicalId || undefined,
           primaryLine: prevHop.line > 0 ? prevHop.line : undefined,
           entryName: csharpNodeEntryName(prevHop),
+          onMeta: (meta) => {
+            locateMetaRef.current = meta;
+          },
         }).then((fetchedCallSiteLine) => {
           if (isDecompiledSource(prevHop.className)) {
-            // 反编译：有 AST 调用点行则以它为主高亮；否则退化为方法名 pending（文本定位）
-            recordTextAnchor(prevHop.className, prevHop.methodName, fetchedCallSiteLine);
+            // 反编译：主高亮 = 调用方方法定义行（pending 按名 + 参数类型解析），
+            // 次高亮 = 调用汇点的行（后端 AST 定位；未定位到时如实提示，不落到别处）。
+            // 不退到调用图记录的行号：它是扫描时的原始源码行，与反编译文本不逐行对应
+            recordTextAnchor(
+              prevHop.className,
+              prevHop.methodName,
+              prevHop.logicalId,
+              fetchedCallSiteLine
+            );
+            const sinkArgCount = paramTypesOfNodeLogicalId(sinkLogicalId)?.length ?? null;
             applyCodeHighlight(
-              fetchedCallSiteLine > 0 ? fetchedCallSiteLine : 0,
+              0,
               prevHop.methodName || undefined,
-              undefined,
+              fetchedCallSiteLine > 0 ? { line: fetchedCallSiteLine } : undefined,
               { callChainHop: hopIndex, primaryParamTypes: prevParamTypes }
             );
+            setCallSiteNotice(
+              describeCallSiteNotice(fetchedCallSiteLine, locateMetaRef.current, sinkArgCount)
+            );
           } else {
+            const resolvedCallSiteLine = callSiteLine > 0 ? callSiteLine : fetchedCallSiteLine;
             applyCodeHighlight(
-              callSiteLine,
+              resolvedCallSiteLine,
               prevHop.methodName || undefined,
               undefined,
               { callChainHop: hopIndex, primaryParamTypes: prevParamTypes }
@@ -1028,19 +1178,41 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
       methodName: currentHop.methodName || undefined,
       // 始终带上 callee logicalId：反编译场景它是唯一精确锚定手段（后端 AST 调用点定位）
       calleeLogicalId: nextLogicalId,
+      // 调用方 logicalId：混淆类同名重载多时，后端据此把调用点限定到本跳对应的重载
+      callerLogicalId: currentHop.logicalId || undefined,
       primaryLine: currentHop.line > 0 ? currentHop.line : undefined,
       entryName: csharpNodeEntryName(currentHop),
+      onMeta: (meta) => {
+        locateMetaRef.current = meta;
+      },
     }).then((fetchedCallSiteLine) => {
       if (isDecompiledSource(filePath)) {
-        // 反编译内容：调用表达式行（文本锚定）优先为主高亮；
-        // 拿不到时同样不能用字节码行号，退化为方法名 pending（文本定位）
-        recordTextAnchor(filePath, currentHop.methodName, fetchedCallSiteLine);
+        // 反编译内容：字节码行号不可用。主高亮 = 本跳方法定义行（pending 按名 + 参数类型解析），
+        // 次高亮 = 调用下一跳的行（后端 AST 定位；未定位到时如实提示，不落到别处）。
+        // 不退到调用图记录的 CALLS 边行号：它是扫描时的原始源码行，与反编译文本不逐行对应
+        // （16623 第 8 跳记录 491、反编译文本里实际调用在别处，按名字核对文本也拦不住混淆类里满屏的 a(）
+        recordTextAnchor(
+          filePath,
+          currentHop.methodName,
+          currentHop.logicalId,
+          fetchedCallSiteLine
+        );
         applyCodeHighlight(
-          fetchedCallSiteLine > 0 ? fetchedCallSiteLine : 0,
+          0,
           currentHop.methodName || undefined,
-          undefined,
+          fetchedCallSiteLine > 0 ? { line: fetchedCallSiteLine } : undefined,
           { callChainHop: hopIndex, primaryParamTypes: currentParamTypes }
         );
+        const nextArgCount = paramTypesOfNodeLogicalId(nextLogicalId)?.length ?? null;
+        setCallSiteNotice(
+          describeCallSiteNotice(fetchedCallSiteLine, locateMetaRef.current, nextArgCount)
+        );
+        return;
+      }
+      if (!nextNode && hopIndex > 0 && sourceLoadFailedFor(filePath)) {
+        // 末跳自己的文件打不开（库类 / 无源码）：退到上一跳，展示它调用汇点的位置
+        message.info('该汇点没有可展示的源码，已定位到调用它的位置');
+        navigateCallChainHop(projectId, callGraph, hopIndex - 1);
         return;
       }
       const resolvedCallSiteLine =
@@ -1110,7 +1282,7 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
               color={CHAIN_VERDICT_META[chainMatch.verdict as keyof typeof CHAIN_VERDICT_META].color}
               style={{ margin: 0 }}
             >
-              路径处置：{CHAIN_VERDICT_META[chainMatch.verdict as keyof typeof CHAIN_VERDICT_META].label}
+              链处置：{CHAIN_VERDICT_META[chainMatch.verdict as keyof typeof CHAIN_VERDICT_META].label}
             </Tag>
             {chainMatch.verdict === 'REFUTED' && (
               <>
@@ -1120,17 +1292,41 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
                 {(chainMatch.evidenceRefs ?? []).map((ref, i) => {
                   const text = chainEvidenceText(ref);
                   if (!text) return null;
+                  const evidenceRef: AiEvidenceRef = {
+                    key: `${chainMatch.chainId}-ev-${i}`,
+                    file: ref.file || '',
+                    functionName: null,
+                    snippet: null,
+                    description: null,
+                    line: typeof ref.lineStart === 'number' ? ref.lineStart : null,
+                    lineEnd: typeof ref.lineEnd === 'number' ? ref.lineEnd : null,
+                    chainId: chainMatch.chainId,
+                  };
                   return (
-                    <Text
-                      key={`${chainMatch.chainId}-ev-${i}`}
-                      code
-                      style={{ fontSize: 11, cursor: 'pointer' }}
-                      onClick={() => {
-                        navigator.clipboard.writeText(text).then(() => message.success('已复制证据位置')).catch(() => message.error('复制失败'));
-                      }}
+                    <span
+                      key={evidenceRef.key}
+                      style={{ display: 'inline-flex', alignItems: 'center', gap: 2, maxWidth: '100%' }}
                     >
-                      {text}
-                    </Text>
+                      {/* 证据位置：单击在代码面板定位；复制走独立图标，不再占用单击 */}
+                      <Text
+                        code
+                        style={{ fontSize: 11, cursor: 'pointer' }}
+                        title="在代码面板打开所在类并定位到本链落在该类的方法"
+                        onClick={() => locateAiEvidence(evidenceRef)}
+                      >
+                        {text}
+                      </Text>
+                      <Tooltip title="复制证据位置">
+                        <Button
+                          type="text"
+                          size="small"
+                          icon={<CopyOutlined />}
+                          aria-label="复制证据位置"
+                          style={{ padding: '0 4px', height: 18, color: tokens.color.text.tertiary }}
+                          onClick={() => copyText(text, '已复制证据位置')}
+                        />
+                      </Tooltip>
+                    </span>
                   );
                 })}
               </>
@@ -1142,9 +1338,15 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
         )}
         {nodeOrder.map((nodeKey: string, index: number) => {
           const isEndpoint = index === 0 || index === nodeOrder.length - 1;
-          // 链序为 入口→sink；单节点链即 sink 本身（深度 0 路径），先判尾再判首
+          // 链序为 入口→sink；单节点链（深度 0 路径）只有命中项本身，不标来源 / 污点源
           const tagLabel =
-            index === nodeOrder.length - 1 ? '污点源' : index === 0 ? '来源' : '跟踪';
+            nodeOrder.length === 1
+              ? '命中项'
+              : index === nodeOrder.length - 1
+                ? '污点源'
+                : index === 0
+                  ? '来源'
+                  : '跟踪';
           const node = callGraph[nodeKey] as {
             properties?: Record<string, unknown>;
             name?: string;
@@ -1180,12 +1382,9 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
               : `${className}.${methodName}`;
           const filePath = className || '';
 
+          // 节点行两行显示：方法名一行、类路径一行（长类名不再靠省略号截掉方法名）；复制走行尾图标
+          const primaryText = methodIsFileScope || !methodName ? classLeaf : methodName;
           const handleNodeClick = () => {
-            navigator.clipboard.writeText(displayText).then(() => {
-              message.success('已复制');
-            }).catch(() => {
-              message.error('复制失败，请手动复制');
-            });
             const projectId = searchParams.get('projectId');
             if (filePath && projectId) {
               navigateCallChainHop(projectId, callGraph, index);
@@ -1253,20 +1452,49 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
                 >
                   {index + 1}
                 </div>
-                <Text
-                  ellipsis={{ tooltip: displayText }}
-                  style={{
-                    flex: 1,
-                    minWidth: 0,
-                    fontSize: compact ? 11 : 12,
-                    color: isEndpoint
-                      ? (index === 0 ? tokens.color.risk.high.fg : tokens.color.risk.medium.fg)
-                      : tokens.color.text.secondary,
-                    fontFamily: 'monospace',
-                  }}
-                >
-                  {displayText}
-                </Text>
+                <div style={{ flex: 1, minWidth: 0 }} title={displayText}>
+                  <div
+                    style={{
+                      fontSize: compact ? 11 : 12,
+                      color: isEndpoint
+                        ? (index === 0 ? tokens.color.risk.high.fg : tokens.color.risk.medium.fg)
+                        : tokens.color.text.secondary,
+                      fontFamily: 'monospace',
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    {primaryText}
+                  </div>
+                  {className && methodName && !methodIsFileScope && (
+                    <div
+                      style={{
+                        fontSize: compact ? 10 : 11,
+                        color: tokens.color.text.tertiary,
+                        fontFamily: 'monospace',
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      {className}
+                    </div>
+                  )}
+                </div>
+                <Tooltip title="复制节点标识">
+                  <Button
+                    type="text"
+                    size="small"
+                    icon={<CopyOutlined />}
+                    aria-label="复制节点标识"
+                    style={{ padding: '0 4px', height: 18, flexShrink: 0, color: tokens.color.text.tertiary }}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      copyText(displayText, '已复制');
+                    }}
+                  />
+                </Tooltip>
                 <Tag
                   style={{
                     borderRadius: 4,
@@ -1506,6 +1734,26 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
     setActiveTab(group);
     setDefectTypeCollapseKeys([group]);
     latestItemClickRef.current(target);
+    // 深链进入时页面停在顶部，而行可能在首屏之下：把左栏选中行滚进可视区（只滚必要的距离）。
+    // 列表是虚拟滚动，行要等列表内部先滚到才会渲染出来；行出现后上方内容还会陆续渲染把它往下推，
+    // 所以在 2 秒内逐帧跟着：只要掉出可视区就再滚回来。
+    // 晚两帧再开始：handleDefectItemClick 会在第二帧把页面滚回原位，要先让它滚完
+    let tries = 0;
+    const revealStartedAt = performance.now();
+    const revealSelectedRow = () => {
+      const row = document.querySelector('.defect-sidebar-row.is-selected');
+      if (row) {
+        const rect = row.getBoundingClientRect();
+        if (rect.top < 0 || rect.bottom > window.innerHeight) {
+          row.scrollIntoView({ block: 'nearest' });
+        }
+      }
+      tries += 1;
+      if (tries < 120 && performance.now() - revealStartedAt < 2000) {
+        window.requestAnimationFrame(revealSelectedRow);
+      }
+    };
+    window.requestAnimationFrame(() => window.requestAnimationFrame(revealSelectedRow));
   }, [
     props.locateRequest,
     locateDefectId,
@@ -1890,8 +2138,12 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
   };
 
   /**
-   * AI 证据定位：在源码区打开证据所在文件。证据自带行号且目标文件已加载（非反编译）时直接用行号；
-   * 否则先按 function_name 文本锚定，再由 pendingSnippet 按片段文本匹配到行。
+   * AI 证据定位：在源码区打开证据所在文件。
+   * - 证据是 Java 源码路径：转成类全名再取源码（class 制品项目取到的是反编译文本）。链级证据只有文件和行号，
+   *   行号是 AI 读到的片段内的行号，与面板显示的源码不逐行对应——反编译时不按行号高亮，
+   *   改为定位到该链落在该类的节点方法；原始源码项目沿用行号。
+   * - 其它证据：自带行号且目标文件已加载（非反编译）时直接用行号；否则先按 function_name 文本锚定，
+   *   再由 pendingSnippet 按片段文本匹配到行。
    */
   const locateAiEvidence = (ref: AiEvidenceRef) => {
     const pid = searchParams.get('projectId');
@@ -1902,6 +2154,39 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
     const methodName = ref.functionName || undefined;
     const lineNumber = typeof ref.line === 'number' && ref.line > 0 ? ref.line : 0;
     openCodePanel();
+
+    const evidenceClass = evidenceFileToClassName(ref.file);
+    if (evidenceClass) {
+      let evidenceMethod = methodName;
+      let paramTypes: string[] | null = null;
+      if (!evidenceMethod && ref.chainId) {
+        const chain = selectedChainDispositions?.find((item) => item.chainId === ref.chainId);
+        for (const key of chain?.nodeKeys ?? []) {
+          const parsed = parseNodeKey(key);
+          if (parsed?.className !== evidenceClass) continue;
+          evidenceMethod = parsed.methodName || undefined;
+          paramTypes = jvmParamTypesOf(key);
+          break;
+        }
+      }
+      const highlightOptions = { callChainHop: null, primaryParamTypes: paramTypes };
+      applyCodeHighlight(0, evidenceMethod, undefined, highlightOptions);
+      setPendingSnippet(null);
+      void fetchSourceCode(pid, evidenceClass, { methodName: evidenceMethod }).then(() => {
+        if (lineNumber > 0 && !isDecompiledSource(evidenceClass)) {
+          applyCodeHighlight(lineNumber, evidenceMethod, undefined, { callChainHop: null });
+          return;
+        }
+        // 类已加载时正文不再变化：重新登记 pending，让声明行解析再跑一次
+        applyCodeHighlight(0, evidenceMethod, undefined, highlightOptions);
+        setCallSiteNotice({
+          kind: 'evidence',
+          tone: 'info',
+          text: describeEvidenceLocate(ref, evidenceMethod ?? null),
+        });
+      });
+      return;
+    }
     if (lineNumber > 0 && graphLineUsableFor(ref.file)) {
       applyCodeHighlight(lineNumber, methodName, undefined, { callChainHop: null });
       setPendingSnippet(null);
@@ -1921,24 +2206,44 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
     });
   };
 
-  /** callGraph 侧栏解析缓存（P2-D3）：defectId → { 原始字符串引用, 解析产物 }，引用不变复用 */
-  const callGraphParseCacheRef = useRef(new Map<number, { source: string; paths: DefectSidebarPath[] | null }>());
+  // 证据定位请求（AI 审计抽屉里点链级证据位置）：nonce 变化即定位一次
+  const handledEvidenceNonceRef = useRef<number | null>(null);
+  const latestLocateEvidenceRef = useRef(locateAiEvidence);
+  useEffect(() => {
+    latestLocateEvidenceRef.current = locateAiEvidence;
+  });
+  useEffect(() => {
+    const request = props.evidenceLocateRequest;
+    if (request == null || handledEvidenceNonceRef.current === request.nonce) return;
+    handledEvidenceNonceRef.current = request.nonce;
+    latestLocateEvidenceRef.current(request.ref);
+  }, [props.evidenceLocateRequest]);
 
-  const sidebarPathsByDefectId = useMemo(() => {
-    const result = new Map<number, DefectSidebarPath[]>();
+  /** callGraph 侧栏解析缓存（P2-D3）：defectId → { 原始字符串引用, 解析产物 }，引用不变复用 */
+  const callGraphParseCacheRef = useRef(
+    new Map<number, { source: string; paths: DefectSidebarPath[] | null; coverage: DefectSidebarPathCoverage | null }>()
+  );
+
+  /** 路径清单（defectId → 调用图路径）与各自的截断事实：同一次解析得出，引用未变的行复用缓存。 */
+  const sidebarPathIndex = useMemo(() => {
+    const pathsByDefectId = new Map<number, DefectSidebarPath[]>();
+    const coverageByDefectId = new Map<number, DefectSidebarPathCoverage>();
     defects.forEach((defect) => {
       if (!defect.callGraph) return;
       // 内存整改 P2-D3：按 defectId 缓存解析结果（callGraph 字符串引用未变即复用）——
       // defects 数组身份每次补页/回写都会变化，逐条 30KB+ JSON.parse 是 O(n) 重算热点
       const cached = callGraphParseCacheRef.current.get(defect.id);
       if (cached && cached.source === defect.callGraph) {
-        if (cached.paths) result.set(defect.id, cached.paths);
+        if (cached.paths) {
+          pathsByDefectId.set(defect.id, cached.paths);
+          if (cached.coverage) coverageByDefectId.set(defect.id, cached.coverage);
+        }
         return;
       }
       try {
         const rawCallGraph = JSON.parse(defect.callGraph) as CallGraphRecord;
         if (!rawCallGraph.mapperCallerGraph?.chains?.length) {
-          callGraphParseCacheRef.current.set(defect.id, { source: defect.callGraph, paths: null });
+          callGraphParseCacheRef.current.set(defect.id, { source: defect.callGraph, paths: null, coverage: null });
           return;
         }
         const candidates = [
@@ -1967,14 +2272,38 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
           if (right.key === longestKey) return 1;
           return left.key.localeCompare(right.key);
         });
-        callGraphParseCacheRef.current.set(defect.id, { source: defect.callGraph, paths: sidebarPaths });
-        result.set(defect.id, sidebarPaths);
+        // 截断事实只认接口的 truncated / total：链路行去重后条数本来就可能少于行数，不能按条数推断
+        const coverage = describeCallGraphPathCoverage(defect.callGraph, sidebarPaths.length);
+        callGraphParseCacheRef.current.set(defect.id, { source: defect.callGraph, paths: sidebarPaths, coverage });
+        pathsByDefectId.set(defect.id, sidebarPaths);
+        if (coverage) coverageByDefectId.set(defect.id, coverage);
       } catch {
         // 单条漏洞的调用图异常不影响侧栏其它内容。
       }
     });
-    return result;
+    return { pathsByDefectId, coverageByDefectId };
   }, [defects]);
+
+  /** 左栏路径清单的截断事实（只认接口的 truncated 标志；后端未带上该标志时为空，不提示） */
+  const selectedSidebarPathCoverage = selectedVulnerability
+    ? sidebarPathIndex.coverageByDefectId.get(selectedVulnerability.id) ?? null
+    : null;
+
+  /** 选中漏洞的调用图路径（与详情页路径清单同一排序）；链处置汇总用它数出「对应得上」的链数 */
+  const selectedCallGraphPaths = useMemo(
+    () =>
+      selectedVulnerability
+        ? buildPathList(selectedVulnerability.callGraph, selectedVulnerability.pathChains, selectedChainDispositions)
+        : [],
+    [selectedVulnerability, selectedChainDispositions]
+  );
+  const selectedChainSummary = useMemo(
+    () =>
+      selectedChainDispositions && selectedChainDispositions.length > 0
+        ? summarizeChainDispositions(selectedChainDispositions, selectedCallGraphPaths)
+        : null,
+    [selectedChainDispositions, selectedCallGraphPaths]
+  );
 
   const sidebarItemsByType = useMemo(() => {
     const allItems: DefectSidebarItem[] = [];
@@ -2088,7 +2417,8 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
     [setDefectTypeCollapseKeys]
   );
 
-  const handleSidebarPathSelect = (defectId: number, pathKey: string) => {
+  /** hopIndex：抽屉画布里点了某个节点时定位到该跳；缺省停在路径第一跳 */
+  const handleSidebarPathSelect = (defectId: number, pathKey: string, hopIndex = 0) => {
     const defect = defectsById.get(defectId);
     if (!defect?.callGraph) return;
 
@@ -2104,13 +2434,29 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
         navigateCallChainHop(
           projectId,
           selectedPath as { relationship: string; [key: string]: unknown },
-          0
+          hopIndex
         );
       }
     } catch (error) {
       console.error('解析调用路径失败:', error);
     }
   };
+
+  // 路径选中请求：父组件给出目标路径（AI 审计抽屉里点「对应路径 ③」）；nonce 变化即选中一次。
+  // 该行的调用图还没取回时静默等待，等下一次 defects 更新再试。
+  const handledPathSelectNonceRef = useRef<number | null>(null);
+  const latestSidebarPathSelectRef = useRef(handleSidebarPathSelect);
+  useEffect(() => {
+    latestSidebarPathSelectRef.current = handleSidebarPathSelect;
+  });
+  useEffect(() => {
+    const request = props.pathSelectRequest;
+    if (request == null || handledPathSelectNonceRef.current === request.nonce) return;
+    const target = defectsById.get(request.defectId);
+    if (!target?.callGraph) return;
+    handledPathSelectNonceRef.current = request.nonce;
+    latestSidebarPathSelectRef.current(request.defectId, request.pathKey, request.hopIndex ?? 0);
+  }, [props.pathSelectRequest, defectsById]);
 
   const parseSelectedCallGraph = (): { relationship: string; [key: string]: unknown } | null => {
     if (!selectedVulnerability?.callGraph) {
@@ -2150,6 +2496,11 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
     selectedCallGraph !== null
     && currentCallChainHop !== null
     && currentCallChainHop + 1 < callChainHopCount;
+  // 跳转按钮在链的两端只置灰、不禁用：点了会有「已是第一跳 / 最后一跳」提示
+  const mutedHopButtonStyle = (muted: boolean) =>
+    muted
+      ? { color: tokens.color.text.tertiary, borderColor: tokens.color.border.default, background: 'transparent' }
+      : {};
 
   const handlePrevHop = () => {
     const projectId = searchParams.get('projectId');
@@ -2205,12 +2556,14 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
 
     let resolvedPrimaryLine =
       highlightTargets.find((target) => target.role === 'primary')?.line ?? 0;
+    // 主高亮解析后的提示：定义了但当前文本里没有对应声明 / 命中的是接口或抽象方法声明
+    let nextPrimaryNotice: LocateNotice | null | undefined;
 
     pendingHighlights
       .filter((pending) => pending.role === 'primary')
       .forEach((pending) => {
         // 重载消歧：pending 携带 logicalId 参数类型时按参数个数/类型选定义行，
-        // 否则保持旧口径（首个词边界命中）
+        // 否则取第一个定义形态的声明；调用点不算定义行
         const line = findMethodDefinitionLine(currentSourceCode, {
           methodName: pending.methodName,
           paramTypes: pending.paramTypes ?? null,
@@ -2218,8 +2571,17 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
         if (line > 0) {
           resolved.push({ line, role: 'primary' });
           resolvedPrimaryLine = line;
+          const block = extractMethodBlock(currentSourceCode, line);
+          nextPrimaryNotice = block && !block.text.includes('{')
+            ? { kind: 'abstract-declaration', tone: 'info', text: `该节点是接口/抽象方法声明，无方法体（第 ${line} 行）` }
+            : null;
         } else {
           stillPending.push(pending);
+          nextPrimaryNotice = {
+            kind: 'method-not-found',
+            tone: 'warning',
+            text: `未在当前文件找到方法声明：${pending.methodName}`,
+          };
         }
       });
 
@@ -2234,6 +2596,10 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
           stillPending.push(pending);
         }
       });
+
+    if (nextPrimaryNotice !== undefined) {
+      setPrimaryNotice(nextPrimaryNotice);
+    }
 
     if (resolved.length > 0) {
       setHighlightTargets((prev) => {
@@ -2281,6 +2647,11 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
 
   const primaryHighlightLine =
     highlightTargets.find((target) => target.role === 'primary')?.line ?? 0;
+  // 滚动定位优先落在调用行（次高亮）：它是链上真正发生调用的位置，方法较长时离定义行可能很远；
+  // 超大文件按行虚拟渲染只展示目标行附近的窗口，落在定义行会让调用行根本不在画面里
+  const secondaryHighlightLine =
+    highlightTargets.find((target) => target.role === 'secondary')?.line ?? 0;
+  const scrollToHighlightLine = secondaryHighlightLine || primaryHighlightLine;
 
   // 跳转定位（普通渲染模式）：等待高亮行渲染出来后把容器滚动到居中。
   // 旧实现只在依赖变化时试一次（固定 150ms），多类场景下永久错过：
@@ -2290,13 +2661,18 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
   // 3) 非 sink 跳节点自身无行号时主高亮走 pending（方法名文本定位），可见高亮
   //    是 secondary（调用点行）——只认 primary 会永不定位。
   // 整改：以「跳转意图」（activeCallChainHop / highlightTargets 引用）为触发信号，
-  // 有界重试直至目标行出现再定位（primary 优先、secondary 兜底）；文件切换先复位
+  // 有界重试直至目标行出现再定位（secondary 调用行优先、primary 兜底）；文件切换先复位
   // scrollTop，杜绝上一文件的滚动残留。
   useEffect(() => {
     if (shouldUseVirtualizedCodeViewer) return;
     const container = codeContainerRef.current;
     if (container) {
       container.scrollTop = 0;
+      // 文件切换时复位横向滚动，避免新文件沿用上一文件的偏移
+      if (lastScrollClassRef.current !== props.currentSourceClass) {
+        container.scrollLeft = 0;
+        lastScrollClassRef.current = props.currentSourceClass;
+      }
     }
     if (!highlightTargets.some((target) => target.line > 0)) return;
     let attempts = 0;
@@ -2305,8 +2681,8 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
     const locate = () => {
       if (cancelled) return;
       const c = codeContainerRef.current;
-      const el = (c?.querySelector('[data-line-highlight="primary"]')
-        ?? c?.querySelector('[data-line-highlight="secondary"]')) as HTMLElement | null;
+      const el = (c?.querySelector('[data-line-highlight="secondary"]')
+        ?? c?.querySelector('[data-line-highlight="primary"]')) as HTMLElement | null;
       if (c && el) {
         const containerRect = c.getBoundingClientRect();
         const lineRect = el.getBoundingClientRect();
@@ -2329,7 +2705,13 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
       cancelled = true;
       if (timer) clearTimeout(timer);
     };
-  }, [shouldUseVirtualizedCodeViewer, currentSourceCode, activeCallChainHop, highlightTargets]);
+  }, [
+    shouldUseVirtualizedCodeViewer,
+    currentSourceCode,
+    props.currentSourceClass,
+    activeCallChainHop,
+    highlightTargets,
+  ]);
 
   // card styles from theme
   const cardStyle = s.card;
@@ -2705,12 +3087,14 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
                         items={sidebarItems}
                         selectedId={selectedVulnerability?.id ?? null}
                         selectedLineOverride={selectedSidebarLineOverride}
+                        selectedLineNote={selectedLineNote}
                         expandedItemId={selectedVulnerability?.id ?? null}
                         expandedPaths={
                           selectedVulnerability
-                            ? sidebarPathsByDefectId.get(selectedVulnerability.id)
+                            ? sidebarPathIndex.pathsByDefectId.get(selectedVulnerability.id)
                             : undefined
                         }
+                        expandedPathCoverage={selectedSidebarPathCoverage}
                         selectedPathKey={selectedCallGraphKey}
                         tokens={tokens}
                         canUpdateStatus={canUpdateStatus}
@@ -2769,25 +3153,47 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
               style={{ borderBottom: `1px solid ${tokens.color.border.divider}`, padding: '12px 16px' }}
             >
               <SectionTitle tokens={tokens} accentColor={tokens.color.accent.warning}>漏洞细节分析</SectionTitle>
-              {selectedChainDispositions && selectedChainDispositions.length > 0 && (() => {
-                const summary = summarizeChainDispositions(selectedChainDispositions);
+              {selectedChainSummary && (() => {
+                const summary = selectedChainSummary;
                 return (
-                  <span style={{ marginLeft: 12, display: 'inline-flex', gap: 4 }}>
-                    <span style={{ fontSize: 12, color: tokens.color.text.tertiary }}>路径处置</span>
+                  <span style={{ marginLeft: 12, display: 'inline-flex', gap: 4, flexWrap: 'wrap' }}>
+                    <span style={{ fontSize: 12, color: tokens.color.text.tertiary }}>链处置</span>
                     <Tag color={CHAIN_VERDICT_META.CONFIRMED.color} style={{ margin: 0 }}>确认 {summary.CONFIRMED}</Tag>
                     <Tag color={CHAIN_VERDICT_META.REFUTED.color} style={{ margin: 0 }}>已否决 {summary.REFUTED}</Tag>
                     <Tag color={CHAIN_VERDICT_META.INCONCLUSIVE.color} style={{ margin: 0 }}>存疑 {summary.INCONCLUSIVE}</Tag>
-                    {summary.undisposed > 0 && <Tag style={{ margin: 0 }}>待处理 {summary.undisposed}</Tag>}
+                    <Tag style={{ margin: 0 }}>待处理 {summary.undisposed}</Tag>
+                    {/* 链处置按后端保存的调用链逐条计数，左侧路径清单来自调用图：两边按节点序列对应，对不上的不强行匹配 */}
+                    <Tooltip
+                      title={
+                        '链处置：按后端保存的调用链逐条计数，与 AI 审计抽屉、批次报告同一口径。' +
+                        '「调用图路径」来自调用图（主链 + 同漏洞编号的其它链路行，按节点序列去重，最多列出 21 条），多条时在左侧清单里切换，条数不必等于链数。' +
+                        `这里只统计节点序列与某条路径一致的链：${summary.matched} 条；其余 ${summary.total - summary.matched} 条链不在列出的路径里。`
+                      }
+                    >
+                      <span style={{ fontSize: 12, color: tokens.color.text.tertiary, fontVariantNumeric: 'tabular-nums' }}>
+                        共 {summary.total} 条链，其中 {summary.matched} 条对应调用图路径
+                      </span>
+                    </Tooltip>
                     {/* TODO-095：黑板链视角入口（零门槛——不进查询控制台；独立页承载） */}
                     <a
                       style={{ marginLeft: 4, fontSize: 12, whiteSpace: 'nowrap' }}
                       onClick={() => {
+                        // 带上 systemId 与漏洞台账 id：视角页的返回地址原样带回，审计页按 findingId 恢复选中
+                        const chainQuery = new URLSearchParams();
+                        if (selectedVulnerability?.id != null) chainQuery.set('defectId', String(selectedVulnerability.id));
                         const pid = searchParams.get('projectId');
-                        const query = pid ? `?defectId=${selectedVulnerability?.id}&projectId=${pid}` : `?defectId=${selectedVulnerability?.id}`;
+                        if (pid) chainQuery.set('projectId', pid);
+                        const sid = searchParams.get('systemId');
+                        if (sid) chainQuery.set('systemId', sid);
+                        if (selectedVulnerability?.findingId != null) {
+                          chainQuery.set('findingId', String(selectedVulnerability.findingId));
+                        }
+                        const query = chainQuery.toString() ? `?${chainQuery.toString()}` : '';
                         navigateToBlackboard(`/blackboard-chain${query}`, {
                           state: {
                             defect: selectedVulnerability
                               ? {
+                                  findingId: selectedVulnerability.findingId,
                                   label: `${selectedVulnerability.methodName ?? selectedVulnerability.name ?? ''} ${
                                     selectedVulnerability.vulnNo ?? `#${selectedVulnerability.id}`
                                   }`,
@@ -3056,28 +3462,30 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
                     onSnapshotStatusChange={(target) => requestStatusChange(selectedVulnerability.id, target)}
                     onSelectPath={(pathKey) => handleSidebarPathSelect(selectedVulnerability.id, pathKey)}
                     onLocateEvidence={locateAiEvidence}
+                    lineNote={selectedLineNote}
                     hopNavigation={
                   <Space size={8}>
-                    <Tooltip title={canNavigatePrevHop ? '查看调用栈上一跳代码' : '无上一跳'}>
+                    {/* 两端不再 disabled：点了给出「已是第一跳 / 最后一跳」提示，只做置灰 */}
+                    <Tooltip title={canNavigatePrevHop ? '查看调用栈上一跳代码' : '已是调用栈第一跳'}>
                       <Button
                         type="default"
                         size="small"
                         icon={<LeftOutlined />}
-                        disabled={!canNavigatePrevHop}
+                        aria-disabled={!canNavigatePrevHop}
                         onClick={handlePrevHop}
-                        style={{ borderRadius: 6, fontSize: 13 }}
+                        style={{ borderRadius: 6, fontSize: 13, ...mutedHopButtonStyle(!canNavigatePrevHop) }}
                       >
                         上一跳
                       </Button>
                     </Tooltip>
-                    <Tooltip title={canNavigateNextHop ? '查看调用栈下一跳代码' : '无下一跳'}>
+                    <Tooltip title={canNavigateNextHop ? '查看调用栈下一跳代码' : '已是调用栈最后一跳'}>
                       <Button
                         type="default"
                         size="small"
                         icon={<RightOutlined />}
-                        disabled={!canNavigateNextHop}
+                        aria-disabled={!canNavigateNextHop}
                         onClick={handleNextHop}
-                        style={{ borderRadius: 6, fontSize: 13 }}
+                        style={{ borderRadius: 6, fontSize: 13, ...mutedHopButtonStyle(!canNavigateNextHop) }}
                       >
                         下一跳
                       </Button>
@@ -3093,10 +3501,83 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
                           {
                             key: 'code-content',
                             label: (
-                            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                              <CodeOutlined style={{ color: tokens.color.text.tertiary }} />
-                              <span style={{ fontSize: 13, color: tokens.color.text.primary }}>代码内容</span>
-                            </div>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, flex: 1 }}>
+                                <CodeOutlined style={{ color: tokens.color.text.tertiary, flexShrink: 0 }} />
+                                <span style={{ fontSize: 13, color: tokens.color.text.primary, flexShrink: 0 }}>代码内容</span>
+                                {props.currentSourceClass && (
+                                  <span
+                                    title={props.currentSourceClass}
+                                    data-testid="code-panel-class"
+                                    style={{
+                                      fontSize: 12,
+                                      fontFamily: 'monospace',
+                                      color: tokens.color.text.secondary,
+                                      overflow: 'hidden',
+                                      textOverflow: 'ellipsis',
+                                      whiteSpace: 'nowrap',
+                                      minWidth: 0,
+                                    }}
+                                  >
+                                    {shortSourceClassLabel(props.currentSourceClass)}
+                                  </span>
+                                )}
+                                {props.currentSourceClass && (
+                                  <Tooltip title="复制类名">
+                                    <Button
+                                      type="text"
+                                      size="small"
+                                      icon={<CopyOutlined />}
+                                      aria-label="复制类名"
+                                      style={{ padding: '0 4px', height: 18, flexShrink: 0, color: tokens.color.text.tertiary }}
+                                      onClick={(e) => {
+                                        // 不让点击冒泡到折叠面板头，避免顺带收起代码内容
+                                        e.stopPropagation();
+                                        copyText(props.currentSourceClass, '已复制类名');
+                                      }}
+                                    />
+                                  </Tooltip>
+                                )}
+                                {isDecompiledSource() && (
+                                  <Tag
+                                    color="gold"
+                                    style={{ margin: 0, fontSize: 11, lineHeight: '16px', flexShrink: 0 }}
+                                    title="内容由 .class 反编译生成：行号是反编译文本行，与扫描记录的原始源码行号不逐行对应"
+                                  >
+                                    反编译源码
+                                  </Tag>
+                                )}
+                                {/* 取源码超过 300ms 才显示加载提示：命中缓存的跳转不闪 */}
+                                {sourceLoadingLong && (
+                                  <span
+                                    role="status"
+                                    data-testid="code-panel-loading"
+                                    style={{ fontSize: 12, color: tokens.color.text.tertiary, flexShrink: 0, whiteSpace: 'nowrap' }}
+                                  >
+                                    <LoadingOutlined spin style={{ marginRight: 4 }} />
+                                    正在获取源码…
+                                  </span>
+                                )}
+                                {[callSiteNotice, primaryNotice]
+                                  .filter((notice): notice is LocateNotice => notice != null)
+                                  .map((notice) => (
+                                    <Tooltip key={notice.kind} title={notice.text}>
+                                      <span
+                                        style={{
+                                          fontSize: 12,
+                                          color: notice.tone === 'warning'
+                                            ? tokens.color.status.warning
+                                            : tokens.color.text.tertiary,
+                                          overflow: 'hidden',
+                                          textOverflow: 'ellipsis',
+                                          whiteSpace: 'nowrap',
+                                          minWidth: 0,
+                                        }}
+                                      >
+                                        {notice.text}
+                                      </span>
+                                    </Tooltip>
+                                  ))}
+                              </div>
                             ),
                             style: { border: `1px solid ${tokens.color.border.default}`, borderRadius: 8 },
                             children: (
@@ -3121,7 +3602,27 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
                               onContextMenuCapture={handleCodeContextMenuCapture}
                               style={{ borderRadius: 6, overflow: 'auto', maxHeight: 500 }}
                             >
-                            {currentSourceCode ? (
+                            {sourceLoadingLong ? (
+                              // 取源码期间显示加载态，而不是停在上一条链的内容上让人以为没反应
+                              <div
+                                role="status"
+                                data-testid="code-panel-loading-block"
+                                style={{
+                                  display: 'flex',
+                                  flexDirection: 'column',
+                                  alignItems: 'center',
+                                  gap: 6,
+                                  padding: '28px 16px',
+                                  color: tokens.color.text.tertiary,
+                                  fontSize: 12,
+                                  textAlign: 'center',
+                                }}
+                              >
+                                <Spin indicator={<LoadingOutlined style={{ fontSize: 20 }} spin />} />
+                                <span>正在获取源码…</span>
+                                <span>首次打开某个类需要反编译，可能要十几秒；之后会复用缓存</span>
+                              </div>
+                            ) : currentSourceCode ? (
                               <>
                                 {shouldUseVirtualizedCodeViewer && (
                                   <div
@@ -3160,7 +3661,7 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
                                     height={500}
                                     fontSize={12}
                                     highlightTargets={highlightTargets}
-                                    scrollToLine={primaryHighlightLine}
+                                    scrollToLine={scrollToHighlightLine}
                                     windowRadius={ULTRA_CODE_WINDOW_RADIUS}
                                     ultraLineThreshold={ULTRA_CODE_LINE_THRESHOLD}
                                     onWindowModeChange={handleCodeWindowModeChange}

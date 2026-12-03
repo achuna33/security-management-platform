@@ -74,13 +74,16 @@ describe('路径清单', () => {
     expect(items[1].aiLabel).toBeNull();
   });
 
-  it('汇总：有逐链证据时写走通数，没有时退回行上的路径统计', () => {
-    const items = buildPathList(callGraph, [
+  it('汇总：有逐链证据才写走通数；没有时不按行上的路径统计写「走通」，改写引擎整体结论', () => {
+    const walked = buildPathList(callGraph, [
       { pathKey: 'x', nodes: ['L1', 'L2'], fullyPropagated: true },
       { pathKey: 'y', nodes: ['L3', 'L2'], fullyPropagated: true },
     ]);
-    expect(summarizePathList(items)).toEqual({ total: 2, walked: 2, note: '路径 2 条 · 走通 2' });
-    expect(summarizePathList(buildPathList(callGraph), 3, 2)).toEqual({ total: 2, walked: 0, note: '路径 2 条 · 走通 2' });
+    expect(summarizePathList(walked).note).toBe('调用图路径 2 条 · 走通 2');
+    const legacyStats = { pathTotal: 3, pathCompleted: 2 };
+    expect(summarizePathList(buildPathList(callGraph), legacyStats).note).toBe('调用图路径 2 条');
+    expect(summarizePathList(buildPathList(callGraph), { pathTotal: 3, engineOverall: '已证明' }).note)
+      .toBe('调用图路径 2 条 · 引擎整体结论：已证明（未分解到单条路径）');
     expect(buildPathList('not json')).toEqual([]);
   });
 });

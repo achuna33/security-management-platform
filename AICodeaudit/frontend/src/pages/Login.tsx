@@ -4,7 +4,7 @@ import { Form, Input, Button, Typography, Alert } from 'antd';
 import { UserOutlined, LockOutlined, EyeInvisibleOutlined, EyeTwoTone, UploadOutlined, ScanOutlined, BugOutlined, ArrowRightOutlined, SafetyCertificateOutlined } from '@ant-design/icons';
 import { saveStoredUser, saveTokenExpiry, clearAuthContext } from '../utils/authz';
 import { redirectToLicenseIfRequired } from '../utils/licenseGuard';
-import { popLoginRedirect } from '../utils/authRedirect';
+import { consumeSessionExpiredNotice, popLoginRedirect } from '../utils/authRedirect';
 import { useThemeTokens } from '../hooks/useThemeTokens';
 import { useUiBranding } from '../contexts/UiBrandingContext';
 import SkinSwitcher from '../components/SkinSwitcher';
@@ -18,6 +18,8 @@ interface LoginProps {
 const Login: React.FC<LoginProps> = ({ onLoginSuccess }) => {
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState('');
+  // 会话被 401 清除后退回这里时说明原因；放在 effect 里消费，StrictMode 双执行时状态不会被第二次（已读不到标记）覆盖
+  const [sessionExpired, setSessionExpired] = useState(false);
   const navigate = useNavigate();
   const [form] = Form.useForm();
   const tokens = useThemeTokens();
@@ -25,6 +27,11 @@ const Login: React.FC<LoginProps> = ({ onLoginSuccess }) => {
   // 回跳目标挂载时一次性捕获（闭包固化）——React 双执行 effect / 异步回调竞态下
   // 不随后续地址变化重读，避免「第一次跳对、第二次读到空 search 又跳回首页」
   const redirectToRef = useRef(popLoginRedirect());
+  useEffect(() => {
+    if (consumeSessionExpiredNotice()) {
+      setSessionExpired(true);
+    }
+  }, []);
   useEffect(() => {
     const token = localStorage.getItem('token');
     if (!token) return;
@@ -42,6 +49,7 @@ const Login: React.FC<LoginProps> = ({ onLoginSuccess }) => {
   const handleSubmit = async (values: { username: string; password: string }) => {
     setIsLoading(true);
     setError('');
+    setSessionExpired(false);
     try {
       const res = await fetch('/api/auth/login', {
         method: 'POST',
@@ -95,6 +103,15 @@ const Login: React.FC<LoginProps> = ({ onLoginSuccess }) => {
           <h2>登录工作台</h2>
           <p>继续你的代码安全审计。</p>
           <Form form={form} onFinish={handleSubmit} layout="vertical" requiredMark={false}>
+            {sessionExpired && (
+              <Alert
+                type="warning"
+                showIcon
+                title="登录状态已失效，请重新登录"
+                description={redirectToRef.current !== '/' ? '重新登录后会回到之前的页面。' : undefined}
+                style={{ marginBottom: 20 }}
+              />
+            )}
             <Form.Item label="用户名" name="username" rules={[{ required: true, message: '请输入用户名' }]}>
               <Input prefix={<UserOutlined />} placeholder="请输入用户名" autoComplete="username" autoFocus size="large" />
             </Form.Item>

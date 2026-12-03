@@ -54,6 +54,7 @@ import {
   NO_PERMISSION_TEXT,
   NO_SNAPSHOT_AI_TOOLTIP,
   NO_SNAPSHOT_TOOLTIP,
+  QUEUE_SCOPE_LABELS,
   QUEUE_SORT_LABELS,
   REVERT_DISPOSITION_REMARK,
 } from '../components/finding/queue/queueVocabulary';
@@ -239,6 +240,35 @@ const WorkQueue: React.FC<WorkQueueProps> = ({
     }
     if (changed) setSearchParams(next, { replace: true });
   }, [active, resolvedGroupKey, view, effectiveScope, searchParams, setSearchParams]);
+
+  // 深链 keyword（别的页面按漏洞编号定位到队列）：地址没指定分组时落在默认分组；该分组下没有匹配，
+  // 就切到第一个有匹配的分组（本范围都没有时切到「全部台账」）并说明——只在进入时判断一次，
+  // 之后用户自己换分组 / 改关键字不再自动跳。服务端分页模式没有全量行，不做这个判断。
+  // 等第一次加载完成后再判断（autoGroup.started 表示见过加载过程）：首帧 rows 还是空的，不能拿来当「没有匹配」
+  const keywordLandingDoneRef = useRef(false);
+  // 地址里的分组是否是用户指定的：只在进入时看一次（URL 同步 effect 稍后会把当前分组写进地址，不能拿实时值判断）
+  const [enteredWithGroupParam] = useState<boolean>(() => Boolean(searchParams.get('group')));
+  useEffect(() => {
+    if (!active || keywordLandingDoneRef.current || serverMode || !autoGroup.started || scope.loading) return;
+    const urlKeyword = (searchParams.get('keyword') ?? '').trim();
+    if (!urlKeyword) return;
+    keywordLandingDoneRef.current = true;
+    if (enteredWithGroupParam) return;
+    const matchesKeyword = (row: ScopeRow): boolean => matchesFilters(row, filters);
+    if (rowsOfGroup(scope.rows, group).some(matchesKeyword)) return;
+    const landed = queueGroupOptions(scope.counts, effectiveScope, scope.aiAuditEnabled)
+      .map((option) => option.group)
+      .find((candidate) => rowsOfGroup(scope.rows, candidate).some(matchesKeyword));
+    if (landed) {
+      setGroupKey(groupKeyOf(landed));
+      message.info(`「${groupLabel(group)}」分组下没有匹配「${urlKeyword}」的漏洞，已切到「${groupLabel(landed)}」`);
+      return;
+    }
+    if (effectiveScope !== 'all') {
+      setScopeKind('all');
+      message.info(`「${QUEUE_SCOPE_LABELS[effectiveScope]}」范围的各分组里都没有匹配「${urlKeyword}」的漏洞，已切到「${QUEUE_SCOPE_LABELS.all}」`);
+    }
+  }, [active, serverMode, autoGroup.started, scope.loading, scope.rows, scope.counts, scope.aiAuditEnabled, searchParams, filters, group, effectiveScope, enteredWithGroupParam]);
 
   // ---------------- 客户端模式：分组 → 筛选 → 排序 → 折叠 ----------------
   const groupRows = useMemo(() => (serverMode ? [] : rowsOfGroup(scope.rows, group)), [scope.rows, group, serverMode]);

@@ -1,0 +1,89 @@
+{
+ "headers": [
+  "",
+  "#",
+  "类型",
+  "严重度",
+  "位置",
+  "结论",
+  "判定",
+  "调用链",
+  "链处置"
+ ],
+ "rows": {
+  "121328": {
+   "cells": [
+    "",
+    "121328",
+    "任意文件写入漏洞ARBITRARY_FILE_WRITECWE-73",
+    "高危",
+    "org.jeecg.modules.jmreport.b.a.b.a#a:147⚠×2",
+    "需人工复核",
+    "需人工复核",
+    "a.b → IJimuReportAutoService.updateExportJobStatus → a.updateExportJobStatus → a.a → a.d → a.b → a.c → a.a → IJmReportExportService.exportMore → q.exportMore → ",
+    "确认 0 / 已否决 9 / 存疑 0 / 待处理 1"
+   ],
+   "legends": [
+    "已否决（判定依据见下方卡片，非净化截断）",
+    "已否决（判定依据见下方卡片，非净化截断）",
+    "已否决（判定依据见下方卡片，非净化截断）"
+   ],
+   "moreNote": "另有 7 条链，详见审计抽屉"
+  },
+  "121344": {
+   "cells": [
+    "",
+    "121344",
+    "任意文件写入漏洞ARBITRARY_FILE_WRITECWE-73",
+    "高危",
+    "org.jeecg.modules.jmreport.ai.skill.b.a#a:67⚠×8",
+    "不是漏洞",
+    "不是漏洞",
+    "a.d → a.routeStream → a.a → a.a → a.a → a.a → JimuReportScriptTools.createReportFromConfig → JimuReportScriptTools.runScript → a.a → a.a → Files.newOutputStream",
+    "确认 0 / 已否决 4 / 存疑 0"
+   ],
+   "legends": [
+    "已否决（判定依据见下方卡片，非净化截断）",
+    "已否决（判定依据见下方卡片，非净化截断）",
+    "已否决（判定依据见下方卡片，非净化截断）"
+   ],
+   "moreNote": "另有 1 条链，详见审计抽屉"
+  },
+  "121357": {
+   "cells": [
+    "",
+    "121357",
+    "任意文件写入漏洞ARBITRARY_FILE_WRITECWE-73",
+    "高危",
+    "org.jeecg.modules.jmreport.ai.skill.tools.JimuReportScriptTools#runScript:202⚠×8",
+    "不是漏洞",
+    "不是漏洞",
+    "a.d → a.routeStream → a.a → a.a → a.a → a.a → JimuReportScriptTools.createReportFromConfig → JimuReportScriptTools.runScript → Files.write",
+    "确认 0 / 已否决 4 / 存疑 0"
+   ],
+   "legends": [
+    "已否决（判定依据见下方卡片，非净化截断）",
+    "已否决（判定依据见下方卡片，非净化截断）",
+    "已否决（判定依据见下方卡片，非净化截断）"
+   ],
+   "moreNote": "另有 1 条链，详见审计抽屉"
+  },
+  "121409": {
+   "cells": [
+    "",
+    "121409",
+    "不安全反序列化漏洞UNSAFE_DESERIALIZATIONCWE-502",
+    "严重",
+    "org.jeecg.modules.jmreport.common.util.OkConvertUtils#deepCopy:483⚠×40",
+    "不是漏洞",
+    "不是漏洞",
+    "a.d → IJimuReportAutoService.runNow → a.runNow → a.b → a.c → a.a → q.exportMore → IJimuReportService.show → g.show → g.show → g.getDataById → OkConvertUtils.dee",
+    "确认 0 / 已否决 0 / 存疑 0 / 待处理 1"
+   ],
+   "legends": [
+    "待定（待处理/存疑）"
+   ],
+   "moreNote": null
+  }
+ }
+}

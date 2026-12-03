@@ -300,4 +300,28 @@ class AuditTargetGrouperTest {
         json.append("\"relationship\":\"").append(rel).append("\"}");
         return json.toString();
     }
+
+    @Test
+    void appendChainsMarksTruncatedWhenMoreSiblingsExistThanLoaded() {
+        // 成员已按上限取满 20 条；库里同 finding 的兄弟链路共 67 条——只看列表长度看不出「还有更多」
+        List<String> members = new java.util.ArrayList<String>();
+        for (int i = 0; i < 20; i++) {
+            members.add(chain("r()V", "m" + i + "()V", "s()V"));
+        }
+        String merged = AuditTargetGrouper.appendChainsToCallGraphJson(
+                chain("r()V", "m0()V", "s()V"), members, 20, 67L);
+        assertTrue(merged.contains("\"truncated\":true"));
+        assertTrue(merged.contains("\"total\":68"));
+
+        // 全部装得下：不标注截断，总数照样写入
+        String all = AuditTargetGrouper.appendChainsToCallGraphJson(
+                chain("r()V", "s()V"), Arrays.asList(chain("r()V", "a()V", "s()V")), 20, 1L);
+        assertTrue(all.contains("\"truncated\":false"));
+        assertTrue(all.contains("\"total\":2"));
+
+        // 3 参版本不知道总数：不写 total，原有行为不变
+        String threeArg = AuditTargetGrouper.appendChainsToCallGraphJson(
+                chain("r()V", "s()V"), Arrays.asList(chain("r()V", "a()V", "s()V")), 20);
+        assertTrue(!threeArg.contains("\"total\""));
+    }
 }

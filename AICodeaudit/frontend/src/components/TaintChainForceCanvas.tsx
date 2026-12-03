@@ -47,9 +47,10 @@ const CALLER_FILL = '#7C8AA5';
 const CALLER_TRACED = '#4096ff';
 const FLOW_COLOR = '#e8622d';
 
+/** 链命运图例：文字与节点角色叫法一致（来源 / 跟踪 / 净化点 / 污点源）。 */
 const FATE_TEXT: Record<string, string> = {
-  FLOWING: '贯通（用户可控内容可到达 SINK）',
-  CUT: '截断（净化点阻断，不可达 SINK）',
+  FLOWING: '贯通（用户可控内容可到达污点源）',
+  CUT: '截断（净化点阻断，到不了污点源）',
   PENDING: '待定（待处理/存疑）',
 };
 
@@ -852,7 +853,7 @@ const TaintChainForceCanvas: React.FC<{
                   alignItems: 'center', justifyContent: 'center', boxShadow: '0 0 0 1.5px #fff inset' }}>
                   <svg viewBox="0 0 24 24" width="9" height="9" fill="none" stroke="#fff" strokeWidth={2.6} strokeLinecap="round" strokeLinejoin="round">{ROLE_ICON_PATH[role]}</svg>
                 </i>
-                {role === 'PROPAGATE' ? '传播' : role === 'SANITIZER' ? '净化' : m.label.split(' ')[0]}
+                {m.label}
               </span>
             );
           })}

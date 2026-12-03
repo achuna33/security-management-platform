@@ -48,9 +48,13 @@ export const VulnOpsIntegrationProvider: React.FC<{ children: React.ReactNode }>
     void refresh();
     const onAuthUpdated = () => void refresh();
     const onIntegrationUpdated = () => void refresh();
+    // 登录成功（登录页不整页刷新）后登录态才可用：此前在登录页加载时取不到状态、记为「未配置」，
+    // 不重取的话整个会话里「漏洞运营」入口都是灰的（TODO-241 角色验证时发现）
+    window.addEventListener('auth-login', onAuthUpdated);
     window.addEventListener('authz-updated', onAuthUpdated);
     window.addEventListener('vuln-ops-integration-updated', onIntegrationUpdated);
     return () => {
+      window.removeEventListener('auth-login', onAuthUpdated);
       window.removeEventListener('authz-updated', onAuthUpdated);
       window.removeEventListener('vuln-ops-integration-updated', onIntegrationUpdated);
     };

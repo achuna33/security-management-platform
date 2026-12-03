@@ -91,9 +91,10 @@ public class CodeInspectController {
             @RequestParam(required = false) String className,
             @RequestParam(required = false) String methodName,
             @RequestParam(required = false) String calleeLogicalId,
+            @RequestParam(required = false) String callerLogicalId,
             @RequestParam(required = false, defaultValue = "0") int primaryLine) {
         return fileUploadController.getJarFileContent(filename, entryName, projectId, sourceProject,
-                className, methodName, calleeLogicalId, primaryLine);
+                className, methodName, calleeLogicalId, callerLogicalId, primaryLine);
     }
 
     /** Inspect SPI 能力聚合（前端 Tab 门控；此前该路径缺失导致前端长期走扩展名兜底）。 */

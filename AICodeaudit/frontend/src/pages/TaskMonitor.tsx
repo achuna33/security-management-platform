@@ -435,7 +435,7 @@ const TaskMonitor: React.FC<Props> = ({ embedded = false }) => {
                       const s = summarizeChainDispositions(data.chains);
                       setChainSummary((prev) => ({
                         ...(prev ?? {}),
-                        [record.id]: `✅${s.CONFIRMED} 否决${s.REFUTED} 存疑${s.INCONCLUSIVE}${s.undisposed > 0 ? ` 待处理${s.undisposed}` : ''}`,
+                        [record.id]: `✅${s.CONFIRMED} 已否决${s.REFUTED} 存疑${s.INCONCLUSIVE}${s.undisposed > 0 ? ` 待处理${s.undisposed}` : ''}`,
                       }));
                     }
                   })

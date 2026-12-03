@@ -153,6 +153,42 @@ export type AiEvidenceRef = {
   /** 引用自带行号时直接定位（链级处置的 evidenceRefs）。 */
   line: number | null;
   lineEnd: number | null;
+  /** 链级证据所属的调用链：定位时据此找到落在证据所在类的链节点方法。 */
+  chainId?: string | null;
+};
+
+/**
+ * 证据里的 Java 源码路径（`org/jeecg/…/util/i.java`，可带 `模块/src/main/java/` 源码根）→ 类全名。
+ * 取源码按类名走（class 制品项目取的是反编译文本）；不是 Java 源码路径时返回 null，调用方按原样使用。
+ */
+export const evidenceFileToClassName = (file: string | null | undefined): string | null => {
+  const trimmed = (file ?? '').trim().replace(/^\/+/, '');
+  if (!/\.java$/i.test(trimmed)) return null;
+  const withoutRoot = trimmed.replace(/^(?:[\w.-]+\/)*src\/(?:main|test)\/java\//, '');
+  const dotted = withoutRoot
+    .replace(/\.java$/i, '')
+    .split('/')
+    .filter(Boolean)
+    .join('.');
+  return dotted || null;
+};
+
+/**
+ * 链级证据引用的行号口径说明：链级证据只有文件和行号，行号是 AI 读到的片段里的行号，
+ * 与代码面板显示的源码不逐行对应（反编译制品上实测落在 CFR 文件头注释里），所以不按它高亮，
+ * 而是打开所在类、定位到该链落在该类的节点方法。
+ */
+export const describeEvidenceLocate = (
+  ref: Pick<AiEvidenceRef, 'line' | 'lineEnd'>,
+  methodName: string | null
+): string => {
+  const range = ref.line
+    ? `L${ref.line}${ref.lineEnd && ref.lineEnd !== ref.line ? `-${ref.lineEnd}` : ''}`
+    : '';
+  const cited = range ? `AI 引用 ${range} 是它读到的片段内的行号，与这里显示的源码不逐行对应，未按行号高亮` : '证据不带可用的行号';
+  return methodName
+    ? `${cited}；已打开所在类并定位到链节点方法 ${methodName} 的声明行`
+    : `${cited}；已打开所在类（本链没有落在该类的节点，未定位到方法）`;
 };
 
 /** 「需人工判断」时卡上给的可执行动作。 */
@@ -347,6 +383,7 @@ export const chainEvidenceRefs = (chains: Array<{ chainId?: string; evidenceRefs
         description: null,
         line: typeof ref.lineStart === 'number' ? ref.lineStart : null,
         lineEnd: typeof ref.lineEnd === 'number' ? ref.lineEnd : null,
+        chainId: chain.chainId ?? null,
       });
     });
   });

@@ -72,3 +72,20 @@ test('mapperCallerGraph 多链时带调用点行号的链优先于纯最长链',
   assert.equal(resolved.line, 500, '应选中带调用点行号的短链');
   assert.equal(resolved.className, 'com.ruoyi.system.SysUserServiceImpl');
 });
+
+test('解析结果带上主位置节点的逻辑签名（同名重载靠它区分）', () => {
+  const resolved = resolveDefectDisplayLocation({
+    className: 'org.example.l',
+    methodName: 'b',
+    callGraph: JSON.stringify({
+      relationship: 'a->b',
+      a: node('org.example.l', 'b', { logicalId: 'org.example.l.b(Ljava/lang/String;)Ljava/lang/String;' }),
+      b: node('java.lang.Runtime', 'exec', { logicalId: 'java.lang.Runtime.exec(Ljava/lang/String;)Ljava/lang/Process;' }),
+    }),
+  });
+  assert.equal(resolved.className, 'org.example.l');
+  assert.equal(resolved.methodName, 'b');
+  assert.equal(resolved.logicalId, 'org.example.l.b(Ljava/lang/String;)Ljava/lang/String;');
+  // 没有调用图时没有逻辑签名
+  assert.equal(resolveDefectDisplayLocation({ className: 'org.example.l', methodName: 'b' }).logicalId, undefined);
+});

@@ -5,6 +5,7 @@ import { useThemeTokens } from '../../../hooks/useThemeTokens';
 import type { DefectAuditRecord } from '../../../types/defectAudit';
 import { getVulnerabilityTypeLabel } from '../../../utils/vulnerabilityTypeDisplay';
 import { resolveDefectDisplayLocation } from '../../../utils/defectLocation';
+import type { DefectLineNote } from '../../../utils/methodLocation';
 import { notifyStatusShown, type NextStepResult } from '../../../utils/nextStep';
 import { reachLabel } from '../primitives/labels';
 import {
@@ -61,6 +62,10 @@ const FindingSummary: React.FC<{
   onToggleLeft: () => void;
   hopNavigation?: React.ReactNode;
   actionBar: React.ReactNode;
+  /** 行号口径说明：反编译项目里扫描记录行号与代码面板的文本不逐行对应（有锚定行时展示锚定行） */
+  lineNote?: DefectLineNote | null;
+  /** 单击页头「AI 结论」标签：打开 AI 审计内容抽屉（只打开，不发起审计） */
+  onOpenAiAudit?: () => void;
 }> = ({
   record,
   step,
@@ -76,11 +81,15 @@ const FindingSummary: React.FC<{
   onToggleLeft,
   hopNavigation,
   actionBar,
+  lineNote = null,
+  onOpenAiAudit,
 }) => {
   const tokens = useThemeTokens();
   const linked = hasLinkedFinding(record.findingId);
   const location = resolveDefectDisplayLocation(record);
-  const locationText = `${location.displayTitle}${location.line > 0 ? ` L${location.line}` : ''}`;
+  const shownLine = lineNote && lineNote.displayLine > 0 ? lineNote.displayLine : location.line;
+  const locationText = `${location.displayTitle}${shownLine > 0 ? ` L${shownLine}` : ''}`;
+  const locationTitle = [location.displayLocation, lineNote?.note].filter(Boolean).join('\n');
   const vulnNo = record.vulnNo
     || (record.findingId != null ? `#${record.findingId}` : `#${record.id}`);
   const confirmed = statusOrDefault(record.status) === 'confirmed';
@@ -113,9 +122,14 @@ const FindingSummary: React.FC<{
             textOverflow: 'ellipsis',
             minWidth: 0,
           }}
-          title={location.displayLocation}
+          title={locationTitle}
         >
           {locationText}
+          {lineNote ? (
+            <span style={{ marginLeft: 4, fontFamily: 'inherit', color: tokens.color.text.tertiary }}>
+              · {lineNote.label}
+            </span>
+          ) : null}
         </span>
         <Typography.Text
           copyable={{ text: vulnNo, tooltips: false }}
@@ -146,7 +160,28 @@ const FindingSummary: React.FC<{
         <StatusTag status={record.status} resolutionType={resolutionType} regressionCount={regressionCount} />
         <Divider />
         <Label text="AI">
-          <AiConclusionTag verdict={step.ai} />
+          {onOpenAiAudit ? (
+            // 标签可点：打开 AI 审计内容抽屉（与「详情」按钮同一入口）
+            <Tooltip title="打开 AI 审计内容">
+              <span
+                role="button"
+                tabIndex={0}
+                data-testid="ai-conclusion-link"
+                style={{ cursor: 'pointer', display: 'inline-flex' }}
+                onClick={onOpenAiAudit}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter' || event.key === ' ') {
+                    event.preventDefault();
+                    onOpenAiAudit();
+                  }
+                }}
+              >
+                <AiConclusionTag verdict={step.ai} />
+              </span>
+            </Tooltip>
+          ) : (
+            <AiConclusionTag verdict={step.ai} />
+          )}
         </Label>
         <Divider />
         <Label text="引擎">
