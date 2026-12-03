@@ -294,7 +294,8 @@ public class AuditTaskProcessor {
                 }
                 // 扫描成功进程内事件：单体部署时 backend 侧监听并自动派发漏洞 AI 审计（受 AI 审计总开关约束）
                 scanTaskEventPublisher.taskSucceeded(taskId,
-                        task.getProject() != null ? task.getProject().getId() : null);
+                        task.getProject() != null ? task.getProject().getId() : null,
+                        task.getTriggerSource());
                 totalSucceeded.incrementAndGet();
                 adjustConcurrency(true);
                 log.info("审计任务完成: {}", taskId);

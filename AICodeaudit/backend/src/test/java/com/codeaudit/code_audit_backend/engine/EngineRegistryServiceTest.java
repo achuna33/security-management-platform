@@ -1,5 +1,6 @@
 package com.codeaudit.code_audit_backend.engine;
 
+import com.codeaudit.code_audit_backend.engine.install.EngineInstallSupport;
 import com.codeaudit.code_audit_backend.model.EngineInstance;
 import com.codeaudit.code_audit_backend.model.EngineInstanceEvent;
 import org.junit.jupiter.api.BeforeEach;
@@ -173,6 +174,30 @@ class EngineRegistryServiceTest {
         assertNotNull(meta, "meta 必须透出");
         assertEquals(Integer.valueOf(37), ((Number) meta.get("hbFailsTotal")).intValue());
         assertEquals(Long.valueOf(1774646400000L), ((Number) meta.get("hbLastOkEpochMs")).longValue());
+    }
+
+    @Test
+    void everyInstallableEngineHasDisplayName() {
+        // 回归：后接入的 CPP_SAST 曾漏登记展示名，「扫描引擎」Tab 显示裸代码。
+        // 展示名必须覆盖全部可安装引擎，且与安装页（EngineInstallSupport.Spec）同名。
+        for (EngineInstallSupport.Spec spec : EngineInstallSupport.specs().values()) {
+            EngineHeartbeatPayload heartbeat = payload("boot-1", false);
+            heartbeat.setEngineCode(spec.getEngineCode());
+            service.ingest(heartbeat, "10.0.0.1");
+        }
+
+        Map<String, Object> view = service.queryEngines();
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> groups = (List<Map<String, Object>>) view.get("groups");
+        Map<String, String> namesByCode = new java.util.LinkedHashMap<String, String>();
+        for (Map<String, Object> group : groups) {
+            namesByCode.put((String) group.get("engineCode"), (String) group.get("engineName"));
+        }
+        assertEquals(EngineInstallSupport.specs().size(), namesByCode.size());
+        for (EngineInstallSupport.Spec spec : EngineInstallSupport.specs().values()) {
+            assertEquals(spec.getEngineName(), namesByCode.get(spec.getEngineCode()),
+                    "引擎展示名缺失或与安装页不一致: " + spec.getEngineCode());
+        }
     }
 
     private static Map<String, Object> mapOf(Object... pairs) {

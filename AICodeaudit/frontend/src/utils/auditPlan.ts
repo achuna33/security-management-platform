@@ -79,10 +79,10 @@ export function unitStatusColor(status?: string | null): string {
   return PLAN_UNIT_STATUS_META[status]?.color ?? 'default';
 }
 
-/** INV-1 守门告警文案（mandatory 缺处置>0 时显示） */
+/** 必检项缺口告警文案（计划内必检单元未处置 > 0 时显示） */
 export function mandatoryGapText(missing: number): string {
   if (missing <= 0) return '';
-  return `mandatory 单元未处置 ${missing} 项（INV-1）——批不置完成`;
+  return `必检项未完成 ${missing} 项——本批审计不会标记为完成`;
 }
 
 export interface DepthBucket {

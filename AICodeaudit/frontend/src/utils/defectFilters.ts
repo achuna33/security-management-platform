@@ -1,4 +1,5 @@
 import { extractAiAuditConclusion } from './aiAuditContent';
+import { severityLabel } from './severityDisplay';
 
 export type AiConclusionFilter = 'vulnerable' | 'not_vulnerable' | 'uncertain' | 'pending' | 'unaudited';
 export type HitFilter = 'proven' | 'candidate' | 'sanitized' | 'not_reachable' | 'inconclusive';
@@ -107,9 +108,9 @@ export const EMPTY_DEFECT_FILTERS: DefectFilterState = {
 export const AI_CONCLUSION_FILTER_OPTIONS: { label: string; value: AiConclusionFilter }[] = [
   { label: '存在漏洞', value: 'vulnerable' },
   { label: '不是漏洞', value: 'not_vulnerable' },
-  { label: '待确认/需人工复核', value: 'uncertain' },
-  { label: '结论待解析', value: 'pending' },
-  { label: '未审查', value: 'unaudited' },
+  { label: '需人工复核', value: 'uncertain' },
+  { label: '结论无法解析', value: 'pending' },
+  { label: '未审计', value: 'unaudited' },
 ];
 
 export const HIT_FILTER_OPTIONS: { label: string; value: HitFilter }[] = [
@@ -186,11 +187,12 @@ export const INPUT_SOURCE_CATEGORY_LABELS: Record<string, string> = {
 export const inputSourceCategoryLabel = (category: string): string =>
   INPUT_SOURCE_CATEGORY_LABELS[category] ?? category;
 
+/** 严重度筛选项：标签取统一词表（严重/高危/中危/低危），不再写成 严重/高/中/低。 */
 export const SEVERITY_FILTER_OPTIONS = [
-  { label: '严重', value: 'CRITICAL' },
-  { label: '高', value: 'HIGH' },
-  { label: '中', value: 'MEDIUM' },
-  { label: '低', value: 'LOW' },
+  { label: severityLabel('CRITICAL'), value: 'CRITICAL' },
+  { label: severityLabel('HIGH'), value: 'HIGH' },
+  { label: severityLabel('MEDIUM'), value: 'MEDIUM' },
+  { label: severityLabel('LOW'), value: 'LOW' },
 ];
 
 export const classifyAiConclusion = (record: DefectFilterable): AiConclusionFilter => {
@@ -257,6 +259,35 @@ export const passesScreening = (record: DefectFilterable, options: DefectScreeni
   if (!options.aiAuditEnabled) return !record.requiresLlmScreening;
   if (options.mode === 'workbench') return true;
   return screeningOf(record).verdict !== 'staged';
+};
+
+/**
+ * 结果视图里被甄别口径隐藏、且本应满足其余筛选条件的条目数。
+ *
+ * 未展示不等于不存在：这类条目此前被静默剔除，列表看起来就像「没有漏洞」，
+ * 所以凡是有甄别口径的视图都必须把这个数量常驻显示出来。
+ * 只统计「口径隐藏」造成的缺口——被用户自己的筛选条件排除的条目不算。
+ */
+export const countHiddenByScreening = <T extends DefectFilterable>(
+  items: T[],
+  passesUserFilters: (item: T) => boolean,
+  options: DefectScreeningOptions
+): number => {
+  let hidden = 0;
+  for (const item of items) {
+    if (!passesScreening(item, options) && passesUserFilters(item)) {
+      hidden += 1;
+    }
+  }
+  return hidden;
+};
+
+/** 隐藏条目的提示文案；没有隐藏条目时返回 null。 */
+export const describeScreeningHidden = (count: number, aiAuditEnabled: boolean): string | null => {
+  if (count <= 0) return null;
+  return aiAuditEnabled
+    ? `另有 ${count} 条尚未得出结论（未审计或需人工复核），未在此显示，不代表不存在。请到「漏洞审计」处理。`
+    : `另有 ${count} 条引擎无法判定的候选未在此显示（项目未开启 AI 审计）。它们既不是已确认的漏洞，也未被排除。`;
 };
 
 export const coerceHit = (hit: unknown): boolean | undefined => {

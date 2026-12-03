@@ -19,7 +19,9 @@ import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.LinkedBlockingQueue;
@@ -39,6 +41,18 @@ public class AiAuditBatchJobService {
 
     private final ConcurrentHashMap<Long, JobHitDefectAuditProgressReporter> activeReporters = new ConcurrentHashMap<>();
 
+    /**
+     * 项目级发起互斥锁（按 projectId 取锁对象），仅 {@link #createAndStartOrAttach} 使用：
+     * 「查进行中批次」与「落库新批次」必须在同一把锁内——不持锁时双击、或自动派发与手动发起并发，
+     * 会各建一批、各带一个会话（2026-11-27 实证：同一项目 0.5s 内出现 2 个批量审计 + 2 个巡检会话）。
+     * 进程内锁：批次执行队列本就仅存内存（单实例语义，同 {@link AiAuditBatchJobStartupRecovery}），
+     * 多实例部署需改为 DB 级互斥。
+     */
+    private final ConcurrentHashMap<Long, Object> projectCreateLocks = new ConcurrentHashMap<>();
+
+    private static final List<AiAuditBatchJob.JobStatus> ACTIVE_STATUSES = java.util.Arrays.asList(
+            AiAuditBatchJob.JobStatus.running, AiAuditBatchJob.JobStatus.pending);
+
     private final ExecutorService jobExecutor = new ThreadPoolExecutor(
             1,
             4,
@@ -48,14 +62,31 @@ public class AiAuditBatchJobService {
             new ThreadPoolExecutor.CallerRunsPolicy()
     );
 
-    /** createAndStart 结果：jobId + 动态会话 id（会话创建失败时 chatSessionId 为 null，不影响批次本身）。 */
+    /**
+     * createAndStart 结果：jobId + 动态会话 id（会话创建失败时 chatSessionId 为 null，不影响批次本身）。
+     * {@code attached=true} 表示未新建批次：项目已有进行中批次，jobId/chatSessionId 指向该批次
+     * （见 {@link AiAuditBatchJobService#createAndStartOrAttach}）。
+     */
     public static final class BatchJobStartResult {
         private final Long jobId;
         private final Long chatSessionId;
+        private final boolean attached;
+        /** 仅 attached=true 时非空：被复用的进行中批次。 */
+        private final AiAuditBatchJob existingJob;
 
         public BatchJobStartResult(Long jobId, Long chatSessionId) {
+            this(jobId, chatSessionId, false, null);
+        }
+
+        private BatchJobStartResult(Long jobId, Long chatSessionId, boolean attached, AiAuditBatchJob existingJob) {
             this.jobId = jobId;
             this.chatSessionId = chatSessionId;
+            this.attached = attached;
+            this.existingJob = existingJob;
+        }
+
+        public static BatchJobStartResult attached(AiAuditBatchJob job, Long chatSessionId) {
+            return new BatchJobStartResult(job.getId(), chatSessionId, true, job);
         }
 
         public Long getJobId() {
@@ -65,6 +96,97 @@ public class AiAuditBatchJobService {
         public Long getChatSessionId() {
             return chatSessionId;
         }
+
+        public boolean isAttached() {
+            return attached;
+        }
+
+        public AiAuditBatchJob getExistingJob() {
+            return existingJob;
+        }
+
+        /** 仅 attached=true 有意义：被复用批次的口径（options_json.force，true=全量重审）；缺省/解析失败按增量。 */
+        public boolean isAttachedJobForce() {
+            if (existingJob == null || existingJob.getOptionsJson() == null
+                    || existingJob.getOptionsJson().trim().isEmpty()) {
+                return false;
+            }
+            try {
+                JSONObject opts = JSONObject.parseObject(existingJob.getOptionsJson());
+                return opts != null && Boolean.TRUE.equals(opts.getBoolean("force"));
+            } catch (Exception e) {
+                return false;
+            }
+        }
+    }
+
+    /**
+     * 项目级互斥发起——手动发起（{@code attachIfActive=true}）与扫描后自动派发共用。
+     * 锁内先查项目进行中批次（pending/running，与自动派发防重同口径）：有则不新建，返回该批次
+     * （{@code attached=true}，chatSessionId 为其 batch_audit:{jobId} 会话）；无才新建。
+     *
+     * <p>自动派发不能只靠监听器入口处的查重：查重后还要加载全部漏洞做候选筛选（大项目数秒），
+     * 期间手动发起可趁隙建批，故创建前必须在锁内终判。调用方对 {@code attached} 结果按「已派发、
+     * 不重复发起」处理。</p>
+     */
+    public BatchJobStartResult createAndStartOrAttach(Long projectId, boolean skipAudited, boolean force,
+                                                      int concurrency,
+                                                      java.util.Set<String> reviewReasonCodes) {
+        synchronized (createLock(projectId)) {
+            AiAuditBatchJob active = findActiveJob(projectId);
+            if (active != null) {
+                return attachTo(projectId, active);
+            }
+            return createAndStart(projectId, skipAudited, force, concurrency, reviewReasonCodes);
+        }
+    }
+
+    /** 同 {@link #createAndStartOrAttach}，兜底点名批次（候选饥饿兜底，仅自动派发使用）。 */
+    public BatchJobStartResult createAndStartOrAttachWithDefectIds(Long projectId,
+                                                                   java.util.List<Long> defectIds,
+                                                                   int concurrency) {
+        if (defectIds == null || defectIds.isEmpty()) {
+            throw new IllegalArgumentException("defectIds must not be empty");
+        }
+        synchronized (createLock(projectId)) {
+            AiAuditBatchJob active = findActiveJob(projectId);
+            if (active != null) {
+                return attachTo(projectId, active);
+            }
+            return createAndStartWithDefectIds(projectId, defectIds, concurrency);
+        }
+    }
+
+    private Object createLock(Long projectId) {
+        return projectCreateLocks.computeIfAbsent(projectId, k -> new Object());
+    }
+
+    /** 项目进行中批次（优先 running，其次 pending）；无则 null。 */
+    private AiAuditBatchJob findActiveJob(Long projectId) {
+        for (AiAuditBatchJob.JobStatus status : ACTIVE_STATUSES) {
+            Optional<AiAuditBatchJob> found = jobRepository
+                    .findTopByProjectIdAndStatusOrderByCreatedAtDesc(projectId, status);
+            if (found.isPresent()) {
+                return found.get();
+            }
+        }
+        return null;
+    }
+
+    private BatchJobStartResult attachTo(Long projectId, AiAuditBatchJob active) {
+        Long sessionId = null;
+        try {
+            List<AiChatSession> sessions = aiChatSessionService.listChatSessions(projectId,
+                    AiAuditRuntimeCacheService.batchAuditScene(active.getId()));
+            if (sessions != null && !sessions.isEmpty()) {
+                sessionId = sessions.get(0).getId();
+            }
+        } catch (Exception e) {
+            log.warn("复用进行中批次时会话查找失败 jobId={}: {}", active.getId(), e.getMessage());
+        }
+        log.warn("项目已有进行中的 AI 审计批次 #{}（{}），不新建 projectId={}",
+                active.getId(), active.getStatus(), projectId);
+        return BatchJobStartResult.attached(active, sessionId);
     }
 
     public BatchJobStartResult createAndStart(Long projectId, boolean skipAudited, boolean force,

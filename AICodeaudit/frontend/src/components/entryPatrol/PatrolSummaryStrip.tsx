@@ -40,8 +40,8 @@ const patrolSummaryItems = (job: PatrolJobBrief): string[] => {
     : (job.totalCount != null ? `入口 ${job.totalCount}` : null);
   const items = [scope,
     confirmed != null ? `确认 ${confirmed}` : null,
-    review != null ? `需复核 ${review}` : null,
-    rejected != null ? `safe ${rejected}` : null,
+    review != null ? `需人工复核 ${review}` : null,
+    rejected != null ? `控制完备 ${rejected}` : null,
   ];
   if (coverage?.excluded?.length) {
     const { total, parts } = describeExcluded(coverage);
@@ -72,7 +72,7 @@ const PatrolSummaryStrip: React.FC<Props> = ({ projectId, onOpenPatrol }) => {
           : jobs.find(hasResults) ?? null;
         setState(shown == null ? null : { job: shown, latestAttempt: shown === latest ? null : latest });
       })
-      .catch(() => { /* 静默：摘要带失败不阻塞缺陷审计页 */ });
+      .catch(() => { /* 静默：摘要带失败不阻塞漏洞审计页 */ });
     return () => { alive = false; };
   }, [projectId]);
 

@@ -10,7 +10,7 @@
 | 方法 | 路径 | 类型 | 说明 | schema |
 |---|---|---|---|---|
 | GET | `/api/ai-audit/hit-defects` | SSE | 批量审计进度流（事件名/字段见 §2） | sse-hit-defects-* |
-| POST | `/api/ai-audit/hit-defects/jobs` | JSON | 创建异步审计任务 → jobId | rest-hit-defects-job-create-response |
+| POST | `/api/ai-audit/hit-defects/jobs` | JSON | 创建异步审计任务 → jobId。可选 `attachIfActive=true`：项目已有进行中批次时不新建，返回该批次并置 `attached=true`（AI 审计工作台「发起批量审计」使用；不带该参数总是新建） | rest-hit-defects-job-create-response |
 | GET | `/api/ai-audit/hit-defects/jobs/{id}` | JSON | 任务状态查询（13 字段快照） | rest-hit-defects-job-status |
 | POST | `/api/ai-audit/hit-defects/jobs/{id}/cancel` | JSON | 取消任务（受理语义，终态以查询为准） | rest-hit-defects-job-cancel-response |
 | GET | `/api/ai-audit/workflow/readiness` | JSON | 自建 Agent 就绪检查（hasApiKey/hasAuditModel/dslFlavor） | rest-workflow-readiness |
@@ -137,3 +137,36 @@ SSE fixture 包装约定：`{"sseEvent": "<事件名>", "data": {…真实载荷
 - [x] `prompt` 帧与 `heartbeat` 帧独立 schema/fixtures（2026-09-08 固化：sse-hit-defects-prompt / sse-stream-chat-heartbeat，来源 SseHitDefectAuditProgressReporter#onPromptSent 与 AIAuditController#startHeartbeat）
 - [x] `chat-queue`/`chat-queue/clear`/`chat/history`(GET/DELETE)/`defects/{id}/paths` 辅助端点 schema（2026-09-08 固化，5 schema + 5 fixtures；对拍测试新增数组根逐元素校验，负向探针可拦截）
 - [ ] Go 实现侧对拍测试（消费同一 fixtures，跨语言 zero-drift）
+
+## 7. 入口巡检：采信 / 驳回（2026-12）
+
+> 设计稿 §9.4「处置动作矩阵」里的「采纳 AI 建议 / 不认同 AI」在入口巡检论证卡上的落点；前端 `ControlArgumentCard` 的「采信 Agent 论证 / 驳回」按钮此前没有后端落点。只追加本节，既有章节不变；未配 fixture/schema（本目录的对拍测试按显式映射校验，不登记即不参与）。
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| POST | `/api/ai-audit/entry-patrol/results/{resultId}/adopt` | 采信该条巡检结果的 Agent 论证：处置为**已确认** |
+| POST | `/api/ai-audit/entry-patrol/results/{resultId}/reject` | 驳回该条巡检结果的 Agent 论证：处置为**误报**；请求体 `{ "reason": "…" }` 必填（≤500 字） |
+
+**处置链路**：巡检结果行（`entry_patrol_results`）→ 其关联的快照行（`vulnerability_id`；一审 review 行经深审新建的漏洞取 `deep_vulnerability_id`）→ 快照行的 `finding_id`。
+
+- 有关联台账：走台账处置（`PATCH /api/projects/{projectId}/findings/{findingId}/status` 同一实现），操作人取当前登录用户，备注为「入口巡检：采信 Agent 论证」或「入口巡检：驳回，原因：<reason>」——台账流水（`status_change`）自然留痕，快照行同步与漏洞运营同步照常。
+- 只有快照行（未关联台账，或台账行已不存在）：直接更新快照行状态，**没有流水**。
+
+**响应 `200`**（两端点同形）：
+
+```json
+{ "findingId": 123, "snapshotId": 456, "status": "confirmed" }
+```
+
+`findingId` 为 `null` 表示这一行只有快照、没有台账；`status` 是台账最终落定的状态（`confirmed` / `false_positive`）。
+
+**状态码**
+
+| 状态 | 触发 | 响应体 |
+|---|---|---|
+| 400 | 驳回原因缺失 / 超过 500 字（`REASON_REQUIRED` / `REASON_TOO_LONG`） | 统一错误体 `{success, errorCode, message, …}` |
+| 403 | 无 `ROLE_SUPER_ADMIN` 且无 `perm:vulnerability:update_status` | 统一错误体 |
+| 404 | 巡检结果不存在（`RESULT_NOT_FOUND`）；台账拒绝且其状态为 404 | 统一错误体 |
+| 409 | 结论不是 confirmed / review（`VERDICT_NOT_TRIAGEABLE`，rejected = 入口安全、skipped、failed 都不可处置）；没有关联快照行（`NO_LINKED_SNAPSHOT`）；关联的快照行已不存在（`SNAPSHOT_NOT_FOUND`） | `{ "code": "<原因码>", "message": "<原因>" }` |
+
+**权限**：`@PreAuthorize("hasAnyAuthority('ROLE_SUPER_ADMIN','perm:vulnerability:update_status')")`，与台账处置写端点同一权限键。**待合并到 `findingAuthz` 开关**（`@findingAuthz.canUpdate()` + `finding.server-authorization-enabled`，见 `../finding-registry-v1/api.md` §3.3）：合并后这两个端点跟随开关，关闭开关时回到只要求登录。

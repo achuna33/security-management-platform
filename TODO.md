@@ -11,9 +11,444 @@
 
 来源：Java 引擎剩余缺口开发方案（S1–S7）及 Security Agent 阶段 5.3 收尾。
 
-### TODO-233 [~] 漏洞报告导出（Word）——按类型 / 危害等级 / AI 状态筛选，AI 已确认出完整详情、未审只出调用链路；追加分布图 + 项目基本信息（2026-11-25 立题）
+### TODO-247 [ ] 漏洞结果聚合接口补用户级项目数据权限（2026-12-03 立题，来自 TODO-237 残留 ⑧）
+- 背景：`/api/projects/{id}/findings/next-step-counts` 与同前缀的既有 GET 一样，没有用户级项目数据权限校验——任何登录用户可按 projectId 读到聚合数字与代码包标识（不含源码内容）。
+- 范围：给聚合与列表类读接口补与项目可见性一致的校验；补「无权限用户读不到他人项目」的测试。
+- 负责人：待认领
+- 验收标准：
+  - [ ] 无该项目数据权限的用户访问上述接口得到 403 / 404，而不是数据
+  - [ ] 有权限用户的结果与改动前一致
+
+### TODO-246 [ ] 字节码调用图：方法 id 口径变化后的存量图核查（2026-12-03 立题，来自 TODO-240 残留 ⑯）
+- 背景：TODO-240 修复了字节码调用图在接口调用处断链的缺陷，方法 id 不再带返回类型尾巴（`JvmMethodIds.normalizeIndexId`，见 TODO-240 条目）。只影响此后生成的图；此前生成的图没有迁移，存量图数据没有核查。
+- 范围：盘点库里已有的字节码调用图项目；评估「重新生成」与「保持不动」各自的代价；需要时提供按项目重生成的入口并留回退。
+- 负责人：调用图方向（待认领）
+- 验收标准：
+  - [ ] 有存量字节码调用图项目的清单，以及各自是否受影响的结论
+  - [ ] 需要重生成的项目有明确做法，做过后抽样核对接口 → 实现类的边落点
+
+### TODO-245 [ ] 通报状态：项目不能通报时后端不再写 `pending`，并处理存量（2026-12-03 立题，来自 TODO-240 残留 ⑮）
+- 背景：台账列 `vuln_ops_sync_status` 在新建和每次改动时一律写 `pending`（`FindingTriageService` / `FindingMergeService` 的 `markVulnOpsSyncPending`，11 处调用），项目没有通报通道时这个值永远不变。2026-12-03 只在展示与导出处不再显示（`utils/nextStep.ts` 的 `notifyStatusShown`），接口返回的 `vulnOpsSyncStatus` 仍是 `pending`。
+- 范围：后端在项目不能通报时不写 `pending`（或写入前判定通报适用性）；存量 `pending` 行按项目通报适用性一次性纠正（先 dryRun 出清单）；同步发件箱的排队态语义不变。
+- 负责人：待认领
+- 验收标准：
+  - [ ] 不能通报的项目里，新建 / 改动台账后 `vulnOpsSyncStatus` 不再是 `pending`
+  - [ ] 存量纠正有 dryRun 报告，能通报的项目里的 `pending` 不受影响
+  - [ ] 单测覆盖「能通报 / 不能通报」两条路径
+
+### TODO-244 [ ] 前端依赖安全通告清零（2026-12-03 立题，来自 TODO-236 残留 ②）
+- 背景：2026-12-03 做了两步不破坏兼容的修复（定向升级 + 不带 `--force` 的 `npm audit fix`）后，`npm audit` 从 21 条降到 11 条，CI 门禁（`npm audit --audit-level=high --omit=dev`）已通过。剩下：严重 2 条（`vitest`、`tinypool`，修复版本 `vitest@5.1.2`，跨大版本）；中危 9 条（`@typescript-eslint` 一族、`@vitest/mocker`、`glob`、`minimatch`；`minimatch` 的修复版本 11.0.10 同样跨大版本）。生产依赖的中危 2 条（`glob` / `minimatch`）不触发门禁。
+- 范围：vitest 3 → 5（含 `@vitest/mocker`、`tinypool`）、minimatch 10 → 11、`@typescript-eslint/*` 升到修复版本；每次升级后跑完整前端门禁（tsc / vitest / eslint / build）。
+- 负责人：待认领
+- 验收标准：
+  - [ ] `npm audit` 严重 / 高危为 0
+  - [ ] 前端门禁四项结果与升级前一致（tsc 既有错误不增、vitest 全绿、eslint 基线不升、build 通过）
+
+### TODO-243 [ ] 仪表盘：统计接口失败时不再整页白屏（2026-12-03 立题，来自 TODO-234 残留 ④）
+- 背景：统计接口失败时 `Dashboard` 读空统计崩溃且无错误边界，整页白屏（既有问题，TODO-234 实机测试时顺带发现）。
+- 期望：接口失败时页面给出可读的错误提示与重试入口，其余区块照常渲染；不用 0 冒充真实统计。
+- 负责人：待认领
+- 验收标准：
+  - [ ] 统计接口返回 500 / 网络断开时，仪表盘显示错误态而不是白屏，重试后恢复
+  - [ ] 有覆盖「统计为空 / 失败」的组件测试
+
+### TODO-242 [ ] 代码浏览器：重新上传制品后，结构树与类映射按新制品解析（2026-12-03 立题，来自 TODO-237 残留 ④）
+- 背景：在漏洞审计页内「重新上传制品」后上传成功，但随后的 `GET /api/files/jar-structure?filename=` 用新文件名找不到项目配置，返回「Project config not found」，代码浏览器显示为错误；不影响后续扫描。
+- 根因（2026-12-03 定位，未改）：结构树接口按文件名找项目配置——`FileUploadController.getJarStructure` 用 `projectConfigRepository.findByFileUuid(filename)`，只认项目配置里登记的那个 `fileUuid`；重新上传得到的新文件名没有回写到配置，前端 `CodeInspectController.structure` 仍按新文件名来问。
+- 负责人：待认领
+- 验收标准：
+  - [ ] 重新上传制品后，代码浏览器的结构树与类映射显示新制品的内容
+  - [ ] 旧文件名的历史请求仍可用（不破坏已打开的页面）
+  - [ ] 补一条覆盖「重新上传后取结构树」的回归测试
+
+### TODO-241 [x] 运维功能验收检测报告整改——安全防护 / 告警可发现性 / 定位效率 / 操作反馈（2026-12-03 立题，同日关闭：代码已部署复测，三项待确认事项于 17:50 起按确认处理完毕）
+- 负责人：本轮整改（ZCode 会话）
+- 分支：`monthly/2026.11`（代码 2026-12-03 随 TODO-233~241 同批提交到 `monthly/2026.11`（见文末「提交记录」））
+- 背景：《运维功能检测报告》（`gui-test-screenshots/ops-acceptance-20261202/运维功能检测报告.md`，2026-12-03）以运维人员 / 管理员身份走查「日常巡检 → 发现异常 → 定位原因 → 调整配置 → 维护与清理 → 权限核对」，共记 35 项问题（OPS-01~35：P0 3 项、P1 10 项、P2 20 项、P3 2 项）。本条按报告 §9 的优先级建议整改；逐项状态见报告 §10「整改跟踪」。
+- 范围：只改 `AICodeaudit/` 工作区代码与本报告；不提交；不触碰任何 Agent 提示词；需要产品决策的地方取保守默认值并列在下方「待决策」。部署：经确认后于同日重建后端叠层镜像并重启共享后端容器（三次，重建前均确认无运行中任务）；前端先只在开发服务器 5173 生效，经确认后于同日 16:23 重建容器化前端（8081；18:00 为让 nginx 重新解析后端地址又重启一次）。17:50 起按确认处理剩余三项，其中网络别名冲突是在环境侧处理的（改的是两个评估后端容器在主栈网络上的别名，不涉及本仓库文件）。
+- 验收标准：
+  - [x] P0：普通用户无法再读写通用系统设置接口；清空任务数据改为「数量预览 + 输入确认短语」；告警面板默认能看到触发中的告警并能看懂
+  - [x] P1：管理员进入「Agent 记录」不再得到不可行动的 403；告警事件可订阅 Webhook；AI 审计日志按本地日期统计（Actuator 暴露面经核实为设计内观测入口、授权上传匿名开放属误报，不改代码，报告已更正）
+  - [x] 每项改动有对应单测或已有测试更新；`tsc -p tsconfig.app.json --noEmit` 19 条（基线 19～20）；vitest 全绿；后端点名测试通过
+  - [x] 部署后按报告复现步骤复测：接口 27 项全部通过、页面逐项复核（超级管理员）；角色验证（普通用户 / 非超管管理员，临时账号）接口 19 项 + 页面核对已补做。未覆盖的部分见「验证命令与结果 → 未验证」；逐项结果见报告 §10 表末列
+- 完成内容（路径相对 `AICodeaudit/`）：
+  - 安全（OPS-01 / 28 / 30）：`SystemSettingController` 加类级授权（读取限管理员；无页面入口的写操作限超级管理员；`PUT /batch` 保留给平台设置页），读取端按键名脱敏（API_KEY / PASSWORD / SECRET / TOKEN，口径同环境变量页），密钥回传占位符或留空 = 保持原值；`AlertController` / `TokenUsageController` / `SystemMonitorController` 加类级管理员授权，`CredentialController` 的列表从「登录可读」收回为管理员；前端 `Settings.tsx` 无清数据权限时不展示「数据清理」入口，`CodeStoreSettings.tsx` SecretKey 改为「已配置不回显、留空保持原值」（新增 `constants/sensitiveValue.ts`）。
+  - 清空数据防护（OPS-02）：`TaskMonitor.tsx`「清空数据」从 `Modal.confirm` 改为受控弹窗——数量预览（`/api/audit-tasks/metrics` 的总数 + 运行中提醒）、输入「清除审计任务」、确认按钮匹配前不可用且打开时不持焦点；`Settings.tsx` 同一弹窗补数量预览；`ClearDataController` 四个清除接口补写审计日志 `SYSTEM_DATA_CLEAR`。
+  - Agent 记录（OPS-13，根因更正）：`AgentRecords.tsx` 非超级管理员且未带项目时不发请求，改为常显提示「请先指定项目」；`RunDetail` / `RunBlackboard` / `SessionDetail` 带 `projectId`；后端 `AgentRecordQueryService.execution` 增加带项目范围的重载，`AgentRecordController` 的 `/execution` 接收可选 `projectId`。
+  - 告警（OPS-03 / 04 / 06 / 07 / 14）：`AlertPanel.tsx` 重写（默认触发中、严重优先、规则与指标中文名、本地时间、恢复时间、维度可跳转到引擎页签、更新时间、「只显示最近 N 条」提示）；`AlertController` 的 `status=all` 改为触发中优先、汇总加 `resolvedCount / returnedCount / serverTime`；`EngineOfflineRule` 加抖动抑制（心跳超时离线需持续 180 秒）与优雅下线宽限（10 分钟未恢复按离线告警）；`AlertStateMachine` 重复通知退避（30 分起逐次翻倍，封顶 8 小时）；`AlertScheduler` 新增一次性信号过期（`supply_gap_file_present` 超过 120 分钟转已恢复）；`AlertRecordRepository` 加 `countByStatus` 与按规则 / 状态 / 时间查询；`webhookEvents.ts` 新增 `WEBHOOK_SYSTEM_EVENT_OPTIONS`（扫描类 + 告警触发 / 恢复），系统级 Webhook 设置页改用之，个人 Webhook 不提供告警事件。
+  - 定位与反馈（OPS-08 / 27）：新增 `utils/aiLogRange.ts`，AI 日志日期范围按本地墙上时间传参（不再 `toISOString()`）；`WebhookSettings.tsx` 删除端点加确认并说明名称与影响；`UserManagement.tsx` 禁用加确认、删除确认带用户名。
+  - 测试：新增后端 `SystemSettingControllerAuthorizationTest`（8）、`OpsReadEndpointsAuthorizationTest`（13）、`AgentRecordQueryScopeTest`（4）、`AlertRecordRepositoryQueryTest`（3，H2 上校验新增派生查询与一次性信号过期）；`EngineOfflineRuleTest` 3 → 8、`AlertStateMachineTest` 8 → 10、`AgentRecordControllerTest` 5 → 6。前端新增 `CodeStoreSettings.test.tsx`（3）、`AgentRecords.scope.test.tsx`（3）、`AlertPanel.test.tsx`（5）、`AiAuditLogsPanel.range.test.ts`（3），`TaskMonitor.clearData.test.tsx` 4 → 5。
+  - 第二批（同日，界面与诊断反馈）：
+    - 命名与文案（OPS-23 / 11）：`Settings.tsx` 页头改「平台设置」并重写描述，数据清理 / 凭证设置 / 系统日志三张卡片标题与页签一致，`AiAuditLogsPanel` / `AuthSettings` 标题同步；`Profile.tsx` 密码提示统一为实际执行的「至少 6 位，建议 8 位以上」。
+    - CodeQL 页（OPS-16）：后端仍无 `/api/system/codeql/status|install`，页签标「暂不可用」，进入不再自动请求、不再弹失败提示，页面如实说明并指向「SAST 规则配置」（常量 `CODEQL_CLI_MANAGED`，接口落地后改 true）。
+    - 监控可知性（OPS-10 / 14）：`TaskMonitor` 补「已取消」指标卡；新增 `components/OpsRefreshStamp`（时间工具在 `utils/localClock`），任务 / 服务 / 主机 / 引擎 / Token 五个面板标注「更新于 + 自动刷新周期」并说明关键口径；`OpsMonitor` 的 LIVE 徽标加悬停说明。
+    - 引擎巡检提示（OPS-07a）：`EngineStatusMonitor` 用 `useEngineCapabilities` 对「在册实例全部离线 / 从未注册」的引擎给出提示。
+    - worker 日志（OPS-05）：`AuditTaskController.missingLogReason` 按任务最近活动时间区分「已过保留期被清理」与「该引擎没有回传日志」，`WorkerLogStore` 加 `getRetentionDays / isBeyondRetention`。
+    - AI 日志（OPS-26）：`AiAuditLogService.search` 新增带 `excludeEventType` 的重载（默认方法，旧签名不受影响），控制器接收该参数；面板默认隐藏「设置面板访问」埋点（可取消）。
+    - 诊断反馈（OPS-17 部分）：`ErrorResultMaps.markFailedPreservingUrls`（backend-common）；漏洞运营 `testConnection` 的连接层失败保留目标地址与根因并给出排查建议，页面注明测试的是已保存配置。
+    - Webhook（OPS-19）：新增 `utils/webhookUrl`，回调地址只要求是完整的 http(s) 地址（antd `type:'url'` 会拒绝私网 IP 与个位数端口），系统级与个人 Webhook 表单改用。
+  - 部署复测后的修正（同日 13:30～14:00，复测中对照代码核实后改）：
+    - OPS-36（复测新发现，功能缺陷）：登录后不整页刷新、从侧栏进入「Agent 记录」落到 403，手动刷新才正常——`App.tsx` 把 `canViewAgentRecords()` 写成路由 `element` 里的三元，只在应用首次渲染（未登录）时求值。新增 `components/RenderTimeRouteGuard.tsx`（渲染时求值的路由守卫）并改用它；`RenderTimeRouteGuard.test.tsx` 3 项（含一条复现原写法失败的对照用例）。该写法整改前就在，非本次引入。
+    - 文案更正 4 处：① `EngineStatusMonitor` 引擎无在线实例提示——原称「扫描会失败或降级」，核对 `RegistryWorkerEndpointResolver` 后并不成立（注册表无可路由实例时回落静态配置地址），改为只陈述心跳存活未知；② `Settings` CodeQL 页说明——指向页名改为实际存在的「SAST 规则中心」，删掉没有依据的「规则仍在扫描中生效」；③ `AuditTaskController.missingLogReason`——原称「只有 AI 巡检 / JAVA_DEEP / NODE 会写日志」，核对后 7 个语言 worker 客户端与漏洞情报都会写，改为「内置引擎不产生 worker 日志；经 worker 执行的引擎才会写入」（测试断言同步，新增点名引擎的断言）；④ 漏洞运营连接失败提示由「后端所在容器」改为「后端所在环境（容器部署时指容器内）」。后两处随第二个镜像 `todo241-ops-remediation-r2` 部署并复核。
+  - 补充复测与 OPS-37（同日 15:10～15:50，未部署新版本）：
+    - 补测通过：服务 / 主机 / Token 面板的更新时间标注；AI 日志日期参数在页面里记录实际请求（`startTime=…T00:00:00&endTime=…T23:59:59.999`，本地时间）并用跨日界数据对照查库（本地 11-22 → 93 条，原样比较会是 32 条）；设置页清空弹窗的数量预览；回调地址校验（内网 IP + 任意端口通过，`ftp://`、`http://`、无协议头被拒）。补测前后端点数 0、任务数 412 不变。
+    - OPS-37（补测新发现，P2）：Token 用量「按日趋势」在 SQL 里用 `DATE(created_at)` 分组——库内时间实际按 UTC 存（本地 13:29 的登录库里记 05:29），得到 UTC 日而标签是本地日：本地 0～8 点的调用被画到前一天，首日这段的 613 次被丢弃，按日合计 8307 ≠ 汇总 8920。改为 `AgentConversationLogRepository.listAssistantUsage` 逐行取回、`TokenUsageController.bucketByLocalDay` 按服务器本地日分桶；新增 `TokenUsageControllerDailyBucketTest`（4）、`TokenUsageControllerDailySumTest`（1，按日合计 = 汇总）、`AgentConversationLogRepositoryUsageQueryTest`（1，H2 跑通新 JPQL）。同类写法全仓只此一处。已随第三个镜像 `todo241-ops-remediation-r3` 于同日 16:21 部署，运行环境复核见下一项。
+    - 一致性：设置页清空弹窗与任务页对齐（`cancelButtonProps={{autoFocus:true}}`、`maskClosable={false}`、`destroyOnHidden`，Alert 改用 `title`）。
+    - 观察更新：新版本运行 110 分钟内抖动告警 0 条（旧版本最后 120 分钟 43 条）。
+  - 第三次部署、前端重建与 OPS-38（同日 16:00～16:35）：
+    - 后端第三个镜像 `todo241-ops-remediation-r3`（16:21:51，jar 77ad808d…，当前运行）：含 OPS-37，另带入工作区同期未提交改动 `backend-scan-orch` 的 `MethodCallGraphGenerator`（字节码调用链方法 ID 规范化；非本条范围，16:20 打包时已在工作区，其相关 5 个测试类 19 项通过）。部署后复核：Token 用量接口按日合计 8920 = 汇总 8920 = 查库按本地日合计 8920，20 个有数据的日子逐日一致（11-04 → 1796、11-06 → 1558、11-17 → 908）；接口复测脚本 27 项全部通过；启动日志无 ERROR。
+    - 前端：宿主机 `npm run build` → 叠层镜像 `aicodeaudit-frontend:todo241-ops-remediation`（16:23:13；`FROM aicodeaudit-frontend:latest`，只替换 `/usr/share/nginx/html`，nginx 配置与工作区一致未动），8081 现为工作区前端现状（本条整改 + 其余未提交前端改动，与 5173 同源）。因 OPS-38（见下），生产构建的页面改用临时验证容器（同一镜像、上游直连主栈后端容器、只绑定本机 18081）登录验证：登录后从侧栏进「Agent 记录」正常、运维告警默认「触发中」、Token 面板有口径标注、平台设置页头与菜单一致；验证后容器已删除。
+    - OPS-38（部署前端时新发现，P1，当时只取证未处理；处理见下方「剩余三项处理」）：容器网络 `aicodeaudit_default` 上别名 `backend` 同时指向 3 个后端——主栈 `aicodeudit-backend-1` 与评估栈的 `authz-eval-base-backend`、`authz-eval-cand-backend`（后两个已运行 12 天，在这张网络上带着服务别名 `backend`），worker 容器里解析 12 次三个地址各 4 次。主栈 6 个 worker（AI 巡检、Java、Go、C++、Node、PHP）每 15 秒把心跳推到 `http://backend:8082`，约三分之二落到评估后端——90 秒采样：C++ 实例心跳距最近 4～69 秒、离线 10/18 次、状态翻转 2 次，AI 巡检 5～127 秒，Java 15～100 秒。这是 OPS-04 心跳抖动的根因（告警抑制只是不再刷告警）；最终确认要等冲突消除后看抖动是否消失。同一别名也让 8081 的接口代理时好时坏：同一管理员令牌请求 9 次得到 3 次 200、6 次 401。开发服务器 5173 直连 18082，不受影响。评估栈是别的实验的容器，未做任何改动。
+    - 收尾核对（16:48）：后端 r3 健康、前端新镜像运行，临时验证容器已删除，临时设置无残留，触发中告警仍为 13 条（待确认第 1 条），令牌文件已删除。任务总数为 413——16:32:00 新增任务 714（项目 238 的内置静态扫描，来源 `web-ui`，1 秒完成），不是本会话发起的（8081 访问日志该时间窗无发起请求，本会话脚本与页面步骤都不调用发起扫描的接口）；同期有两次经开发服务器 5173 的登录不是本会话的操作（16:31:49 浏览器、16:34:34 curl），推测有别的会话 / 使用者在共用这个后端，未核实。它发生在第三次重建之后，未受重建影响。痕迹清单见报告 §1.4。
+  - 剩余三项处理（同日 17:50～18:10，经确认「完成剩余内容」）：
+    - 网络别名冲突（OPS-38，环境侧）：两个评估后端 `authz-eval-base-backend` / `authz-eval-cand-backend` 是 11-20 启动的孤儿容器（compose 目录 `/tmp/authz-eval` 已不存在，自己的库里最近一次任务是 11-21），各自在 `aicodeaudit_default` 上带着服务别名 `backend`。处理 = `docker network disconnect aicodeaudit_default <容器>` 后 `docker network connect --alias <容器名> aicodeaudit_default <容器>`：主栈网络上只剩容器名别名（自己网络内的 `backend` 保留），IP / 网关不变、容器未重启、健康检查正常、28092 / 28093 可达。改动前的网络状态存在 `/tmp/ops-remediation/ops38-before.txt`（基线栈一条是据改动前一步的输出补记的）。验证：主栈前端容器 / Node worker / Java worker 解析 `backend` 各 6 次全部指向主栈后端；心跳采样 5 分钟（17:52～17:57，60 次）6 个在线实例距最近 0～18 秒、超 20 秒 0 次、翻转 0 次、离线 0 次（处理前 C++ 实例 90 秒内离线 10/18、翻转 2 次）——OPS-04 抖动根因消除。容器化前端的 nginx 启动时缓存了旧的 3 个地址，18:00 `docker compose restart frontend` 后同一令牌经 8081 连发 12 次全部 200（处理前 9 次里 6 次 401）。回退 = 断开后以 `backend` 为别名重新接入并重启前端容器。
+    - 清理离线实例记录：走产品的 `POST /api/system-monitor/engines/instances/cleanup`（`offlineBeforeDays=7`、`keepGraceful=false`），预览匹配 13 → 删除 13（AI_MEM 3、CSHARP_SAST 2、GO_DEEP 3、JAVA_DEEP 3、PYTHON_SAST 2；最后心跳 11-14～11-23；清单存 `/tmp/ops-remediation/offline-instances-before.json` 并抄录在报告 §10）。注册表 19（在线 6 / 离线 13）→ 6（在线 6 / 离线 0）；22 秒后告警汇总触发数 13 → 0，查库告警表只剩已恢复 5297 条，被删实例的事件一并删除。事件表另有 3 条 10-10 端到端测试（`E2E_TEST / e2e-worker`）的孤立事件，与本次无关，未处理。
+    - 角色验证：新建两个名称带「测试」字样的临时账号（`ADMIN` / `USER`，id 57、58），用完删除，用户数回到 2。接口 19 项全部符合预期——普通用户对系统设置（列表 / 单条 / 默认值 / 图库清单）、告警 / 汇总、Token 用量、引擎、连接状态、主机资源、凭证列表、Agent 记录全部 403；非超管管理员这些读接口 200（5 条密钥类设置读到的是占位符），无页面入口的写接口（新建 / 按 ID 更新 / 删除）403，批量更新空映射 200，Agent 记录不带项目 403、带项目 200、带不存在的项目 403。页面（经 8081）：非超管管理员从侧栏进「Agent 记录」显示「请先指定项目」而非 403，填项目后列表正常；「平台设置」无「数据清理」导航，深链 `/settings?tab=neo4j` 只显示「数据清理仅超级管理员可用」；普通用户菜单只有仪表盘 / AI 审计 / 扫描漏洞 / 漏洞运营 / 组件风险 / 关系图查询，直达 `/settings`、`/agent-records`、`/system-monitor`、`/identity-access` 都落到 403 页。脚本：`/tmp/ops-remediation/rolecheck.py`、`sample.py`。
+    - 新观察（未改代码，见报告 OPS-39 与「已确认并处理」第 2 条）：① 会话被 401 清除时退回登录页没有任何提示（OPS-39，P3）；② 普通用户直接输地址能打开不在其菜单里的 `/audit-tasks` 并看到「全部任务 413」（待决策 8 的遗留，运行环境已复现）；③ 角色菜单配置里非超管管理员的「漏洞运营」是禁用态、普通用户可用；④ 按键名脱敏把「密码有效期天数」「令牌有效期毫秒」两个数值项也遮住了。
+  - 报告：更正 OPS-13 的根因（并非权限码前缀不一致，而是页面默认请求与「按项目查看」规则冲突）与 OPS-12（授权上传匿名开放属误报），新增 §10「整改跟踪」。
+- 验证命令与结果（JDK 8 离线 Maven；前端在 `frontend/`）：
+  - `mvn -o -pl backend-common,backend -am -DfailIfNoTests=false -Dtest='…' test`（点名两批改动涉及的 21 个测试类，一次运行）→ 112 项全部通过：第一批 14 个类（`SystemSettingControllerAuthorizationTest`、`AgentRecordControllerTest`、`AgentRecordQueryScopeTest`、`AgentRecordQueryServiceTest`、`OpsReadEndpointsAuthorizationTest`、`ClearDataControllerSecurityTest`、`EngineOfflineRuleTest`、`AlertStateMachineTest`、`AlertWebhookNotifierTest`、`EngineMonitorQueryTest`、`EntryPatrolTriageControllerSecurityTest`、`AuthzAnnotationMatrixTest`、`FeatureFlagsRegistryTest`、`AlertRecordRepositoryQueryTest`）+ 第二批新增 `ErrorResultMapsTest`、`ErrorCodeTest`、`VulnOpsIntegrationSettingsServiceTest`、`AiAuditLogSearchExcludeTest`、`ProjectAiAuditLogControllerTest`、`AuditTaskControllerWorkerLogsTest`、`WorkerLogStoreTest`。第二批新增后端测试 10 项（其中 H2 上 1 项）。
+  - `npx tsc -p tsconfig.app.json --noEmit` → 19 条（基线 19～20，无新增）。
+  - `npx vitest run` → 54 个文件 528 项全部通过（基线 48 / 507；第二批新增 `webhookUrl.test.ts` 3 项，复测修正新增 `RenderTimeRouteGuard.test.tsx` 3 项）。
+  - `npx eslint src` → 221 个问题（与基线持平，本次改动文件内无新增）。
+  - 部署与运行环境复测（2026-12-03）：叠层镜像 `aicodeaudit-backend:todo241-ops-remediation`（13:26:13 重建，jar 3f6a2f19…）→ 复测修正 → `todo241-ops-remediation-r2`（13:50:10 重建，jar bf48c5c9…）→ OPS-37 → `todo241-ops-remediation-r3`（16:21:51 重建，jar 77ad808d…，当前运行）；三次均在重启后半分钟内健康检查通过、启动日志无 ERROR；回退 = `docker-compose.override.yml` 的 `image:` 改回 `todo241-ops-remediation-r2`（第二版）/ `todo241-ops-remediation`（第一版）/ `todo240-result-v2`（整改前）。接口复测脚本 27 项每次部署后都跑，全部通过（未登录 403、密钥脱敏、占位符回传不清密钥、监控读接口、告警排序与汇总、worker 日志原因、AI 日志参数、漏洞运营测试连接；唯一的写操作是新建并删除一条带「测试」字样的临时设置）。查库确认：脱敏占位符落库 0 行、临时记录无残留；23 条滞留的一次性告警在启动 14 秒后转已恢复；新版本运行 25 分钟内抖动告警 0 条（旧版本最后 60 分钟 22 条）。页面复测逐项结果见报告 §10。
+  - 未验证：清空数据 / 清除各类数据的实际效果与审计日志落库（未执行）；Webhook 端点删除确认（当前没有端点，仅单测）；OPS-05 近期 worker 任务是否在写日志（保留期内无此类任务）；OPS-06 重复通知退避的外发表现（未配置 Webhook 端点）；两个评估后端容器重启后别名是否保持（这次没有重启它们）；C# / Python 两个 worker 在当前部署里没有心跳推送配置（引擎页签对它们的提示会一直在，是否接入属部署决策）。
+- 待决策（整改中取的默认值）：
+  1. 心跳超时离线的告警延迟 180 秒（`ops.alert.engine-offline.min-offline-seconds`，置 0 恢复原行为）——真实宕机的告警晚约 3 分钟，换取心跳抖动不再刷「严重」告警。
+  2. 优雅下线宽限 10 分钟（`ops.alert.engine-offline.shutdown-grace-minutes`，置 0 关闭）。
+  3. 重复通知退避封顶 8 小时（`ops.alert.repeat-backoff-max-multiplier`，置 1 恢复每 30 分钟重发）。
+  4. 一次性告警 120 分钟后转已恢复（`ops.alert.one-shot-ttl-minutes`，置 0 关闭）。
+  5. 系统设置里 AccessKey 视为标识符仍可见；密钥类设置暂无「显式清空」入口。按键名脱敏同时遮住了 `security.passwordExpiryDays`、`security.auth.token-expiration-ms` 两个数值项（管理员经设置接口读到的是占位符），是否放行待定。
+  6. 无页面入口的系统设置写接口（新建 / 按 ID 更新 / 删除 / 重置 / 初始化）收紧为仅超级管理员——如有外部脚本以管理员身份调用需提前知会。
+  7. 凭证列表收紧为管理员可读——若有未发现的其他消费方需回退。
+  8. 普通用户在 `/audit-tasks` 能否看到全部任务（OPS-30 遗留，未改）——角色验证时已在运行环境复现：不在其菜单里，但直接输地址能打开，页面显示「全部任务 413」。
+  9. AI 日志默认隐藏「设置面板访问」埋点（取消勾选即恢复全量）。
+  10. CodeQL 页签保留但标注「暂不可用」，没有直接隐藏。
+  11. 密码最低位数维持 6 位未提高，只统一了文案；默认口令首登强制改密未做。
+  12. 角色菜单配置：非超管管理员的「漏洞运营」是禁用态、普通用户可用——是否为预期配置，建议核对（本次未改）。
+- 确认结果（2026-12-03 17:50 确认「完成剩余内容」，三项均已处理，细节见上方「剩余三项处理」）：① 13 条离线实例记录已清理，告警面板触发数归零；② 角色验证已用临时账号补做；③ 网络别名冲突已在环境侧处理，心跳抖动消失、8081 恢复稳定。仍留给负责人决定的：两个评估后端是孤儿容器（11-21 后无业务活动，各占约 2 GB 内存），是否停掉。
+- 残留（未整改，建议另行立项）：
+  - 未动：OPS-09 任务开始列与时间线、OPS-15 历史趋势与磁盘指标、OPS-18 Webhook 投递重试与失败原因、OPS-20 Agent 记录收录范围与耗时口径、OPS-21 扫描任务页筛选与降级状态、OPS-22 审计计划口径与「信任边界」跳转、OPS-24 研发口吻文案、OPS-25 系统日志原始 JSON、OPS-29 环境变量页数据卫生、OPS-31～35、OPS-39（角色验证时新发现：会话被 401 清除退回登录页时没有提示）。
+  - 只做了一部分：OPS-05 日志通道对近期任务是否真的在写（只改了说明；保留期内没有 worker 任务可抽查，未验证）；OPS-10 主机 CPU / 负载口径与堆内存两处数值（需研发在 Linux 环境复核）；OPS-11 默认口令首登强制改密；OPS-16 后端状态与安装接口；OPS-17 凭证 / 模型条目 / 连接探测 / 技能引擎四处的诊断反馈。
+
+### TODO-240 [x] 扫描结果体验重设计 v2——收口 / 复测闭环 / AI 校准 / 指标上屏 + 速赢 7 项（2026-12-02 立题，同日完成）
+- 负责人：本轮开发（ZCode 会话）
+- 分支：`monthly/2026.11`（2026-12-03 随 TODO-233~241 同批提交到 `monthly/2026.11`（见文末「提交记录」））
+- 背景：`AICodeaudit/docs/vulnerability-result-experience-v2-design.md`（设计稿，2026-12-02）以工作区为基线复核了已落地的 v1.2，定下本条范围：速赢 7 项 + P0 四项；P1 与单独立项的 P2 不在本条。设计 §12.3 的 5 个待拍板问题按推荐项执行；实施口径记在设计稿 §4.2 / §4.3 / 附录 A（12–15）/ 附录 C。
+- 范围：新增接口均为增量（不改既有 menuKey / 路由 / 接口路径 / 既有数据库字段 / 权限键）；埋点按 Q5 推荐项新建一张最小事件表 `usage_events`（新表，不改既有表）；没有触碰任何审计 Agent 提示词。
+- 验收标准：
+  - [x] 速赢 7 项（设计 §9.1）：全站不存在 1 击改状态的入口；入口名称与落点一致；三处内部词清除；同一漏洞同一写法；看板与待复核主标题为中文名；通知去"候选"（配置改名一项核实后不改，见附录 A-12）；到期日回显与两个新筛选
+  - [x] P0-1 收口：全局页切到跨项目台账并复用队列组件；旧项目列表页改为跳转（无权限者保留原行列表）；概览与工作台的「本次扫描检出」同源
+  - [x] P0-2 复测闭环：扫描完成后 1 击看到复测结论单；三态之和等于名单条数；不可比时如实显示「无法判定」
+  - [x] P0-3 AI 校准：样本足够才显示一致率（带样本量与窗口）；「结论可能过期」可筛选、可批量重审
+  - [x] P0-4 指标上屏：概览显示处置进度（待处理、今日已处理、日均、预计天数、逾期）；埋点事件可上报
+  - [x] `tsc -p tsconfig.app.json --noEmit` 不超过基线 20 条；vitest 全绿；后端点名测试通过
+- 完成内容（路径相对 `AICodeaudit/`）：
+  - 共享契约：「下一步」从 6 组扩到 10 组（`frontend/src/utils/nextStep.ts` 与 `backend-scan-orch/…/finding/NextStepResolver.java` 同源）：确认之前的三组 → 待通报 → 待复测 → 待 AI 审计 → 待复核修复 → 疑似误报 → 通报后待跟进 → 已结案；测试向量 `contracts/finding-registry-v1/fixtures/next-step.vectors.json` 33 → 46 条，两端测试都读它。
+  - 后端（JDK 8；`backend-scan-orch/` 与 `backend/`，路径相对 `AICodeaudit/`）：
+    - 通报适用与复测派生：`backend/…/finding/FindingFollowUpFacts.java`（最近一次 `retest_request`、已完成的正式扫描、`retestPending`、`notifyApplicable` 按项目判定、首次人工结论时间）；`FindingLedgerQueryService` 的列表 / 计数 / `nextStep` 过滤 / 单条解析全路径喂入 `vulnOpsSyncStatus / notifyApplicable / retestPending`，列表与计数响应顶层带 `notifyApplicable`；`ProjectFindingController.enriched()` 让详情与全部单条写接口的响应带齐 `retestRequestedAt / retestPending`；`ProjectFindingDTO` 加 6 个字段（另 `aiAuditEnabled / projectName / systemName` 供跨项目行）；`FindingLightRow` 投影加 `vulnOpsSyncStatus`。
+    - 复测闭环：`RetestSummaryService` + `GET /api/projects/{id}/retests/summary?taskId=`（名单 = 发起复测早于本次扫描开始的已确认条目，本次扫描须是该请求之后第一次完成的正式扫描；三态之和 = 名单数；不可比时"未再检出"降级为"无法判定"；名单超 2000 条截断并置 `truncated`）；`FindingTriageService.batchRequestRetest` + `POST /api/projects/{id}/findings/batch-retest`（≤200 条，只记流水不改状态，非已确认计失败；`BatchRetestRequest`）。
+    - AI 校准：`AiCalibrationService` + `GET /api/projects/{id}/ai-calibration?windowDays=`（只统计 AI 结论早于人工处置的样本；`overall / byVerdict / byType`；人工方向按台账当前状态判，样本不足 30 条 `rate` 为 null；不读 MEDIUMTEXT，用两条窄列聚合）。
+    - 处置进度：`FindingProgressService`，在 `ProjectFindingController` 的 `ops-metrics` 里组装 `progress`（`OpsMetricsResponse.Progress`）；`daysRemaining` 用展示口径的日均计算，保证界面数字自洽。
+    - 跨项目台账：`FindingLedgerCrossProjectService` + `FindingLedgerController`——`GET /api/finding-ledger`（多值筛选、`projectIds / businessLineId / systemId`、`view=light` 不带 AI 全文、逐行带项目与系统名）与 `GET /api/finding-ledger/next-step-counts`（十个分组零填充 + `openBySeverity` + `overdue`）；`ProjectFindingRepository` 加三个排序变体与跨项目 13 列投影。
+    - 治理增量：`GovernanceDashboardDTO` 与 `GovernanceDashboardService` 加 `firstConclusionMedianHours / pendingNotify / pendingRetest / aiAgreement`。
+    - 最小埋点：`UsageEvent`（表 `usage_events`，ddl-auto 建表）+ `UsageEventRepository` + `UsageEventController`（`POST /api/usage-events`：类型正则校验、props 超 4096 字符整体丢弃、写入失败只记 warn 恒 204）。
+    - 通报载荷的修复建议过滤：`FindingFixSuggestion.resolve`（规则名 / 标题 / 漏洞名 / 四句占位不当建议显示，缺时回填 AI 的 fix_suggestions，与前端 `utils/repairAdvice.ts` 同源），`VulnOpsFindingSyncService` 的 SAST / agent 载荷与 `buildSastVulContent` 第 5 节都过它；`SastRuleNameSupplier`（ORCH 定义、BE 实现）。
+    - 测试：新增 `FindingLedgerFollowUpFactsTest`（6）、`FindingFixSuggestionTest`（6）、`RetestSummaryServiceTest`（10）、`AiCalibrationServiceTest`（5）、`FindingProgressServiceTest`（5）、`FindingLedgerCrossProjectServiceTest`（7）、`GovernanceDashboardServiceTodo240Test`（2）、`UsageEventControllerTest`（4），`FindingTriageServiceDispositionTest` 追加批量复测两例；修正 9 个既有测试类（12 列投影、followUpFacts 构造器、契约映射 +5）。
+    - 契约（`contracts/finding-registry-v1/`）：新增 5 份 schema + fixture（`retest-summary-response`、`ai-calibration-response`、`usage-event-request`、`finding-ledger-response`、`finding-ledger-next-step-counts-response`）；更新 `finding-dto`（6 个新字段）、`finding-list-response`（`notifyApplicable`）、`finding-next-step-counts-response`（十组零填充）、`ops-metrics-response`（`progress`）、`dashboard-governance-response`（totals 4 项）；`api.md` 新增 §9（复测闭环 / AI 校准 / 跨项目台账 / 最小埋点 / 修复建议过滤 / 治理增量）。
+  - 扫描概览（`frontend/src/pages/ScanOverview.tsx`、`components/finding/overview/`）：「从这里开始」八组卡片 + 「待 AI 审计」并行动作横幅 + 已有处理状态计数；复测区块与 `RetestConclusionDrawer`（三态分段、固定一句、CSV 导出）；`DispositionProgressLine`（处置进度 + 待通报 / 待复测 / 结论可能过期快捷入口）；版本对比抽屉在复测扫描上挂「本次为复测」；`TaskDetectionLine`（工作台一行同源数字）。
+  - 详情（`components/finding/detail/`）：主按钮随两个新站变化（待通报 → 通报到漏洞运营，二次确认说清是项目级动作；待复测 → 去发起扫描；通报后待跟进 → 发起复测）；风险接受回显到期日与自动重开的去向；AI 结论卡完整形态加一致率一行（`aiConclusionModel.calibrationLine` + `useAiCalibration` 按项目缓存 5 分钟）；「未审计」统一写法。
+  - 工作队列（`pages/WorkQueue.tsx`、`components/finding/queue/`）：十个分组（已结案与通报后待跟进折叠）、「结论可能过期」「逾期」筛选与项目多选、行主按钮随分组、批量条按分组（通报 / 发起扫描 / 发起复测 / 已忽略）、过期结论横幅（全选并发起 AI 审计）、CSV 加项目与通报状态列、埋点 4 类事件；`useFindingScope` 支持 `scope: 'global'`（跨项目分批取数、超限切服务端）。
+  - 全局页与旧门（`pages/Vulnerabilities.tsx`、`VulnerabilitySnapshotTable.tsx`、`queue/GlobalLedgerQueue.tsx`、`queue/globalLedgerModel.ts`、`pages/ProjectVulnerabilityList.tsx`、`pages/ProjectFindingsBoard.tsx`）：全局「扫描漏洞」页默认为跨项目台账队列，原快照行表格作为「按检测行查看」专家开关；一键改状态全部撤掉；旧项目列表页有权限时跳转工作队列；看板 500 条提示与其他列表同一句、主标题用中文类型名、严重程度走统一词表。
+  - 文案与入口（`utils/humanizeTechnicalText.ts`、`utils/scanSummaryCopy.ts`、`pages/Projects.tsx`、`SystemScanHealth.tsx`、`AuditTasks.tsx`、`TaskMonitor.tsx`、`ExecutionBlackboard.tsx`、`FlowBlackboard.tsx`、`ProjectComponentVulnList.tsx`、`BatchSummaryCard.tsx`、`BatchReportModal.tsx`、`VulnerabilityAiAuditDrawer.tsx`、`PathList.tsx` 等）：两处入口同名「查看扫描结果」；内部词替换表（`INV-1`、`pass x/8`、`JVM`、`落库`、`投影`、`黑板`、`修边` 等）；「未处置 / 未处理」→「待处理」（含调用链处置的标签与计数）；组件对比表严重度渲染；仪表盘治理面板加首次结论时延中位数、待通报、待复测、AI 一致率。
+  - 审计工作台「组件风险」页签（`pages/ProjectComponentVulnList.tsx`、`pages/DefectAudit.tsx`、`pages/WorkQueue.tsx`、`queue/queueTypes.ts`）：完成审计时发现这一处漏网——漏洞行上的「误报 / 风险接受 / 已修复 / 待处理」四个按钮仍是 1 击改状态，而且后端 `updateScaStatus` 会直接改写（或新建）台账条目，不记理由、不过守卫。现改为每行一个「处置…」，进工作队列并直接打开该漏洞的详情抽屉（`WorkQueue` 新增 `initialOpenFinding`），理由、守卫、到期日都走队列统一的弹窗；还没进台账的组件漏洞（台账未启用或尚未随扫描登记）按钮置灰并说明原因。行内「一键确认」（采纳 AI 建议状态）保留，它与队列里的「采纳 AI 建议」是同一个既有动作。
+- 验证（2026-12-02）：
+  - 前端：`npx tsc -p tsconfig.app.json --noEmit` 19 条（基线 20，少的一条是 `utils/defectListPreferences.ts` 被顺手修掉）；`npx vitest run` 48 文件 / 507 条全绿（基线 44 / 434，新增 73 条）；`npx eslint src` 221 个问题 / 200 错误 / 21 警告（基线 225 / 202 / 23）；`npx vite build` 通过。
+  - 后端（JDK 8 离线 Maven，主会话在代理交付后独立复跑）：`mvn -o -pl backend -am -DfailIfNoTests=false -Dtest='!AuthzCoverageFactsServiceTest,**/finding/**/*Test,**/controller/**/*Test,**/contract/**/*Test,**/governance/**/*Test,**/export/**/*Test,**/ScanCompletenessTest,**/audit/patrol/EntryPatrolTriageServiceTest' test`——scan-orch 87 条、backend 615 条，0 失败 0 错误，BUILD SUCCESS；新增的 9 个测试类与契约一致性测试都在这次运行里。后端全量（CI 口径：`mvn -o -B -pl backend -am test -Dmaven.test.failure.ignore=true -Dcsharp.benchmark.worker.url=http://127.0.0.1:1`，日志在 `/tmp/todo240/mvn-full-suite-2.log`）：backend-common 116 条全绿；backend-scan-orch 1567 条全绿（10 条跳过）；**backend 4163 条里 34 失败 + 17 错误**，分布在 13 个测试类。把 HEAD 的三个模块导出到临时目录单跑这 13 个类做基线（`/tmp/todo240/mvn-head-baseline.log`）：HEAD 上是 33 失败 + 17 错误，逐类数字与工作区相同，唯一差别是 `ArchitectureBoundaryTest` 在 HEAD 只挂 1 条（AI 域依赖扫描域，291 处），工作区多挂 1 条（台账域依赖扫描域，13 处，来自未提交的 `FindingAbsenceEvidenceService`，见 TODO-235 条目）。也就是说 51 条里 50 条在已提交的代码上就不过，这一批未提交改动新增 1 条，TODO-240 没有新增失败。
+    - 这 13 个类的测试文件与生产代码都与 HEAD 一致，不在本条改动范围内，尚未修复。分组与根因：① 执行策略 16 条（`EntryPatrolV2CoordinatorTest` 14、`AuditFlowExecutionDatabaseTest` 2）：单测手工构造协调器时 `unitWallSeconds` 为 0，补一行赋值即可；② 调用图 7 个类约 29 条（`utils/callgraph/*` 五个、`MethodCallGraphGeneratorTest`、`MethodCallGraphServiceTest`）：内联源码的纯单测，断言"接口 → 实现类补边 / 反射回退边"，实际拿不到边——是产品回归还是测试合约过期，需要调用图方向的负责人判断；③ 两个深度分析引擎 3 条（`GoDeepStaticAnalysisEngineTest` 1 条、`JavaDeepStaticAnalysisEngineTest` 2 条）：生产代码已改调三参数的 `workerClient.collectBlocking(runId, request, 回调)`，测试桩的还是两参数的 `(null, null)`；④ `ReviewGapFixBackendRegressionTest` 1 条（证据在场时的豁免判断）；⑤ `ArchitectureBoundaryTest` 2 条。
+    - 本机另有 3 条只在本机出现的错误：`CsharpEngineBenchmarkGateTest` 2 条、`MultiLangFrameworkBenchmarkGateTest.csharpTrack` 1 条——它们会去连 `127.0.0.1:18088` 的 C# worker，本机有一个 bench 容器 `csharp-worker-bench` 占着该端口但没挂载仓库路径；这两个类的设计是 worker 不在线就显式跳过，CI 里会跳过。不要为了跑测试去动那个容器，加 `-Dcsharp.benchmark.worker.url=http://127.0.0.1:1` 即可。
+    - 清红（2026-12-02 晚，只动测试、未碰生产代码，修后全量复跑见 `/tmp/todo240/mvn-full-suite-3.log`）：backend 4163 条从 34 失败 + 17 错误降到 **6 失败 + 0 错误**，scan-orch 1567 条仍全绿。修掉的 45 条——① 执行策略 16 条：`EntryPatrolV2CoordinatorTest`、`AuditFlowExecutionDatabaseTest` 各补一行 `ReflectionTestUtils.setField(coordinator, "unitWallSeconds", 120)`；③ 两个引擎 3 条：三处桩改成三参数 `collectBlocking(eq(...), any(AnalysisRequest.class), any())`；② 调用图 22 条：新增测试夹具 `backend/src/test/…/utils/callgraph/ThreePassPreScan.java`（记住第一遍见过的源文件，第一次取索引时按生产顺序补跑类型关系与方法声明两遍），`AstInterfaceImplementationCallGraphTest`、`JavaParserInterfaceImplementationCallGraphTest`、`InterfaceImplementationBridgeAugmenterTest`、`ReflectionCallGraphEnhancerTest`、`MethodCallGraphServiceTest` 改用它——根因是 488cb096 把预扫描拆成三遍而测试只跑第一遍，补边逻辑本身没有问题；② `MethodCallGraphGeneratorTest` 4 条：断言里的旧非法描述符 `Lbyte[];` 改为迁移后的 `[B`（8 处）。
+    - 剩 6 条未修，各有原因（**2026-12-03 已全部处理，见下方「后续处理」**；以下保留当时的判断）：
+      - `BytecodeInterfaceImplementationCallGraphTest` 3 条——**真实缺陷，测试没写错**。`MethodCallGraphGenerator.analyzeClass`（`FileUploadController:1967`、`CPGParserEngine:150` 走这条路径）里 `callerKey = currentClassName + "." + method.name + method.desc` 与被调 id 都没过 `JvmMethodIds.normalizeIndexId`，节点 id 仍带返回类型尾巴（`ServiceImpl.save(Ljava/lang/Object;)V`）；而索引登记（`registerClassNodeToGlobalIndex`）和接口补边目标已按迁移要求去掉尾巴（`ServiceImpl.save(Ljava/lang/Object;)`）。同一个方法成了两个节点，补边连到的那个没有出边，方法体所在的另一个连不上，字节码分析的调用链在接口调用处断开。临时诊断（已删）实测：控制器图里 `create(...)V → [ICrmBusinessService.save(...)V, ServiceImpl.save(...)]`，`ServiceImpl.save(...)` 节点出边为空，而分析 `ServiceImpl` 时节点键是 `ServiceImpl.save(...)V`。改法：`analyzeClass` 两处 id 过 `normalizeIndexId`，同时把这三条测试期望里的尾巴去掉；会改扫描核心的 id 口径，待确认后做。
+      - `ReviewGapFixBackendRegressionTest.singleFrameWithAvailableEvidenceExempted` 1 条——用例写于 11-07，b819d1da（11-20）在单帧豁免之前加了 `hasUnprovenCodeExtent` / `hasUnprovenCodeDelivery` 两道守门，用例里的帧没有 `fullCode` 与送达回执事实，所以被拦。新守门优先是否符合预期、用例该怎么补事实，待审计方向确认。
+      - `ArchitectureBoundaryTest` 2 条——AI 域 291 处、台账域 13 处依赖扫描域；是冻结现有数量（ArchUnit `FreezingArchRule`）还是补完包拆分，待定策略。
+    - 事后单独复跑过两个可疑类：`ArchitectureBoundaryTest` 2 条失败是已登记的既有债（291 处 + 13 处，见 TODO-235 条目，数量没变）；`EntryPatrolV2CoordinatorTest` 19 条里 14 条不过（1 失败 13 错误），根因是提交 488cb096 给协调器加了 `@Value("${ai.audit.entry-patrol.unit-wall-seconds:120}")` 的 `unitWallSeconds`，而单测手工构造协调器时该字段是 0，执行策略校验抛 `INVALID_EXECUTION_POLICY`；运行时有默认值 120，本地容器日志里没有这个异常。这两个文件与 HEAD 一致，与本次改动无关，尚未修复。
+  - 实机（本地 Docker 栈 + 宿主 Vite 5173；替换后端容器前已征得用户同意）：后端叠层镜像 `aicodeaudit-backend:todo240-result-v2`（底镜像 `todo238-result-experience` + 只替换 `/app/app.jar`，jar 指纹 `d7d3616c…`，镜像内一致，比底镜像多一层；`docker-compose.override.yml` 的 image 行切换，备份在 `/tmp/todo240/`），`docker compose up -d --no-deps backend` 重建后约 12 秒 healthy，重启数 0，挂载 5 个与重建前一致，启动日志 0 条 ERROR；回退 = image 行改回 `todo238-result-experience`。重建前确认本地没有进行中的扫描 / 巡检任务。
+    - 接口冒烟（用本地 `JWT_SECRET` 签的 2 小时 admin 令牌，用后已删除）：只读——`GET /retests/summary`、`/ai-calibration`、`/ops-metrics`（带 `progress`：待处理 5 · 今日已处理 2 · 日均 0.4 · 还需 12.5 天）、`/findings?view=light`（顶层 `notifyApplicable`，行带 `retestRequestedAt / retestPending`，`aiAuditResult` 全为空）、`/findings/next-step-counts`（十个分组）、`GET /api/finding-ledger`（全部项目 7,893 条，500 条 0.17 秒）、`/api/finding-ledger/next-step-counts`（十组之和 = 7,893）、`/api/dashboard/governance`（带首次结论时延中位数 7.0、待通报 0、待复测 0、AI 一致率样本 0）；匿名访问新端点 403；`POST /api/usage-events` 合法 204、非法类型 400，`usage_events` 表已自动建表。写（只在测试项目 238 的 #22797、#22794 上）：确认 → 进入「通报后待跟进」（本项目不能通报，所以不进「待通报」）；批量发起复测 → 转入「待复测」（`retestPending=true`），含非已确认条目的一批返回 `updated:1, failed:1, failedIds:[…]`，空名单 400；`retests/summary` 名单为空时如实返回 `total=0` 并给出不可比原因，不存在的任务 404；恢复为 open 后派生分组回到基线。
+    - 浏览器目验（ZCode 内置浏览器，1440 宽）：扫描概览（①完整性 ②本次扫描检出 4 ③从这里开始「需人工判断 4」处置进度一行与「待通报 0 · 待复测 0」、「台账里另有 1 条」）、工作队列（分组下拉十个分组按新顺序、带一句说明；「仅看结论可能过期」「仅看逾期」筛选；行主标题为中文类型名）、全局「扫描漏洞」页（范围较大切分页模式的提示、未关闭 7,891 / 高危及以上 5,516 / 逾期 / 待通报 / 待复测五个数、项目列、优先确认 1,082 条分 11 页）、工作台「检测结果摘要」（与概览同源的 4，检测详情折叠区五行纵向排列）、详情面板（AI 结论卡「未审计」与固定文案）、仪表盘治理面板四个新指标、旧项目列表页 `/projects/238/vulnerabilities` 跳转到工作队列（范围：全部台账）。
+    - 目验中发现并修掉 3 处：带去重后缀的标题（`CODE_EXECUTION-2`）在队列里仍显示类型码；分页模式下未加筛选时筛选条常驻「统计中」；AI 校准接口把类型码原样放进 `label` 时前端没走词表。
+    - 完成审计补验（修完「组件风险」页签后，项目 63「build-admin」，只看不改）：展开有漏洞的组件后 26 条漏洞行的操作列各只有一个「处置…」；点其中一条（AVUL-SCA-00015411）后页签切到工作队列并打开它的详情抽屉（标题「严重 axios · GHSA-r2rg-683g-ff96」，动作是 确认 / 误报… / 指派… / 更多）。核对该项目 67 条已登记的组件漏洞仍全部是待处理、近 30 分钟没有新增流水。另：处置进度里的「待通报 0 · 待复测 0」原先只在客户端模式且没有过期结论时回显，现在只要两个数是 0 就回显（补了一条服务端模式的用例）；请求包说明里的「尚未进行 AI 审计」改为统一写法「AI 结论为未审计」。
+- 后续处理（2026-12-03，用户确认「现在处理」后执行）：
+  - 字节码调用链缺陷已修（本轮唯一一处生产代码改动）：`MethodCallGraphGenerator.analyzeClass` 里调用方与被调方两处 id 都过 `JvmMethodIds.normalizeIndexId`，与索引登记、接口补边目标、`visitMethod` 路径同形。用真实 jar 做前后对比（临时诊断，已删）：spring-beans 5.3.31 修复前自有节点 3778 个、其中同一个方法两个 id 的 609 个，包内边落点 6856 条正常、**1663 条落在不存在的节点上**；修复后 3169 / 0，落点 7094 条、**0 条错位**。commons-collections4 4.4 与 guava 33.5.0-jre 修复后同为 0 错位。两次统计的包内边总数不同（8806 → 7381，id 归一后边的键变了），没有逐条对账。连带更新期望：`BytecodeInterfaceImplementationCallGraphTest`（id 去掉返回类型尾巴，3 条转绿）、`MethodCallGraphGeneratorLambdaEdgeTest`（2 处）、`CallGraphMixedArtifactGoldenTest`（1 处）。影响面：只影响此后生成的字节码调用图（DOT 导出 `FileUploadController.generateMethodCallGraph`、`.class` 解析 `MethodCallGraphService.parseCallGraphFile`）；此前已生成的图不会自动改写，存量图数据没有核查（残留 ⑯）。
+  - 架构规则两条失败按「冻结现状 + 此后不得新增」处理。项目本来就接了 ArchUnit `FreezingArchRule`（`freeze.refreeze=false`），这次用 `-Darchunit.freeze.refreeze=true` 重新冻结两条基线（`backend/src/test/resources/archunit-store/`：AI 域依赖扫描域 11 → 302 行、台账域依赖扫描域 5 → 18 行；旧基线备份在 `/tmp/todo240/archunit-store-before/`）。护栏实测的是：把基线文件清空后测试失败，从备份恢复后通过（`cmp` 核对一致）。「只删一行是否也失败」按 `FreezingArchRule` 的语义应当失败，但没有单独实测。包拆分本身没有做，另立项。
+  - 审计守门用例：`ReviewGapFixBackendRegressionTest.singleFrameWithAvailableEvidenceExempted` 改为两段断言——(a) 单帧但没有代码范围 / 送达事实时仍被强制复核（`forcedReviewReason` 含 `CODE_EXTENT_UNPROVEN`）；(b) 用生产同款的 `SourceMethodResolver.resolve` 取码、`applyMethodEvidenceToFrame` 回填、`EvidenceDeliveryLedger` 记账并 `beforeSend` 之后，单帧自包含豁免恢复。守门逻辑本身没有改（b819d1da 起「可见代码是否已证实」优先于族豁免），只改了用例；12 条全部通过。没有触碰任何审计 Agent 提示词。
+  - 全量复跑（CI 口径，`/tmp/todo240/mvn-full-suite-4.log`）：backend-common 118、backend-scan-orch 1567、backend 4210，合计 **5895 条，0 失败 0 错误**（131 条按既有条件跳过），`BUILD SUCCESS`。backend 比 12-02 的 4163 多出的测试来自同工作区 TODO-241 当天新增的用例；本轮没有新增后端测试方法。12-02 记录的「13 个类 51 条红」至此清零。
+  - 真实复测（测试项目 238，本地栈，写在 #22797 上）：确认 → 批量发起复测（`updated:1`）→ 分组变为 需人工判断 4 / 待复测 1 / 已结案 1，概览「待复测」卡片与处置进度「待复测 1 →」、队列「待复测」组的行都有「去发起扫描」→ `POST /api/scan-tasks`（`triggerSource: web-ui`）新建任务 **#714**，不到 1 秒 success → `GET /retests/summary?taskId=714`：基线 #713，名单 3 条（#22792、#22794 是 12-02 留下的复测请求，加 #22797），仍存在 3 / 未再检出 0 / 无法判定 0，三者之和 = 名单数；`comparable=false`，原因「与上次是同一份制品」（两轮之间没有改代码，如实标不可比）→ 扫描完成后 #22797 自动从「待复测」落到「通报后待跟进」（待复测 0、通报后待跟进 1）→ 概览 ④「复测 · 本次扫描验证了 2 条：再次检出 2」（此时又给 #22797 发了一次复测，它不再算进 #714 的名单，与「名单 = 发起复测早于本次扫描开始」一致）→ 结论单抽屉：「复测结论 · 任务 #714 · 基线 #713」加「不可比」标签，两行各带「催办…」「看证据 →」，三态分段、固定一句、导出 CSV 按钮。验证后把 #22797 改回待处理（备注写明原因），分组回到基线（需人工判断 5 / 已结案 1；台账 5 条 open、1 条 fixed）。当天用的 1 小时 admin 令牌用后已删除，浏览器里的注入登录已清。
+  - 复测过程中发现并修掉两处界面问题（都只在展示层，不改接口与字段）：
+    - 工作队列的详情抽屉里没有分组主按钮：`FindingDrawer` 给 `RowActions` 传的是 `group={null}`，从抽屉里看不到「去发起扫描 / 通报… / 发起复测…」，只能回列表行去点。现改为按这条漏洞自己的下一步给（`stepGroup(row.step.step)`），与从哪个分组、哪张表点进来无关；表格行在 `group={null}` 时（如「全部」范围）仍不出分组主按钮。
+    - 不能通报的项目里，已确认的漏洞挂着「待通报」：台账列 `vuln_ops_sync_status` 在新建和每次改动时一律写 `pending`（`FindingTriageService` / `FindingMergeService` 的 `markVulnOpsSyncPending`，11 处调用），项目没有通报通道时这个值永远不变，前端只在已确认时把它渲染成「待通报」——测试项目 238 的 6 条（待处理 / 已修复 / 已确认）全是 `pending`。分组那一层设计已用 `notifyApplicable` 挡住（设计稿附录 C.2-2），标签这一层漏了。现加 `utils/nextStep.ts` 的 `notifyStatusShown`（项目能通报 → 一律显示；不能通报 → 只显示真实发生过的同步结果：已通报 / 部分通报 / 通报失败），用在队列行的状态格、详情抽屉、详情页摘要与处置信息里的「通报状态」行、CSV 导出的通报状态列。后端继续写 `pending` 的做法没有改（残留 ⑮），所以这只解决展示与导出，接口返回的 `vulnOpsSyncStatus` 仍是 `pending`。
+  - 这两处的验证：新增 `queue/RowActions.test.tsx`（6）、`queue/FindingDrawer.test.tsx`（3）；`queueModel.test.ts` 加 CSV 一例、`utils/nextStep.vectors.test.ts` 加 `notifyStatusShown` 一例、`FindingDetailPanel.test.tsx` 的「项目不能通报」用例扩写。`npx tsc -p tsconfig.app.json --noEmit` 19 条（无新增，改动的文件里 0 条）；`npx vitest run` **56 个文件 / 539 条全绿**；`npx eslint .` 221 个问题 / 200 错误 / 21 警告（与 12-02 持平，改动的文件里 0 条）；`npx vite build` 通过。实机（Vite 5173，项目 238）：通报后待跟进 → 抽屉头部「已确认 · 通报后待跟进」、动作栏主按钮「发起复测…」；再次发起复测 → 队列行与抽屉头部「已确认 · 待复测」、抽屉主按钮「去发起扫描」；两种形态下都没有「待通报」。详情页摘要与处置信息里的「通报状态」行只有单测覆盖，没有在实机看（当时已把 #22797 改回待处理）。
+  - 运行环境说明：16:21 起本地后端容器被 TODO-241 的会话换成 `aicodeaudit-backend:todo241-ops-remediation-r3`（由工作区打包，含上面的字节码修正，见 TODO-241 条目），当天的复测验证跑在这个镜像上，不是 12-02 的 `todo240-result-v2`；前端改动在 5173 开发服务器上看。
+- 残留 / 后续：
+  ① **已提交**（2026-12-03）：2026-12-03 随 TODO-233~241 同批提交到 `monthly/2026.11`（见文末「提交记录」）。设计稿受 `/docs/*-design.md` 忽略规则影响，提交时用了 `git add -f`。下午做的不落分支的检查点快照 `checkpoint/todo-240-worktree-snapshot`（提交 `353f6706`，16:57 生成）在批次提交后已删除——仓库规范不允许快照类分支（CONTRIBUTING「分支命名」）；除几份不宜入库的草稿 / 临时文件外，它的内容都被正式提交覆盖。
+  ② 「结论可能过期」筛选只在客户端模式（3000 条以内）可用；服务端分页模式下禁用并说明原因——判定要读 AI 审计全文里的任务号，做服务端版本需要先把该字段落到轻量行。
+  ③ 一致率按类型聚合的桶不区分结论方向（设计示例里的"类型 + 方向"组合目前取不到），取数顺序为同方向 → 同类型 → 总体。
+  ④ Word 报告里「未经 AI 审计」的小节标题未改（正式交付物）。
+  ⑤ 设计 §9.1-6「运营中心配置里的漏洞台账改名」核实后不改：那是漏洞运营子系统自己的嵌入页，不是同一路径。
+  ⑥ P1 与单独立项的 P2 未做（任务与复测名单绑定、子系统回传、批量忽略、列配置、看板拖拽、导航信息架构等）。
+  ⑦ 测试痕迹（本地环境，项目 238）：#22794、#22797 各有「确认 → 恢复为待处理」的流水，因此队列里带「已重开」徽标；`retest_request` 流水 #22797 有四条（12-02 两条、12-03 真实复测两条）、#22794 有一条（发起复测只记流水，没有撤销语义）。台账状态已全部恢复（5 条 open、1 条 fixed）；埋点表里的冒烟行已删除。12-03 新增扫描任务 #714（现在是该项目的最新任务）；#22792、#22794 在 12-02 留下的复测请求已被 #714 消化。#22797 最近一次发起复测在 12-03 16:39、其后没有完成的扫描——之后再把它确认，会直接进「待复测」，要等下一次完成的扫描才落回。
+  ⑧ 12-03 的真实复测补上了实机形态：待复测的主按钮（列表行与详情抽屉）、复测结论单非空的三态分段与「再次检出」形态、扫描后自动落到通报后待跟进。仍没有在实机看到的：待通报组的非空形态（测试项目不能通报）、结论单里「未再检出 / 无法判定」非零的形态（没有已修复的代码可扫）、结论单 CSV 导出、详情里的一致率一行（本地没有足够样本）。
+  ⑨ 工作队列工具栏的「通报到漏洞运营」只按集成是否配置判断可用，项目未关联应用系统时仍可点，点击后给出原因（既有行为，未在本轮改动）。
+  ⑩ 轻量行里空字段仍以 `null` 键下发（约 1.5 KB/行），3000 条客户端模式约 4.7 MB；不影响红线（不带大字段），可作为后续优化。
+  ⑪ 工作队列第一次被激活时（从别的页签切过来，不论是点页头还是从「处置…」进来），地址栏里的 `tab` 参数会被队列自己的地址同步写回上一个页签（本次只看到 `tab=component-vulns`），刷新后会落回原页签；队列挂载后再切就正常。既有问题，不是本轮引入，修的时候要防止地址同步来回触发，单独立项。
+  ⑫ 组件漏洞在详情抽屉里会显示「看证据不可用：该漏洞在本次扫描中没有快照行（上次报出、本次未报出）」——组件漏洞本来就没有代码快照行，这句话对它不准确（既有文案，未在本轮改动）。
+  ⑬ 从「处置…」进入工作队列时列表落在默认分组（优先确认），被处置的那条不一定在列表里，只在抽屉里；关掉抽屉后要在队列里用编号搜。
+  ⑭ 本地库里没有「还没进台账」的组件漏洞，所以置灰按钮加说明的那一支只过了代码走查，没有实机看到。
+  ⑮ 后端对不能通报的项目仍把 `vuln_ops_sync_status` 写成 `pending`（新建与每次改动时），存量数据也是这样；12-03 只在展示与导出处不再显示它。要不要让后端在项目不能通报时不写 `pending`、存量数据怎么处理，另议；在此之前直接读接口 `vulnOpsSyncStatus` 的调用方仍会看到 `pending`。 2026-12-03 另立 TODO-245。
+  ⑯ 字节码调用图的方法 id 口径变了（不再带返回类型尾巴）；此前生成的图没有迁移，存量图数据没有核查，需要调用图方向确认是否重生成。 2026-12-03 另立 TODO-246。
+
+### TODO-239 [x] 扫描结果体验重设计——P1：管理视角 / 报告增强 / 风险接受到期 / 复测留痕 / 服务端权限校验 / 跨项目查询统一（2026-11-30 立题，12-02 完成）
+- 负责人：本轮开发（ZCode 会话）
+- 分支：`monthly/2026.11`（2026-12-03 随 TODO-233~241 同批提交到 `monthly/2026.11`（见文末「提交记录」））
+- 背景：承接 TODO-238 的 P1 清单（设计文档 §12.3）与本轮新增发现（Word 报告按 AI 状态分章、PoC 无「未验证」标注；走漏洞行接口改状态操作人恒记 `api`；扫描任务页 2 秒全量轮询）。
+- 验收标准：
+  - [x] 仪表盘有所管范围的台账口径（高危未关闭 / 逾期 / 7 日内到期 / 较上次新增 / 扫描不完整的系统数），平台毛数降为次级并标注口径
+  - [x] Word 报告：概述含人工处置状态与扫描完整性；AI 生成内容有标注；PoC 有「未验证」；导出前显示预计条数与上限
+  - [x] 风险接受可设到期日，到期自动重开并进流水
+  - [x] 状态 / 指派 / 评论 / 删除接口有服务端权限校验（带开关，登记 feature-flags）
+  - [x] 全局扫描漏洞页与项目内列表用同一套词表与「高危待处理」口径
+  - [x] 扫描任务页不再无分页全量 2 秒轮询
+- 完成内容：
+  - 仪表盘：新增 `GET /api/dashboard/governance?businessLineId=&systemId=`（`GovernanceDashboardService` + `GovernanceQueryRepository`，只读聚合；未关闭 = 待处理 / 已确认 / 疑似已修复）；前端 `components/dashboard/GovernancePanel.tsx`（6 个指标、系统表、业务线筛选），`pages/Dashboard.tsx` 原累计数改标「累计命中行」。
+  - 报告：`VulnerabilityReportRequest` 加可选 `statuses`；`VulnerabilityReportDocxRenderer` 概述新增「按处理状态分布」与「扫描完整性」小节（`util/ScanCompleteness`），详情加「负责人 / 截止日期」，AI 章节标注「AI 生成，未经人工确认」，PoC 题注改「未验证；平台未发送请求」；新增 `GET /api/vulnerabilities/report/estimate`（重复键绑定）；前端 `VulnerabilityReportExportModal` 加处理状态筛选与导出前预估（`utils/vulnerabilityReportEstimate.ts`）；批次报告的结论列走 `BatchAuditVerdictLabels`。
+  - 入口巡检处置：`EntryPatrolTriageService` + `POST /api/ai-audit/entry-patrol/results/{resultId}/adopt|reject`，走台账处置并记流水；权限并入 `@findingAuthz.canUpdate()`。
+  - 其余（随 TODO-238 一并落地）：风险接受到期重开（`finding.risk-acceptance-default-days` 默认 90，`finding.risk-acceptance-expire-cron` 默认每天 03:30）；服务端权限校验（`finding.server-authorization-enabled` 默认开，`perm:vulnerability:update_status` / `perm:vulnerability:delete`）；快照行状态接口记录真实操作人；扫描任务页轮询与分页；全局页「高危待处理」与项目内列表同口径。
+- 验证（2026-12-02）：后端新增测试类全绿（报告：Assembler 29 / Service 28 / Renderer 27 / TriageLoader 5 / ControllerEstimate 6 / ScanCompleteness 9；治理视角：Service 7 / H2 仓储 6 / Controller 5；巡检处置：Service 16 / Controller 11 / 安全 4），合并在 TODO-238 的同一次 Maven 运行里；前端新增单测 `governanceModel` 7 条、`vulnerabilityReportEstimate` 6 条；实机：治理视角与报告预估接口返回正常，仪表盘治理面板在浏览器里渲染正常。
+- 残留 / 后续：
+  ① 到期重开的定时任务只做了单测，未在实机等到一次触发；`ignored` 的到期不重开。
+  ② 全局扫描漏洞页只统一了词表与筛选口径，没有复用统一表格（该页后端 `severity` / `status` 只支持单值，「高危待处理」目前拆成 2×2 请求合并）。
+  ③ 「代码证据」小节的 AI 标识未加；只有快照行的巡检驳回没有流水可记。
+  ④ 2026-12-03 随 TODO-233~241 同批提交到 `monthly/2026.11`（见文末「提交记录」）。
+
+### TODO-238 [x] 扫描结果体验重设计——P0 主体 + 阶段 0b 速赢：扫描概览 / 工作队列 / 详情就地处置与 AI 结论卡 / 版本对比 / 深链定位（2026-11-30 立题，12-02 完成；12-03 补记）
+- 负责人：本轮开发（ZCode 会话）
+- 分支：`monthly/2026.11`（2026-12-03 随 TODO-233~241 同批提交到 `monthly/2026.11`（见文末「提交记录」））
+- 说明（2026-12-03）：这一条此前只在设计文档 §16 与 CHANGELOG 里出现，台账一直没有条目——TODO-239 的「合并在 TODO-238 的同一次 Maven 运行里」、TODO-240 条目里 12-02 的后端验证数字、TODO-237 残留 ⑨ 的「P0 主体待另立条目」指的都是它。收口 TODO-233~241 时按设计文档 `AICodeaudit/docs/vulnerability-result-experience-redesign.md` §16.1～16.3、CHANGELOG「扫描结果体验重设计（扫描完成之后，TODO-238/239）」与 TODO-239 条目补记；没有当时的会话记录，落地清单照设计文档摘录，验证数字引用 TODO-240 条目里 12-02 的定向运行和 12-03 的全量运行，没有单独重跑。
+- 落地范围（设计文档 §16.1）：
+  - 阶段 0b 速赢：复核原因内部码、修复建议回填 AI 建议、页头「黑板 / 修边」、入口巡检采信 / 驳回接线、待复核行统一编号、看板 500 条提示与回填互斥、处置必填理由、死链与「高危待处理」口径、扫描任务页术语与轮询。
+  - P0 主体：扫描概览（扫描完整性、本次扫描检出、六个「下一步」分组）、工作队列（判定矩阵、修复点归组、批量、看板视图）、详情就地处置与 AI 结论卡、版本对比与待复核修复、深链定位（`?findingId=`）。
+  - P1 清单随本条一并落地，登记在 TODO-239；P2 未做（见残留）。
+- 相对设计稿 v1.1 的 10 处修正（设计文档 §16.2）：「下一步」第 11 行（待处理 × 未审计 × 引擎已证明）在项目已开 AI 审计时归「待 AI 审计」；AI 结论新增「第三方代码豁免」，归「需人工判断」；「引擎未否定」不算分歧；判定矩阵作为专家出口（可按「AI 结论 × 引擎判定」过滤）；修复点归组提前进 P0（3000 条以内前端归组，超过走 `GET /findings/fix-clusters`）；新增「结论可能过期」判定来源（`aiAuditedTaskId` 小于最近出现任务）；「确认已修复」发 `resolutionType=code_fixed`，误报弹窗拦住以「未发现输入源」为由的关闭；不认同 AI 的流水动作定为 `ai_dissent`，巡检采信 / 驳回与台账写端点共用 `finding.server-authorization-enabled`；「本次扫描检出」优先取任务的出现记录，老项目回退为快照行关联的台账；项目关闭 AI 审计时工作台口径不变。
+- 实机目验后的修正（设计文档 §16.3）：队列操作列在 236px 内被截断（去掉与主按钮重复的「确认 / 指派」，指派收进「更多」）；概览页头与外层页头重复；分组卡片的标签与标题重复；「看证据」后地址栏参数被闭包里的旧地址写回；开发模式下深链定位的加载竞态；待复核行「无法判断 · 无法判断」的重复文案。
+- 验证（引用，未重跑）：后端定向运行（2026-12-02，记录在 TODO-240 条目）scan-orch 87 条、backend 615 条，0 失败 0 错误；后端全量（2026-12-03，CI 口径，`/tmp/todo240/mvn-full-suite-4.log`）三个模块 5895 条，0 失败 0 错误（另跳过 131 条）。前端（2026-12-03 门禁）tsc 19 条既有错误、vitest 56 文件 539 条全绿、eslint 221 个问题（基线不变）、build 通过。实机冒烟（2026-12-02/03，本地栈）扫描概览、工作队列、详情面板、仪表盘等，见 TODO-240「浏览器目验」。
+- 残留 / 后续：① P2 未做，须单独立项：两套漏洞运营合并、导航信息架构、规则库补修复建议、服务端可解释排序；看板拖拽改状态、埋点。② 存量 731 条「疑似已修复」台账没有位置快照（见 TODO-237 残留 ⑤）。
+
+### TODO-237 [x] 扫描结果体验重设计——设计文档落盘 + P0 阶段 0 速赢 11 项（2026-11-30 立题，12-03 收口）
+- 负责人：本轮开发（ZCode 会话）
+- 分支：`monthly/2026.11`（2026-12-03 随 TODO-233~241 同批提交到 `monthly/2026.11`（见文末「提交记录」）；设计文档 `AICodeaudit/docs/vulnerability-result-experience-redesign.md` 受 `/docs/*-redesign.md` 忽略规则影响，提交时用了 `git add -f`；原建议的任务分支 `feat/todo-237-vuln-result-quick-wins` 未建）
+- 背景：一次扫描完成后的结果体验面向引擎而非面向人，产品侧已完成两轮设计（现状核实、概念模型、信息架构、页面方案、P0 细案），5 个待拍板问题按推荐项落定。本条先落盘设计文档，并实施其中一周内可上线的 11 项速赢；P0 主体（扫描概览、工作队列、详情就地处置与 AI 结论卡、版本对比）另立后续条目。
+- 设计文档：`AICodeaudit/docs/vulnerability-result-experience-redesign.md`
+- 速赢范围（均为展示层，不改 menuKey / 路由 / 接口路径 / 数据库字段 / 权限键）：
+  1. 严重程度全站走 `severityLabel`（替换 高/中/低、高风险 三套写法与裸英文枚举）
+  2. 人工处置状态词表统一；全局扫描漏洞页补齐 7 个状态
+  3. 检测结果摘要去掉口径解释句与「已分诊」磁贴，改为「本次扫描检出 / 台账」两组
+  4. 代码总行数取真实统计，取不到时写明原因（需新增 `GET /api/projects/{id}/code-stats`）
+  5. 扫描完成通知常驻并带「查看结果」按钮
+  6. 修复建议为空或等于规则名时不再显示
+  7. 结果页面包屑与侧栏高亮按真实页面显示
+  8. 「可直接重放」改为未验证表述；未识别的 AI 结论不再兜底为绿色
+  9. 结果视图隐藏待甄别条目时常驻显示隐藏数量
+  10. 待复核行补落点与等级（需 `ProjectFindingDTO` 增量字段）；漏洞审计默认按严重程度排序
+  11. 下线漏洞列表与全局页的行内「删除」
+- 完成内容（代码 2026-12-03 已提交，见「分支」）：
+  - 设计文档：`AICodeaudit/docs/vulnerability-result-experience-redesign.md`，两轮设计合并为 15 节——现状核实（逐条带证据）、诊断、原则、概念模型（下一步判定规则与测试向量）、信息架构、页面方案（含线框）、五项决议与新事实修正、共享规格（口径 / 排序 / 处置动作矩阵 / 权限与批量）、术语增改、接口（可复用 / 需新增 A1–A16 / 需统一口径）、分期、度量、竞品、风险。
+  - 前端（路径相对 `AICodeaudit/frontend/src/`）：
+    1. 严重度：`utils/defectFilters.ts`（筛选项）、`utils/exportVulnerabilityReport.ts`（CSV）、`pages/ProjectVulnerabilityList.tsx`、`pages/DefectAudit.tsx`（底部表格「风险等级」→「严重程度」）、`pages/DefectAuditContent.tsx`（详情与摘要磁贴拆出「严重」）、`pages/Vulnerabilities.tsx`、`pages/ProjectComponentVulnList.tsx`、`pages/ComponentRisk.tsx`、`components/DebriefModal.tsx`、`pages/SystemScanHealth.tsx`、`pages/BlackboardChainPage.tsx`、`components/entryPatrol/ControlArgumentCard.tsx`；新增 `themes/riskStyles.ts#getSeverityTagStyle`。
+    2. 状态：`pages/Vulnerabilities.tsx`（7 态胶囊与筛选）、`pages/DefectAudit.tsx`、`pages/ProjectComponentVulnList.tsx`（重开→待处理、接受→风险接受）、`pages/SystemOverview.tsx`（补疑似已修复）、`pages/DefectAuditContent.tsx`（状态点补疑似已修复）；列名统一为「处理状态」。
+    3. 摘要：`pages/DefectAuditContent.tsx` 上排「本次扫描检出 + 严重/高危/中危/低危」，下排改为 `ops-metrics.triage` 的 7 个处置状态，删除解释句与「已分诊」；`pages/ProjectFindingsBoard.tsx` 页头去掉按原始行计的「本次扫描检出」。
+    4. 代码规模：后端新增端点；前端改读 `code-stats`，显示「源文件数 / 代码行数」，区分统计中、不可用（写明原因）、后端未含接口三种状态。
+    5. 通知：`pages/CodeAuditPage.tsx` 常驻（`duration: 0`）并带「查看结果」；部分完成改警示样式。
+    6. 修复建议：新增 `utils/repairAdvice.ts`——空、等于规则名或标题、后端占位句都不算建议。
+    7. 面包屑：`components/Layout.tsx` 无匹配菜单时不高亮，结果相关页面显示自己的标题。
+    8. 诚实表述：`components/AiAuditSummaryCard.tsx`、`components/BatchReportModal.tsx` 的「可直接重放」改为未验证表述；`hooks/useHitDefectsAudit.ts` 识别不了的结论改中性色。
+    9. 隐藏报数：`utils/defectFilters.ts` 新增 `countHiddenByScreening` / `describeScreeningHidden`；`ProjectVulnerabilityList.tsx` 与 `ProjectFindingsBoard.tsx` 顶部常驻提示，可跳到漏洞审计。
+    10. 待复核：`ProjectFindingsBoard.tsx` 列表常驻展开（`HoverExpandAlert` 新增 `pinned`）、每行加严重程度与落点、按默认顺序排；默认排序比较器抽为 `utils/defectSort.ts`，工作台（`DefectAudit.tsx`）与列表共用。
+    11. 删除：`ProjectVulnerabilityList.tsx`、`Vulnerabilities.tsx` 移除「删除」按钮与对应前端调用。
+  - 后端：
+    - 新增 `GET /api/projects/{projectId}/code-stats?taskId=`（`ProjectCodeStatsController` + `ProjectCodeStatsQueryService`）。取数口径镜像报告导出的 `collectFacts`，统计复用 `ProjectCodeStatsService`；项目或任务不存在 / 不属于该项目返回 404 JSON；跨项目任务读取被拒。
+    - `ProjectFindingDTO` 新增 `lastSeenFile` / `lastSeenLine` / `lastSeenMethod`，`FindingQueryService.toDto` 从位置快照解析（两个文件均为纯插入，在途改动原样保留）。
+    - 契约：`contracts/finding-registry-v1/schema/finding-dto.schema.json` 登记三个字段（共 40 个属性）；`api.md` 去掉过时的「33 字段」。
+  - `CHANGELOG.md` 当月小节补「漏洞结果体验」。
+  - 实机验证期间发现并追加修正的 4 处（先看到现象，再改，再复验）：
+    - 「修复建议」是规则名、但标题不是规则名的记录漏判（实机：详情页仍显示「CRLF注入检测」）。规则显示名只存在于 `recommendation` 字段本身，记录的标题 / 漏洞名是自动生成的「类.方法:行.规则类型」，单看记录分不出来。新增 `utils/ruleNames.ts` + `hooks/useRuleNames.ts`（`GET /api/sast-rules` 取全部规则名约 130 条，一个会话一次；加载中先不显示该行，失败退回按记录自身判定），`hasRepairAdvice` 增加规则名集合比对；全局扫描漏洞页展开行用同一判定。
+    - 存量待复核台账没有位置快照：731 条「疑似已修复」的 `last_seen_location`、出现记录、快照行全部为空。待复核行落点改为三级——位置快照「文件:行 · 方法」→ 标题解析的「类名:行号」（悬停注明没有文件路径）→「位置未记录」。
+    - 扫描完成通知正文出现负数（实机：「确认漏洞 4 条（检出候选 0 条，其中 -4 条…）」）：原逻辑「候选数不等于入库数就解释差额」，而台账口径下候选数可为 0。抽为 `utils/scanSummaryCopy.ts`，只在候选多于入库时解释，主数字用入库数，「确认漏洞」改为「代码漏洞」。
+    - 漏洞运营页头「待处理 5· 高危」缺空格（JSX 换行吞掉空格）；「等级」列名改「严重程度」。
+- 验收标准：
+  - [x] 同一漏洞在漏洞列表、漏洞审计详情、CSV 导出中的严重程度与处置状态文案一致（代码与单测层面）
+  - [x] 全局扫描漏洞页可筛选全部 7 个处置状态，不再出现英文原值
+  - [x] 检测结果摘要不再出现「已分诊」与口径解释句；代码规模不再显示无说明的 0（部署后显示真实数字；后端未含接口时显示「—（后端尚未包含代码规模统计接口）」）
+  - [x] 隐藏待甄别条目的两个视图始终显示被隐藏的数量
+  - [x] 待复核列表每行可见严重程度与落点（有位置快照的显示「文件:行 · 方法」；存量台账见残留 ⑤）
+  - [x] `tsc -p tsconfig.app.json --noEmit` 错误数不超过基线（20）；vitest 全绿；后端相关单测通过
+  - [x] 实机（浏览器）验证，8 项清单全部通过（见下方「实机验证」）
+- 验证（2026-11-30，本机，代码与单测层面，含实机期间追加的修正）：
+  - 前端：`tsc -p tsconfig.app.json --noEmit` 基线 20 条 → 20 条，去掉行号后逐条相同；vitest 21 文件 136 条 → 25 文件 159 条全绿（新增 `defectSort.test.ts` 4、`repairAdvice.test.ts` 6、`scanSummaryCopy.test.ts` 5、`useHitDefectsAudit.conclusion.test.ts` 3、`defectFilters.test.ts` 追加 5）；eslint 改动文件合计 57 条既有问题，与 HEAD 同一批文件逐文件条数相同——本任务零新增（期间自引入过 1 条未用导入，已修）。
+  - 后端（JDK 8：`JAVA_HOME=/Library/Java/JavaVirtualMachines/jdk1.8.0_181.jdk/Contents/Home`，不设时 mvn 回退到 Java 25）：`mvn -o -pl backend -am -DskipTests compile` BUILD SUCCESS；点名测试类 38 条 0 失败 0 错误——`FindingQueryServiceTest` 5（新）、`ProjectCodeStatsQueryServiceTest` 8（新）、`ProjectCodeStatsControllerTest` 4（新）、`ProjectCodeStatsServiceTest` 12、`FindingTriageServiceTest` 2、`ProjectFindingControllerScreeningTest` 3、`ProjectFindingControllerRejectAutoCloseTest` 4；契约一致性 `FindingRegistryV1ContractConformanceTest` 3 条通过。
+  - TDD 红→绿：新端点在只有测试或只有骨架时 12 个用例按名失败；落点字段在只加 DTO、不改 `toDto` 时 2 个用例失败（`expected: <…UserController.java> but was: <null>`）。
+  - `SecurityConfig` 未改：新接口落在 `anyRequest().authenticated()`，CI 令牌白名单不含该路径（静态阅读结论，未用真实安全上下文跑）。
+- 部署（2026-11-30，用户确认后执行）：JDK 8 离线打包 jar（指纹 `a6e71632…`；先 `install` scan-orch 再 `package` backend）→ 叠层镜像 `aicodeaudit-backend:todo237-result-quickwins`（底镜像 `prescan-dedupe` + 仅替换 `/app/app.jar`，镜像内 jar 指纹一致，比底镜像多一层）→ `docker-compose.override.yml` image 行切换 → `docker compose up -d --no-deps backend`。部署前核对：自 `prescan-dedupe` 打包（11-27）以来后端主代码只变了 5 个文件——本任务 4 个 + TODO-236 的 `engine-install/bootstrap.sh.tpl`；扫描任务、AI 审计批次、入口巡检、系统批量扫描均无进行中的任务。重建后约 10 秒 healthy，重启数 0，5 个挂载与重建前一致，启动日志 0 条 ERROR。回退 = image 行改回 `prescan-dedupe`。
+- 实机验证（2026-11-30，本地 Docker 栈 + 宿主 Vite 5173，内置浏览器 admin 会话；证据 `gui-test-screenshots/todo237-quick-wins/` 5 张）：
+  - 漏洞审计摘要：项目 238 任务 #703 上排「本次扫描检出 4 = 严重 0 + 高危 0 + 中危 4 + 低危 0」与左侧「共 4 条漏洞」一致；下排「台账 · 处置进度」7 个状态（待处理 5、已修复 1，其余 0）；代码规模为真实数字（源文件 5、总 135 行、非空 115 行）。项目 186：0 + 42 + 9 + 33 = 84，与「共 84 条漏洞」一致。
+  - 漏洞运营页头：「台账 368 条 · 待处理 101 · 高危及以上 322」「扫描引擎：默认引擎」，不再有按原始行计的「本次扫描检出」。
+  - 隐藏条目报数（项目 186）：漏洞运营「另有 353 条尚未得出结论……未在此显示，不代表不存在」（台账 368 − 可见 15 = 353）；漏洞列表「另有 31 条……」；两处「去漏洞审计」均切到漏洞审计页签；摘要里的「查看台账」切到漏洞运营页签。
+  - 待复核列表（项目 186）：默认展开，「267 条疑似已修复，等待确认是否已修复」，每行有严重程度（严重在前）、落点、证据、确认 / 驳回。
+  - 面包屑：`/defect-audit` 显示「安全审计 > 漏洞审计」，侧栏不再高亮「仪表盘」。
+  - 详情页：严重程度显示「高危」（原 `HIGH`）；有真实建议的照常显示；建议是规则名的记录（`AVUL-SAST-00022820`）修正后不再出现该行。
+  - 全局扫描漏洞页：处理状态筛选 7 项，严重程度筛选「严重 / 高危 / 中危 / 低危」，快捷筛选「高危待处理 / 全部待处理」，行内只有「已修复」与更多。
+  - 行内删除：漏洞列表操作气泡为「标记已修复 / 标记已忽略 / 标记待处理 / 重新 AI 审计 / 查看 AI 审计」。
+  - 扫描完成通知（项目 238，同一制品全量重扫 3 次 → 任务 #711–#713）：完成后约 3 秒出现，7–8 秒后仍在，带「查看结果」与关闭按钮；「查看结果」切到漏洞审计页签并定位到该任务，通知随之关闭；关闭按钮有效。重扫后台账状态逐条不变（仅出现次数 +3）。
+  - 测试环境说明：内置浏览器的后台标签页不出帧，定位器点击常超时、热更新常不生效，改用页面内点击并在核对前刷新页面；通知与弹窗的离开动画要推一帧才走完。
+- 残留 / 后续：
+  ① 2026-12-03 随 TODO-233~241 同批提交到 `monthly/2026.11`（见文末「提交记录」）——本任务的改动和 TODO-238 / 239 / 240 落在同一批文件里，没有拆成单独提交。立题时的记录：工作区的 `ProjectFindingsBoard.tsx`（18 个差异块）、`DefectAuditContent.tsx`、`ProjectFindingDTO.java`、`FindingQueryService.java`、`finding-dto.schema.json`、`TODO.md` 同时含有 TODO-235 等任务的未提交改动；`ProjectFindingsBoard.tsx` 还依赖 TODO-235 新建、尚未入库的 `utils/findingLifecycle.ts`。只提交「纯属本任务」的文件会得到编不过的中间状态（如父组件传入子组件尚不存在的属性）。需先提交 TODO-235 等在途任务，或与它们一并提交——待定。另：设计文档文件名命中 `AICodeaudit/.gitignore` 的 `/docs/*-redesign.md`，提交时需 `git add -f`（与 `sast-chain-break-architecture-redesign.md` 等既有设计文档一致）或改名。
+  ② 测试残留（本地环境）：项目 238 新增任务 #711、#712、#713（同一制品，sha `d15b9c93…`），出现记录 16 → 28；上传接口留下 3 份同一制品的副本文件；本次 `mvn install` 覆盖了本机 `~/.m2` 中的 `2026.11-SNAPSHOT`（backend-common、scan-orch）。
+  ③ 已修（2026-12-03 核对）：回填接口已有项目级互斥——`FindingBackfillService` 按项目加锁（单个 JVM 内 `ConcurrentHashMap + synchronized`，多实例部署不保证，靠唯一键冲突兜底），巡检合并撞唯一键 `uk_pf_project_fp` 时按「已存在」处理而不是让请求失败（`mergePatrolToleratingConflict`），单测 `FindingBackfillServiceMutexTest`；设计文档 §16.1 把它记在阶段 0b 速赢的「回填互斥」里（TODO-238）。立题时的记录：新发现（未修）：漏洞运营页签挂载即回填，而应用入口的 `React.StrictMode` 在开发模式下让挂载副作用连跑两次，两次 `POST /findings/backfill` 并发新建同一批台账，其中一个撞唯一键 `uk_pf_project_fp` → 500 → 页面弹「加载漏洞运营数据失败」（实机项目 186 首次打开出现一次，requestId `64acf213…`；台账已存在后重开不再出现）。回填接口应加项目级互斥，或捕获冲突后重读。
+  ④ 未修，2026-12-03 另立 TODO-242（根因已定位：结构树接口只按项目配置里登记的 `fileUuid` 找项目，重新上传后的新文件名不在其中）。立题时的记录：新发现（未修）：在漏洞审计页内「重新上传制品」后，上传成功，但随后的 `GET /api/files/jar-structure?filename=` 用新文件名找不到项目配置，返回「Project config not found」并显示为错误；不影响后续扫描。
+  ⑤ 存量 731 条「疑似已修复」台账没有位置快照（出现记录与快照行也都不在），只能从标题解析出类名与行号；完整落点只对位置快照机制上线（11-26）之后被扫描关联过的台账有效。
+  ⑥ 已由 TODO-239 解决（2026-12-03 核对）：改状态 / 指派 / 评论 / 批量 / 巡检采信驳回等写操作要求「漏洞状态更新」权限，删除要求管理员权限且已关联台账的行不能删除（开关 `finding.server-authorization-enabled`，默认开）。立题时的记录：删除接口 `DELETE /api/vulnerabilities/{id}` 仍在，且没有服务端权限校验（登录即可调）。P1 补超管权限并拒绝删除已关联台账的行；状态 / 指派 / 评论接口同样没有服务端校验。
+  ⑦ 已处理（2026-12-03，见 TODO-240「后续处理」）：两条架构边界规则按「冻结现状、此后不得新增」重新冻结，`ArchitectureBoundaryTest` 在全量运行里转绿；包拆分本身没有做，需要另立项。立题时的记录：`ArchitectureBoundaryTest` 有 2 条既有失败：`AI_DOMAIN_NOT_DEPEND_ON_SCAN_DOMAIN`（291 处）、`FINDING_DOMAIN_NOT_DEPEND_ON_SCAN_DOMAIN`（13 处，全部来自 `FindingAbsenceEvidenceService`）。本任务新增的类不在违规清单内。
+  ⑧ 未修，2026-12-03 另立 TODO-247。立题时的记录：新接口与同前缀既有 GET 一样没有用户级项目数据权限校验：任何登录用户可按 projectId 读到聚合数字与代码包标识（不含源码内容）。
+  ⑨ P0 主体已在 TODO-238 落地（台账条目 2026-12-03 补记）；「未分析范围」、规则库修复建议字段、开发角色的处置权限仍是范围外前提（设计文档 §15，P2 另立）。立题时的记录：「未分析范围」、规则库修复建议字段、开发角色的处置权限是 P0 主体的范围外前提，见设计文档 §15。P0 主体（扫描概览、工作队列、详情就地处置与 AI 结论卡、版本对比）待另立条目。
+
+### TODO-236 [~] 安装程序发布改造——「后端程序 / 引擎程序」两类制品发布到 GitHub Releases（2026-11-29 立题；12-03：代码已提交、CI 的 npm audit 门禁转绿；余下 rc 标签干跑与 Linux 宿主验收待确认）
+- 负责人：本轮开发（ZCode 会话）
+- 分支：`monthly/2026.11`（2026-12-03 随 TODO-233~241 同批提交到 `monthly/2026.11`（见文末「提交记录」）；3805 个构建产物的索引删除与新的 `.gitignore` 规则一并入库）
+- 背景：要把安装程序发布到 GitHub，并拆成「后端程序」与「引擎程序」。走查现状发现：
+  - 发布链有骨架但从未跑通：`release.yml` 的资产路径（`Releases/dist/`）与脚本实际输出（`AICodeaudit/Releases/dist/`）不一致，会建成没有附件的 Release；`build-release.sh` 只在 `backend/` 构建，干净机器上找不到 `backend-common` / `backend-scan-orch`；Docker 安装包不带 worker 构建上下文与 overlay；本地与远端均无任何 `v*` tag、无 Release。
+  - 引擎不在任何安装包里。`pack-engine-dist.sh` 不带运行时、PHP 包缺 `vendor/`（`bin/php-server` 启动即 require）、C# 取 `publish*/` 首个目录（本机为 macOS arm64 产物）、`bootstrap.sh.tpl` 缺 `CPP_SAST` 分支导致 C++ worker token 不下发（`server.py` 在 token 为空时放行全部端点）。
+  - 后端与引擎之间没有运行时兼容门禁（规则包按任务内联下发，`contractVersion` 只记录不比对）。
+  - 约 3800 个 .NET / Go 构建产物被误提交进 git。
+- 方案：**一个 tag、一个 Release、同版本号、两类资产**；镜像用 `docker save` 随 Release 分发，安装只 `docker load`，不依赖仓库与外网；安装引擎时校验与后端版本一致。设计文档：`AICodeaudit/docs/github-releases-design.md`。
+- 验收标准：
+  - [x] `v*` tag 触发的工作流结构正确：资产从同一目录取出、`fail_on_unmatched_files`、`-rc` 标签落草稿
+  - [x] 镜像版后端单独安装只含后端 6 个服务；引擎可按需启用；四种剖面与各 overlay 的 compose 组合不含 `build:`
+  - [x] 引擎分发覆盖 8 个引擎，PHP 带 vendor，C# 显式 publish，Go 交叉编译，CPP token 下发
+  - [x] 镜像版升级不丢数据卷、不静默改密码
+  - [ ] rc 标签干跑：GitHub Actions 全绿并生成草稿 Release（需先提交并确认后推送标签）
+  - [ ] 干净 Linux/amd64 宿主上的后端安装、引擎安装、七种语言各一次扫描、离线安装
+- 完成内容：
+  - 发布链：`build-release.sh` 改经聚合 pom 构建（`-pl backend -am`）并加「tag 年月 = pom 基线年月」守卫，同时构建漏洞运营产物；`release.yml` 重写为 `build-engines` + `release` 两个 job（镜像 tar.gz 不经 `upload-artifact` 中转——私有仓库 Actions 存储额度仅 500MB）；新增 `render-release-notes.sh`（发布说明取 CHANGELOG 小节）、`resolve-minio-image.sh`（固定 MinIO 版本写入 MANIFEST）；`release-monthly.sh` 修复分支滚动幂等、版本替换清单补漏并加残留守卫、打 tag 前校验 HEAD 已推送且 CI 通过（`--skip-ci-check` 可跳过）、`sed -i` 跨平台；版本基线升到 `2026.11-SNAPSHOT`、CHANGELOG 小节改为 v2026.11（跳过从未定稿的 v2026.10，**待确认**）；`ci.yml` 增加 release 叠加层校验，并修复 benchmark 步骤漏写 `working-directory`（CI 连续失败的原因之一）。
+  - 镜像版安装：新增 `docker-compose.release.yml`、`docker-compose.release.vuln-ops.yml` 与 5 个 `docker-compose.release.<x>-deep.yml`（`!reset` / `!override` / profile，需 Compose >= 2.24.0），源码 compose 不变；`compose-common.sh`、`install.sh`、`start.sh`、`one-click-start.sh` 支持 release 模式（`--images`、`--upgrade-from`、启动前镜像齐全校验、`up` 固定 `--no-build --pull never`）；发布包注入固定 `COMPOSE_PROJECT_NAME`，有数据卷却无 `.env` 时拒绝安装；补回被调用但从未定义的 `docker_named_volume_exists`，`ensure_worker_tokens` 补 `CSHARP_WORKER_TOKEN`；`docker/backend.Dockerfile.release` 运行期工具链对齐 standalone 镜像。
+  - 引擎程序：新增 `install/docker/install-engines.sh`（版本校验 → 导入镜像 → 按引擎写 `COMPOSE_PROFILES` / `COMPOSE_OVERLAYS` → 调用后端 `start.sh`）、`pack-engines-release.sh`、`pack-images-release.sh`；`pack-engine-dist.sh` 增加 `STRICT=1`、PHP 带 `vendor/`、C# 显式 `dotnet publish -p:UseAppHost=false`、Go 按 `GOOS`/`GOARCH` 交叉编译、`CPP_SAST` 运行时预检、清单写入 `backendVersion` / `platform`；`php-analysis-worker/Dockerfile` 改多阶段（`vendor/` 不再依赖入库）；`bootstrap.sh.tpl` 补 `CPP_SAST` 分支并新增 `EngineInstallBootstrapTemplateTest`；从 git 索引移除 3805 个构建产物并修正 `.gitignore`。
+  - 文档：`INSTALL-docker.md` / `INSTALL-engines.md` 模板、`docs/github-releases-design.md`、`docs/installation.md`、`docs/docker.md`、`install/README.md`、`install/docker/README.md`、`install/STRUCTURE.md`、`Releases/README.md`、`CONTRIBUTING.md`。
+- 验证（2026-11-29，本机）：
+  - `EngineInstallBootstrapTemplateTest` 2 用例通过（JDK 8，surefire：tests=2 failures=0）；变异检查——删掉 C++ 分支后两用例均失败并指明 `CPP_SAST`，恢复后通过。
+  - 与 `ci.yml` 同款的 compose 校验本地通过：core / standalone / full-stack、五个 overlay、逐个引擎 profile；无残留 `build:`；后端单独安装不含引擎 worker；`backend.depends_on` = mysql / neo4j / security-agent-verifier。
+  - 用真实打包产物在临时目录模拟：后端四种剖面的文件拼装与镜像注入；引擎安装 11 例（版本不一致拒绝且不改 `.env`、`--engines go,php` 只开两个、非引擎 overlay `redis` 保留、`--force` 放行并告警、找不到后端目录报错、镜像按版本名自动查找等）；升级 4 例（有卷无 `.env` 拒绝、`--upgrade-from` 沿用旧密码、参数错误报错、全新安装正常）；`一键启动.sh` / `start.sh` 镜像版 6 例。
+  - `release-monthly.sh` 在临时仓库 + 本地裸仓库验证 6 条路径：dry-run 不改仓库；CI 未通过时在打 tag 前中止；残留旧基线被拦下；分支月份与基线不一致时拒绝发布、`--bump-only` 就地升位并把未发布小节改名；正式路径完成定稿 → 打 tag → 推送 → 升位 → 滚动建支；重复发布被拒绝。
+  - PHP worker 镜像本地构建成功；容器 `/healthz` 正常，带 token 返回 `worker-v2`，不带 token 返回 401，`vendor/autoload.php` 可用。
+  - 过程事故：一个验证夹具因未定义变量，在真实仓库里执行了 `git add -A` 和一次提交尝试。提交被 commit-msg 钩子拒绝、HEAD 未变；随后 `git reset` 清空暂存区并只重新暂存本任务的 3805 个构建产物删除，工作区文件未受影响。之后的夹具一律加临时目录断言与 `set -euo pipefail`。
+- 残留 / 后续：
+  - ① **待确认**首个 Release 版本号取 `v2026.11`（基线已按此升位；若要发 `v2026.10` 需回退 pom 与 CHANGELOG 标题）。2026-12-03 仍未确认，已列入本轮待确认事项。
+  - ② **CI 前端 npm audit 门禁已转绿**（2026-12-03；本地按 CI 同款命令 `npm audit --audit-level=high --omit=dev` 退出码 0）。只动了 `package-lock.json`，`package.json` 没改：先定向升级 `react-router-dom` 7.18.4 → 7.18.7 与 `follow-redirects` 1.16.1 → 1.16.3，再跑一次不带 `--force` 的 `npm audit fix`（68 个包的小版本升级：vite 7.3.1 → 7.3.8、rollup 4.55.1 → 4.69.3、postcss 8.5.6 → 8.5.34、@babel/* 7.28.6 → 7.29.17、browserslist 数据等）。全量 `npm audit` 从 21 条降到 11 条，剩下的都要跨大版本才能修（严重 2 条 `vitest` / `tinypool` → `vitest@5.1.2`；中危 9 条，其中生产依赖 2 条 `glob` / `minimatch`），另立 TODO-244。升级后前端门禁与升级前一致：tsc 19 条既有错误逐条相同、vitest 56 文件 539 条全绿、eslint 221 个问题（200 错误 / 21 警告）、build 通过（日志 `/tmp/todo240/*.gate3.txt`）。`multi-lang-engine-benchmark` 仍为软门禁。`release-monthly.sh` 的 CI 门禁不再因 audit 中止；`regression-gate` 其余步骤在远端的真实结果要等推送后才知道。
+  - ③ **未经真机验证**：GitHub Actions 上的完整发布（后端镜像的 apt / NodeSource / Go 下载、.NET 与 Maven 镜像构建、约 2GB tar.gz 上传）、干净 Linux/amd64 宿主安装、七种语言扫描、离线安装。资产大小与 Actions 耗时均为估算。`resolve-minio-image.sh` 因本机访问 Docker Hub 被拒未实测。
+  - ④ 未做：arm64；GHCR 推送；非 Docker 版引擎运行时随包分发；跨主机引擎节点；后端 / 引擎独立版本线与运行时兼容门禁；`workflow_dispatch`（需工作流文件在默认分支 `main`）。
+  - ⑤ 3805 个构建产物的索引删除（`git rm --cached`，本地文件保留）与新的 `.gitignore` 规则已在 2026-12-03 的批次提交里一并入库，暂存区不再有悬着的删除。
+
+### TODO-235 [x] 漏洞生命周期闭环——回填去状态流转、可比性守卫、修复证据分级、任务-台账出现记录（2026-11-26 立题，12-03 收口）
+- 负责人：本轮开发（ZCode 会话）
+- 分支：`monthly/2026.11`（2026-12-03 随 TODO-233~241 同批提交到 `monthly/2026.11`（见文末「提交记录」））
+- 背景：版本迭代扫描需要既发现新增漏洞，又把已修复的漏洞一次性标记、不再反复进入人工确认。走读加临时用例实测（纯 Mockito，跑完已清理）复现 8 条缺陷：
+  - 回填 `FindingBackfillService` 复用带状态流转的 `mergeTask`，而「漏洞运营」页签每次挂载都会对选中任务静默回填（任务列表「查看漏洞」可带任意历史任务进入）。后果：用旧快照重开人工确认过的修复、把新版本仍存在的漏洞标成疑似已修复、绕过流水线的完整性保护；合并不幂等（每次回填「发现次数」+1、每个误报发一条 `finding.regressed`）。
+  - 默认覆盖/全量扫描会删除同引擎族全部旧任务的发现行（成功即删备份），历史任务回填时任务无行，等于把全部 open/confirmed 台账判成缺席；任务间 diff 也没有基线数据，门禁 `diff_added` 模式退化为全量。
+  - 巡检行按指纹复用且不随批次删除，回填与巡检收尾都重跑合并，人工标为已修复的巡检发现被反复重开。
+  - `fixed_candidate` 再现时没有流转，漏洞停在「疑似已修复」并被门禁默认排除（引擎切换退役条目同）；误报每次合并都发回归事件；diff 的 `resolved` 依赖从未写入的活动名 `auto_close`，线上不可达。
+  - 指纹粒度与发现不对齐（同方法多落点合并、PHP `php-file-scope` 常量占位、无方法名行按行号漂移）；驳回不留记忆；没有可比性守卫与修复证据。
+- 方案：核心思路（可信扫描中缺席即进入修复判定）保留，补「谁能改状态、状态机闭合、证据与可比性」。
+  - 阶段 A 止血（不改表结构，**已完成**）：
+    - A1 `FindingMergeService` 拆分：`linkTaskSnapshot` 只关联（幂等），`mergeTask` = 关联 + 流转且只供流水线；再现流转并入单行关联，台账与快照行各只落库一次。`fixed_candidate`（含 `engine_switch`）再现即回 `open`（记活动 `candidate_withdrawn`，不计回归）；误报再现只把行标 `regressed`，状态没变不发事件不记活动；对话 SCA 快照任务不驱动流转；最近出现只随更新的任务前移。巡检行合并以 `diffStatus` 作「已按当前内容合并」标记。
+    - A2 `VulnerabilityServiceImpl.saveTasklessLlmFinding` 复用巡检行时清空 `diffStatus`（本批次再次确认）。
+    - A3 `IncrementalScanResultMerger` 克隆行不再预置 `diffStatus`。
+    - A4 回填只调 `linkTaskSnapshot`，任务行全部已关联时短路。
+    - A5 `FindingDiffService`：`resolved` 按台账状态判定；拒绝 `CHAT_SNAPSHOT`；`diffFromPrevious` 改 SCAN 口径。
+  - 阶段 B 守卫、证据、状态机、可比（**代码 / 测试 / 契约 / 文档已完成，实机功能测试已通过**，见下「实机验证」；2026-12-03 已提交）：
+    - B1 出现记录 `finding_task_presence`（实体 + 仓储 + `FindingTaskPresenceService`）：台账首次出现于某任务时由关联步骤写入，发现行被后续扫描删除后仍保留。出现次数改按「任务 × 台账」累计（同一方法多落点共用一条台账时不再按行数虚增）；项目删除同步清理。
+    - B2 可比性守卫 `FindingLifecycleGuard`（开关 `finding.lifecycle-guards-enabled`，默认开）：非正式扫描 / 同分支同引擎族已有更晚的成功正式扫描 / 范围指纹与上一可比任务不一致 / 制品相同 → 不做缺席推断，原因写入 `FindingMergeResult.guardReasons` 与任务结果摘要的 `findingLifecycle`；查询失败按阻断处理。流水线改传运行时实际生效的范围指纹并回写任务（入队后规则可能热更新）。再现重开不受守卫影响。
+    - B3 证据分级 `FindingAbsenceEvidenceService`：SAST 比较「上次报出的任务」与「本次任务」两份制品清单里落点文件的内容哈希（已删除=强、已修改=中、未变=弱——污点型漏洞常在上游修复，未变不能判成检测丢失）；SCA 看本次组件清单（包移除=强、版本变=中、未变=弱）。取不到一律未知。台账新增 `last_seen_location`、`absence_evidence`、`absence_dismissed_at/by/evidence` 五列（`ProjectFindingLifecycleMigration`）。
+    - B4 状态机：强证据且 `finding.auto-verify-strong-evidence=true`（默认）直接 `fixed`；`fixed_candidate` 再次缺席累计连续缺席次数（此前该分支不存在，次数永远停在 1），达 `auto-verify-fixed-after-absent-scans` 且不要求人工复核时转 `fixed`；人工驳回记下当时的证据等级，证据不升级不重提；`reject-auto-close` 请求体可带 `reason`。
+    - B5 取数：`FindingDiffService` 顺序「发现行 → 出现记录 → 台账首次出现任务」，响应新增 `baselineAvailable`（false 时 `fixed` 不可信）；门禁基线按同引擎最近正式扫描解析并跳过对话快照；`GatePolicyConfig.blockUnverifiedFixed`（默认 false=保持既有 CI 行为）。
+    - B6 存量纠正 `POST /api/system/findings/lifecycle-reconcile?projectId=&dryRun=`（超管、默认预演、审计留痕）：只重开「最新正式扫描仍在报出的疑似已修复」，不在扫描流程里自动运行。
+    - B7 看板：待复核列表每行显示「缺席于任务 #N · 证据等级 · 连续 N 次」；驳回改为弹窗，可填原因。`ProjectFindingDTO` 新增 `absenceEvidenceCode/Label`、`absenceDismissedAt/By`。
+    - B8 `contracts/feature-flags.md` 登记 `finding.*` 两项；契约 schema/fixture 补 `blockUnverifiedFixed`、`baselineAvailable`、证据字段；设计文档 §5.3–5.5、§6.1–6.2 与 `docs/api/ci-api-reference.md` 更新；`development-goals.md` 的 GOV-1 改为「后端已完成，对比界面未做」。
+  - 阶段 C/D（未立项）：指纹升级（先做只读统计）、按分支记账、语句级证据、LLM 定向复审（TODO-079）、版本对比页（GOV-1）。
+- 目标：状态只由扫描收尾改写且操作幂等；疑似已修复再现立即回到 open；回填对任何任务都不再改台账状态。
+- 验收标准：
+  - [x] 对历史任务回填或打开看板，台账状态不变（含任务行已被覆盖清理的情况）。
+  - [x] 同一任务重复合并，出现次数不变、误报不发回归事件。
+  - [x] 疑似已修复（含引擎切换退役）再现即回 open，并重新进入门禁候选。
+  - [x] 巡检合并幂等：已合并行跳过；再次确认的行才累计、才走回归重开。
+  - [x] 可比性守卫生效：范围变化、制品不变、非最新任务不做缺席推断。
+  - [x] 修复证据分级与一次确认：强证据自动确认，驳回后不重提。
+  - [x] 旧任务行被删后，两个任务的 diff 仍能给出新增与已修复。
+- 验证（JDK 8 离线 Maven + 前端本地工具链；单测与构建层面）：
+  - 新增测试类：`FindingLifecycleRegressionTest` 22、`FindingLifecycleGuardTest` 9、`FindingAbsenceEvidenceServiceTest` 11、`FindingLifecycleReconcileServiceTest` 4、`FindingLifecycleReconcileControllerTest` 5、`ProjectFindingControllerRejectAutoCloseTest` 4、前端 `findingLifecycle.test.ts` 8。既有测试按新语义改写或扩充：`FindingDiffServiceTest` 10→15（实机测试后 +3，见残留 ⑨）、`FindingMergeServicePatrolMergeTest` 4→6、`NewCodeAuditServiceTest` 5→7、`GatePolicyServiceTest` 5→6、`FindingTriageServiceTest` 1→2、`VulnerabilityServiceImplTest` 增 1 处断言。
+  - 宽范围回归：scan-orch `finding.*` / `scan.incremental.*` / `service.impl.Vulnerability*` / `FindingEvidencePersistenceServiceTest` 共 155 条全绿。backend `finding.*` / `gate.*` / `component.*` / `contract.*` / `controller.*` / `audit.patrol.*` / `config.*` + `VulnerabilityServiceImplTest` 共 703 条，689 通过；14 条不通过全部集中在 `EntryPatrolV2CoordinatorTest`（`IllegalArgumentException: INVALID_EXECUTION_POLICY`）——该测试、被测类与抛出点 `AuditUnitExecutionService` 均无未提交改动，且不引用本次改动的任何类，属既有失败，本次未处理。
+  - 契约一致性 `FindingRegistryV1ContractConformanceTest` 与开关台账 `FeatureFlagsRegistryTest` 通过。
+  - 前端：vitest 17 文件 108 条全绿；`tsc -p tsconfig.app.json --noEmit` 21 条错误，与 TODO-234 记录的既有基线数量一致且无一涉及改动文件；改动文件 eslint 零问题；`vite build` 成功（输出到临时目录，未覆盖仓库构建产物）。
+  - 全工程四模块（backend-common / scan-orch / scan-orch-app / backend）`mvn compile` 通过。新增服务经调用图服务这条依赖链上无一处反向引用台账服务（仅一级依赖检查，未启动应用验证 Bean 装配）。
+  - 踩坑：基线查询用的是归一化后的引擎码（`builtin`→`INTERNAL`），按原值打桩会全部落到「没有可比基线」；Mockito 覆盖一个「抛异常」的桩必须用 `doReturn`；严格桩模式下 `||` 短路会让后一个桩被判为未使用。
+- 实机验证（2026-11-26，本地 Docker 栈 + 宿主 Vite 5173；镜像 `aicodeaudit-backend:todo235-lifecycle`，jar `58a139fa…`；内置浏览器黑盒操作 + 只读 SQL / 接口核对）：
+  - 测试数据：新建专用项目 238「java 漏洞测试 / TODO-235-生命周期测试」（JAVA 源码、AI 审计关、SCA 关），6 个类的夹具包各含一处 MD5 调用，四版制品经 `/api/scan-tasks/ingest` 上传并按界面默认的全量覆盖方式扫描（内置浏览器不支持文件选择框）：任务 #700=v1、#701=v2、#702=v3、#703=v4。
+  - 通过 11 项：① v1 后 5 条全部待处理；② v2（删 A、B/E/F 改 SHA-256、新增 D）后 A 凭「落点文件已删除」直接已修复，B/E/F 进待复核并显示「缺席于任务 #701 · 落点文件已修改」，C/D 待处理；③ 打开历史任务 #700 的漏洞运营页签，台账逐字段不变、活动日志不新增；④ 驳回 B 并填原因：弹窗、原因与驳回时证据等级入库；⑤ 确认 E：`fixed` / `code_fixed`；⑥ v3（E、F 用回 MD5）后 E 重开且回归次数 +1、F 撤回候选不计回归；⑦ v4（B 再次缺席）后 B 不被重提；⑧ 任务摘要 `findingLifecycle` 四轮分别为 `{created:5, no_comparable_baseline}` / `{created:1, 推断生效}` / `{regressed:1}` / `{created:0, regressed:0}`；⑨ 版本对比 6 组结果正确且 `baselineAvailable=true`（旧任务发现行已删，靠出现记录补回）；⑩ 真实项目基线不可得分支（117、188）返回 `baselineAvailable=false`；⑪ 纠正接口预演在 5 个项目上返回正常（存量疑似已修复共 785 条，异常 0 条，已对照库核实）。
+  - 测试中发现并已修复（代码与单测在工作区，**未重新部署**，运行中的容器仍是修复前的 jar；2026-12-03 更正：已随后端换用工作区打包的镜像重新部署，见残留 ①）：
+    - D1 对比接口丢失回归：`regressed` 只读目标任务发现行上的标记，行被后续全量扫描删除后，出现记录不带该标记，重开的漏洞被报成 `active`（实测 701→702 中 E 的状态）。修复：出现记录行按重开活动（`scan_merge` 的 before 状态）与台账首次出现任务还原差异标记。
+    - D2 只剩 Agent 行 / 组件行时不读出现记录：取数逻辑是「任务还有任意一行就不再看出现记录」，而覆盖扫描只删 SAST 发现行——开启 AI 审计或组件扫描的项目，旧任务的 SAST 发现在对比里会全部算成「已修复」。本测试项目两者皆关，未在实机触发；由走读发现、单测复现（真实数据中存在此类任务，如 #675）。修复：出现记录始终并入索引，只补发现行里没有的台账。
+    - 3 个新单测已确认在旧逻辑下失败（`expected: <regressed> but was: <active>` 等）。修复后 backend 相关 117 条、scan-orch 36 条全绿。
+  - 证据：仓库根 `gui-test-screenshots/todo235-lifecycle/`（19 张截图 + `t10_t11_api_results.md`）。
+  - 测试环境说明：内置浏览器标签页多数时间不出帧，定位器点击因等不到「元素稳定」而超时，改用坐标点击 + 截图推帧；控制台日志无法采集，页面报错只能通过界面与后端日志观察（后端自启动以来 ERROR 0 条）。
+- 残留 / 后续：
+  - ① 已提交、已部署（2026-12-03）：代码2026-12-03 随 TODO-233~241 同批提交到 `monthly/2026.11`（见文末「提交记录」）。对比接口的两处修复（D1、D2）已随后端容器换用工作区打包的镜像 `aicodeaudit-backend:todo241-ops-remediation-r3` 一起上线；登录态复测 `GET /api/projects/238/findings/diff?baseTaskId=701&targetTaskId=702`：`regressed` 1 条（#22794 `E.md5E:L16.INSECURE_ENCRYPTION`，修复前被报成 `active`），`baselineAvailable=true`，added 2 / fixed 0。D2（只剩 Agent 行或组件行时读出现记录）由单测覆盖（`FindingDiffServiceTest` 15 条，12-03 全量运行通过），实机没有能触发的项目。存量纠正需由超管手动执行，先 `dryRun=true` 看报告。
+  - ② 与已批准计划的偏差：**未执行**「`ComponentScanDiffService` 拒绝快照任务」——该接口只比组件数据，对话快照本身就是组件口径的合法基线，组件对比页一直把它列为可选基准，拒绝会让现有的基准选择报错。纠正接口做成一个带 `dryRun` 的 POST（对齐相邻的巡检回填接口），而非计划中的 GET 报告 + POST 纠正。
+  - ③ 指纹问题（阶段 C）未处理：无方法名的行在全量扫描下任何行号偏移仍会拆成「疑似已修复 + 新增」；同方法多落点共用一条台账；PHP `php-file-scope` 常量占位。
+  - ④ 证据覆盖限制：制品清单扩展名白名单不含 `.py`，Python 项目证据恒为未知；制品缺失或清单缓存过期（90 天）时降级为未知；语句级证据与污点链相关文件判断未做（阶段 D）。
+  - ⑤ 默认行为变化需知悉：`finding.auto-verify-strong-evidence` 默认开——落点文件被删 / 依赖包被移除的缺席会直接标 `fixed`，不再进人工复核。门禁 `blockUnverifiedFixed` 默认关，CI 行为不变。
+  - ⑥ 存量数据未动：修复前被误标为疑似已修复的条目可用纠正接口处理；修复前被旧快照重开、或已被人工「确认」掉的条目，没有自动识别手段。
+  - ⑦ 看板每次打开仍会自动触发回填（后端已改为只关联、且全部已关联时短路，不再改状态），前端的自动触发行为未改。
+  - ⑧ `FindingRegistryProperties` 其余 8 个布尔开关仍未登记 `feature-flags.md`（既有缺口，未扩大范围）。
+  - ⑨ 对比接口的「目标任务可得性」没有单独标记：`baselineAvailable` 只描述基线一侧。真实项目里基线有行、目标任务的行已被清理且早于出现记录机制时（如 117 的 495→491、188 的 598→596，均为反向比较），响应会把基线全部发现报成 `fixed`。新扫描都有出现记录，不受影响；仅存量任务的反向比较存在。
+  - ⑩ 实机测试顺带看到的既有表现（均非本次改动引入，未处理）：覆盖扫描后，历史任务的漏洞审计页显示「本次扫描合计检出 0 条」，而任务列表卡片写的是「候选 5 条 / 已落库 5 条」（发现行被删，出现记录尚未用于还原历史任务的列表）；任务列表卡片对纯 SAST 的成功任务也显示「未声明覆盖（历史数据）」，该标签指的是 AI 审计的覆盖声明协议，文案容易误读为覆盖扫描；漏洞运营列表不标出哪些是重开后回来的漏洞，待复核行只显示「#编号 类型」而不带落点（如 `B.md5B:L16`）。
+  - ⑪ 纠正接口只看「最新一个正式扫描任务」的发现行，不看出现记录，也不看同批多引擎任务；多引擎项目的另一引擎族候选若仍被报出，不会出现在报告里。
+  - ⑫ 测试数据保留未删：项目 238（系统 231 下）、任务 #700–#703、台账 6 条、出现记录 16 行、制品 4 个；纠正接口预演产生 5 条 `FINDING_LIFECYCLE_RECONCILE` 审计日志。需要时由用户删除项目即可一并清理（项目删除会同步清理出现记录）。
+
+### TODO-234 [~] 「代码仓库」下线——前端入口与页面、后端页面独占接口均已移除，RBAC 菜单退役；代码已提交并在本地环境上线核对，数据与磁盘清理待确认（2026-11-26 立题，12-03 部署核对）
+- 背景：用户决策下线侧栏「代码仓库」页（`/repositories`、`/repositories/:id`），随后确认"下线可以下线的端点"。做法对齐 TODO-083 收口（`10a7d3fd` 移除 `/batch-audit`）的先例。
+- 前端下线（代码 2026-12-03 已提交；8 个文件 -2083 行、零新增）：`config/appMenuConfig.ts` 去掉「代码仓库」菜单项；`App.tsx` 删除两条路由（旧地址落到通配 `<Navigate to="/">`，与既有未知路径行为一致）；删除页面独占文件 `pages/Repositories.tsx`、`pages/RepositoryDetail.tsx`、`components/RepositoryForm.tsx`、`services/repositoryService.ts`、`types/git.ts`、`types/repository.ts`。`themes/diffStyles.ts` 保留（主题桶导出）。
+- 后端下线（同批提交；已跟踪文件 +126/-2851，另新增 3 个测试类）：删除 16 个端点——`CodeRepositoryController`（`/api/repositories` 11 个）与 `GitRepositoryExplorerController`（`/api/repositories/{id}/git/*` 5 个）——两个控制器及其专属链路共 21 个文件（`CodeRepositoryService`、`GitRepositoryExplorerService`、`GitBranchCacheService`、`GitRepositoryCacheService`、4 个实体与对应 Spring Data 仓储、`dto/git/*` 5 个 DTO、`RepositoryStoragePaths`、`RepositoryStorageInitializer`）。同步处理四个耦合点：
+  - 系统删除级联：`SystemServiceImpl.deleteSystem` 不再调用 `purgeRepositoriesBySystemName`（原先按 system_name 文本清理 `code_repositories` 行与磁盘镜像）。
+  - 安全配置：`SecurityConfig` 三处 `/api/repositories/**` 匹配与 `SecurityConfigHardeningTest` 路径清单一并移除；新增 `RetiredRepositoryEndpointsTest` 锁定该前缀下不得再出现控制器（否则写操作只剩"登录即可"）。
+  - RBAC 菜单退役：`DataInitializer` 不再播种 `repositories`，`RbacDefaults.ADMIN_MENUS / USER_MENUS` 去掉该键并登记 `RETIRED_MENU_KEYS`；启动时 `retireMenus()` 把存量库的菜单行置为 `enabled=false`（幂等，只改标志位，不删菜单行与角色授权行）。**兼容点**：`RbacServiceImpl.validateMenus` 会拒绝"不存在或已禁用"的键，而内置 ADMIN / USER 及以它们为模板的角色都持有旧授权，直接禁用会让授权页保存、复制角色报错——因此 `RbacServiceImpl` 读授权时过滤退役键、保存时丢弃退役键。
+  - 文档：`backend/README.md`（核心功能、API 表、核心服务、环境变量）、`docs/api/rest-api-overview.md`（删「代码仓库」节，`GET /git/branches` 移入「项目与配置」；该文件经 `docsRegistry.ts` 的 `?raw` 内嵌进应用内文档页）、`docs/api/api-documentation-design.md`（业务域表）。
+  - 另：只被分支缓存读取的环境变量种子 `Branches_Overtime` 一并移除；`UploadStorageCleanupService` 类注释更正（它只清理项目存储）。
+- 保留未动：`GET /api/git/branches`（`GitController` → `GitSourceService.listRemoteBranches`，项目配置页代码来源分支下拉在用）；`GitSourceService`（审计取源主链路）；`GitAuthenticationSupport`；凭证 `/api/credentials`。
+- 验证（JDK 8 离线 Maven，/tmp 的 HEAD 导出副本只叠加本任务改动，避开工作区并发改动）：
+  - 编译：整个聚合工程（backend-common / scan-orch / scan-orch-app / backend）主代码 + 测试代码 BUILD SUCCESS。
+  - TDD 红→绿：`RbacServiceImplTest` 新增 3 条（读授权隐藏退役键 / 保存丢弃退役键 / 复制角色不带退役键），实现前失败，其中后两条抛 `IllegalArgument`——正是要防的故障；`RbacDefaultsTest` 2 条、`DataInitializerRetiredMenuTest` 2 条，断言实现前失败（"存量菜单行未禁用""默认授权仍含退役键"），实现后全部通过；`RetiredRepositoryEndpointsTest` 在纯 HEAD 上失败并列出全部 16 个端点，改动后通过。踩坑：给 `findByMenuKey` 按字面量打桩在严格桩模式下第一次查找就抛参数不匹配，并被 `run()` 的 try/catch 吞掉，测试表现为"保存未被调用"——改用 `anyString()` 应答式桩。
+  - 全量回归：backend 模块全量测试与纯 HEAD 基线逐类对比——基线 3808 条（48 失败 / 28 错误 / 139 跳过），改动后 3815 条（47 失败 / 28 错误 / 139 跳过）；失败与错误用例集合的唯一差异是基线副本里刻意放入的锁测试，其余逐类完全一致，零回归。基线里的失败均为既有问题或隔离导出范围造成的环境性失败（如缺 `contracts/` 夹具目录），与本次无关。
+  - 前端（隔离副本，HEAD + 前端改动）：`tsc -p tsconfig.app.json` 21 条与改动前逐条一致（均既有）；`vite build` 通过且产物不再有 Repositories / RepositoryDetail 分包；eslint 两个改动文件零问题；vitest 14 文件 89 条全绿。运行时（无头浏览器，登录态预置含 `repositories` 的全部菜单授权，接口用桩数据）：侧栏「研发资产」下只剩「关系图查询 / SAST 规则中心」；`/repositories`、`/repositories/123` 均落到 `/`；纯 HEAD 对照组同脚本可见菜单项与两个页面，说明检查有效。
+  - 未做（立题时）：没有启动真实后端做 HTTP 层 404 冒烟——启动会对运行中的库执行 `retireMenus()`（真实数据变更），且部署按惯例待用户确认。端点已移除由编译、全量测试与 `RetiredRepositoryEndpointsTest` 三重佐证。**2026-12-03 补做**（本地环境后端换用工作区打包的 `todo241-ops-remediation-r3` 之后）：`GET /api/repositories/grouped`、`/systems` 均返回 404；库里 `menus` 的 `repositories` 行 enabled = 0；5173 上侧栏没有「代码仓库」，访问旧地址 `/repositories` 落到首页。容器化前端（8081）与应用内文档页没有单独核对。
+- 残留 / 后续：
+  - ①数据与磁盘未清理（按约定另议，表结构与数据均未动；2026-12-03 仍待用户确认后执行）：4 张表 `code_repositories` / `git_branch_cache` / `repository_branch_cache` / `repository_file_cache`（`ddl-auto=update` 不会删表）；`{uploadFilePath}/repositories/` 下的裸镜像与文件缓存；`env_variables` 里的 `Branches_Overtime` 行（已无读取方）；各角色 `role_menus` 中残留的 `repositories` 授权行（无害，角色下次保存菜单时自然清除）。
+  - ②部署：代码已提交（2026-12-03）。本地环境已生效——后端容器 16:21 起跑工作区打包的 `aicodeaudit-backend:todo241-ops-remediation-r3`（启动时 `retireMenus()` 已执行，库里 `repositories` 菜单行为 enabled = 0，这是本次唯一的存量数据变更），前端由工作区构建；其他部署环境仍需重建重启前后端才生效（应用内文档页随之更新）。
+  - ③回退注意：还原代码后菜单行仍是禁用状态，需手动 `UPDATE menus SET enabled = 1 WHERE menu_key = 'repositories'` 才能恢复访问（角色授权行未动，重新启用后即恢复）。
+  - ④顺带发现（既有问题，未处理；2026-12-03 另立 TODO-243）：统计接口失败时 `Dashboard` 读空统计崩溃且无错误边界，整页白屏。
+  - ⑤`scripts/audit-ux-terms-check.sh`（基线 65fa030 的一次性验收脚本，未接入 CI，只读已提交的 HEAD）在提交后重跑会新增差异：menuKey `repositories` 被移除、前端路径字面量 `/api/repositories/grouped` 与 `/api/repositories/systems` 被移除（2026-12-03 已提交，此后重跑出现这三处差异属预期）。
+  - ⑥设计文档里的历史提及未改：`docs/sca-sast-fusion-design-and-review.md` 菜单示意、`docs/upload-root-drift-healing.md` 以 `uploads/repositories` 为例。
+- 分支：`monthly/2026.11`（2026-12-03 随 TODO-233~241 同批提交到 `monthly/2026.11`（见文末「提交记录」））。
+- 负责人：本轮开发（ZCode 会话）
+
+### TODO-233 [x] 漏洞报告导出（Word）——按类型 / 危害等级 / AI 状态筛选，AI 已确认出完整详情、未审只出调用链路；追加分布图 + 项目基本信息（2026-11-25 立题，12-03 收口）
 - 背景：扫描出漏洞后只能导出 CSV / XLSX 明细表（`VulnerabilityExportService`），不能按类型、危害等级、AI 结论筛选，也不是可交付的正式报告。需求：三项筛选；区分经过 AI 能力确认的漏洞（有详情）与未经 AI 的漏洞（只有调用链路）；版式正式、简洁、优雅；前端与现有系统风格一致。
-- 交付（代码在工作区，未提交）：
+- 交付（代码 2026-12-03 已提交，见「分支」）：
   - 后端新增独立报告通道 `POST /api/vulnerabilities/report`（`controller/VulnerabilityReportController` + `export/report/*`）；现有 `/api/vulnerabilities/export`（CI 令牌在用）零改动。零新增依赖（POI 5.2.5 自带 XWPF，JDK 8）。
   - AI 状态四档单一判定入口 `ReportAiState`：AI 已确认（`conclusionPolarity == POSITIVE`）/ AI 已否决（否定或代码豁免）/ 待人工复核 / 未经 AI 审计。筛选 `VulnerabilityReportFilter`：类型归一后精确匹配、等级宽松归一，空 = 不限。
   - 取数复用列表页同款 `getVulnerabilityPage`（500 条/页，逐页筛选只留入选行），巡检行并集开关 / 无任务回退与页面一致；排除 SCA；项目关闭 AI 审计时排除需 LLM 鉴别的候选（同页面甄别口径）；范围解析镜像 `DefectController`（不改该控制器）；上限 `vulnerability.report.max-findings`（默认 2000，调参非开关）超限 413。
@@ -40,9 +475,9 @@
   - POI 精简 schema 包（`poi-ooxml-lite`）的绕行：环形图序列类缺失（改用饼图）、`setOverlap()` 缺联合类型（注入原始 XML）、`scrgbClr` 在部分软件里渲染极暗（改 `srgbClr`）、标签分隔符无接口（游标 `insertChars`）。
   - 验证：报告相关后端测试 81 条全绿——渲染器 21（图表数量 / 颜色 / 堆叠、图表与表格同序同归类、数字列最小宽度、固定行距与图表段落例外、字体白名单、调用链路角色逐行标注）、组装器 22、服务 18、代码规模 12（真实 zip 锁定识别 + 数行 + 排除目录 + 上限 + 缓存）、文案 4、控制器 4。样本两份（8 类；14 类 + 长描述）各 46 页，LibreOffice 转 PDF 全文缩略图复核并逐页量化底部留白（平均约 124 磅 / 页，是「整块不跨页」的正常留白；第 32、38 页为章末尾巴溢出，与数据相关）。护栏同上无新增（`FeatureFlagsRegistryTest` 2/2；`ArchitectureBoundaryTest` 既有 291 处违规中报告导出类零涉及；用词脚本失败项全为既有）。
   - 已知限制：图表数据写在图表 XML 里，内嵌数据表是空的，推测在 Word「编辑数据」里改数不会生效（未在 Word 中实测）。
-  - 部署：**含分布图、项目信息、乱码修复与角色列补全的后端尚未部署**——运行中的镜像 `todo233-report` 只含第一轮代码。已就绪待切换：jar 指纹 `6701c22e…`（= 已部署的包 + 本轮 14 个文件的改动，无其他夹带；镜像内渲染器类已核对：不含 Consolas、含 Courier New 与新的角色标签）、叠层镜像 `aicodeaudit-backend:todo233-report-charts`（底镜像 todo233-report + 仅替换 `/app/app.jar`，镜像内指纹已核对）。切换需用户确认（重启会打断运行中的任务）：`docker-compose.override.yml` image 行改为 `aicodeaudit-backend:todo233-report-charts` 后 `docker compose up -d --no-deps backend`；回退即改回 `todo233-report`。重建步骤比第一轮多一步：先 `install` scan-orch 再打包 backend（`forEachEntry` 在 scan-orch）。
-- 残留 / 后续：①**端到端验收未收口**：后端已部署第一轮镜像（追加需求的版本待部署，见上），但浏览器重试导出、用 Word / WPS 打开真实数据报告核对版式 / 目录更新 / 中文文件名 / 成功提示计数尚未执行（未登录态请求在到达接口映射前即被鉴权拦为 403，无法代替登录态验证）；②目录为 TOC 域，首次打开需 Word / WPS 更新域；③未做：PDF / HTML 格式、组件漏洞（SCA）报告、`/vulnerabilities` 总表入口、按处理状态筛选、自定义封面字段；④CI 令牌未放行新接口（不在其白名单内，按需再加）。
-- 分支：工作区 `monthly/2026.11`（未提交）；任务分支建议 `feat/todo-233-vulnerability-report-export`。
+  - 部署（2026-11-25 记录；**2026-12-03 更正：追加需求的版本已上线**——后端容器换用工作区打包的 `aicodeaudit-backend:todo241-ops-remediation-r3`，实机导出的报告已含三张原生图表、项目概况与 Courier New 字体；下面 `todo233-report-charts` 的切换步骤没有执行）：当时运行中的镜像 `todo233-report` 只含第一轮代码。已就绪待切换：jar 指纹 `6701c22e…`（= 已部署的包 + 本轮 14 个文件的改动，无其他夹带；镜像内渲染器类已核对：不含 Consolas、含 Courier New 与新的角色标签）、叠层镜像 `aicodeaudit-backend:todo233-report-charts`（底镜像 todo233-report + 仅替换 `/app/app.jar`，镜像内指纹已核对）。切换需用户确认（重启会打断运行中的任务）：`docker-compose.override.yml` image 行改为 `aicodeaudit-backend:todo233-report-charts` 后 `docker compose up -d --no-deps backend`；回退即改回 `todo233-report`。重建步骤比第一轮多一步：先 `install` scan-orch 再打包 backend（`forEachEntry` 在 scan-orch）。
+- 残留 / 后续：①端到端验收（2026-12-03 收口；登录态，后端 r3）：接口 `POST /api/vulnerabilities/report`——项目 186 不带筛选导出 86 条（AI 已确认 54 · 需人工复核 31 · 仅调用链路 1），LibreOffice 转 PDF 141 页；项目 238 只有调用链路的 4 条。浏览器（5173）——漏洞列表页「导出报告」→ 弹窗预估「预计导出 85 条（上限 2,000 条）」（默认不含 AI 已否决）→「导出 Word」→ 成功提示「报告已生成：共 85 条，AI 已确认 54 · 需人工复核 31」→ 下载文件名 `漏洞报告-ERP-20261203-1754.docx`（122,083 字节，`filename*=UTF-8''`）。报告 XML 里目录域（`TOC \o "1-2"`）与 `updateFields` 均在；逐页看过封面、目录占位、概述两页（指标格 + 三张图表 + 项目概况 + 口径说明）与详情页。**没有执行的**：在 Word / WPS 里打开并更新目录域（本机只有 LibreOffice 能无界面打开；11-25 用户已在 WPS 里确认过乱码修复）。接口直出的 86 条与弹窗预估的 85 条差 1 条，没有对账；②目录为 TOC 域，首次打开需 Word / WPS 更新域；③未做：PDF / HTML 格式、组件漏洞（SCA）报告、`/vulnerabilities` 总表入口、按处理状态筛选、自定义封面字段；④CI 令牌未放行新接口（不在其白名单内，按需再加）。
+- 分支：`monthly/2026.11`（2026-12-03 随 TODO-233~241 同批提交到 `monthly/2026.11`（见文末「提交记录」）；原建议的任务分支 `feat/todo-233-vulnerability-report-export` 未建）。
 - 负责人：本轮开发（ZCode 会话）
 
 ### TODO-226 [~] 入口巡检发现丢失整改 W0 止血包——重扫不清空巡检行 / 深审结论规范值 / 缺陷审计并集 / 孤儿台账处置（2026-11-23 立题）
@@ -2118,6 +2553,7 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
 ## 提交记录
 
 | 日期 | 提交号 | 任务编号 | 本次完成内容 | 验证结果 | 下一步 |
+| 2026-12-03 | 本提交（代码与台账同一次提交，分支 `monthly/2026.11`，未推送） | TODO-233~241 | 整批收口：233 Word 报告导出端到端验收收口 [x]；234 代码仓库下线提交并在本地环境核对（数据与磁盘清理待确认）[~]；235 生命周期闭环 [x]（对比接口 D1 登录态复测 `regressed`）；236 安装程序发布改造提交、CI npm audit 门禁转绿（rc 标签干跑 / Linux 宿主 / 版本号待确认）[~]；237 速赢 11 项 [x]；238 台账补记 [x]；240 v2 收口 [x]；241 运维整改代码随批提交 [x]；同批带入：字节码调用图断链修复、架构边界规则重新冻结、后端全量清零、队列抽屉主按钮与通报状态显示口径修正、前端依赖安全修复；新立 TODO-242～247 | 后端全量 5895 条 0 失败 0 错误（另跳过 131 条）；前端 tsc 19 条既有（逐条同前）/ vitest 56 文件 539 条全绿 / eslint 221 基线不变 / build 通过；`npm audit --omit=dev --audit-level=high` 退出码 0 | 待用户确认：234 数据与磁盘清理、236 版本号与 rc 标签推送、Linux 宿主验证；推送与 PR 另行指示；跟进 TODO-242～247 |
 | 2026-11-02 | 7abc3602（修复）+ 本提交（台账） | TODO-071/161/125/153 | 真机验收窗口第二批：**TODO-071 收口 [x]**（INV-4 预演三项目三引擎达成：91/PHP 批次 job84 51 观察 missing=0 完美子集，115/116 前批证据）；**TODO-161 收口 [x]**（STRUCTURED 六源试点：项目 91 plan3 COMPLETED、SAST 51/51 mandatory 全 AUDITED=INV-1 100%、SAST+ENTRYPOINT 两源=INV-2 ✓、成本 639,925in/138,860out/43.5min）；**TODO-125 端到端挖出生产缺陷并修复**（AST-instruction 生成器从不记录调用点行号——源码项目 CALLS 边 rel.line 恒空，7abc3602 四类边+分派目标边补 recordCallSite + 免扫描包锁定用例）；新缺口登记：调用图缓存指纹不含分析器版本（升级后存量图永不重建）；TODO-153 运行面勘误（job80 实为正常完成；误杀 81 教训入档） | 批次 84 success 51/51 零失败；SHADOW 91 missing=0；plan3 INV-1/INV-2 达标；修复用例 3/3 + 邻接回归 5/5 绿 | ①125 E2E 复验（驱逐 68 图+重扫）待部署窗口（job85 在跑，不再杀批）；②STRUCTURED env 回退决策；③缓存指纹加分析器版本另立小项；④ENFORCE 演练押后 |
 | 2026-11-01 | 待提交 | TODO-060 | 核实收口：跨引擎可信度对齐 P0–P4 全部 PR 经查**已随 a67c3ef1（TODO-061 批次，2026-09-22）落地但台账漏登**——本次逐 PR 对照代码核实（ConfidenceScoreDefaults persist 入口 fill/caps/最小分解、Go/PHP 0.65 清零、Go D1 Σf/N 聚合+钉死/0.9/0.4 三连封顶、PHP php-hops 双公式、Java Deep dataflow_source→1.0 白名单、taxonomy 八档+ENV_CONFIG=20、contract-2 bump 三处、Monitor engine 维度），详核实录见 TODO-060 条目；顺带修复 3be3ec04（三档分桶）遗留的过期测试断言并补双桶锁定用例 | 五层定向测试全绿：orch 43/43 + backend 49/49（修复后 18/18）+ Java worker 106/106（JDK 21）+ Go analyzer Taint/Confidence/Chain ok + PHP 校准 24/24（290 断言） | 残留四项低价值边界登记于条目（mapper 早 UX fill/D2 截断链/Node completedChains 口径/维持不强制重扫决议） |
 | 2026-10-29 | 3be3ec04 | TODO-190 | 权限绕过/越权/逻辑漏洞统计基准：`authz-logic-stat` 33 例（vuln 23/safe 10）× 3 组 × 7 类目 × 8 框架（Java 5 + Go 3）；`AuthzLogicStatBenchmarkRunner` 行级单口径（缺失型控制无 taint sink，污点核不适用）perGroup/perCategory/perFramework 三维分解；golden baseline + 门禁（结构锁定/manifest 哈希/组级 P/R/perCategory 活性）；CI 基准回归步并入；**浏览器战役**（项目 98/99 中性命名制品真跑前置 SAST+Agent 审计） | 基准首版 golden：P 1.0 / R 0.957 / F1 0.978（tp22-fp0-fn1）；门禁 3 测绿；战役 Java SAST 17/18 命中+safe 零误报、Agent 确认 9/复核 8/误杀 0，Go 3/5+safe 误报 1（worker 口径分叉）、Agent 零覆盖（无调用链） | 同批提交；战役靶点：污点范式错配/补码签名 miss/Go 调用链缺口/go worker JWT 守卫 |

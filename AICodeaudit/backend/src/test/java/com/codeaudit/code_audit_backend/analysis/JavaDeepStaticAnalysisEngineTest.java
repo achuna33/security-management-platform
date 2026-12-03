@@ -137,7 +137,7 @@ class JavaDeepStaticAnalysisEngineTest {
                 .build());
         when(workerClient.submit(any(AnalysisRequest.class)))
                 .thenReturn(AnalysisHandle.of("42:JAVA_DEEP:main", AnalysisEngineCodes.JAVA_DEEP, AnalysisState.RUNNING));
-        when(workerClient.collectBlocking(eq("42:JAVA_DEEP:main"), any(AnalysisRequest.class)))
+        when(workerClient.collectBlocking(eq("42:JAVA_DEEP:main"), any(AnalysisRequest.class), any()))
                 .thenThrow(new IllegalStateException("worker unavailable"));
         when(sastRuleNeo4jEngine.executeForTaskDetailed(
                 any(ScanExecutionContext.class), any(IncrementalScanPlan.class)))
@@ -190,7 +190,7 @@ class JavaDeepStaticAnalysisEngineTest {
         Map<Long, List<Map<String, Object>>> legacy = new HashMap<Long, List<Map<String, Object>>>();
         legacy.put(7L, Collections.<Map<String, Object>>singletonList(
                 Collections.<String, Object>singletonMap("file", "Demo.java")));
-        when(workerClient.collectBlocking(eq("42:JAVA_DEEP:main"), any(AnalysisRequest.class)))
+        when(workerClient.collectBlocking(eq("42:JAVA_DEEP:main"), any(AnalysisRequest.class), any()))
                 .thenReturn(AnalysisResult.builder()
                         .analysisRunId("42:JAVA_DEEP:main")
                         .engine(AnalysisEngineCodes.JAVA_DEEP)

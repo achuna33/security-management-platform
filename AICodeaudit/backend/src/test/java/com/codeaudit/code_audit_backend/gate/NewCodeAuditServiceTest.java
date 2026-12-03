@@ -21,10 +21,13 @@ import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -68,8 +71,8 @@ class NewCodeAuditServiceTest {
         policy.setBaselineMode(NewCodeAuditService.MODE_DIFF_ADDED);
 
         AuditTask baseline = task(90L, 42L);
-        when(auditTaskRepository.findTopByProjectIdAndStatusAndIdLessThanOrderByIdDesc(
-                eq(42L), eq(AuditTask.TaskStatus.success), eq(100L)))
+        when(auditTaskRepository.findTopByProjectIdAndStatusAndTaskKindAndIdLessThanOrderByIdDesc(
+                eq(42L), eq(AuditTask.TaskStatus.success), eq(AuditTask.TaskKind.SCAN), eq(100L)))
                 .thenReturn(Optional.of(baseline));
 
         VulnerabilityDTO added = vuln("added", "HIGH", "src/New.java");
@@ -106,8 +109,8 @@ class NewCodeAuditServiceTest {
         policy.setBaselineMode(NewCodeAuditService.MODE_DIFF_ADDED);
         policy.setExcludeSuppressedFromBaseline(true);
 
-        when(auditTaskRepository.findTopByProjectIdAndStatusAndIdLessThanOrderByIdDesc(
-                eq(42L), eq(AuditTask.TaskStatus.success), eq(100L)))
+        when(auditTaskRepository.findTopByProjectIdAndStatusAndTaskKindAndIdLessThanOrderByIdDesc(
+                eq(42L), eq(AuditTask.TaskStatus.success), eq(AuditTask.TaskKind.SCAN), eq(100L)))
                 .thenReturn(Optional.of(task(90L, 42L)));
 
         VulnerabilityDTO suppressed = vuln("added", "HIGH", "src/New.java");
@@ -124,8 +127,8 @@ class NewCodeAuditServiceTest {
 
     @Test
     void filterSastCandidates_structuredDiffSeparatesComparisonAndLifecycle() {
-        when(auditTaskRepository.findTopByProjectIdAndStatusAndIdLessThanOrderByIdDesc(
-                eq(42L), eq(AuditTask.TaskStatus.success), eq(100L)))
+        when(auditTaskRepository.findTopByProjectIdAndStatusAndTaskKindAndIdLessThanOrderByIdDesc(
+                eq(42L), eq(AuditTask.TaskStatus.success), eq(AuditTask.TaskKind.SCAN), eq(100L)))
                 .thenReturn(Optional.of(task(90L, 42L)));
 
         Map<String, Object> regression = new HashMap<String, Object>();
@@ -151,6 +154,42 @@ class NewCodeAuditServiceTest {
 
         assertTrue(addedOnlyResult.isEmpty());
         assertEquals(1, addedAndRegressedResult.size());
+    }
+
+    @Test
+    void baseline_resolvesToPreviousFormalScanOfSameEngine() {
+        // 对话 SCA 快照的 engine 就是项目引擎：不过滤任务类型时会把它选为基线，
+        // 目标任务的全部 SAST 行都会被算成新增
+        GatePolicyConfig policy = GatePolicyConfig.defaultPolicy();
+        policy.setBaselineMode(NewCodeAuditService.MODE_DIFF_ADDED);
+        AuditTask target = task(100L, 42L);
+        target.setEngine("java-deep");
+        when(auditTaskRepository.findById(100L)).thenReturn(Optional.of(target));
+        when(auditTaskRepository.findTopByProjectIdAndEngineAndStatusAndTaskKindAndIdLessThanOrderByIdDesc(
+                eq(42L), any(), eq(AuditTask.TaskStatus.success), eq(AuditTask.TaskKind.SCAN), eq(100L)))
+                .thenReturn(Optional.of(task(90L, 42L)));
+
+        Long baseline = service.resolveBaselineTaskId(42L, 100L, policy, new GateEvaluateRequest());
+
+        assertEquals(Long.valueOf(90L), baseline);
+        verify(auditTaskRepository, never()).findTopByProjectIdAndStatusAndTaskKindAndIdLessThanOrderByIdDesc(
+                any(), any(), any(), any());
+    }
+
+    @Test
+    void baselineByRevision_skipsChatSnapshot() {
+        GatePolicyConfig policy = GatePolicyConfig.defaultPolicy();
+        policy.setBaselineRevision("abc123");
+        AuditTask target = task(100L, 42L);
+        target.setEngine("java-deep");
+        AuditTask snapshot = task(95L, 42L);
+        snapshot.setTaskKind(AuditTask.TaskKind.CHAT_SNAPSHOT);
+        when(auditTaskRepository.findById(100L)).thenReturn(Optional.of(target));
+        when(auditTaskRepository.findTopByProjectIdAndRevisionAndEngineAndStatusOrderByIdDesc(
+                eq(42L), eq("abc123"), any(), eq(AuditTask.TaskStatus.success)))
+                .thenReturn(Optional.of(snapshot));
+
+        assertNull(service.resolveBaselineTaskId(42L, 100L, policy, new GateEvaluateRequest()));
     }
 
     private VulnerabilityDTO vuln(String diffStatus, String severity, String file) {

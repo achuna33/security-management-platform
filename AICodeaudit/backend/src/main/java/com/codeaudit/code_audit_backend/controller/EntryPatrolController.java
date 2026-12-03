@@ -42,6 +42,13 @@ public class EntryPatrolController {
     private com.codeaudit.code_audit_backend.audit.ai.evidence.AuditPatrolJobV2ViewService v2Views;
 
     /**
+     * 采信 / 驳回的处置逻辑。字段注入而不进构造器：既有测试直接 new 本控制器
+     * （EntryPatrolStartControllerTest 等），构造器签名保持不变。
+     */
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.codeaudit.code_audit_backend.audit.patrol.EntryPatrolTriageService entryPatrolTriageService;
+
+    /**
      * TODO-212/PR-C C4（TODO-215）：拦截器覆盖矩阵查询——调试与前端呈现两用。
      * 返回 {rows, summary:{total,covered,excluded,unknown}}；矩阵随扫描覆盖式重建。
      */
@@ -123,20 +130,29 @@ public class EntryPatrolController {
         }
     }
 
+    /**
+     * 手动发起入口巡检。{@code attachIfActive=true}（AI 审计工作台「发起批量审计」的并行巡检使用）：
+     * 项目已有进行中批次时不新建，返回该批次并置 {@code attached=true}（与批量审计发起的防重同款）；
+     * 不带该参数保持原语义：总是新建。
+     */
     @PostMapping("/jobs")
     public ResponseEntity<?> startJob(@RequestParam Long projectId,
                                       @RequestParam(required = false) Integer concurrency,
                                       @RequestParam(required = false) Integer priorityFloor,
                                       @RequestParam(required = false) Integer maxEntries,
-                                      @RequestParam(required = false, defaultValue = "false") boolean full) {
+                                      @RequestParam(required = false, defaultValue = "false") boolean full,
+                                      @RequestParam(required = false, defaultValue = "false") boolean attachIfActive) {
         try {
             // full=true：全量重巡（TODO-229 / W5——忽略增量跳过，已终态且指纹未变的入口也重审）
-            EntryPatrolJobService.PatrolJobStartResult result = full
+            EntryPatrolJobService.PatrolJobStartResult result = attachIfActive
+                    ? entryPatrolJobService.createAndStartOrAttach(projectId, concurrency, priorityFloor, maxEntries, full)
+                    : full
                     ? entryPatrolJobService.createAndStart(projectId, concurrency, priorityFloor, maxEntries, true)
                     : entryPatrolJobService.createAndStart(projectId, concurrency, priorityFloor, maxEntries);
             Map<String, Object> body = new java.util.HashMap<String, Object>();
             body.put("jobId", result.getJobId());
             body.put("chatSessionId", result.getChatSessionId() != null ? result.getChatSessionId() : "");
+            body.put("attached", result.isAttached());
             return ResponseEntity.ok(body);
         } catch (Exception e) {
             log.error("发起入口巡检失败 projectId={}: {}", projectId, e.getMessage(), e);
@@ -187,6 +203,80 @@ public class EntryPatrolController {
             String reasonCode = message.split(":", 2)[0].trim();
             return ResponseEntity.status(409).body(reasonBody(reasonCode, message));
         }
+    }
+
+    /**
+     * 采信某条巡检结果的 Agent 论证：结论按「存在漏洞」落处置（已确认）。
+     * 有关联台账时走台账处置并写流水（备注「入口巡检：采信 Agent 论证」，操作人取当前登录用户），
+     * 只有快照行时更新快照行状态。返回 {findingId, snapshotId, status}；findingId 为 null 表示没有台账。
+     * 状态码：结果不存在 404；结论不是 confirmed / review 时 409（响应体写明原因）；权限不足 403。
+     *
+     * <p>权限：与台账处置写端点同一权限键。待合并到 findingAuthz 开关
+     * （{@code @findingAuthz.canUpdate()} + {@code finding.server-authorization-enabled}，台账域提供），
+     * 合并前先在这里做方法级校验。</p>
+     */
+    @PostMapping("/results/{resultId}/adopt")
+    @PreAuthorize("@findingAuthz.canUpdate()")
+    public ResponseEntity<?> adoptResult(@PathVariable Long resultId) {
+        try {
+            return ResponseEntity.ok(entryPatrolTriageService.adopt(resultId, currentUser()));
+        } catch (com.codeaudit.code_audit_backend.audit.patrol.EntryPatrolTriageService.EntryPatrolTriageException e) {
+            return triageFailure(e);
+        } catch (Exception e) {
+            log.error("采信巡检论证失败 resultId={}：{}", resultId, e.getMessage(), e);
+            return ResponseEntity.status(com.codeaudit.common.error.ErrorCode.INTERNAL_ERROR.getHttpStatus())
+                    .body(com.codeaudit.common.error.ErrorResponses.toHttpBody(
+                            com.codeaudit.common.error.ErrorCode.INTERNAL_ERROR, "采信失败: " + e.getMessage(), null));
+        }
+    }
+
+    /**
+     * 驳回某条巡检结果的 Agent 论证：结论按「不是漏洞」落处置（误报），请求体 {reason} 必填（≤500 字）。
+     * 有关联台账时走台账处置并写流水（备注「入口巡检：驳回，原因：…」），只有快照行时更新快照行状态。
+     * 返回 {findingId, snapshotId, status}。状态码：原因缺失或超长 400；结果不存在 404；
+     * 结论不是 confirmed / review 时 409（响应体写明原因）；权限不足 403。权限同 {@link #adoptResult}。
+     */
+    @PostMapping("/results/{resultId}/reject")
+    @PreAuthorize("@findingAuthz.canUpdate()")
+    public ResponseEntity<?> rejectResult(@PathVariable Long resultId,
+                                          @RequestBody(required = false) Map<String, String> body) {
+        try {
+            String reason = body == null ? null : body.get("reason");
+            return ResponseEntity.ok(entryPatrolTriageService.reject(resultId, reason, currentUser()));
+        } catch (com.codeaudit.code_audit_backend.audit.patrol.EntryPatrolTriageService.EntryPatrolTriageException e) {
+            return triageFailure(e);
+        } catch (Exception e) {
+            log.error("驳回巡检论证失败 resultId={}：{}", resultId, e.getMessage(), e);
+            return ResponseEntity.status(com.codeaudit.common.error.ErrorCode.INTERNAL_ERROR.getHttpStatus())
+                    .body(com.codeaudit.common.error.ErrorResponses.toHttpBody(
+                            com.codeaudit.common.error.ErrorCode.INTERNAL_ERROR, "驳回失败: " + e.getMessage(), null));
+        }
+    }
+
+    /** 处置失败按状态码落成响应体：409 沿用本控制器的 {code, message}（稳定原因码 + 原因），其余走统一错误体。 */
+    private static ResponseEntity<Map<String, Object>> triageFailure(
+            com.codeaudit.code_audit_backend.audit.patrol.EntryPatrolTriageService.EntryPatrolTriageException e) {
+        if (e.getStatus() == 409) {
+            return ResponseEntity.status(409).body(reasonBody(e.getCode(), e.getMessage()));
+        }
+        com.codeaudit.common.error.ErrorCode code;
+        if (e.getStatus() == 404) {
+            code = com.codeaudit.common.error.ErrorCode.NOT_FOUND;
+        } else if (e.getStatus() == 403) {
+            code = com.codeaudit.common.error.ErrorCode.FORBIDDEN;
+        } else if (e.getStatus() == 400) {
+            code = com.codeaudit.common.error.ErrorCode.BAD_REQUEST;
+        } else {
+            code = com.codeaudit.common.error.ErrorCode.INTERNAL_ERROR;
+        }
+        return ResponseEntity.status(e.getStatus())
+                .body(com.codeaudit.common.error.ErrorResponses.toHttpBody(code, e.getMessage(), null));
+    }
+
+    private static String currentUser() {
+        org.springframework.security.core.Authentication authentication =
+                org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication();
+        return authentication == null ? null : authentication.getName();
     }
 
     private static Map<String, Object> reasonBody(String code, String message) {

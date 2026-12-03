@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { extractAiAuditConclusion } from '../utils/aiAuditContent';
+import { parseAiAuditResult } from '../utils/aiAuditContent';
 import {
   callGraphNodeCompactDisplayName,
   callGraphPathKey,
@@ -53,21 +53,37 @@ import {
   DownOutlined,
 } from '@ant-design/icons';
 import CodeBlock from '../components/CodeBlock';
-import AiAuditSummaryCard from '../components/AiAuditSummaryCard';
 import HttpRequestTemplatePanel from '../components/HttpRequestTemplatePanel';
+import FindingDetailPanel from '../components/finding/detail/FindingDetailPanel';
+import DispositionModal from '../components/finding/detail/DispositionModal';
+import { useFindingDisposition, type DispositionRequest } from '../components/finding/detail/useFindingDisposition';
+import type { AiEvidenceRef } from '../components/finding/detail/aiConclusionModel';
+import { findSnippetLine } from '../components/finding/detail/snippetLocate';
+import TaskDetectionLine from '../components/finding/overview/TaskDetectionLine';
+import { describeSubmitError } from '../components/finding/detail/submitError';
+import {
+  hasLinkedFinding,
+  normalizeStatus,
+  planStatusChange,
+  riskAcceptanceDefaultDays,
+  statusOrDefault,
+  type DispositionKind,
+} from '../components/finding/detail/dispositionModel';
 import DefectSidebarVirtualList, {
   type DefectSidebarItem,
   type DefectSidebarPath,
 } from '../components/DefectSidebarVirtualList';
 import VirtualizedCodeViewer from '../components/VirtualizedCodeViewer';
-import { get, put } from '../utils/api';
+import { get } from '../utils/api';
 import { hasPermission } from '../utils/authz';
+import { pickRepairAdvice, type PickedRepairAdvice } from '../utils/repairAdvice';
+import { useRuleNames } from '../hooks/useRuleNames';
 import {
   VULNERABILITY_STATUS_OPTIONS,
   vulnerabilityStatusLabel,
+  vulnerabilityStatusTagColor,
 } from '../utils/vulnerabilityStatus';
 import {
-  formatVulnerabilityType,
   getVulnerabilityTypeLabel,
   matchesVulnerabilityTypeGroup,
 } from '../utils/vulnerabilityTypeDisplay';
@@ -76,10 +92,11 @@ import {
   DISCOVERY_SOURCE_FILTER_OPTIONS,
   EMPTY_DEFECT_FILTERS,
   HIT_FILTER_OPTIONS,
+  INPUT_SOURCE_MARK_OPTIONS,
   SEVERITY_FILTER_OPTIONS,
   classifyAiConclusion,
   classifyHit,
-  filterDefects,
+  normalizeInputSourceMark,
   type DefectFilterState,
 } from '../utils/defectFilters';
 import {
@@ -101,12 +118,11 @@ import {
   resolveNavigateTarget,
   type NavigateTarget,
 } from '../utils/javaSymbolNavigate';
-import { resolveDefectDisplayLocation, displayVulnerabilityMethod, isFileScopeMethod } from '../utils/defectLocation';
+import { resolveDefectDisplayLocation, isFileScopeMethod } from '../utils/defectLocation';
 import {
   findMethodDefinitionLine,
   jvmParamTypesOf,
 } from '../utils/methodLocation';
-import { VERDICT_META, confidenceGrade, confidencePercent, resolveFindingVerdict } from '../utils/verdictDisplay';
 
 const { Text } = Typography;
 
@@ -158,6 +174,9 @@ const vulnerabilityStatusDotColor = (status: string | undefined, tokens: ThemeTo
       return tokens.color.text.tertiary;
     case 'fixed':
       return tokens.color.status.success;
+    case 'fixed_candidate':
+      // 疑似已修复：等待复核，用警示色——此前缺这一档，落成与待处理相同的蓝点
+      return tokens.color.status.warning;
     case 'ignored':
       return tokens.color.text.tertiary;
     case 'risk_accepted':
@@ -172,19 +191,53 @@ type DefectAuditMetrics = {
     startTime?: string;
     endTime?: string;
     duration?: string;
-    executableLines?: number;
-    totalLines?: number;
     openComponents?: number;
     vulnerabilities?: number;
   };
-  auditStatus?: {
-    total?: number;
-    audited?: number;
-    pending?: number;
-    falsePositive?: number;
-    confirmed?: number;
-  };
 };
+
+/**
+ * 台账处置进度：GET /api/projects/{id}/ops-metrics 的 triage 组，按处置状态分桶，
+ * 是跨扫描的台账口径——与「本次扫描检出」不是同一个分母。
+ */
+type LedgerTriageMetrics = {
+  open?: number;
+  confirmed?: number;
+  falsePositive?: number;
+  riskAccepted?: number;
+  ignored?: number;
+  fixed?: number;
+  /** 疑似已修复（等待复核） */
+  pendingAutoClose?: number;
+};
+
+/** 与 components/finding/overview/TaskDetectionLine 的 TaskDetectionSummary 同构。 */
+type DetectionSummary = {
+  ready: boolean;
+  total: number;
+  critical: number;
+  high: number;
+  medium: number;
+  low: number;
+};
+
+/**
+ * 项目代码规模：GET /api/projects/{id}/code-stats。平台不在扫描时记录行数，
+ * 这个接口从项目代码包现算（带缓存）；取不到时给原因，不返回 0 冒充统计结果。
+ */
+type ProjectCodeStats = {
+  available?: boolean;
+  reason?: string | null;
+  sourceFiles?: number;
+  totalLines?: number;
+  nonBlankLines?: number;
+  truncated?: boolean;
+};
+
+type CodeStatsState =
+  | { status: 'loading' }
+  | { status: 'ready'; stats: ProjectCodeStats }
+  | { status: 'error'; message: string };
 
 type DefectAuditContentProps = {
   searchParams: URLSearchParams;
@@ -245,6 +298,24 @@ type DefectAuditContentProps = {
   onStartAiAudit?: (record: DefectAuditRecord) => void;
   /** 打开选中漏洞单条调用链路径的 AI 审计抽屉（仅审计该路径） */
   onStartPathAiAudit?: (record: DefectAuditRecord, pathKey: string, displayIndex: number) => void;
+  /** 处置成功后通知父组件刷新其它页签（处理状态 / 指派 / 修复方式 / AI 建议变化时调用；只记流水的动作不调） */
+  onDispositionChanged?: (findingId: number) => void;
+  /** 发起复测后：切到发起扫描 */
+  onRequestScan?: () => void;
+  /** 深链定位：父组件给出目标快照行；nonce 变化即触发一次选中并展开详情 */
+  locateRequest?: { defectId: number; nonce: number } | null;
+  /** 切到「漏洞运营」页签：摘要里的台账处置进度由此进入台账本身 */
+  onOpenOpsBoard?: () => void;
+  /** 工作台摘要同源数字（与扫描概览「本次扫描检出」同一份台账范围；DefectAudit 调一次 hook 传下来）。 */
+  detectionSummary?: DetectionSummary;
+  /** 跳扫描概览（摘要一行数字的同源另一端）。 */
+  onOpenOverview?: () => void;
+  /** 跳工作队列。 */
+  onOpenQueue?: () => void;
+  /** 本项目能否通报到漏洞运营（详情里「已确认且未通报 → 待通报」的判定前提）；缺省按不能。 */
+  notifyApplicable?: boolean;
+  /** 详情「待通报」主按钮：通报到漏洞运营；结果提示由调用方负责。 */
+  onNotify?: () => Promise<void>;
 };
 
 // 区块标题组件
@@ -268,37 +339,6 @@ const SectionTitle: React.FC<{
   </div>
 );
 
-// 信息行组件
-const InfoRow: React.FC<{
-  label: string;
-  value: React.ReactNode;
-  isLast?: boolean;
-  highlight?: boolean;
-  tokens: ThemeTokens;
-}> = ({ label, value, isLast, highlight, tokens }) => (
-  <div
-    style={{
-      display: 'flex',
-      padding: '10px 16px',
-      borderBottom: isLast ? 'none' : `1px solid ${tokens.color.border.divider}`,
-      alignItems: 'flex-start',
-    }}
-  >
-    <span style={{ width: 88, fontSize: 12, color: tokens.color.text.tertiary, flexShrink: 0, paddingTop: 1 }}>{label}</span>
-    <span
-      style={{
-        fontSize: 12,
-        color: highlight ? tokens.color.risk.high.fg : tokens.color.text.primary,
-        flex: 1,
-        wordBreak: 'break-all',
-        lineHeight: 1.6,
-      }}
-    >
-      {value}
-    </span>
-  </div>
-);
-
 type HighlightRole = 'primary' | 'secondary';
 
 type HighlightTarget = {
@@ -319,53 +359,31 @@ type PendingHighlight = {
   paramTypes?: string[] | null;
 };
 
-const QUICK_FILTER_PRESETS: Array<{
-  key: DefectQuickFilterKey;
-  label: string;
-  filters: Partial<DefectFilterState>;
-}> = [
-  {
-    key: 'high-pending',
-    label: '高危待处理',
-    filters: {
-      severities: ['CRITICAL', 'HIGH'],
-      statuses: ['open', 'confirmed'],
-    },
+/**
+ * 快捷芯片的筛选条件。芯片与「筛选配置」面板同源：配置面板有哪些项（DEFECT_QUICK_FILTER_OPTIONS），
+ * 这里就有哪些条件。此前本地只列了 7 项，配置里能勾上的「有 Web 输入源」勾了也不出现。
+ */
+const QUICK_FILTER_FILTERS: Record<DefectQuickFilterKey, Partial<DefectFilterState>> = {
+  'high-pending': {
+    severities: ['CRITICAL', 'HIGH'],
+    statuses: ['open', 'confirmed'],
   },
-  {
-    key: 'unaudited',
-    label: '未 AI 审查',
-    filters: { aiConclusions: ['unaudited'] },
+  unaudited: { aiConclusions: ['unaudited'] },
+  'taint-hit': { hits: ['proven'] },
+  'ai-pending': {
+    aiConclusions: ['vulnerable'],
+    statuses: ['open', 'confirmed'],
   },
-  {
-    key: 'taint-hit',
-    label: '污点命中',
-    filters: { hits: ['proven'] },
-  },
-  {
-    key: 'ai-pending',
-    label: 'AI 确认待处理',
-    filters: {
-      aiConclusions: ['vulnerable'],
-      statuses: ['open', 'confirmed'],
-    },
-  },
-  {
-    key: 'suggestion-mismatch',
-    label: '建议状态待确认',
-    filters: { suggestionMismatch: true },
-  },
-  {
-    key: 'multi-path',
-    label: '多路径漏洞',
-    filters: { pathMulti: true },
-  },
-  {
-    key: 'partial-path',
-    label: '部分路径走通',
-    filters: { pathPartial: true },
-  },
-];
+  'suggestion-mismatch': { suggestionMismatch: true },
+  'multi-path': { pathMulti: true },
+  'partial-path': { pathPartial: true },
+  'web-source': { inputSourceMark: ['WEB'] },
+};
+
+/** 个别芯片的口径说明（悬停提示）。 */
+const QUICK_FILTER_TIPS: Partial<Record<DefectQuickFilterKey, string>> = {
+  'high-pending': '严重与高危，待处理或已确认',
+};
 
 const filtersMatchPreset = (
   filters: DefectFilterState,
@@ -380,6 +398,8 @@ const filtersMatchPreset = (
     && filters.statuses.join('|') === candidate.statuses.join('|')
     && filters.aiConclusions.join('|') === candidate.aiConclusions.join('|')
     && filters.hits.join('|') === candidate.hits.join('|')
+    && filters.inputSourceMark.join('|') === candidate.inputSourceMark.join('|')
+    && filters.discoverySources.join('|') === candidate.discoverySources.join('|')
     && filters.pathMulti === candidate.pathMulti
     && filters.pathPartial === candidate.pathPartial
   );
@@ -565,6 +585,12 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
   const [activeCallChainHop, setActiveCallChainHop] = useState<number | null>(null);
   const [selectedCallGraphPathKey, setSelectedCallGraphPathKey] = useState<string | null>(null);
   const [auditMetrics, setAuditMetrics] = useState<DefectAuditMetrics>({});
+  const [ledgerTriage, setLedgerTriage] = useState<LedgerTriageMetrics | null>(null);
+  /** 风险接受到期默认天数（ops-metrics 的 policy；取不到按 90） */
+  const [riskAcceptanceDays, setRiskAcceptanceDays] = useState<number | null>(null);
+  const [codeStats, setCodeStats] = useState<CodeStatsState>({ status: 'loading' });
+  // 规则名集合：用来识别「修复建议其实是规则名」的存量记录（一个会话只取一次）
+  const ruleNames = useRuleNames();
   const [codeWindowInfo, setCodeWindowInfo] = useState<{
     enabled: boolean;
     totalLines: number;
@@ -662,29 +688,71 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
     []
   );
 
+  // 摘要的数据分三路各自独立加载：检测用时与时间、台账处置进度、代码规模——
+  // 任何一路失败都只影响它自己那一块，不让整张摘要变空
   useEffect(() => {
     const projectId = currentSearchParams.get('projectId');
     if (!projectId) {
       return;
     }
     let cancelled = false;
-    const query = new URLSearchParams({ projectId });
-    if (props.taskId) query.set('taskId', String(props.taskId));
-    if (props.engine) query.set('engine', props.engine);
-    get<DefectAuditMetrics & { detectionDetails?: DefectAuditMetrics['detectionDetails']; auditStatus?: DefectAuditMetrics['auditStatus'] }>(
-      `/api/defects/audit?${query.toString()}`
+    const detailQuery = new URLSearchParams({ projectId });
+    if (props.taskId) detailQuery.set('taskId', String(props.taskId));
+    if (props.engine) detailQuery.set('engine', props.engine);
+    get<Pick<DefectAuditMetrics, 'detectionDetails'>>(
+      `/api/defects/audit?${detailQuery.toString()}`
     )
       .then((data) => {
         if (!cancelled) {
-          setAuditMetrics({
-            detectionDetails: data.detectionDetails,
-            auditStatus: data.auditStatus,
-          });
+          setAuditMetrics({ detectionDetails: data?.detectionDetails });
         }
       })
       .catch((error) => {
-        console.error('获取运营指标失败:', error);
+        console.error('获取检测详情失败:', error);
       });
+
+    // 台账处置进度（跨扫描口径）：按任务传 taskId / engine，与漏洞运营页同源
+    const scopeQuery = new URLSearchParams();
+    if (props.taskId) scopeQuery.set('taskId', String(props.taskId));
+    if (props.engine) scopeQuery.set('engine', props.engine);
+    const scopeSuffix = scopeQuery.toString() ? `?${scopeQuery.toString()}` : '';
+    get<{ triage?: LedgerTriageMetrics; policy?: { riskAcceptanceDefaultDays?: number } }>(
+      `/api/projects/${projectId}/ops-metrics${scopeSuffix}`
+    )
+      .then((data) => {
+        if (!cancelled) {
+          setLedgerTriage(data?.triage ?? null);
+          setRiskAcceptanceDays(riskAcceptanceDefaultDays(data?.policy));
+        }
+      })
+      .catch((error) => {
+        if (!cancelled) {
+          console.error('获取台账处置进度失败:', error);
+          setLedgerTriage(null);
+        }
+      });
+
+    // 代码规模：平台不在扫描时记录行数，这个接口从代码包现算，首次可能较慢，独立加载
+    setCodeStats({ status: 'loading' });
+    const statsSuffix = props.taskId ? `?taskId=${encodeURIComponent(String(props.taskId))}` : '';
+    get<ProjectCodeStats>(`/api/projects/${projectId}/code-stats${statsSuffix}`)
+      .then((data) => {
+        if (!cancelled) {
+          setCodeStats({ status: 'ready', stats: data ?? {} });
+        }
+      })
+      .catch((error) => {
+        if (cancelled) {
+          return;
+        }
+        console.error('获取代码规模失败:', error);
+        const status = (error as { status?: number } | null)?.status;
+        setCodeStats({
+          status: 'error',
+          message: status === 404 ? '后端尚未包含代码规模统计接口' : '代码规模统计失败',
+        });
+      });
+
     return () => {
       cancelled = true;
     };
@@ -1042,7 +1110,7 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
               color={CHAIN_VERDICT_META[chainMatch.verdict as keyof typeof CHAIN_VERDICT_META].color}
               style={{ margin: 0 }}
             >
-              链级处置：{CHAIN_VERDICT_META[chainMatch.verdict as keyof typeof CHAIN_VERDICT_META].label}
+              路径处置：{CHAIN_VERDICT_META[chainMatch.verdict as keyof typeof CHAIN_VERDICT_META].label}
             </Tag>
             {chainMatch.verdict === 'REFUTED' && (
               <>
@@ -1351,8 +1419,6 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
   });
   // S2/TODO-070 PR-3：选中漏洞的链级处置（拉取失败/无链不渲染——与现状一致）
   const [selectedChainDispositions, setSelectedChainDispositions] = useState<ChainDispositionView[] | null>(null);
-  // AI 评审结果默认折叠（长 Markdown 不撑爆详情面板），展开状态不随切换漏洞重置
-  const [aiResultCollapseKeys, setAiResultCollapseKeys] = useState<string[]>([]);
   // TODO-095 黑板链视角独立页导航
   const navigateToBlackboard = useNavigate();
   useEffect(() => {
@@ -1381,6 +1447,76 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
   const quickFilterPreferenceStorageKey = preferenceScope
     ? `${preferenceScope}:quick-filters`
     : null;
+
+  // ── 处置（详情面板动作栏与左栏右键改状态共用同一套逻辑）────────────────────
+  /** 每次台账写入成功后递增：详情面板据此重取台账与流水 */
+  const [ledgerRevision, setLedgerRevision] = useState(0);
+  const [dispositionRequest, setDispositionRequest] = useState<DispositionRequest | null>(null);
+  /** AI 证据定位待匹配的片段：证据所在文件加载完成后，按片段文本匹配到行 */
+  const [pendingSnippet, setPendingSnippet] = useState<{
+    className: string;
+    snippet: string;
+    methodName?: string;
+  } | null>(null);
+  const disposition = useFindingDisposition({
+    projectId,
+    setDefects,
+    setSelectedVulnerability,
+    onDispositionChanged: props.onDispositionChanged,
+    onRequestScan: props.onRequestScan,
+    onLedgerChanged: () => setLedgerRevision((value) => value + 1),
+  });
+  /** 详情面板动作栏：对当前选中的漏洞打开处置弹窗 */
+  const openDisposition = (kind: DispositionKind) => {
+    if (!selectedVulnerability) {
+      return;
+    }
+    setDispositionRequest((prev) => ({
+      kind,
+      record: selectedVulnerability,
+      nonce: (prev?.nonce ?? 0) + 1,
+    }));
+  };
+
+  // 深链定位：父组件给出目标快照行；nonce 变化即触发一次「选中并展开详情」。
+  // 该行被当前筛选筛掉时先重置筛选再选中（侧栏里也能看到它）；该行尚未加载时静默等待，
+  // 等下一次 allDefects 更新再试。有定位请求时以定位请求为准（优先于「空状态默认选中」）。
+  const handledLocateNonceRef = useRef<number | null>(null);
+  const latestItemClickRef = useRef(handleDefectItemClick);
+  useEffect(() => {
+    latestItemClickRef.current = handleDefectItemClick;
+  });
+  const { defectId: locateDefectId, nonce: locateNonce } = props.locateRequest ?? {};
+  const locateAllDefects = props.allDefects;
+  const locateHasFilter = activeFilterCount > 0;
+  useEffect(() => {
+    if (props.locateRequest == null || locateDefectId == null || locateNonce == null) return;
+    if (handledLocateNonceRef.current === locateNonce) return;
+    const target = locateAllDefects.find((item) => item.id === locateDefectId);
+    if (!target) return;
+    handledLocateNonceRef.current = locateNonce;
+    if (locateHasFilter) {
+      setFilters(EMPTY_DEFECT_FILTERS);
+    }
+    // 左栏切到该行所属的漏洞类型分组并展开
+    const group =
+      props.defectTypes.find(
+        (type) => type.value !== 'all' && matchesVulnerabilityTypeGroup(target.ruleType || target.type, type.value)
+      )?.value ?? 'all';
+    setActiveTab(group);
+    setDefectTypeCollapseKeys([group]);
+    latestItemClickRef.current(target);
+  }, [
+    props.locateRequest,
+    locateDefectId,
+    locateNonce,
+    locateAllDefects,
+    locateHasFilter,
+    props.defectTypes,
+    setFilters,
+    setActiveTab,
+    setDefectTypeCollapseKeys,
+  ]);
 
   const [visibleAdvancedFilterKeys, setVisibleAdvancedFilterKeys] = useState<DefectAdvancedFilterKey[]>(
     DEFAULT_DEFECT_ADVANCED_FILTER_KEYS
@@ -1538,31 +1674,37 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
   // 一次性评估全部预设维度（判定逻辑与 filterDefects/classifyAiConclusion 同源）
   const scopeCounts = useMemo(() => {
     const counts = {} as Record<DefectQuickFilterKey, number>;
-    const enabled = QUICK_FILTER_PRESETS.filter((preset) => visibleQuickFilterKeys.includes(preset.key));
+    // 与「筛选配置」面板同源：配置里有哪些项，芯片与命中数就有哪些
+    const enabled = DEFECT_QUICK_FILTER_OPTIONS.filter((option) => visibleQuickFilterKeys.includes(option.key));
     if (enabled.length === 0) return counts;
-    for (const preset of enabled) counts[preset.key] = 0;
+    for (const option of enabled) counts[option.key] = 0;
     for (const item of allDefects) {
       const severity = (item.severity || '').toUpperCase();
       const status = item.status || 'open';
       const conclusion = classifyAiConclusion(item);
       const hitClass = classifyHit(item.hit, item.proofStatus);
+      const inputSourceMark = normalizeInputSourceMark(item.inputSourceMark);
       const pathTotal = item.pathTotal ?? null;
       const pathCompleted = item.pathCompleted ?? null;
-      for (const preset of enabled) {
+      for (const option of enabled) {
+        const presetFilters = QUICK_FILTER_FILTERS[option.key];
         let match = true;
-        if (preset.filters.severities?.length) match = match && preset.filters.severities.includes(severity);
-        if (match && preset.filters.statuses?.length) match = match && preset.filters.statuses.includes(status);
-        if (match && preset.filters.aiConclusions?.length) match = match && preset.filters.aiConclusions.includes(conclusion);
-        if (match && preset.filters.hits?.length) match = match && preset.filters.hits.includes(hitClass);
-        if (match && preset.filters.suggestionMismatch) {
+        if (presetFilters.severities?.length) match = match && presetFilters.severities.includes(severity);
+        if (match && presetFilters.statuses?.length) match = match && presetFilters.statuses.includes(status);
+        if (match && presetFilters.aiConclusions?.length) match = match && presetFilters.aiConclusions.includes(conclusion);
+        if (match && presetFilters.hits?.length) match = match && presetFilters.hits.includes(hitClass);
+        if (match && presetFilters.inputSourceMark?.length) {
+          match = match && presetFilters.inputSourceMark.includes(inputSourceMark);
+        }
+        if (match && presetFilters.suggestionMismatch) {
           match = match && Boolean(item.aiSuggestedStatus && item.aiSuggestedStatus !== status);
         }
         // 与 filterDefects 同口径：无路径统计（存量/无证据）不匹配多路径/部分路径
-        if (match && preset.filters.pathMulti) match = match && (pathTotal ?? 0) > 1;
-        if (match && preset.filters.pathPartial) {
+        if (match && presetFilters.pathMulti) match = match && (pathTotal ?? 0) > 1;
+        if (match && presetFilters.pathPartial) {
           match = match && (pathCompleted ?? 0) > 0 && (pathCompleted ?? 0) < (pathTotal ?? 0);
         }
-        if (match) counts[preset.key] += 1;
+        if (match) counts[option.key] += 1;
       }
     }
     return counts;
@@ -1629,6 +1771,16 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
         })),
       });
     });
+    filters.inputSourceMark.forEach((value) => {
+      tokens.push({
+        key: `inputSourceMark:${value}`,
+        label: INPUT_SOURCE_MARK_OPTIONS.find((item) => item.value === value)?.label ?? value,
+        clear: () => setFilters((prev) => ({
+          ...prev,
+          inputSourceMark: prev.inputSourceMark.filter((item) => item !== value),
+        })),
+      });
+    });
     filters.discoverySources.forEach((value) => {
       tokens.push({
         key: `discoverySource:${value}`,
@@ -1686,6 +1838,88 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
     });
     return map;
   }, [defects]);
+
+  /**
+   * 左栏右键改状态、未关联台账行的「改状态」：复用同一套处置逻辑。
+   * 矩阵内有对应动作的转换走处置弹窗（误报、标记已修复等必填理由并确认）；
+   * 矩阵外的转换只给未关联台账的快照行保留「直接改状态」。
+   */
+  const requestStatusChange = (id: number, rawStatus: string) => {
+    const record = defectsById.get(id);
+    const target = normalizeStatus(rawStatus);
+    if (!record || !target || statusOrDefault(record.status) === target) {
+      return;
+    }
+    if (!hasPermission('vulnerability:update_status')) {
+      message.warning('没有处置权限');
+      return;
+    }
+    const linked = hasLinkedFinding(record.findingId);
+    const plan = planStatusChange(record.status, target);
+    if (!plan) {
+      message.warning(
+        `「${vulnerabilityStatusLabel(record.status)}」不能改为「${vulnerabilityStatusLabel(target)}」，请使用动作栏里的处置动作`
+      );
+      return;
+    }
+    if (plan.action === 'direct') {
+      if (linked) {
+        message.info('该转换不在处置动作内：已关联台账的漏洞请用动作栏处置，或用「撤销」回到上一状态');
+        return;
+      }
+      void disposition.snapshotDirect(record, target).catch((error: unknown) => {
+        // 403 一律是「没有处置权限」；其余显示后端 message
+        message.error(describeSubmitError(error, '更新漏洞状态失败'));
+      });
+      return;
+    }
+    const snapshot = linked
+      ? undefined
+      : {
+          status: target,
+          // 已修复：疑似已修复 → 确认修复（code_fixed）；其余是未经复测的人工关闭（manual_closed）
+          resolutionType:
+            target === 'fixed' ? (plan.action === 'confirm_fixed' ? 'code_fixed' : 'manual_closed') : undefined,
+        };
+    setDispositionRequest((prev) => ({
+      kind: plan.action,
+      record,
+      snapshot,
+      nonce: (prev?.nonce ?? 0) + 1,
+    }));
+  };
+
+  /**
+   * AI 证据定位：在源码区打开证据所在文件。证据自带行号且目标文件已加载（非反编译）时直接用行号；
+   * 否则先按 function_name 文本锚定，再由 pendingSnippet 按片段文本匹配到行。
+   */
+  const locateAiEvidence = (ref: AiEvidenceRef) => {
+    const pid = searchParams.get('projectId');
+    if (!pid) {
+      message.warning('缺少项目 ID，无法定位证据');
+      return;
+    }
+    const methodName = ref.functionName || undefined;
+    const lineNumber = typeof ref.line === 'number' && ref.line > 0 ? ref.line : 0;
+    openCodePanel();
+    if (lineNumber > 0 && graphLineUsableFor(ref.file)) {
+      applyCodeHighlight(lineNumber, methodName, undefined, { callChainHop: null });
+      setPendingSnippet(null);
+      return;
+    }
+    applyCodeHighlight(0, methodName, undefined, { callChainHop: null });
+    setPendingSnippet(ref.snippet ? { className: ref.file, snippet: ref.snippet, methodName } : null);
+    void fetchSourceCode(pid, ref.file, {
+      methodName,
+      primaryLine: lineNumber > 0 ? lineNumber : undefined,
+    }).then((callSiteLine) => {
+      if (lineNumber > 0 && !isDecompiledSource(ref.file)) {
+        applyCodeHighlight(lineNumber, methodName, undefined, { callChainHop: null });
+      } else if (!ref.snippet && callSiteLine > 0 && isDecompiledSource(ref.file)) {
+        applyCodeHighlight(callSiteLine, methodName, undefined, { callChainHop: null });
+      }
+    });
+  };
 
   /** callGraph 侧栏解析缓存（P2-D3）：defectId → { 原始字符串引用, 解析产物 }，引用不变复用 */
   const callGraphParseCacheRef = useRef(new Map<number, { source: string; paths: DefectSidebarPath[] | null }>());
@@ -1777,18 +2011,67 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
     [sidebarItemsByType]
   );
 
-  const severityCounts = useMemo(() => {
-    let high = 0;
-    let medium = 0;
-    let low = 0;
-    defects.forEach((d) => {
-      const severity = String(d.severity || '').toUpperCase();
-      if (severity === 'CRITICAL' || severity === 'HIGH') high += 1;
-      else if (severity === 'MEDIUM') medium += 1;
-      else low += 1;
-    });
-    return { high, medium, low, total: defects.length };
-  }, [defects]);
+  /** 台账各处置状态的数量（ops-metrics.triage → 统一状态词表的 7 个键） */
+  const ledgerStatusCount = (statusKey: string): number => {
+    const triage = ledgerTriage ?? {};
+    switch (statusKey) {
+      case 'open':
+        return triage.open ?? 0;
+      case 'confirmed':
+        return triage.confirmed ?? 0;
+      case 'fixed_candidate':
+        return triage.pendingAutoClose ?? 0;
+      case 'false_positive':
+        return triage.falsePositive ?? 0;
+      case 'fixed':
+        return triage.fixed ?? 0;
+      case 'ignored':
+        return triage.ignored ?? 0;
+      case 'risk_accepted':
+        return triage.riskAccepted ?? 0;
+      default:
+        return 0;
+    }
+  };
+
+  /** 「检测详情」里代码规模两行的取值：统计中 / 可用 / 不可用（写明原因，不拿 0 充数） */
+  const codeStatsRows = useMemo(() => {
+    if (codeStats.status === 'loading') {
+      return { files: '统计中…', lines: '统计中…', muted: true };
+    }
+    const unavailable = (reason: string) => ({ files: '—', lines: `—（${reason}）`, muted: true });
+    if (codeStats.status === 'error') {
+      return unavailable(codeStats.message);
+    }
+    const stats = codeStats.stats;
+    if (!stats.available) {
+      return unavailable(stats.reason || '未取到代码规模');
+    }
+    const incomplete = stats.truncated ? '（超出读取上限，结果不完整）' : '';
+    return {
+      files: `${(stats.sourceFiles ?? 0).toLocaleString()}${incomplete}`,
+      lines: `总 ${(stats.totalLines ?? 0).toLocaleString()} · 非空 ${(stats.nonBlankLines ?? 0).toLocaleString()}${incomplete}`,
+      muted: false,
+    };
+  }, [codeStats]);
+
+  /**
+   * 「修复建议」一行显示什么：规则建议有效就用它；否则回填 AI 审计结果里的修复建议（界面标 AI 来源）；
+   * 都没有返回 null、整行不显示。规则名集合加载中先不显示（避免规则名闪现），加载失败按记录本身判定。
+   */
+  const repairAdvice = useMemo<PickedRepairAdvice | null>(() => {
+    if (!props.selectedVulnerability) {
+      return null;
+    }
+    if (ruleNames.status === 'loading') {
+      return null;
+    }
+    return pickRepairAdvice(
+      props.selectedVulnerability,
+      parseAiAuditResult(props.selectedVulnerability.aiAuditResult),
+      ruleNames.status === 'ready' ? ruleNames.names : undefined
+    );
+  }, [props.selectedVulnerability, ruleNames]);
 
   const canUpdateStatus = hasPermission('vulnerability:update_status');
 
@@ -1894,26 +2177,25 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
     navigateCallChainHop(projectId, selectedCallGraph, nextHopIndex);
   };
 
-  const updateVulnerabilityStatus = async (id: number, status: string) => {
-    if (!hasPermission('vulnerability:update_status')) {
-      message.warning('无权限修改漏洞状态');
-      return;
+  // AI 证据片段定位：证据所在文件加载完成后，按 code_snippet 文本匹配到行并替换方法名锚定；
+  // 匹配不到则保留方法名锚定（函数定义行），不乱定位
+  useEffect(() => {
+    if (!pendingSnippet || !currentSourceCode) return;
+    if (loadedSourceRef.current?.className !== pendingSnippet.className) return;
+    const line = findSnippetLine(currentSourceCode, pendingSnippet.snippet);
+    if (line > 0) {
+      setHighlightTargets((prev) => [
+        ...prev.filter((target) => target.role !== 'primary'),
+        { line, role: 'primary' },
+      ]);
+      setPendingHighlights((prev) => prev.filter((pending) => pending.role !== 'primary'));
+    } else {
+      message.info(
+        `未在源码中匹配到该证据片段${pendingSnippet.methodName ? `，已定位到方法 ${pendingSnippet.methodName}` : ''}`
+      );
     }
-    try {
-      const updated = await put<{ status?: string }>(`/api/vulnerabilities/${id}/status`, { status });
-      const nextStatus = updated?.status ?? status;
-      setDefects((prev) => prev.map((d) => (d.id === id ? { ...d, status: nextStatus } : d)));
-      if (selectedVulnerability?.id === id) {
-        setSelectedVulnerability((prev: typeof selectedVulnerability) =>
-          prev ? { ...prev, status: nextStatus } : prev
-        );
-      }
-      message.success(`已标记为「${vulnerabilityStatusLabel(nextStatus)}」`);
-    } catch (error) {
-      const msg = error instanceof Error ? error.message : '';
-      message.error(`更新漏洞状态失败${msg ? `: ${msg}` : ''}`);
-    }
-  };
+    setPendingSnippet(null);
+  }, [currentSourceCode, pendingSnippet, loadedSourceRef]);
 
   useEffect(() => {
     if (!currentSourceCode || pendingHighlights.length === 0) return;
@@ -2049,10 +2331,6 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
     };
   }, [shouldUseVirtualizedCodeViewer, currentSourceCode, activeCallChainHop, highlightTargets]);
 
-  const highCount = severityCounts.high;
-  const mediumCount = severityCounts.medium;
-  const lowCount = severityCounts.low;
-
   // card styles from theme
   const cardStyle = s.card;
 
@@ -2082,29 +2360,35 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
             {visibleQuickFilterKeys.length > 0 && (
               <div className="defect-filter-scope">
                 <div className="defect-filter-scope-rail">
-                  {QUICK_FILTER_PRESETS.filter((preset) =>
-                    visibleQuickFilterKeys.includes(preset.key)
-                  ).map((preset) => {
-                    const active = filtersMatchPreset(filters, preset.filters);
-                    const count = scopeCounts[preset.key] ?? 0;
+                  {DEFECT_QUICK_FILTER_OPTIONS.filter((option) =>
+                    visibleQuickFilterKeys.includes(option.key)
+                  ).map((option) => {
+                    const presetFilters = QUICK_FILTER_FILTERS[option.key];
+                    const active = filtersMatchPreset(filters, presetFilters);
+                    const count = scopeCounts[option.key] ?? 0;
                     const chipClass = [
                       'defect-scope-chip',
                       active ? 'is-active' : '',
-                      preset.key === 'high-pending' ? 'is-risk' : '',
+                      option.key === 'high-pending' ? 'is-risk' : '',
                       count === 0 && !active ? 'is-empty' : '',
                     ]
                       .filter(Boolean)
                       .join(' ');
+                    const tip = QUICK_FILTER_TIPS[option.key];
+                    const title = [
+                      tip ? `${tip}；` : '',
+                      active ? '点击取消该范围' : '点击按此范围筛选',
+                    ].join('');
                     return (
                       <button
-                        key={preset.key}
+                        key={option.key}
                         type="button"
                         className={chipClass}
                         aria-pressed={active}
-                        title={active ? '点击取消该范围' : '点击按此范围筛选'}
-                        onClick={() => (active ? resetFilters() : applyQuickFilter(preset.filters))}
+                        title={title}
+                        onClick={() => (active ? resetFilters() : applyQuickFilter(presetFilters))}
                       >
-                        <span className="defect-scope-chip__label">{preset.label}</span>
+                        <span className="defect-scope-chip__label">{option.label}</span>
                         <span className="defect-scope-chip__count">
                           {count > 9999 ? '9999+' : count}
                         </span>
@@ -2130,8 +2414,13 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
             )}
 
             {aiAuditEnabled && projectId && (
-              <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-                <Tooltip title="对本项目全部「需要人工复核」缺陷按复核分桶定向重审（含审计失败兜底 PATH_AUDIT_FAILED；服务端只筛复核行，不影响其他结论）">
+              <div style={{ display: 'flex', justifyContent: 'flex-end', alignItems: 'center', gap: 8 }}>
+                {reviewReauditing && reviewReaudit.progress && reviewReaudit.progress.total > 0 ? (
+                  <Text type="secondary" style={{ fontSize: 12, fontVariantNumeric: 'tabular-nums' }}>
+                    已审 {reviewReaudit.progress.current} / {reviewReaudit.progress.total}
+                  </Text>
+                ) : null}
+                <Tooltip title="对本项目全部「需人工复核」的漏洞按复核分桶定向重审（含「审计失败」桶兜底；服务端只筛复核行，不影响其他结论）">
                   <Button
                     size="small"
                     loading={reviewReauditing || reviewReaudit.running}
@@ -2153,7 +2442,7 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
                       });
                     }}
                   >
-                    批量重审复核项
+                    批量重审需人工复核项
                   </Button>
                 </Tooltip>
               </div>
@@ -2281,6 +2570,22 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
                         value={filters.discoverySources}
                         options={DISCOVERY_SOURCE_FILTER_OPTIONS}
                         onChange={(value) => setFilters((prev) => ({ ...prev, discoverySources: value }))}
+                      />
+                    </div>
+                  )}
+                  {/* 「Web 输入源」在筛选配置里可以勾选，此前抽屉里却没有对应控件：勾了也无处可选 */}
+                  {showAdvancedFilter('inputSourceMark') && (
+                    <div className="defect-filter-field">
+                      <span className="defect-filter-field__label">Web 输入源</span>
+                      <Select
+                        mode="multiple"
+                        allowClear
+                        size="small"
+                        maxTagCount="responsive"
+                        placeholder="全部"
+                        value={filters.inputSourceMark}
+                        options={INPUT_SOURCE_MARK_OPTIONS}
+                        onChange={(value) => setFilters((prev) => ({ ...prev, inputSourceMark: value }))}
                       />
                     </div>
                   )}
@@ -2416,9 +2721,7 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
                           }
                         }}
                         onPathSelect={handleSidebarPathSelect}
-                        onStatusChange={(id, status) => {
-                          void updateVulnerabilityStatus(id, status);
-                        }}
+                        onStatusChange={requestStatusChange}
                         onAiAudit={
                           props.onStartAiAudit
                             ? (id) => {
@@ -2470,10 +2773,11 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
                 const summary = summarizeChainDispositions(selectedChainDispositions);
                 return (
                   <span style={{ marginLeft: 12, display: 'inline-flex', gap: 4 }}>
-                    <Tag color={CHAIN_VERDICT_META.CONFIRMED.color} style={{ margin: 0 }}>链确认 {summary.CONFIRMED}</Tag>
-                    <Tag color={CHAIN_VERDICT_META.REFUTED.color} style={{ margin: 0 }}>链否决 {summary.REFUTED}</Tag>
-                    <Tag color={CHAIN_VERDICT_META.INCONCLUSIVE.color} style={{ margin: 0 }}>链存疑 {summary.INCONCLUSIVE}</Tag>
-                    {summary.undisposed > 0 && <Tag style={{ margin: 0 }}>未处置 {summary.undisposed}</Tag>}
+                    <span style={{ fontSize: 12, color: tokens.color.text.tertiary }}>路径处置</span>
+                    <Tag color={CHAIN_VERDICT_META.CONFIRMED.color} style={{ margin: 0 }}>确认 {summary.CONFIRMED}</Tag>
+                    <Tag color={CHAIN_VERDICT_META.REFUTED.color} style={{ margin: 0 }}>已否决 {summary.REFUTED}</Tag>
+                    <Tag color={CHAIN_VERDICT_META.INCONCLUSIVE.color} style={{ margin: 0 }}>存疑 {summary.INCONCLUSIVE}</Tag>
+                    {summary.undisposed > 0 && <Tag style={{ margin: 0 }}>待处理 {summary.undisposed}</Tag>}
                     {/* TODO-095：黑板链视角入口（零门槛——不进查询控制台；独立页承载） */}
                     <a
                       style={{ marginLeft: 4, fontSize: 12, whiteSpace: 'nowrap' }}
@@ -2496,7 +2800,7 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
                         });
                       }}
                     >
-                      <PartitionOutlined /> 黑板链图
+                      <PartitionOutlined /> 调用链路
                     </a>
                   </span>
                 );
@@ -2535,93 +2839,32 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
               styles={{ header: s.cardHeader, body: { padding: '20px' } }}
               title={<SectionTitle tokens={tokens}>检测结果摘要</SectionTitle>}
             >
-              {/* 缺陷统计数量卡片 */}
-              <Row gutter={[12, 12]} style={{ marginBottom: 24 }}>
-                <Col span={6}>
-                  <div
-                    style={s.statTotal}
-                  >
-                    <div style={{ fontSize: 26, fontWeight: 700, color: tokens.color.primary, lineHeight: 1.2 }}>
-                      {activeFilterCount > 0 ? defects.length : totalDefects}
-                    </div>
-                    <div style={{ fontSize: 12, color: tokens.color.text.tertiary, marginTop: 5 }}>
-                      {activeFilterCount > 0
-                        ? `筛选结果（共 ${totalDefects}）`
-                        : '代码漏洞（SAST）'}
-                    </div>
-                  </div>
-                </Col>
-                <Col span={6}>
-                  <div style={s.statHigh}>
-                    <div style={{ fontSize: 26, fontWeight: 700, color: tokens.color.risk.high.fg, lineHeight: 1.2 }}>
-                      {highCount}
-                    </div>
-                    <div style={s.statLabel}>高危</div>
-                  </div>
-                </Col>
-                <Col span={6}>
-                  <div style={s.statMedium}>
-                    <div style={{ fontSize: 26, fontWeight: 700, color: tokens.color.risk.medium.fg, lineHeight: 1.2 }}>
-                      {mediumCount}
-                    </div>
-                    <div style={s.statLabel}>中危</div>
-                  </div>
-                </Col>
-                <Col span={6}>
-                  <div style={s.statLow}>
-                    <div style={{ fontSize: 26, fontWeight: 700, color: tokens.color.risk.low.fg, lineHeight: 1.2 }}>
-                      {lowCount}
-                    </div>
-                    <div style={s.statLabel}>低危</div>
-                  </div>
-                </Col>
-              </Row>
+              {/* 一行同源数字（结果体验 v2 §6.1）：与扫描概览「本次扫描检出」读同一份台账范围，
+                  不再按快照行口径摆两排磁贴；检测细节收进下方可展开的折叠区。 */}
+              <TaskDetectionLine
+                summary={props.detectionSummary ?? { ready: false, total: 0, critical: 0, high: 0, medium: 0, low: 0 }}
+                onOpenOverview={props.onOpenOverview}
+                onOpenQueue={props.onOpenQueue}
+                scopeNote="本行数字与扫描概览「本次扫描检出」同源（台账口径，只统计本次任务报出的条目，含已有处理状态）；下方「台账 · 处置进度」是项目全部台账（含历史），两者不是同一个分母。"
+              />
+              {defectsLoadProgress ? (
+                <Text type="secondary" style={{ fontSize: 12, display: 'block', marginBottom: 12 }}>
+                  严重程度分布统计中：已加载 {defectsLoadProgress.loaded}/{defectsLoadProgress.total} 条
+                </Text>
+              ) : null}
 
-              <Text type="secondary" style={{ fontSize: 12, display: 'block', marginBottom: 24 }}>
-                本次扫描合计检出 {totalDefects + (props.componentSummary?.totalComponentVulns ?? 0)} 条
-                （SAST {totalDefects} + SCA {props.componentSummary?.totalComponentVulns ?? 0}），
-                与漏洞运营「本次扫描检出」一致；漏洞运营「台账」含历史已关闭记录。
-              </Text>
-
-              {auditMetrics.auditStatus && (
-                <Row gutter={[12, 12]} style={{ marginBottom: 24 }}>
-                  <Col span={6}>
-                    <div style={s.statTotal}>
-                      <div style={{ fontSize: 22, fontWeight: 700, color: tokens.color.primary, lineHeight: 1.2 }}>
-                        {auditMetrics.auditStatus.pending ?? 0}
-                      </div>
-                      <div style={{ fontSize: 12, color: tokens.color.text.tertiary, marginTop: 5 }}>待处理</div>
-                    </div>
-                  </Col>
-                  <Col span={6}>
-                    <div style={s.statHigh}>
-                      <div style={{ fontSize: 22, fontWeight: 700, color: tokens.color.risk.high.fg, lineHeight: 1.2 }}>
-                        {auditMetrics.auditStatus.confirmed ?? 0}
-                      </div>
-                      <div style={s.statLabel}>已确认</div>
-                    </div>
-                  </Col>
-                  <Col span={6}>
-                    <div style={s.statMedium}>
-                      <div style={{ fontSize: 22, fontWeight: 700, color: tokens.color.text.secondary, lineHeight: 1.2 }}>
-                        {auditMetrics.auditStatus.falsePositive ?? 0}
-                      </div>
-                      <div style={s.statLabel}>误报</div>
-                    </div>
-                  </Col>
-                  <Col span={6}>
-                    <div style={s.statLow}>
-                      <div style={{ fontSize: 22, fontWeight: 700, color: tokens.color.risk.low.fg, lineHeight: 1.2 }}>
-                        {auditMetrics.auditStatus.audited ?? 0}
-                      </div>
-                      <div style={s.statLabel}>已分诊</div>
-                    </div>
-                  </Col>
-                </Row>
-              )}
-
-              {/* 检测详情 */}
-              <div style={{ marginBottom: 8 }}>
+              <Collapse
+                ghost
+                size="small"
+                items={[
+                  {
+                    key: 'detail',
+                    label: <Text type="secondary" style={{ fontSize: 12 }}>检测详情（用时、代码规模、类型分布、台账处置进度）</Text>,
+                    children: (
+                      <>
+              {/* 台账处置进度：跨扫描的台账口径，与上面的同源数字不是同一个分母。
+                  此前取的是本次扫描的原始行，且含「已分诊」——它包含已确认与误报，四格相加会重复计数。 */}
+              <div style={{ marginBottom: 24 }}>
                 <Text
                   style={{
                     fontSize: 12,
@@ -2632,8 +2875,35 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
                     marginBottom: 10,
                   }}
                 >
-                  检测详情
+                  台账 · 处置进度（项目全部漏洞，含历史）
                 </Text>
+                {ledgerTriage ? (
+                  <Space wrap size={[8, 8]}>
+                    {VULNERABILITY_STATUS_OPTIONS.map((item) => (
+                      <Tag
+                        key={item.key}
+                        color={vulnerabilityStatusTagColor(item.key)}
+                        style={{ margin: 0, fontVariantNumeric: 'tabular-nums' }}
+                      >
+                        {item.label} {ledgerStatusCount(item.key).toLocaleString()}
+                      </Tag>
+                    ))}
+                    {props.onOpenOpsBoard ? (
+                      <Button
+                        type="link"
+                        size="small"
+                        style={{ padding: 0, height: 'auto' }}
+                        onClick={props.onOpenOpsBoard}
+                      >
+                        查看台账
+                      </Button>
+                    ) : null}
+                  </Space>
+                ) : (
+                  <Text type="secondary" style={{ fontSize: 12 }}>台账处置进度暂不可用</Text>
+                )}
+              </div>
+
                 <div
                   style={{
                     borderRadius: 10,
@@ -2691,10 +2961,16 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
                   >
                     <Space>
                       <CodeOutlined style={{ color: tokens.color.text.tertiary, fontSize: 13 }} />
-                      <Text style={{ fontSize: 12, color: tokens.color.text.secondary }}>代码总行数</Text>
+                      <Text style={{ fontSize: 12, color: tokens.color.text.secondary }}>源文件数</Text>
                     </Space>
-                    <Text style={{ fontSize: 13, color: tokens.color.text.primary }}>
-                      {(auditMetrics.detectionDetails?.totalLines ?? 0).toLocaleString()}
+                    <Text
+                      style={{
+                        fontSize: 13,
+                        color: codeStatsRows.muted ? tokens.color.text.tertiary : tokens.color.text.primary,
+                        textAlign: 'right',
+                      }}
+                    >
+                      {codeStatsRows.files}
                     </Text>
                   </div>
                   <div
@@ -2703,15 +2979,23 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
                       display: 'flex',
                       justifyContent: 'space-between',
                       alignItems: 'center',
+                      gap: 12,
                       borderBottom: `1px solid ${tokens.color.border.divider}`,
                     }}
                   >
                     <Space>
                       <CodeOutlined style={{ color: tokens.color.text.tertiary, fontSize: 13 }} />
-                      <Text style={{ fontSize: 12, color: tokens.color.text.secondary }}>可执行代码行</Text>
+                      <Text style={{ fontSize: 12, color: tokens.color.text.secondary }}>代码行数</Text>
                     </Space>
-                    <Text style={{ fontSize: 13, color: tokens.color.text.primary }}>
-                      {(auditMetrics.detectionDetails?.executableLines ?? 0).toLocaleString()}
+                    <Text
+                      style={{
+                        fontSize: 13,
+                        color: codeStatsRows.muted ? tokens.color.text.tertiary : tokens.color.text.primary,
+                        textAlign: 'right',
+                      }}
+                      title="总行数含空行与注释；非空行是至少含一个非空白字符的行。测试代码计入，依赖与构建目录不计入。"
+                    >
+                      {codeStatsRows.lines}
                     </Text>
                   </div>
                   <div
@@ -2728,11 +3012,17 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
                       <Text style={{ fontSize: 12, color: tokens.color.text.secondary }}>开源组件漏洞</Text>
                     </Space>
                     <Text style={{ fontSize: 12, color: tokens.color.text.tertiary }}>
-                      组件 {props.componentSummary?.totalComponents ?? 0} / 漏洞 {props.componentSummary?.totalComponentVulns ?? 0}
+                      {props.componentSummary
+                        ? `组件 ${props.componentSummary.totalComponents ?? 0} / 漏洞 ${props.componentSummary.totalComponentVulns ?? 0}`
+                        : '—'}
                     </Text>
                   </div>
                 </div>
-              </div>
+                      </>
+                    ),
+                  },
+                ]}
+              />
             </Card>
               ),
             },
@@ -2740,23 +3030,33 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
               key: 'vulnerability-detail',
               label: '漏洞详情',
               children: (
-            <Card
-              style={{ ...cardStyle, scrollMarginTop: 80 }}
-              styles={{
-                header: {
-                  ...s.cardHeader,
-                  // 卡片头吸附在固定页头（.audit-header，68px）下方：页面滚动浏览
-                  // 代码时「上一跳/下一跳」随卡片头保持可见可点，不再被页头遮挡
-                  position: 'sticky',
-                  top: 68,
-                  zIndex: 20,
-                  background: tokens.color.bg.surface,
-                },
-                body: { padding: 20 },
-              }}
-              title={<SectionTitle tokens={tokens} accentColor={tokens.color.accent.warning}>漏洞详情</SectionTitle>}
-              extra={
+                <>
+              {defects.length > 0 ? (
                 selectedVulnerability ? (
+                  <FindingDetailPanel
+                    record={selectedVulnerability}
+                    projectId={projectId}
+                    taskId={props.taskId}
+                    aiAuditEnabled={aiAuditEnabled}
+                    canUpdate={canUpdateStatus}
+                    chainDispositions={selectedChainDispositions}
+                    selectedPathKey={selectedCallGraphPathKey}
+                    repairAdvice={repairAdvice}
+                    ledgerRevision={ledgerRevision}
+                    onLedgerChanged={() => setLedgerRevision((value) => value + 1)}
+                    notifyApplicable={props.notifyApplicable}
+                    onNotify={props.onNotify}
+                    onRequestScan={props.onRequestScan}
+                    onStartAiAudit={
+                      props.onStartAiAudit ? () => props.onStartAiAudit?.(selectedVulnerability) : undefined
+                    }
+                    onOpenDisposition={openDisposition}
+                    onAcceptSuggestion={() => disposition.acceptSuggestion(selectedVulnerability)}
+                    onUndo={(previousStatus) => disposition.undo({ record: selectedVulnerability, previousStatus })}
+                    onSnapshotStatusChange={(target) => requestStatusChange(selectedVulnerability.id, target)}
+                    onSelectPath={(pathKey) => handleSidebarPathSelect(selectedVulnerability.id, pathKey)}
+                    onLocateEvidence={locateAiEvidence}
+                    hopNavigation={
                   <Space size={8}>
                     <Tooltip title={canNavigatePrevHop ? '查看调用栈上一跳代码' : '无上一跳'}>
                       <Button
@@ -2783,14 +3083,8 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
                       </Button>
                     </Tooltip>
                   </Space>
-                ) : null
-              }
-            >
-              {defects.length > 0 ? (
-                <div>
-                  {selectedVulnerability ? (
-                    <>
-                      {/* 代码内容 */}
+                    }
+                    codeViewer={
                       <Collapse
                         activeKey={codeCollapseKeys}
                         onChange={(keys) => setCodeCollapseKeys(keys as string[])}
@@ -2935,187 +3229,27 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
                           },
                         ]}
                       />
-
-                      {/* 漏洞信息（一号多路径：POC 面板随侧栏选中路径联动） */}
+                    }
+                    requestPanel={
                       <HttpRequestTemplatePanel
                         record={selectedVulnerability}
                         selectedPathKey={selectedCallGraphPathKey}
                       />
-                      <div style={{ marginBottom: 16 }}>
-                        <Text
-                          style={{
-                            fontSize: 12,
-                            color: tokens.color.text.tertiary,
-                            fontWeight: 500,
-                            letterSpacing: 0.3,
-                            display: 'block',
-                            marginBottom: 8,
-                          }}
-                        >
-                          漏洞信息
-                        </Text>
-                        <div
-                          style={{
-                            borderRadius: 10,
-                            border: `1px solid ${tokens.color.border.default}`,
-                            overflow: 'hidden',
-                          }}
-                        >
-                          <InfoRow
-                            tokens={tokens}
-                            label="漏洞编号"
-                            value={(() => {
-                              const no = selectedVulnerability.vulnNo
-                                || (selectedVulnerability.findingId != null
-                                  ? `#${selectedVulnerability.findingId}`
-                                  : `#${selectedVulnerability.id}`);
-                              return (
-                                <Text copyable={{ text: no, tooltips: false }} style={{ fontFamily: 'monospace' }}>
-                                  {no}
-                                </Text>
-                              );
-                            })()}
-                          />
-                          <InfoRow tokens={tokens} label="文件路径" value={selectedVulnerability.file || '未知'} />
-                          <InfoRow
-                            tokens={tokens}
-                            label="漏洞方法"
-                            value={displayVulnerabilityMethod(selectedVulnerability.methodName, selectedVulnerability.file) || '未知'}
-                          />
-                          <InfoRow
-                            tokens={tokens}
-                            label="漏洞类型"
-                            value={formatVulnerabilityType(selectedVulnerability.type, { includeCategory: true })}
-                          />
-                          <InfoRow
-                            tokens={tokens}
-                            label="发现来源"
-                            value={(() => {
-                              // TODO-159：三态 SAST/LLM/HYBRID（HYBRID=双源同 sink 合并）
-                              const sourceValue = String(selectedVulnerability.discoverySource ?? 'SAST').trim().toUpperCase() || 'SAST';
-                              const meta = sourceValue === 'HYBRID'
-                                ? { color: 'gold', label: 'HYBRID', tip: 'SAST 与 LLM 双源命中合并（证据并集）' }
-                                : sourceValue === 'LLM'
-                                  ? { color: 'purple', label: 'LLM', tip: 'LLM Agent 巡检发现' }
-                                  : { color: 'blue', label: 'SAST', tip: 'SAST 规则引擎发现' };
-                              return (
-                                <Tag
-                                  color={meta.color}
-                                  style={{ margin: 0 }}
-                                  title={meta.tip}
-                                >
-                                  {meta.label}
-                                </Tag>
-                              );
-                            })()}
-                          />
-                          <InfoRow
-                            tokens={tokens}
-                            label="严重程度"
-                            value={selectedVulnerability.severity || '未知'}
-                            highlight={['CRITICAL', 'HIGH'].includes(
-                              String(selectedVulnerability.severity || '').toUpperCase()
-                            )}
-                          />
-                          <InfoRow tokens={tokens} label="修复建议" value={selectedVulnerability.recommendation || '暂无'} />
-                          <InfoRow tokens={tokens} label="当前状态" value={vulnerabilityStatusLabel(selectedVulnerability.status)} />
-                          <InfoRow tokens={tokens} label="发现时间" value={selectedVulnerability.createTime || '未知'} />
-                          <InfoRow
-                            tokens={tokens}
-                            label="分析判定"
-                            value={(() => {
-                              const meta = VERDICT_META[resolveFindingVerdict(
-                                selectedVulnerability.proofStatus,
-                                selectedVulnerability.hit
-                              )];
-                              return (
-                                <Tag color={meta.color} style={{ margin: 0 }} title={meta.description}>
-                                  {meta.label}
-                                </Tag>
-                              );
-                            })()}
-                          />
-                          <InfoRow
-                            tokens={tokens}
-                            label="可信度"
-                            value={(() => {
-                              const score = selectedVulnerability.confidenceScore;
-                              const pct = confidencePercent(score);
-                              if (!pct) return '暂无';
-                              const grade = confidenceGrade(score);
-                              return grade ? `${pct}（${grade}）` : pct;
-                            })()}
-                            isLast
-                          />
-                        </div>
-                      </div>
-
-                      {/* AI评审结果（默认折叠） */}
-                      {selectedVulnerability.aiAuditResult && (
-                        <Collapse
-                          style={{ marginBottom: 16 }}
-                          activeKey={aiResultCollapseKeys}
-                          onChange={(keys) => setAiResultCollapseKeys(keys as string[])}
-                          items={[
-                            {
-                              key: 'ai-result',
-                              label: (
-                                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                                  <FileTextOutlined style={{ color: tokens.color.text.tertiary }} />
-                                  <span style={{ fontSize: 13, color: tokens.color.text.primary }}>AI 评审结果</span>
-                                </div>
-                              ),
-                              style: { border: `1px solid ${tokens.color.border.default}`, borderRadius: 8 },
-                              children: (
-                                <AiAuditSummaryCard aiAuditResult={selectedVulnerability.aiAuditResult} />
-                              ),
-                            },
-                          ]}
-                        />
-                      )}
-
-                      {/* AI评审结论 */}
-                      {(() => {
-                        const resolvedConclusion = extractAiAuditConclusion(
-                          selectedVulnerability.aiAuditResult,
-                          selectedVulnerability.aiAuditConclusion
-                        );
-                        if (!resolvedConclusion) return null;
-                        return (
-                        <div>
-                          <Text
-                            style={{
-                              fontSize: 12,
-                              color: tokens.color.text.tertiary,
-                              fontWeight: 500,
-                              letterSpacing: 0.3,
-                              display: 'block',
-                              marginBottom: 8,
-                            }}
-                          >
-                            AI 评审结论
-                          </Text>
-                          <div style={s.aiConclusionBox}>
-                            {resolvedConclusion}
-                          </div>
-                        </div>
-                        );
-                      })()}
-                    </>
-                  ) : (
-                    <div
-                      style={{
-                        textAlign: 'center',
-                        padding: '40px 0',
-                        color: tokens.color.text.tertiary,
-                        fontSize: 13,
-                      }}
-                    >
-                      <FileTextOutlined style={{ fontSize: 32, marginBottom: 12, display: 'block', color: s.emptyIconColor }} />
-                      请在左侧选择一个漏洞查看详情
-                    </div>
-                  )}
-                </div>
+                    }
+                  />
+                ) : (
+                  <div
+                    style={{
+                      textAlign: 'center',
+                      padding: '40px 0',
+                      color: tokens.color.text.tertiary,
+                      fontSize: 13,
+                    }}
+                  >
+                    <FileTextOutlined style={{ fontSize: 32, marginBottom: 12, display: 'block', color: s.emptyIconColor }} />
+                    请在左侧选择一个漏洞查看详情
+                  </div>
+                )
               ) : (
                 <div
                   style={{
@@ -3129,7 +3263,15 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
                   暂无漏洞数据
                 </div>
               )}
-            </Card>
+              <DispositionModal
+                request={dispositionRequest}
+                projectId={projectId}
+                canUpdate={canUpdateStatus}
+                riskAcceptanceDefaultDays={riskAcceptanceDays ?? 90}
+                onSubmit={(request, values) => disposition.submit(request, values)}
+                onClose={() => setDispositionRequest(null)}
+              />
+                </>
               ),
             },
           ]}

@@ -15,7 +15,7 @@ AICodeaudit 提供两种部署路径，按环境选择其一即可。
 | 配置 | 仓库根目录 `.env` | `application-local.properties` + 环境变量 |
 | 启动 | `./start.sh` → 容器 | `install/native/start-native.sh`（或开发：`mvn` + `npm run dev`） |
 | AI 模型 | 后台 **设置 → 模型与密钥** 填 Endpoint / API Key（自建 Agent 直连） | 同左；安装脚本不部署模型中间件 |
-| CodeQL | 默认 `docker` 模式（宿主机 Docker） | 推荐 `local` + `third-party/` CLI |
+| CodeQL | 默认 `local` 模式（compose 不挂载 `docker.sock`）；CLI 需自备，不随发布包分发 | 推荐 `local` + `third-party/` CLI |
 | License | 生产强制（Compose 注入） | 开发可关闭 enforcement |
 
 ## 快速入口
@@ -72,14 +72,16 @@ Releases/dist/aicodeaudit-*/      # ③ 发布包（打包拷贝，勿直接改�
 
 ## GitHub Releases 下载安装
 
-正式版本从 [GitHub Releases](https://github.com/achuna33/AICodeaudit/releases) 下载：
+正式版本从 [GitHub Releases](https://github.com/achuna33/security-management-platform/releases) 下载（仓库为私有，需登录）。版本号为日历版本 `vYYYY.MM`；推送 tag 后由 CI 自动构建上传。发布物分「**后端程序**」与「**引擎程序**」两类，**同版本号配套使用**：
 
-| 附件 | 安装版 |
-|------|--------|
-| `aicodeaudit-docker-X.Y.Z.tar.gz` | Docker：`./install.sh` |
-| `aicodeaudit-native-X.Y.Z.tar.gz` | 非 Docker：JAR + 静态前端 |
+| 附件 | 安装版 | 安装方式 |
+|------|--------|----------|
+| `aicodeaudit-docker-<v>.tar.gz` + `aicodeaudit-backend-images-<v>-<os>-<arch>.tar.gz` | Docker 后端 | `./install.sh --images <镜像包>` |
+| `aicodeaudit-native-<v>.tar.gz` | 非 Docker 后端 | JAR + 静态前端，见包内 `INSTALL.md` |
+| `aicodeaudit-engines-docker-<v>.tar.gz` + `aicodeaudit-engines-images-<v>-<os>-<arch>.tar.gz` | Docker 引擎（可选） | `./install.sh --images <引擎镜像包>`，须与后端同版本 |
+| `aicodeaudit-engines-dist-<v>.tar.gz` | engine-dist（可选） | 供产品内「引擎安装命令」使用 |
 
-推送 Tag `vX.Y.Z` 后由 CI 自动构建上传。详见 [github-releases-design.md](github-releases-design.md)。
+Docker 镜像版只做 `docker load`，不从源码构建、不访问外网，联网与离线环境用同一套包。详见 [docker.md](docker.md)「镜像版发布包」与 [github-releases-design.md](github-releases-design.md)。
 
 ## 相关文档
 

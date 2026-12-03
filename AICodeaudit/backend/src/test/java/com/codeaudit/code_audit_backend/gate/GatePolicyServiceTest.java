@@ -186,6 +186,31 @@ class GatePolicyServiceTest {
         assertEquals(1, response.getSummary().getHigh());
     }
 
+    @Test
+    void evaluate_unverifiedFixedCountsOnlyWhenPolicyOptsIn() {
+        // 疑似已修复 = 修复未经确认。默认保持既有口径（不阻断）；打开开关后按 open 计入
+        AuditTask task = successTask(1010L, 42L, "unverified-sha");
+        when(auditTaskRepository.findById(1010L)).thenReturn(Optional.of(task));
+        when(vulnerabilityService.getVulnerabilitiesByFilter(42L, 1010L, null, null))
+                .thenReturn(Collections.singletonList(highOpenVuln()));
+        when(findingTriageService.resolveEffectiveStatus(any(), any())).thenReturn("fixed_candidate");
+
+        GateEvaluateRequest byDefault = new GateEvaluateRequest();
+        byDefault.setTaskId(1010L);
+        assertTrue(gatePolicyService.evaluate(42L, byDefault).isPassed(), "默认不改变现有门禁行为");
+
+        GatePolicyConfig optIn = GatePolicyConfig.defaultPolicy();
+        optIn.setBlockUnverifiedFixed(true);
+        GateEvaluateRequest request = new GateEvaluateRequest();
+        request.setTaskId(1010L);
+        request.setPolicy(optIn);
+
+        GateEvaluateResponse response = gatePolicyService.evaluate(42L, request);
+
+        assertFalse(response.isPassed(), "未确认的修复不能让漏洞从门禁里消失");
+        assertEquals(1, response.getSummary().getHigh());
+    }
+
     private AuditTask successTask(Long id, Long projectId, String revision) {
         Project project = new Project();
         project.setId(projectId);

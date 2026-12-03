@@ -15,39 +15,99 @@
   "properties": {
     "detection": {
       "type": "object",
-      "required": ["totalFindings", "sast", "sca", "critical", "high", "medium", "low", "bySeverity"],
+      "required": [
+        "totalFindings",
+        "sast",
+        "sca",
+        "critical",
+        "high",
+        "medium",
+        "low",
+        "bySeverity"
+      ],
       "properties": {
-        "totalFindings": { "type": "integer" },
-        "sast": { "type": "integer" },
-        "sca": { "type": "integer" },
-        "critical": { "type": "integer" },
-        "high": { "type": "integer" },
-        "medium": { "type": "integer" },
-        "low": { "type": "integer" },
-        "bySeverity": { "type": "object" }
+        "totalFindings": {
+          "type": "integer"
+        },
+        "sast": {
+          "type": "integer"
+        },
+        "sca": {
+          "type": "integer"
+        },
+        "critical": {
+          "type": "integer"
+        },
+        "high": {
+          "type": "integer"
+        },
+        "medium": {
+          "type": "integer"
+        },
+        "low": {
+          "type": "integer"
+        },
+        "bySeverity": {
+          "type": "object"
+        }
       }
     },
     "triage": {
       "type": "object",
-      "required": ["open", "confirmed", "falsePositive", "riskAccepted", "ignored", "fixed", "pendingAutoClose"],
+      "required": [
+        "open",
+        "confirmed",
+        "falsePositive",
+        "riskAccepted",
+        "ignored",
+        "fixed",
+        "pendingAutoClose"
+      ],
       "properties": {
-        "open": { "type": "integer" },
-        "confirmed": { "type": "integer" },
-        "falsePositive": { "type": "integer" },
-        "riskAccepted": { "type": "integer" },
-        "ignored": { "type": "integer" },
-        "fixed": { "type": "integer" },
-        "pendingAutoClose": { "type": "integer" }
+        "open": {
+          "type": "integer"
+        },
+        "confirmed": {
+          "type": "integer"
+        },
+        "falsePositive": {
+          "type": "integer"
+        },
+        "riskAccepted": {
+          "type": "integer"
+        },
+        "ignored": {
+          "type": "integer"
+        },
+        "fixed": {
+          "type": "integer"
+        },
+        "pendingAutoClose": {
+          "type": "integer"
+        }
       }
     },
     "ai": {
       "type": "object",
-      "required": ["audited", "pending", "suggestionAccepted", "suggestionPending"],
+      "required": [
+        "audited",
+        "pending",
+        "suggestionAccepted",
+        "suggestionPending"
+      ],
       "properties": {
-        "audited": { "type": "integer" },
-        "pending": { "type": "integer" },
-        "suggestionAccepted": { "type": "integer" },
-        "suggestionPending": { "type": "integer" }
+        "audited": {
+          "type": "integer"
+        },
+        "pending": {
+          "type": "integer"
+        },
+        "suggestionAccepted": {
+          "type": "integer"
+        },
+        "suggestionPending": {
+          "type": "integer"
+        }
       }
     },
     "scan": {
@@ -56,10 +116,95 @@
     },
     "sla": {
       "type": "object",
-      "required": ["overdue", "dueWithin7Days"],
+      "required": [
+        "overdue",
+        "dueWithin7Days"
+      ],
       "properties": {
-        "overdue": { "type": "integer" },
-        "dueWithin7Days": { "type": "integer" }
+        "overdue": {
+          "type": "integer"
+        },
+        "dueWithin7Days": {
+          "type": "integer"
+        }
+      }
+    },
+    "policy": {
+      "type": "object",
+      "description": "处置策略(结果体验重做,2026-12 增量字段):只读下发台账配置,前端据此做风险接受到期日默认值与入口显隐",
+      "required": [
+        "riskAcceptanceDefaultDays",
+        "aiAutoApplySuggestion"
+      ],
+      "properties": {
+        "riskAcceptanceDefaultDays": {
+          "type": "integer",
+          "description": "风险接受默认天数(finding.risk-acceptance-default-days,默认 90);只是前端默认值,后端不代填到期时间"
+        },
+        "aiAutoApplySuggestion": {
+          "type": "boolean",
+          "description": "AI 审计完成后是否自动应用建议状态(finding.ai-auto-apply-suggestion)"
+        }
+      }
+    },
+    "progress": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "description": "处置进度（TODO-240 结果体验 v2 §6.4）：回答「当天处理不完，还要多久」。pending = 「待你处理」八个分组之和；handledToday / dailyAverage7d = 今天（近 7 天）第一次拿到人工结论的条数；daysRemaining 按日均速度清完待处理还要多少天（pending=0 为 0、日均=0 为 null）；overdue 沿用 sla.overdue；firstConclusionMedianHours = 首次出现 → 第一条人工结论的时延中位数（小时，负值按 0），无样本为 null。任一项取不到为 null，不补 0",
+      "required": [
+        "pending",
+        "handledToday",
+        "dailyAverage7d",
+        "daysRemaining",
+        "overdue",
+        "firstConclusionMedianHours",
+        "firstConclusionSamples"
+      ],
+      "properties": {
+        "pending": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "handledToday": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "dailyAverage7d": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "daysRemaining": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "overdue": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "firstConclusionMedianHours": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "firstConclusionSamples": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
       }
     }
   }

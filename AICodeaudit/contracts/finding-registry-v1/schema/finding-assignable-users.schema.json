@@ -1,0 +1,28 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "contracts/finding-registry-v1/schema/finding-assignable-users.schema.json",
+  "title": "GET /api/projects/{projectId}/assignable-users 响应 v1(数组根)",
+  "description": "可被指派的用户(结果体验重做):启用状态的用户,按用户名升序;只回 id 与用户名,不带邮箱、角色、状态等其它用户信息。任何登录用户可读",
+  "type": "array",
+  "required": [
+    "id",
+    "username",
+    "displayName"
+  ],
+  "items": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "id": {
+        "type": "integer"
+      },
+      "username": {
+        "type": "string"
+      },
+      "displayName": {
+        "type": ["string", "null"],
+        "description": "显示名:用户表没有该列,当前恒为 null;前端回退显示用户名。留字段是为了与前端契约一致"
+      }
+    }
+  }
+}

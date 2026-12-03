@@ -169,8 +169,8 @@ public class GatePolicyService {
         List<VulnerabilityDTO> filtered = new ArrayList<VulnerabilityDTO>();
         for (VulnerabilityDTO vuln : vulnerabilities) {
             if (!allowedStatuses.isEmpty()) {
-                String status = normalize(findingTriageService.resolveEffectiveStatus(
-                        vuln.getFindingId(), vuln.getStatus()));
+                String status = policy.gateStatusOf(normalize(findingTriageService.resolveEffectiveStatus(
+                        vuln.getFindingId(), vuln.getStatus())));
                 if (!allowedStatuses.contains(status)) {
                     continue;
                 }
@@ -299,6 +299,9 @@ public class GatePolicyService {
         }
         if (normalized.getExcludeSuppressedFromBaseline() == null) {
             normalized.setExcludeSuppressedFromBaseline(Boolean.TRUE);
+        }
+        if (normalized.getBlockUnverifiedFixed() == null) {
+            normalized.setBlockUnverifiedFixed(Boolean.FALSE);
         }
         return normalized;
     }

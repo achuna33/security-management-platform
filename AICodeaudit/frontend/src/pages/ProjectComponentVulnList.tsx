@@ -14,6 +14,7 @@ import {
   Modal,
   Select,
   Tabs,
+  Tooltip,
 } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import {
@@ -27,13 +28,14 @@ import {
   SwapOutlined,
 } from '@ant-design/icons';
 import { getAiConclusionTagPropsFromRecord } from '../hooks/useHitDefectsAudit';
-import { get, getToken, post, put } from '../utils/api';
+import { get, getToken, post } from '../utils/api';
 import { useThemeTokens } from '../hooks/useThemeTokens';
 import { useVulnIntelSync } from '../contexts/VulnIntelSyncContext';
 import {
   vulnerabilityStatusLabel,
   vulnerabilityStatusTagColor,
 } from '../utils/vulnerabilityStatus';
+import { severityLabel } from '../utils/severityDisplay';
 import { analysisEngineLabel, normalizeAnalysisEngine } from '../utils/analysisEngine';
 
 const { Title, Text } = Typography;
@@ -142,9 +144,11 @@ const getSeverityIcon = (severity?: string) => {
 type ProjectComponentVulnListProps = {
   taskId?: number;
   engine?: string;
+  /** 「处置…」：进工作队列并打开该漏洞的详情抽屉（处置走队列统一的弹窗，这里不再直接改状态） */
+  onDispose?: (findingId: number) => void;
 };
 
-const ProjectComponentVulnList: React.FC<ProjectComponentVulnListProps> = ({ taskId, engine }) => {
+const ProjectComponentVulnList: React.FC<ProjectComponentVulnListProps> = ({ taskId, engine, onDispose }) => {
   const { id } = useParams<{ id: string }>();
   const [searchParams] = useSearchParams();
   const tokens = useThemeTokens();
@@ -248,7 +252,19 @@ const ProjectComponentVulnList: React.FC<ProjectComponentVulnListProps> = ({ tas
     { title: 'CVE', dataIndex: 'vulnId', key: 'vulnId', width: 140 },
     { title: '包名', dataIndex: 'packageName', key: 'packageName', ellipsis: true },
     { title: '版本', dataIndex: 'version', key: 'version', width: 100 },
-    { title: '严重度', dataIndex: 'severity', key: 'severity', width: 90 },
+    {
+      // 与下方主表同写法：中文标签走 severityLabel，不再裸显英文枚举
+      title: '严重程度',
+      dataIndex: 'severity',
+      key: 'severity',
+      width: 90,
+      render: (severity?: string) => (
+        <Tag color={getSeverityColor(severity)} style={{ fontSize: 11 }}>
+          {getSeverityIcon(severity)}
+          {severityLabel(severity)}
+        </Tag>
+      ),
+    },
     { title: '摘要', dataIndex: 'summary', key: 'summary', ellipsis: true },
   ];
 
@@ -282,18 +298,8 @@ const ProjectComponentVulnList: React.FC<ProjectComponentVulnListProps> = ({ tas
     params.set('keyword', record.packageName);
     if (record.ecosystem) params.set('ecosystem', record.ecosystem);
     if (record.version) params.set('version', record.version);
-    return `/component-risk?${params.toString()}`;
-  };
-
-  const updateFindingStatus = async (findingId: number, status: string) => {
-    if (!projectId) return;
-    try {
-      await put(`/api/projects/${projectId}/component-vulnerabilities/${findingId}/status`, { status });
-      message.success('状态已更新');
-      fetchComponents();
-    } catch (err) {
-      message.error(err instanceof Error ? err.message : '更新状态失败');
-    }
+    // 真实路由是 /components（见 App.tsx）；此前写成 /component-risk，会落到兜底重定向回首页
+    return `/components?${params.toString()}`;
   };
 
   const acceptAiSuggestion = async (registryFindingId: number) => {
@@ -399,14 +405,15 @@ const ProjectComponentVulnList: React.FC<ProjectComponentVulnListProps> = ({ tas
         ),
     },
     {
-      title: '严重度',
+      title: '严重程度',
       dataIndex: 'severity',
       key: 'severity',
       width: 100,
       render: (severity: string) => (
         <Tag color={getSeverityColor(severity)} style={{ fontSize: 11 }}>
           {getSeverityIcon(severity)}
-          {severity || 'UNKNOWN'}
+          {/* 统一词表：此前直接显示 HIGH / MEDIUM 等英文枚举 */}
+          {severityLabel(severity)}
         </Tag>
       ),
     },
@@ -431,7 +438,7 @@ const ProjectComponentVulnList: React.FC<ProjectComponentVulnListProps> = ({ tas
       render: (src?: string) => src || '—',
     },
     {
-      title: '状态',
+      title: '处理状态',
       dataIndex: 'status',
       key: 'status',
       width: 90,
@@ -484,24 +491,26 @@ const ProjectComponentVulnList: React.FC<ProjectComponentVulnListProps> = ({ tas
     {
       title: '操作',
       key: 'actions',
-      width: 220,
-      render: (_: unknown, record: ComponentFinding) =>
-        record.id ? (
-          <Space size={4} wrap>
-            <Button size="small" type="link" onClick={() => updateFindingStatus(record.id!, 'false_positive')}>
-              误报
+      width: 96,
+      // 全站不保留一击改状态的入口（结果体验 v2 速赢 1）：原先的「误报 / 风险接受 / 已修复 / 待处理」四个按钮
+      // 直接写台账且不记理由；现在统一进工作队列的详情抽屉，理由、守卫、到期日都在那里
+      render: (_: unknown, record: ComponentFinding) => {
+        if (!record.id) return null;
+        if (record.findingId && onDispose) {
+          return (
+            <Button size="small" type="link" onClick={() => onDispose(record.findingId as number)}>
+              处置…
             </Button>
-            <Button size="small" type="link" onClick={() => updateFindingStatus(record.id!, 'risk_accepted')}>
-              接受
+          );
+        }
+        return (
+          <Tooltip title="这条组件漏洞还没有进入漏洞台账（台账未启用，或尚未随扫描登记），这里不能直接改状态">
+            <Button size="small" type="link" disabled>
+              处置…
             </Button>
-            <Button size="small" type="link" onClick={() => updateFindingStatus(record.id!, 'fixed')}>
-              已修复
-            </Button>
-            <Button size="small" type="link" onClick={() => updateFindingStatus(record.id!, 'open')}>
-              重开
-            </Button>
-          </Space>
-        ) : null,
+          </Tooltip>
+        );
+      },
     },
   ];
 

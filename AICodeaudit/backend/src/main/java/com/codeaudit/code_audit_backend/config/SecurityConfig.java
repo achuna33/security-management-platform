@@ -79,16 +79,16 @@ public class SecurityConfig extends WebSecurityConfigurerAdapter {
             // 2) 系统资产与规则管理(写):ADMIN+;批量扫描是业务流,先行放行
             .antMatchers("/api/systems/batch-scan", "/api/systems/batch-scan/**").authenticated()
             .antMatchers(HttpMethod.POST, "/api/systems/**", "/api/sast-rules/**",
-                            "/api/repositories/**", "/api/codeql-rules/**",
+                            "/api/codeql-rules/**",
                             "/api/component-ignore-rules/**")
                     .hasAnyAuthority("ROLE_SUPER_ADMIN", "ROLE_ADMIN")
             .antMatchers(HttpMethod.PUT, "/api/systems/**", "/api/sast-rules/**",
-                            "/api/repositories/**", "/api/codeql-rules/**",
+                            "/api/codeql-rules/**",
                             "/api/component-ignore-rules/**")
                     .hasAnyAuthority("ROLE_SUPER_ADMIN", "ROLE_ADMIN")
             // 3) 项目破坏性/配置变更操作:ADMIN+(创建项目保持登录即可)
             .antMatchers(HttpMethod.DELETE, "/api/projects/**", "/api/systems/**",
-                            "/api/sast-rules/**", "/api/repositories/**", "/api/codeql-rules/**",
+                            "/api/sast-rules/**", "/api/codeql-rules/**",
                             "/api/component-ignore-rules/**")
                     .hasAnyAuthority("ROLE_SUPER_ADMIN", "ROLE_ADMIN")
             .antMatchers(HttpMethod.PUT, "/api/projects/**")

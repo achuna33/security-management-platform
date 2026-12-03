@@ -30,6 +30,7 @@ import {
 } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import { get, getToken } from '../utils/api';
+import { severityLabel } from '../utils/severityDisplay';
 import { VULN_INTEL_ECOSYSTEMS } from '../constants/vulnIntelEcosystems';
 import { useThemeTokens } from '../hooks/useThemeTokens';
 import HoverExpandAlert from '../components/HoverExpandAlert';
@@ -641,14 +642,15 @@ const ComponentRisk: React.FC = () => {
       ),
     },
     {
-      title: '严重度',
+      title: '严重程度',
       key: 'severity',
       width: 120,
       sortOrder: sortedInfo.columnKey === 'severity' ? sortedInfo.order : null,
       sorter: true,
       render: (_, row) => (
         <Space direction="vertical" size={0}>
-          <Tag color={severityColor(row.severity)}>{row.severity || 'UNKNOWN'}</Tag>
+          {/* 统一词表：此前直接显示 HIGH / MEDIUM 等英文枚举 */}
+          <Tag color={severityColor(row.severity)}>{severityLabel(row.severity)}</Tag>
           {row.cvssScore != null && (
             <Text type="secondary" style={{ fontSize: 12 }}>CVSS {row.cvssScore.toFixed(1)}</Text>
           )}
@@ -1071,11 +1073,12 @@ const ComponentRisk: React.FC = () => {
                       value={severityFilter}
                       onChange={setSeverityFilter}
                       options={[
-                        { value: 'all', label: '全部严重度' },
-                        { value: 'CRITICAL', label: '严重' },
-                        { value: 'HIGH', label: '高危' },
-                        { value: 'MEDIUM', label: '中危' },
-                        { value: 'LOW', label: '低危' },
+                        { value: 'all', label: '全部严重程度' },
+                        { value: 'CRITICAL', label: severityLabel('CRITICAL') },
+                        { value: 'HIGH', label: severityLabel('HIGH') },
+                        { value: 'MEDIUM', label: severityLabel('MEDIUM') },
+                        { value: 'LOW', label: severityLabel('LOW') },
+                        // 非四档枚举（UNKNOWN）不在 severityLabel 的四档内，保留「未知」
                         { value: 'UNKNOWN', label: '未知' },
                       ]}
                     />
@@ -1143,7 +1146,7 @@ const ComponentRisk: React.FC = () => {
                   }}
                 />
                   ) : (
-                    <Empty description="当前筛选条件下无匹配漏洞，请调整严重度或生态筛选" />
+                    <Empty description="当前筛选条件下无匹配漏洞，请调整严重程度或生态筛选" />
                   )}
                 </>
               ) : (

@@ -66,7 +66,10 @@ class FindingMergeServicePatrolMergeTest {
                 mock(FindingSnapshotSyncService.class),
                 vulnNumberAssignService,
                 mock(FindingDiffResultCache.class),
-                crossStreamMergeService);
+                crossStreamMergeService,
+                mock(FindingTaskPresenceService.class),
+                new FindingLifecycleGuard(new FindingRegistryProperties(), mock(AuditTaskRepository.class)),
+                mock(FindingAbsenceEvidenceService.class));
     }
 
     private static Vulnerability patrolRow(long id, String fingerprint) {
@@ -105,15 +108,45 @@ class FindingMergeServicePatrolMergeTest {
         verify(vulnerabilityRepository).save(row);
     }
 
-    @Test
-    void remergeSameRowIncrementsOccurrenceWithoutDuplicate() {
-        Vulnerability row = patrolRow(122709L, "ai-patrol|m#f#1|AUTH_BYPASS");
+    private ProjectFinding existingLedger(String fingerprint, String status, int occurrenceCount) {
         ProjectFinding existing = new ProjectFinding();
         existing.setId(555L);
         existing.setKind("llm");
-        existing.setFingerprint(row.getFindingFingerprint());
-        existing.setStatus("open");
-        existing.setOccurrenceCount(3);
+        existing.setFingerprint(fingerprint);
+        existing.setStatus(status);
+        existing.setOccurrenceCount(occurrenceCount);
+        return existing;
+    }
+
+    @Test
+    void skipsRowsAlreadyMergedForCurrentContent() {
+        // 巡检行按指纹复用且不随批次删除，回填和巡检收尾都会重跑合并：
+        // 带 diffStatus 标记 = 已按当前内容合并过，直接跳过
+        Vulnerability row = patrolRow(122709L, "ai-patrol|m#f#1|AUTH_BYPASS");
+        ProjectFinding existing = existingLedger(row.getFindingFingerprint(), "fixed", 3);
+        row.setFindingId(555L);
+        row.setDiffStatus("unchanged");
+        when(vulnerabilityRepository.findPatrolLedgerRows(99L)).thenReturn(Collections.singletonList(row));
+        when(projectFindingRepository.findByProject_IdAndFingerprint(eq(99L), eq(row.getFindingFingerprint())))
+                .thenReturn(Optional.of(existing));
+
+        FindingMergeResult result = service.mergePatrolFindings(99L);
+
+        // 不重复累计、不重开人工关闭的台账、不重写行
+        assertEquals(0, result.getCreated());
+        assertEquals(0, result.getLinked());
+        assertEquals(0, result.getRegressed());
+        assertEquals(Integer.valueOf(3), existing.getOccurrenceCount());
+        assertEquals("fixed", existing.getStatus());
+        verify(projectFindingRepository, times(0)).save(any(ProjectFinding.class));
+        verify(vulnerabilityRepository, times(0)).save(any(Vulnerability.class));
+    }
+
+    @Test
+    void reconfirmedRowIncrementsOccurrenceOnceAndWritesMarker() {
+        // 落库在后续批次再次确认时清空 diffStatus（VulnerabilityServiceImpl#saveTasklessLlmFinding）
+        Vulnerability row = patrolRow(122709L, "ai-patrol|m#f#1|AUTH_BYPASS");
+        ProjectFinding existing = existingLedger(row.getFindingFingerprint(), "open", 3);
         row.setFindingId(555L);
         when(vulnerabilityRepository.findPatrolLedgerRows(99L)).thenReturn(Collections.singletonList(row));
         when(projectFindingRepository.findByProject_IdAndFingerprint(eq(99L), eq(row.getFindingFingerprint())))
@@ -124,8 +157,30 @@ class FindingMergeServicePatrolMergeTest {
         assertEquals(0, result.getCreated());
         assertEquals(1, result.getLinked());
         assertEquals(Integer.valueOf(4), existing.getOccurrenceCount());
-        // finding_id 已一致 → 不重写 vuln 行
-        verify(vulnerabilityRepository, times(0)).save(any(Vulnerability.class));
+        assertEquals("unchanged", row.getDiffStatus());
+        verify(vulnerabilityRepository).save(row);
+    }
+
+    @Test
+    void reconfirmedRowReopensClosedLedgerExactlyOnce() {
+        Vulnerability row = patrolRow(122709L, "ai-patrol|m#f#1|AUTH_BYPASS");
+        ProjectFinding existing = existingLedger(row.getFindingFingerprint(), "fixed", 3);
+        row.setFindingId(555L);
+        when(vulnerabilityRepository.findPatrolLedgerRows(99L)).thenReturn(Collections.singletonList(row));
+        when(projectFindingRepository.findByProject_IdAndFingerprint(eq(99L), eq(row.getFindingFingerprint())))
+                .thenReturn(Optional.of(existing));
+
+        FindingMergeResult first = service.mergePatrolFindings(99L);
+        FindingMergeResult rerun = service.mergePatrolFindings(99L);
+
+        assertEquals(1, first.getRegressed());
+        assertEquals("open", existing.getStatus());
+        assertEquals(1, existing.getRegressionCount());
+        // 紧接着的重跑（回填重试）不再重开、不再累计
+        assertEquals(0, rerun.getRegressed());
+        assertEquals(0, rerun.getLinked());
+        assertEquals(1, existing.getRegressionCount());
+        assertEquals(Integer.valueOf(4), existing.getOccurrenceCount());
     }
 
     @Test

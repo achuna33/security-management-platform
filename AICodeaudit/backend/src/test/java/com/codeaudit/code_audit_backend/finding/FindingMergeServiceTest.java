@@ -86,7 +86,11 @@ class FindingMergeServiceTest {
                 findingSnapshotSyncService,
                 vulnNumberAssignService,
                 findingDiffResultCache,
-                crossStreamMergeService);
+                crossStreamMergeService,
+                org.mockito.Mockito.mock(FindingTaskPresenceService.class),
+                // properties 是 mock：lifecycleGuardsEnabled=false，守卫不介入，保持原有口径
+                new FindingLifecycleGuard(properties, auditTaskRepository),
+                org.mockito.Mockito.mock(FindingAbsenceEvidenceService.class));
         lenient().when(vulnNumberAssignService.ensureAssigned(any())).thenAnswer(invocation -> invocation.getArgument(0));
         lenient().when(properties.isRegistryEnabled()).thenReturn(true);
         lenient().when(properties.isMergeOnPersist()).thenReturn(true);

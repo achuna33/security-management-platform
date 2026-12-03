@@ -28,7 +28,7 @@ class AstInterfaceImplementationCallGraphTest {
                 + "  public void run(String cmd) { billingService.charge(cmd); }\n"
                 + "}\n";
 
-        MethodCallGraphGenerator preScan = new MethodCallGraphGenerator();
+        MethodCallGraphGenerator preScan = new ThreePassPreScan();
         preScan.preScanDeclarations(source, "com.demo.BillingController");
 
         AstInstructionMethodCallGraphGenerator generator =
@@ -67,7 +67,7 @@ class AstInterfaceImplementationCallGraphTest {
                 + "  public void call(String value) { service.run(value); }\n"
                 + "}\n";
 
-        MethodCallGraphGenerator preScan = new MethodCallGraphGenerator();
+        MethodCallGraphGenerator preScan = new ThreePassPreScan();
         preScan.preScanDeclarations(source, "com.resource.Controller");
         AstInstructionMethodCallGraphGenerator generator =
                 new AstInstructionMethodCallGraphGenerator(preScan.getGlobalDeclarationIndex());
@@ -95,7 +95,7 @@ class AstInterfaceImplementationCallGraphTest {
                 + "  public void call(String value) { service.run(value); }\n"
                 + "}\n";
 
-        MethodCallGraphGenerator preScan = new MethodCallGraphGenerator();
+        MethodCallGraphGenerator preScan = new ThreePassPreScan();
         preScan.preScanDeclarations(source, "com.resource.Controller");
         AstInstructionMethodCallGraphGenerator generator =
                 new AstInstructionMethodCallGraphGenerator(preScan.getGlobalDeclarationIndex());
@@ -127,7 +127,7 @@ class AstInterfaceImplementationCallGraphTest {
                 + "  }\n"
                 + "}\n";
 
-        MethodCallGraphGenerator preScan = new MethodCallGraphGenerator();
+        MethodCallGraphGenerator preScan = new ThreePassPreScan();
         preScan.preScanDeclarations(source, "com.resource.Controller");
         AstInstructionMethodCallGraphGenerator generator =
                 new AstInstructionMethodCallGraphGenerator(preScan.getGlobalDeclarationIndex());
@@ -152,7 +152,7 @@ class AstInterfaceImplementationCallGraphTest {
                 + "  @Qualifier(\"customUser\") Object value;\n"
                 + "}\n";
 
-        MethodCallGraphGenerator preScan = new MethodCallGraphGenerator();
+        MethodCallGraphGenerator preScan = new ThreePassPreScan();
         preScan.preScanDeclarations(source, "com.beans.Controller");
         Map<String, String> index = preScan.getGlobalDeclarationIndex();
 
@@ -180,7 +180,7 @@ class AstInterfaceImplementationCallGraphTest {
                 + "  public void run(String value) { userService.save(value); }\n"
                 + "}\n";
 
-        MethodCallGraphGenerator preScan = new MethodCallGraphGenerator();
+        MethodCallGraphGenerator preScan = new ThreePassPreScan();
         preScan.preScanDeclarations(contract, "com.demo.service.IUserService");
         preScan.preScanDeclarations(implementation, "com.demo.service.impl.UserServiceImpl");
         preScan.preScanDeclarations(callerSource, "com.demo.service.impl.UserFacade");
@@ -225,7 +225,7 @@ class AstInterfaceImplementationCallGraphTest {
                 + "  public void create(String value) { crmBusinessService.save(value); }\n"
                 + "}\n";
 
-        MethodCallGraphGenerator preScan = new MethodCallGraphGenerator();
+        MethodCallGraphGenerator preScan = new ThreePassPreScan();
         preScan.preScanDeclarations(baseInterface, "com.framework.IService");
         preScan.preScanDeclarations(childInterface, "com.crm.ICrmBusinessService");
         preScan.preScanDeclarations(baseImplementation, "com.framework.ServiceImpl");
@@ -287,7 +287,7 @@ class AstInterfaceImplementationCallGraphTest {
                 + "  public void run(String value) { service.ping(value); }\n"
                 + "}\n";
 
-        MethodCallGraphGenerator preScan = new MethodCallGraphGenerator();
+        MethodCallGraphGenerator preScan = new ThreePassPreScan();
         preScan.preScanDeclarations(parent, "com.defaults.ParentService");
         preScan.preScanDeclarations(child, "com.defaults.ChildService");
         preScan.preScanDeclarations(controller, "com.defaults.Controller");
@@ -331,7 +331,7 @@ class AstInterfaceImplementationCallGraphTest {
                 + "  public void run(String value) { service.execute(value); }\n"
                 + "}\n";
 
-        MethodCallGraphGenerator preScan = new MethodCallGraphGenerator();
+        MethodCallGraphGenerator preScan = new ThreePassPreScan();
         preScan.preScanDeclarations(contract, "com.overload.CommandService");
         preScan.preScanDeclarations(implementation, "com.overload.CommandServiceImpl");
         preScan.preScanDeclarations(controller, "com.overload.Controller");
@@ -366,7 +366,7 @@ class AstInterfaceImplementationCallGraphTest {
                 + "  public void run(String value) { service.run(value); }\n"
                 + "}\n";
 
-        MethodCallGraphGenerator preScan = new MethodCallGraphGenerator();
+        MethodCallGraphGenerator preScan = new ThreePassPreScan();
         // 故意先登记实现类，验证类型别名在声明顺序变化时仍可归一化。
         preScan.preScanDeclarations(implementation, "com.nested.ServiceImpl");
         preScan.preScanDeclarations(contract, "com.nested.Contracts");
@@ -400,7 +400,7 @@ class AstInterfaceImplementationCallGraphTest {
                 + "  public void invoke(String value) { service.run(value); }\n"
                 + "}\n";
 
-        MethodCallGraphGenerator preScan = new MethodCallGraphGenerator();
+        MethodCallGraphGenerator preScan = new ThreePassPreScan();
         preScan.preScanDeclarations(parent, "com.override.ParentService");
         preScan.preScanDeclarations(child, "com.override.ChildService");
         preScan.preScanDeclarations(implementation, "com.override.ServiceImpl");

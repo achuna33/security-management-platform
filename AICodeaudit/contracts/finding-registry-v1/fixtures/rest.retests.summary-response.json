@@ -1,0 +1,68 @@
+{
+  "projectId": 7,
+  "taskId": 500,
+  "baselineTaskId": 488,
+  "comparable": true,
+  "comparability": [
+    {
+      "key": "ok",
+      "label": "与基线可比",
+      "tone": "same"
+    }
+  ],
+  "total": 3,
+  "notDetected": 1,
+  "detected": 1,
+  "undetermined": 1,
+  "items": [
+    {
+      "findingId": 42,
+      "vulnNo": "AVUL-SAST-00000042",
+      "title": "SQL 注入",
+      "vulnType": "SQL_INJECTION",
+      "severity": "CRITICAL",
+      "status": "confirmed",
+      "snapshotId": 901,
+      "assigneeName": "zhangsan",
+      "dueDate": "2026-12-05",
+      "retestRequestedAt": "2026-11-20T10:00:00",
+      "conclusion": "detected",
+      "reasonCode": null,
+      "reason": null,
+      "evidenceLevel": null
+    },
+    {
+      "findingId": 43,
+      "vulnNo": "AVUL-SAST-00000043",
+      "title": "XPath 注入检测",
+      "vulnType": "XPATH_INJECTION",
+      "severity": "HIGH",
+      "status": "fixed_candidate",
+      "snapshotId": 902,
+      "assigneeName": "lisi",
+      "dueDate": null,
+      "retestRequestedAt": "2026-11-21T09:00:00",
+      "conclusion": "not_detected",
+      "reasonCode": null,
+      "reason": null,
+      "evidenceLevel": "strong"
+    },
+    {
+      "findingId": 44,
+      "vulnNo": "AVUL-SAST-00000044",
+      "title": "XSS",
+      "vulnType": null,
+      "severity": "MEDIUM",
+      "status": "confirmed",
+      "snapshotId": null,
+      "assigneeName": null,
+      "dueDate": null,
+      "retestRequestedAt": "2026-11-22T08:00:00",
+      "conclusion": "undetermined",
+      "reasonCode": "not_comparable",
+      "reason": "本次与基线不可比：扫描范围变化",
+      "evidenceLevel": null
+    }
+  ],
+  "truncated": false
+}

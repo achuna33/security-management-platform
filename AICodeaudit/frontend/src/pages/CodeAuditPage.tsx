@@ -48,6 +48,7 @@ import {
   saveTreeState,
 } from '../utils/jarTreeUx';
 import { get, post } from '../utils/api';
+import { describeScanSastCounts } from '../utils/scanSummaryCopy';
 import Neo4jRelationGraphView from '../components/Neo4jRelationGraphView';
 import WorkerLogDrawer from '../components/WorkerLogDrawer';
 import { extractCallRelationshipLines } from '../utils/neo4jRelationGraphUtils';
@@ -678,27 +679,58 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled, onView
     [lastTrackedTaskId, navigate, projectId, scanEngineKind]
   );
 
-  const notifyScanSuccess = useCallback((text: string) => {
-    notification.success({
-      key: 'scan-success',
-      message: '扫描完成',
-      description: text,
-      placement: 'topRight',
-      duration: 5,
-    });
-  }, []);
+  const notifyScanSuccess = useCallback(
+    (text: string, target?: { projectId?: string | number | null; taskId?: number | null }) => {
+      // 「扫描部分完成」不能顶着绿色的「扫描完成」标题出现
+      const partial = text.startsWith('扫描部分完成');
+      const open = partial ? notification.warning : notification.success;
+      open({
+        key: 'scan-success',
+        message: partial ? '扫描部分完成' : '扫描完成',
+        description: text.replace(/^扫描(部分)?完成：/, ''),
+        placement: 'topRight',
+        // 常驻到用户处理或手动关闭：此前 5 秒即消失且没有任何入口，
+        // 「未分析范围不能当作已扫干净」的提示也跟着一起消失
+        duration: 0,
+        closable: true,
+        btn: (
+          <Button
+            type="primary"
+            size="small"
+            onClick={() => {
+              notification.destroy('scan-success');
+              if (onViewAuditResult) {
+                // 嵌入漏洞审计页时只切页签，数据范围由页面自己圈定
+                onViewAuditResult();
+                return;
+              }
+              const pid = target?.projectId ?? projectId;
+              if (pid == null) {
+                return;
+              }
+              const taskQuery = target?.taskId != null
+                ? `&taskId=${encodeURIComponent(String(target.taskId))}`
+                : '';
+              navigate(`/defect-audit?projectId=${encodeURIComponent(String(pid))}${taskQuery}`);
+            }}
+          >
+            查看扫描结果
+          </Button>
+        ),
+      });
+    },
+    [navigate, onViewAuditResult, projectId]
+  );
 
   const showScanSuccessSummary = useCallback(async (taskId: number, targetProjectId: number) => {
     const taskDetail = await get<AuditTaskDetailResponse>(`/api/audit-tasks/${taskId}`);
     const summary = normalizeScanResultSummary(taskDetail?.resultSummary);
     const candidateCount = summary.totalVulnerabilities ?? 0;
     const persistedCount = summary.persistedVulnerabilities ?? null;
-    // 双口径：persistedVulnerabilities 是落库漏洞行数；totalVulnerabilities 是引擎原始候选数
-    //（含被精度闸门判定已净化/不可达、仅留证据的项）。两数不一致时展示差异，避免"提示条
-    // 数字与漏洞列表对不上"；字段缺省（旧任务/台账关闭）时回退旧文案。
-    const sastPart = persistedCount != null && persistedCount !== candidateCount
-      ? `确认漏洞 ${persistedCount} 条（检出候选 ${candidateCount} 条，其中 ${candidateCount - persistedCount} 条经判定已净化/不可达，仅留证据）`
-      : `代码漏洞 ${candidateCount} 条`;
+    // 双口径：persistedVulnerabilities 是入库的漏洞数；totalVulnerabilities 是引擎原始候选数。
+    // 口径规则与措辞收在 describeScanSastCounts：此前「两数不等就解释差额」的写法在台账口径下
+    // 会算出负数（实机：「检出候选 0 条，其中 -4 条经判定已净化/不可达」）。
+    const sastPart = describeScanSastCounts({ candidateCount, persistedCount });
     const cs = summary.componentScan || {};
     const componentPart =
       cs.totalComponents != null
@@ -719,7 +751,8 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled, onView
     notifyScanSuccess(
       incompleteReason
         ? `扫描部分完成：${sastPart}${componentPart}${incompleteReason}`
-        : `扫描完成：${sastPart}${componentPart}`
+        : `扫描完成：${sastPart}${componentPart}`,
+      { projectId: targetProjectId, taskId }
     );
 
     const defaults = await fetchScanTaskDefaults(targetProjectId);
@@ -2145,7 +2178,7 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled, onView
       <WorkbenchPageHeader
         eyebrow="CODE SCANNING"
         title="代码上传扫描"
-        description="上传项目代码，按项目配置选择扫描引擎，并在执行后查看漏洞结果。"
+        description="上传项目代码，按项目配置选择扫描引擎，并在执行后查看扫描结果。"
         actions={<div className="scan-header-actions">
           {/* 已有制品（URL 或项目配置回源）时上传区隐藏——补"重新上传"入口，避免无法换包 */}
           {fileUuid && (
@@ -2206,7 +2239,7 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled, onView
               borderColor: tokens.color.status.success,
             }}
           >
-            查看漏洞审计
+            查看扫描结果
           </Button>
         </div>}
       />

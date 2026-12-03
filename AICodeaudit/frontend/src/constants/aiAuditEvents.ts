@@ -57,7 +57,7 @@ export const AI_AUDIT_EVENT_LABELS: Record<string, string> = {
   PLAN_GATE_FAILED: '批末守门未过',
   AUDIT_PUBLISHED: '审计结果发布',
 
-  DEBRIEF_COMPLETED: '跨缺陷复盘完成',
+  DEBRIEF_COMPLETED: '跨漏洞复盘完成',
 
   CONCURRENCY_ADJUSTED: '并发自适应调整',
 

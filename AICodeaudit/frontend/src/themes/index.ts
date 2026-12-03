@@ -3,7 +3,7 @@ export { SKIN_STORAGE_KEY, DEFAULT_SKIN_ID } from './types';
 export { SKIN_LIST, SKIN_REGISTRY, isSkinId } from './skins';
 export { toAntdTheme } from './adapters/antdTheme';
 export { applyCssVariables, readStoredSkinId, persistSkinId } from './applyCssVariables';
-export { getRiskTagStyle, getTypeTagStyle } from './riskStyles';
+export { getRiskTagStyle, getSeverityTagStyle, getTypeTagStyle } from './riskStyles';
 export { buildLoginStyles } from './loginStyles';
 export { getDefectAuditStyles } from './defectAuditStyles';
 export type { DefectAuditStyles } from './defectAuditStyles';

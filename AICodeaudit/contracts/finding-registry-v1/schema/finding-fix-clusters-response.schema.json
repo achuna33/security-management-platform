@@ -1,0 +1,53 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "contracts/finding-registry-v1/schema/finding-fix-clusters-response.schema.json",
+  "title": "GET /api/projects/{projectId}/findings/fix-clusters 响应 v1(数组根)",
+  "description": "按「修复点」聚合(结果体验重做):key = 漏洞类型码|落点文件,没有类型码时用标题里第一个 \":L\" 之前的类名(与前端 fixCluster.ts 的 fixClusterKeyOf 一致)。按组内条数降序,条数相同按键名升序。范围同 next-step-counts(scope 缺省:给了 taskId 按 task,否则按 all)",
+  "type": "array",
+  "required": [
+    "key",
+    "rule",
+    "file",
+    "count",
+    "severity",
+    "findingIds",
+    "sampleFindingId"
+  ],
+  "items": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "key": {
+        "type": "string",
+        "description": "rule|file;文件为空时用 no-file"
+      },
+      "rule": {
+        "type": "string",
+        "description": "漏洞类型码或标题里退出的类名;都没有为 unknown"
+      },
+      "file": {
+        "type": "string",
+        "description": "组内第一条的落点文件(取自台账位置快照);没有落点为空串"
+      },
+      "count": {
+        "type": "integer",
+        "description": "组内台账总数"
+      },
+      "severity": {
+        "type": "string",
+        "enum": ["CRITICAL", "HIGH", "MEDIUM", "LOW"],
+        "description": "组内最高严重程度;没有可识别等级时与前端一致取 LOW"
+      },
+      "findingIds": {
+        "type": "array",
+        "items": { "type": "integer" },
+        "maxItems": 50,
+        "description": "组内台账 id(按 id 升序,最多 50 个)"
+      },
+      "sampleFindingId": {
+        "type": ["integer", "null"],
+        "description": "代表台账 id(findingIds 的第一个)"
+      }
+    }
+  }
+}

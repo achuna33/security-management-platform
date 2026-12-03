@@ -99,14 +99,47 @@ class ReviewGapFixBackendRegressionTest {
 
     @Test
     void singleFrameWithAvailableEvidenceExempted() {
-        CallChainAuditContext single = CallChainAuditContext.builder()
+        // b819d1da 起守门先看"可见代码是否已证实"：单帧但没有代码范围 / 送达事实时豁免不生效，
+        // 与 EvidenceGuardTest.familyExemptionsCannotOverrideUnprovenVisibleCode 里的 JWT / 反射族同一优先级
+        CallChainAuditContext unproven = CallChainAuditContext.builder()
                 .auditEvidence(incompleteEvidence()) // isAvailable=true（PHP 单节点证据包在场）
                 .type("COMMAND_INJECTION")
                 .frames(java.util.Collections.singletonList(
                         CallChainFrame.builder().logicalSignature("php:code.php#store").build()))
-                .build(); // 单帧 = sink 方法自身，source/sink 同方法体
+                .build();
+        assertTrue(HitDefectAuditOrchestrator.shouldForceNeedsReview(unproven, "不是漏洞", true),
+                "单帧但代码范围未经证实：仍须复核");
+        assertTrue(HitDefectAuditOrchestrator.forcedReviewReason(unproven,
+                AiAuditAnswerParser.CONCLUSION_NOT_VULNERABLE, true).contains("CODE_EXTENT_UNPROVEN"));
+
+        // 事实补齐（生产取码 + 送达记账）后豁免恢复：单帧 = sink 方法自身，净化与 sink 同在方法体内
+        String signature = "com.demo.Store.store(Ljava/lang/String;)V";
+        CallChainFrame frame = CallChainFrame.builder().logicalSignature(signature).methodName("store")
+                .file("Store.java").role(CallChainFrame.FrameRole.SINK).build();
+        CallChainAuditContext single = CallChainAuditContext.builder()
+                .auditEvidence(incompleteEvidence())
+                .type("COMMAND_INJECTION")
+                // 可写的定长列表：applyMethodEvidenceToFrame 要原地回填这一帧
+                .frames(java.util.Arrays.asList(frame))
+                .build();
+        com.codeaudit.code_audit_backend.audit.ai.evidence.SourceEvidenceBundle evidence =
+                com.codeaudit.code_audit_backend.audit.ai.evidence.SourceMethodResolver.resolve("artifact.zip",
+                        "Store.java",
+                        ("class Store { void store(String cmd) { Runtime.getRuntime().exec("
+                                + "String.valueOf(Integer.parseInt(cmd))); } }")
+                                .getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                        "store", 1, 24000);
+        single.applyMethodEvidenceToFrame(frame, evidence);
+        assertTrue(frame.isFullCode(), "夹具前提：这一帧的代码范围已证实为完整方法");
+        com.codeaudit.code_audit_backend.audit.ai.evidence.EvidenceDeliveryLedger ledger =
+                new com.codeaudit.code_audit_backend.audit.ai.evidence.EvidenceDeliveryLedger();
+        String delivered = com.alibaba.fastjson2.JSON.toJSONString(evidence);
+        ledger.record("method", delivered);
+        ledger.beforeSend(java.util.Collections.singletonList(
+                com.codeaudit.code_audit_backend.audit.ai.engine.AuditLlmMessage.tool("method", delivered)));
+        single.setEvidenceDelivery(ledger.report());
         assertFalse(HitDefectAuditOrchestrator.shouldForceNeedsReview(single, "不是漏洞", true),
-                "单帧自包含 + 证据在场：模型逐行引用的否定（intval 整数化）有据，方法级路径降级不否决");
+                "单帧自包含 + 证据在场 + 代码范围 / 送达已证实：模型逐行引用的否定（整数化净化）有据，方法级路径降级不否决");
     }
 
     @Test

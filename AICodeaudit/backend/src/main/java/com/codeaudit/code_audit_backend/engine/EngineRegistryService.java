@@ -34,6 +34,7 @@ public class EngineRegistryService {
         names.put("NODE_SAST", "Node 静态分析引擎");
         names.put("CSHARP_SAST", "C# 静态分析引擎");
         names.put("PYTHON_SAST", "Python 静态分析引擎");
+        names.put("CPP_SAST", "C/C++ 静态分析引擎");
         names.put("AI_MEM", "AI 技能引擎");
         ENGINE_NAMES = Collections.unmodifiableMap(names);
     }

@@ -1,0 +1,10 @@
+{
+  "id": 88011,
+  "findingId": 5001,
+  "action": "ai_dissent",
+  "beforeJson": null,
+  "afterJson": "{\"reason\":\"已有全局入参白名单，该入口不可达\",\"aiAuditConclusion\":\"存在漏洞！\"}",
+  "operatorUsername": "zhangsan",
+  "auditTaskId": 1007,
+  "createdAt": "2026-12-02T09:30:00"
+}

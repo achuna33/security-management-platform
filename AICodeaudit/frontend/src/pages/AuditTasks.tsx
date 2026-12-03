@@ -36,6 +36,25 @@ import {
   formatTaskStatusLabel,
   isTerminalScanStatus,
 } from '../utils/scanTaskProgress';
+import { describeUnresolvedItem } from '../utils/auditCoverageCopy';
+import { humanizeTechnicalText } from '../utils/humanizeTechnicalText';
+
+/** 非终态任务的轮询间隔（只拉 progress，不再整份重拉列表） */
+const POLL_INTERVAL_MS = 3000;
+
+/** 任务列表的客户端分页：数据仍在内存，不改变排序 */
+const TASK_PAGE_SIZE = 20;
+
+/** GET /api/audit-tasks/{id}/progress 的返回字段（只列页面用到的） */
+interface TaskProgress {
+  status?: string;
+  progressPercent?: number;
+  stage?: string;
+  engine?: string;
+  errorMessage?: string;
+  auditSummary?: AuditCoverageSummary;
+  analysisRunId?: string;
+}
 
 interface ResultSummary {
   totalVulnerabilities?: number;
@@ -216,7 +235,7 @@ const coverageBoundReasonLabel = (reason?: string): string => {
     case 'BUDGET_TIME':
       return '时间预算触顶';
     case 'MODEL_SELF_PARTIAL':
-      return '模型自报未闭合';
+      return '模型自报未完成';
     default:
       return reason || '部分覆盖';
   }
@@ -235,7 +254,6 @@ const AuditTasks: React.FC = () => {
   const [isLoadingTasks, setIsLoadingTasks] = useState<boolean>(false);
   const [agentActionTaskId, setAgentActionTaskId] = useState<number | null>(null);
   const [workerLogTaskId, setWorkerLogTaskId] = useState<number | null>(null);
-  const pollTimerRef = useRef<number | null>(null);
 
   const handleFileChange = (event: React.ChangeEvent<HTMLInputElement>) => {
     if (event.target.files && event.target.files.length > 0) {
@@ -293,73 +311,124 @@ const AuditTasks: React.FC = () => {
     }
   }, [loadAgentRunsForTasks]);
 
-  const refreshActiveTasks = useCallback(async () => {
-    try {
-      const tasks = await get<AuditTask[]>('/api/audit-tasks');
-      // The final task summary is written only at termination. During an
-      // AI_MEM run, the analysis endpoint can already expose its public
-      // coverage summary, so hydrate active rows without changing the
-      // existing task or Security Agent contracts.
-      const hydrated = await Promise.all(tasks.map(async (task) => {
-        if (task.status !== 'pending' && task.status !== 'running') {
-          return task;
-        }
-        try {
-          const progress = await get<{
-            auditSummary?: AuditCoverageSummary;
-            analysisRunId?: string;
-          }>(`/api/audit-tasks/${task.id}/progress`);
-          if (!progress.auditSummary) {
-            return task;
-          }
-          const resultSummary = { ...(task.resultSummary || {}) };
-          const analysis = { ...(resultSummary.analysis || {}) };
-          analysis.auditSummary = progress.auditSummary;
-          if (progress.analysisRunId) {
-            analysis.analysisRunId = progress.analysisRunId;
-          }
-          resultSummary.analysis = analysis;
-          return { ...task, resultSummary };
-        } catch (error) {
-          // A task may finish between the list and progress requests.
-          return task;
-        }
-      }));
-      setAuditTasks(hydrated);
-      await loadAgentRunsForTasks(hydrated);
-    } catch (error) {
-      console.error('Error refreshing audit tasks:', error);
-    }
-  }, [loadAgentRunsForTasks]);
+  /** 运行期把 progress 里的公开覆盖摘要并入任务（终态摘要只在任务结束时才写入） */
+  const hydrateTaskFromProgress = useCallback((task: AuditTask, progress: TaskProgress): AuditTask => {
+    const resultSummary = { ...(task.resultSummary || {}) };
+    const analysis = { ...(resultSummary.analysis || {}) };
+    if (progress.auditSummary) analysis.auditSummary = progress.auditSummary;
+    if (progress.analysisRunId) analysis.analysisRunId = progress.analysisRunId;
+    resultSummary.analysis = analysis;
+    return {
+      ...task,
+      resultSummary,
+      progressPercent: progress.progressPercent ?? task.progressPercent,
+      progressStage: progress.stage ?? task.progressStage,
+    };
+  }, []);
 
   useEffect(() => {
     loadAuditTasks();
   }, [loadAuditTasks]);
 
+  // 轮询：挂载时全量拉一次（上面的 loadAuditTasks）；之后只对非终态任务每 3 秒拉一次 progress，
+  // 不再每 2 秒重拉整份列表。任务从非终态变为终态时，再调一次 GET /api/audit-tasks/{id} 取完整
+  // 摘要回填；全部终态后下面的 effect 不再设定时器。
+  const activeTaskKey = auditTasks
+    .filter((task) => !isTerminalScanStatus(task.status))
+    .map((task) => task.id)
+    .sort((x, y) => x - y)
+    .join(',');
+  // 轮询回调里读取最新列表用（避免把整个列表塞进 effect 依赖）
+  const auditTasksRef = useRef<AuditTask[]>(auditTasks);
   useEffect(() => {
-    const hasActive = auditTasks.some(
-      (t) => t.status === 'pending' || t.status === 'running'
-    );
-    if (!hasActive) {
-      if (pollTimerRef.current) {
-        clearInterval(pollTimerRef.current);
-        pollTimerRef.current = null;
+    auditTasksRef.current = auditTasks;
+  }, [auditTasks]);
+  const agentRunsRef = useRef<Record<number, SecurityAgentRun>>(agentRunsByTaskId);
+  useEffect(() => {
+    agentRunsRef.current = agentRunsByTaskId;
+  }, [agentRunsByTaskId]);
+
+  useEffect(() => {
+    if (!activeTaskKey) {
+      return;
+    }
+    const activeIds = activeTaskKey.split(',').map(Number);
+    let cancelled = false;
+    let inFlight = false;
+
+    const pollOnce = async () => {
+      if (inFlight || cancelled) {
+        return;
       }
-      return;
-    }
-    if (pollTimerRef.current) {
-      return;
-    }
-    pollTimerRef.current = window.setInterval(() => {
-      refreshActiveTasks();
-    }, 2000);
-    return () => {
-      if (pollTimerRef.current) {
-        clearInterval(pollTimerRef.current);
-        pollTimerRef.current = null;
+      inFlight = true;
+      try {
+        const progresses = new Map<number, TaskProgress>();
+        const finishedIds: number[] = [];
+        await Promise.all(activeIds.map(async (id) => {
+          try {
+            const progress = await get<TaskProgress>(`/api/audit-tasks/${id}/progress`);
+            if (cancelled) return;
+            progresses.set(id, progress);
+            if (isTerminalScanStatus(progress.status ?? '')) {
+              finishedIds.push(id);
+            }
+          } catch {
+            // 任务可能刚好结束，或登录会话已过期：留到下一轮 / 由登录跳转处理，不影响其它任务的轮询
+          }
+        }));
+        if (cancelled) return;
+
+        if (progresses.size > 0) {
+          setAuditTasks((prev) => prev.map((task) => {
+            const progress = progresses.get(task.id);
+            return progress ? hydrateTaskFromProgress(task, progress) : task;
+          }));
+        }
+
+        if (finishedIds.length > 0) {
+          // 终态摘要只在结束时写入：逐个取完整任务回填。取不到时至少用 progress 里的终态收尾，
+          // 否则这一行会一直被轮询。
+          const finished = new Map<number, AuditTask>();
+          await Promise.all(finishedIds.map(async (id) => {
+            try {
+              const full = await get<AuditTask>(`/api/audit-tasks/${id}`);
+              if (!cancelled) finished.set(id, full);
+            } catch (error) {
+              console.error(`Error reloading finished audit task ${id}:`, error);
+            }
+          }));
+          if (cancelled) return;
+          setAuditTasks((prev) => prev.map((task) => {
+            if (finished.has(task.id)) return finished.get(task.id)!;
+            if (!finishedIds.includes(task.id)) return task;
+            const progress = progresses.get(task.id);
+            const terminalStatus = (progress?.status ?? '').toLowerCase();
+            return {
+              ...task,
+              status: terminalStatus || 'failed',
+              errorMessage: progress?.errorMessage ?? task.errorMessage,
+            };
+          }));
+          // 刚结束的任务可能带出新的 Security Agent 运行记录：刷新一次运行记录
+          void loadAgentRunsForTasks(auditTasksRef.current);
+        }
+
+        // Security Agent 运行记录不随扫描任务逐轮轮询；只在有 Agent 任务排队 / 运行时顺带刷新，避免进度卡住
+        if (Object.values(agentRunsRef.current).some((run) => run.status === 'pending' || run.status === 'running')) {
+          void loadAgentRunsForTasks(auditTasksRef.current);
+        }
+      } finally {
+        inFlight = false;
       }
     };
-  }, [auditTasks, refreshActiveTasks]);
+
+    pollOnce();
+    const timer = window.setInterval(pollOnce, POLL_INTERVAL_MS);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [activeTaskKey, hydrateTaskFromProgress, loadAgentRunsForTasks]);
 
   const handleUpload = async () => {
     if (!selectedFile) {
@@ -607,10 +676,17 @@ const AuditTasks: React.FC = () => {
             <Spin size="large" />
           </div>
         ) : auditTasks.length === 0 ? (
-          <Empty className="scan-history-empty" description={<><strong>还没有扫描任务</strong><p>上传项目代码并启动审计后，可以在这里跟踪进度和查看结果。</p></>} />
+          <Empty className="scan-history-empty" description={<><strong>还没有扫描任务</strong><p>上传项目代码并启动审计后，可以在这里跟踪进度和查看扫描结果。</p></>} />
         ) : (
           <List
             dataSource={auditTasks}
+            pagination={{
+              pageSize: TASK_PAGE_SIZE,
+              size: 'small',
+              showSizeChanger: false,
+              hideOnSinglePage: true,
+              showTotal: (total, range) => `第 ${range[0]}-${range[1]} 条，共 ${total} 条`,
+            }}
             renderItem={(task) => (
               (() => {
                 const agentRun = agentRunsByTaskId[task.id];
@@ -685,7 +761,7 @@ const AuditTasks: React.FC = () => {
                 <div className="scan-task-details">
                   <div className="scan-task-actions">
                   {task.projectId && (
-                    <Button onClick={() => navigate(`/defect-audit?projectId=${task.projectId}&taskId=${task.id}`)}>查看漏洞</Button>
+                    <Button onClick={() => navigate(`/defect-audit?projectId=${task.projectId}&taskId=${task.id}`)}>查看扫描结果</Button>
                   )}
                   {task.projectId && canViewAgentRecords() && (
                     <Button onClick={() => navigate(agentRecordsUrl({ projectId: task.projectId, taskId: task.id }))}>Agent 记录</Button>
@@ -720,7 +796,7 @@ const AuditTasks: React.FC = () => {
                       />
                     </div>
                   )}
-                  <Tooltip title="查看 worker 日志与阶段时间线">
+                  <Tooltip title="查看引擎日志与阶段时间线">
                     <Button
                       type="text"
                       icon={<FileTextOutlined />}
@@ -762,15 +838,15 @@ const AuditTasks: React.FC = () => {
                       }}
                     >
                       <Text type="secondary" style={{ fontWeight: 600, display: 'block', marginBottom: '4px' }}>
-                        审计结果摘要:
+                        扫描结果：
                       </Text>
                       <Text type="secondary">
-                        规则组 {task.resultSummary.ruleGroupCount ?? '—'} · 漏洞{' '}
-                        {task.resultSummary.totalVulnerabilities ?? 0} 个
+                        规则 {task.resultSummary.ruleGroupCount ?? '—'} 组 · 漏洞{' '}
+                        {task.resultSummary.totalVulnerabilities ?? 0} 条
                         {task.resultSummary.analysis?.metrics?.candidateFindingCount != null && (
                           <>
                             {' '}
-                            · 候选 {task.resultSummary.analysis.metrics.candidateFindingCount} 条 / 已落库{' '}
+                            · 引擎报出 {task.resultSummary.analysis.metrics.candidateFindingCount} 条，入库{' '}
                             {task.resultSummary.analysis.metrics.persistedFindingCount ?? 0} 条
                           </>
                         )}
@@ -785,7 +861,7 @@ const AuditTasks: React.FC = () => {
                             parts.push(`解析失败 ${stage.parseErrorCount} 个`);
                           }
                           if (stage.suppressedCount != null && stage.suppressedCount > 0) {
-                            parts.push(`基线抑制 ${stage.suppressedCount} 条`);
+                            parts.push(`与上次相同、已略过 ${stage.suppressedCount} 条`);
                           }
                           if (stage.highConfidenceCount != null) {
                             parts.push(`高置信 ${stage.highConfidenceCount} / 中低置信 ${stage.lowConfidenceCount ?? 0} 条`);
@@ -805,7 +881,7 @@ const AuditTasks: React.FC = () => {
                       {task.resultSummary.analysis?.auditSummary && (
                         <div className="scan-task-coverage" style={{ marginTop: 10 }}>
                           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                            <Text type="secondary" style={{ fontWeight: 600 }}>审计覆盖</Text>
+                            <Text type="secondary" style={{ fontWeight: 600 }}>AI 审计覆盖</Text>
                             <Tag color={task.resultSummary.analysis.auditSummary.status === 'COMPLETE' ? 'success' : 'warning'}>
                               {task.resultSummary.analysis.auditSummary.status === 'COMPLETE' ? '覆盖完成' : '部分覆盖'}
                             </Tag>
@@ -815,8 +891,8 @@ const AuditTasks: React.FC = () => {
                                 style={{ fontSize: 10, padding: '0 5px', margin: 0 }}
                                 title={
                                   task.resultSummary.analysis.auditSummary.bound.budgetForced
-                                    ? '运行期预算触顶，覆盖模型自报的 COMPLETE（诚实降级）'
-                                    : '部分覆盖的结构化原因（bound.reason）'
+                                    ? '运行预算触顶，覆盖结论已按实际情况下调为部分完成'
+                                    : '部分覆盖的具体原因'
                                 }
                               >
                                 {coverageBoundReasonLabel(task.resultSummary.analysis.auditSummary.bound.reason)}
@@ -824,18 +900,18 @@ const AuditTasks: React.FC = () => {
                             )}
                             {task.resultSummary.analysis.auditSummary.passLedger && (
                               <Text type="secondary">
-                                pass {task.resultSummary.analysis.auditSummary.passLedger.filter((item) => item.status === 'COMPLETE').length}/8
+                                第 {task.resultSummary.analysis.auditSummary.passLedger.filter((item) => item.status === 'COMPLETE').length} 轮（共 8 轮）
                               </Text>
                             )}
                             {task.resultSummary.analysis.auditSummary.passLedger && (
                               <Text type="secondary">
-                                语义 scope {task.resultSummary.analysis.auditSummary.passLedger.filter((item) => item.scopeStatus === 'DECLARED').length}/5
+                                语义单元 {task.resultSummary.analysis.auditSummary.passLedger.filter((item) => item.scopeStatus === 'DECLARED').length}/5
                               </Text>
                             )}
                           </div>
                           {task.resultSummary.analysis.auditSummary.bound && (
                             <Text type="secondary" style={{ display: 'block', marginTop: 2 }}>
-                              界 {(() => {
+                              边界 {(() => {
                                 const bound = task.resultSummary.analysis.auditSummary.bound;
                                 const parts: string[] = [];
                                 if (bound?.limit != null && bound?.used != null) {
@@ -846,12 +922,12 @@ const AuditTasks: React.FC = () => {
                                 }
                                 if (task.resultSummary.analysis.auditSummary.inventory?.filesUnread != null
                                   && (task.resultSummary.analysis.auditSummary.inventory.filesUnread ?? 0) > 0) {
-                                  parts.push(`漏读 ${task.resultSummary.analysis.auditSummary.inventory.filesUnread}`);
+                                  parts.push(`未读取 ${task.resultSummary.analysis.auditSummary.inventory.filesUnread} 个文件`);
                                 }
                                 if (bound?.budgetForced) {
-                                  parts.push('预算触顶（覆盖模型自报）');
+                                  parts.push('预算触顶（模型自报）');
                                 }
-                                return parts.length > 0 ? parts.join(' · ') : '未量化（模型自报）';
+                                return parts.length > 0 ? parts.join(' · ') : '未量化';
                               })()}
                               {' · '}未覆盖部分不代表无漏洞
                             </Text>
@@ -863,9 +939,9 @@ const AuditTasks: React.FC = () => {
                             {task.resultSummary.analysis.auditSummary.coverage?.entriesDiscovered ?? 0}
                             {' · '}分支 {task.resultSummary.analysis.auditSummary.coverage?.branchesReviewed ?? 0}/
                             {task.resultSummary.analysis.auditSummary.coverage?.branchesDiscovered ?? 0}
-                            {' · '}Sink {task.resultSummary.analysis.auditSummary.coverage?.sinksReviewed ?? 0}/
+                            {' · '}危险操作 {task.resultSummary.analysis.auditSummary.coverage?.sinksReviewed ?? 0}/
                             {task.resultSummary.analysis.auditSummary.coverage?.sinksDiscovered ?? 0}
-                            {' · '}Caller {task.resultSummary.analysis.auditSummary.coverage?.callersReconciled ?? 0}
+                            {' · '}调用方 {task.resultSummary.analysis.auditSummary.coverage?.callersReconciled ?? 0}
                           </Text>
                           {task.resultSummary.analysis.auditSummary.semanticCoverage && (
                             <Text type="secondary" style={{ display: 'block', marginTop: 4 }}>
@@ -876,18 +952,18 @@ const AuditTasks: React.FC = () => {
                           )}
                           {task.resultSummary.analysis.auditSummary.shardProgress && (
                             <Text type="secondary" style={{ display: 'block', marginTop: 4 }}>
-                              兼容分片 {task.resultSummary.analysis.auditSummary.shardProgress.completed ?? 0}/
+                              批次 {task.resultSummary.analysis.auditSummary.shardProgress.completed ?? 0}/
                               {task.resultSummary.analysis.auditSummary.shardProgress.total ?? 0}
                               {task.resultSummary.analysis.auditSummary.shardProgress.hasMore
-                                ? ` · 待处理候选 ${Math.max(0, (task.resultSummary.analysis.auditSummary.shardProgress.totalCandidates ?? 0)
-                                  - (task.resultSummary.analysis.auditSummary.shardProgress.nextOffset ?? 0))}`
+                                ? ` · 另有 ${Math.max(0, (task.resultSummary.analysis.auditSummary.shardProgress.totalCandidates ?? 0)
+                                  - (task.resultSummary.analysis.auditSummary.shardProgress.nextOffset ?? 0))} 项待审计`
                                 : ''}
                               {' · '}
                               {task.resultSummary.analysis.auditSummary.shardProgress.failedShard
-                                ? `第 ${task.resultSummary.analysis.auditSummary.shardProgress.failedShard} 片失败`
+                                ? `第 ${task.resultSummary.analysis.auditSummary.shardProgress.failedShard} 批失败`
                                 : task.resultSummary.analysis.auditSummary.shardProgress.status === 'COMPLETE'
-                                  ? '源码分片已遍历，跨分片调用链仍需工具审计'
-                                  : '正在分片审计'}
+                                  ? '批次已遍历，跨批次的调用链仍需工具审计'
+                                  : '正在按批次审计'}
                             </Text>
                           )}
                           {((task.resultSummary.analysis.auditSummary.unresolved?.length ?? 0) > 0
@@ -895,22 +971,36 @@ const AuditTasks: React.FC = () => {
                             <HoverExpandAlert
                               style={{ marginTop: 6 }}
                               type="warning"
-                              message="仍有未闭合覆盖债务"
-                              description={[
-                                ...(task.resultSummary.analysis.auditSummary.unresolved || []).slice(0, 3)
-                                  .map((item) => `${item.kind || 'unknown'}: ${item.reason || item.id || '未说明'}`),
-                                ...(task.resultSummary.analysis.auditSummary.limitations || []).slice(0, 2),
-                              ].join('；')}
+                              message="仍有未覆盖到的范围"
+                              description={
+                                <>
+                                  {(task.resultSummary.analysis.auditSummary.unresolved || []).slice(0, 3)
+                                    .map((item, index) => {
+                                      const copy = describeUnresolvedItem(item);
+                                      return (
+                                        <div key={`unresolved-${index}`}>
+                                          {/* 类别码没有中文映射时降为次要颜色；未覆盖提示本身不丢 */}
+                                          <span style={copy.mapped ? undefined : { color: 'var(--ant-color-text-tertiary, #8c8c8c)' }}>
+                                            {copy.kindLabel}
+                                          </span>
+                                          ：{humanizeTechnicalText(copy.detail)}
+                                        </div>
+                                      );
+                                    })}
+                                  {(task.resultSummary.analysis.auditSummary.limitations || []).slice(0, 2)
+                                    .map((text, index) => <div key={`limitation-${index}`}>{humanizeTechnicalText(text)}</div>)}
+                                </>
+                              }
                             />
                           )}
                         </div>
                       )}
                       {!task.resultSummary.analysis?.auditSummary && task.status === 'success' && (
                         // TODO-160 出口强制：成功任务无覆盖声明（早于协议的历史数据）——
-                        // 显示「未声明覆盖」，不得当作覆盖完成
+                        // 显示「该任务早于覆盖统计功能上线」，不得当作覆盖完成
                         <div style={{ marginTop: 10 }}>
-                          <Tag color="default" title="本任务早于覆盖声明协议，不代表完整覆盖">
-                            未声明覆盖（历史数据）
+                          <Tag color="default" title="本任务早于覆盖声明机制上线，不代表已完整覆盖">
+                            该任务早于覆盖统计功能上线
                           </Tag>
                         </div>
                       )}
@@ -921,7 +1011,7 @@ const AuditTasks: React.FC = () => {
                           style={{ marginTop: 8 }}
                           type="warning"
                           message="引擎降级"
-                          description={`请求 ${task.resultSummary.analysis.requestedEngine}，实际 ${task.resultSummary.analysis.effectiveEngine}：${task.resultSummary.analysis.degradedReason}`}
+                          description={humanizeTechnicalText(`请求 ${task.resultSummary.analysis.requestedEngine}，实际 ${task.resultSummary.analysis.effectiveEngine}：${task.resultSummary.analysis.degradedReason}`)}
                         />
                       )}
                       {task.resultSummary.completeness === 'PARTIAL' && (
@@ -942,7 +1032,7 @@ const AuditTasks: React.FC = () => {
                                 if (unreadSinks > 0 || unreadPaths > 0) {
                                   return (
                                     <div>
-                                      已分析 Sink {stage?.analyzedSinkCount ?? 0}，未分析 Sink {unreadSinks}
+                                      已分析危险操作 {stage?.analyzedSinkCount ?? 0}，未分析危险操作 {unreadSinks}
                                       ；已分析路径 {stage?.analyzedPathCount ?? 0}，未分析路径 {unreadPaths}
                                     </div>
                                   );
@@ -951,7 +1041,8 @@ const AuditTasks: React.FC = () => {
                               })()}
                               {task.resultSummary.warnings?.slice(0, 3).map((warning, index) => (
                                 <div key={`${warning.code || 'warning'}-${index}`}>
-                                  {warning.message || warning.code || '未知分析告警'}
+                                  {/* 后端告警原文可能带内部词（sink / 分片 / INV-1 等），过一遍替换表 */}
+                                  {humanizeTechnicalText(warning.message) || warning.code || '未知分析告警'}
                                   {warning.count && warning.count > 1 ? `（${warning.count} 项）` : ''}
                                 </div>
                               ))}

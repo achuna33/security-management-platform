@@ -28,7 +28,7 @@ class JavaParserInterfaceImplementationCallGraphTest {
                 + "  public void run(String value) { userService.save(value); }\n"
                 + "}\n";
 
-        MethodCallGraphGenerator preScan = new MethodCallGraphGenerator();
+        MethodCallGraphGenerator preScan = new ThreePassPreScan();
         // 模拟 ZIP/Map 遍历时实现类先于接口出现的顺序。
         preScan.preScanDeclarations(implementation, "com.demo.service.impl.UserServiceImpl");
         preScan.preScanDeclarations(contract, "com.demo.service.IUserService");
@@ -68,7 +68,7 @@ class JavaParserInterfaceImplementationCallGraphTest {
                 + "  public void invoke(String value) { service.run(value); }\n"
                 + "}\n";
 
-        MethodCallGraphGenerator preScan = new MethodCallGraphGenerator();
+        MethodCallGraphGenerator preScan = new ThreePassPreScan();
         preScan.preScanDeclarations(parent, "com.parser.ParentService");
         preScan.preScanDeclarations(child, "com.parser.ChildService");
         preScan.preScanDeclarations(controller, "com.parser.Controller");
@@ -110,7 +110,7 @@ class JavaParserInterfaceImplementationCallGraphTest {
                 + "  public void run() { orderService.getList(null, null); }\n"
                 + "}\n";
 
-        MethodCallGraphGenerator preScan = new MethodCallGraphGenerator();
+        MethodCallGraphGenerator preScan = new ThreePassPreScan();
         preScan.preScanDeclarations(implementation, "com.demo.order.impl.OrderServiceImpl");
         preScan.preScanDeclarations(contract, "com.demo.order.OrderService");
         preScan.preScanDeclarations(controller, "com.demo.order.impl.OrderController");

@@ -45,9 +45,12 @@ import {
   LANGUAGE_PYTHON,
   LANGUAGE_CPP,
   analysisEngineLabel,
+  gateOptionsByCapability,
   getDefaultEngineForLanguage,
+  languageUnavailableReason,
   normalizeEngineLabel,
 } from '../utils/analysisEngine';
+import { useEngineCapabilities } from '../hooks/useEngineCapabilities';
 import { usePageStyles } from '../hooks/usePageStyles';
 import { useThemeTokens } from '../hooks/useThemeTokens';
 import WorkbenchPageHeader from '../components/WorkbenchPageHeader';
@@ -358,6 +361,10 @@ const ProjectConfig: React.FC = () => {
   const [languageError, setLanguageError] = useState<boolean>(false);
   // 一语言一引擎：分析引擎随编程语言自动派生，不再提供引擎选择
   const derivedEngine = getDefaultEngineForLanguage(formData.language);
+  // 引擎注册状态门控：语言可选项与引擎注册对齐——未注册/离线引擎对应的语言不可新选，
+  // 存量配置仍可见但给出提示（可用性查询失败时按状态未知放行，不禁用任何语言）
+  const { capabilities: engineCapabilities } = useEngineCapabilities();
+  const engineUnavailableReason = languageUnavailableReason(formData.language, engineCapabilities);
   // 拉取依赖文件支持的生态（JAVA字节码为制品形态、C# 暂不支持，均不显示开关）
   const dependencyFetchSupported = [
     LANGUAGE_JAVA_SOURCE,
@@ -1164,10 +1171,10 @@ const ProjectConfig: React.FC = () => {
                           }
                         : {}),
                     }}
-                    options={languages.map((lang) => ({
-                      value: lang.value,
-                      label: lang.label,
-                    }))}
+                    options={gateOptionsByCapability(
+                      languages.map((lang) => ({ value: lang.value, label: lang.label })),
+                      (option) => languageUnavailableReason(option.value, engineCapabilities),
+                    )}
                   />
                   {languageError && (
                     <Text style={{ color: tokens.color.status.error, fontSize: 12 }}>
@@ -1196,7 +1203,7 @@ const ProjectConfig: React.FC = () => {
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                     {formData.language ? (
-                      <Tag color="blue" style={{ margin: 0 }}>
+                      <Tag color={engineUnavailableReason ? 'warning' : 'blue'} style={{ margin: 0 }}>
                         {analysisEngineLabel(derivedEngine)}
                       </Tag>
                     ) : (
@@ -1206,6 +1213,12 @@ const ProjectConfig: React.FC = () => {
                       随编程语言自动匹配，无需手动选择
                     </Text>
                   </div>
+                  {engineUnavailableReason && (
+                    <Text type="warning" style={{ fontSize: 12 }}>
+                      {engineUnavailableReason}：该语言的分析引擎当前不可用，扫描将降级执行或失败。
+                      请在「系统监控 → 扫描引擎」确认引擎已注册并在线。
+                    </Text>
+                  )}
                   {legacyAiMem && (
                     <HoverExpandAlert
                       type="warning"

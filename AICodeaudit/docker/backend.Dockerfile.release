@@ -1,4 +1,12 @@
-# 用于 GitHub Release / 离线 Docker 包：仅 COPY 预构建 JAR，不包含 backend 源码
+# 用于 GitHub Release 镜像版：仅 COPY 预构建 JAR，不包含 backend 源码。
+# 由 scripts/pack-images-release.sh 组装上下文（artifacts/ scripts/ docker/）后构建。
+#
+# 运行期工具链与 backend.Dockerfile.standalone（现网生产镜像）保持一致，否则依赖这些外部
+# 命令的功能在发布版会降级：
+#   - python3 / php-cli / unzip：技能脚本钩子、Python AST runner、PHP CLI 回落
+#   - Node 20 / Go 1.22 / Composer / 运行期 Maven：「依赖拉取」开关
+#     （npm install / go mod vendor / composer install / mvn copy-dependencies，
+#     Maven 配置见 application-docker.properties 的 dependency-fetch.maven.settings-xml）
 FROM eclipse-temurin:8-jre-jammy
 WORKDIR /app
 
@@ -10,7 +18,40 @@ RUN apt-get update \
         netcat-openbsd \
         docker.io \
         gosu \
+        python3 \
+        php-cli \
+        unzip \
     && rm -rf /var/lib/apt/lists/*
+
+# Node 20（NodeSource；jammy 自带 nodejs 过旧）
+RUN curl -fsSL https://deb.nodesource.com/setup_20.x | bash - \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends nodejs \
+    && rm -rf /var/lib/apt/lists/*
+# 多架构：按 TARGETARCH 选 Go tarball（默认 amd64，兼容无 BuildKit 的旧构建）
+ARG TARGETARCH
+RUN GO_TARBALL=go1.22.10.linux-$([ "${TARGETARCH:-amd64}" = "arm64" ] && echo arm64 || echo amd64).tar.gz \
+    && curl -fsSL "https://go.dev/dl/$GO_TARBALL" -o /tmp/go.tar.gz \
+    && tar -C /usr/local -xzf /tmp/go.tar.gz \
+    && rm -f /tmp/go.tar.gz
+RUN curl -fsSL https://getcomposer.org/download/2.7.7/composer.phar -o /usr/local/bin/composer \
+    && chmod +x /usr/local/bin/composer
+
+# 运行期 Maven：Git 拉取项目开启「依赖拉取」时执行 copy-dependencies（JRE 即可，不编译）
+COPY --from=maven:3.9-eclipse-temurin-8 /usr/share/maven /usr/share/maven
+# 与 standalone 镜像相同的 Maven 配置（Aliyun 镜像，国内服务器拉依赖更快）
+RUN mkdir -p /opt/aicodeaudit \
+    && printf '%s\n' \
+      '<settings xmlns="http://maven.apache.org/SETTINGS/1.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://maven.apache.org/SETTINGS/1.0.0 https://maven.apache.org/xsd/settings-1.0.0.xsd">' \
+      '  <mirrors>' \
+      '    <mirror>' \
+      '      <id>aliyunmaven</id>' \
+      '      <mirrorOf>*</mirrorOf>' \
+      '      <name>Aliyun Maven</name>' \
+      '      <url>https://maven.aliyun.com/repository/public</url>' \
+      '    </mirror>' \
+      '  </mirrors>' \
+      '</settings>' \
+      > /opt/aicodeaudit/maven-settings.xml
 
 RUN groupadd -g 999 dockersocket 2>/dev/null || true \
     && useradd -u 1001 -G dockersocket -m -s /bin/sh appuser
@@ -24,7 +65,9 @@ RUN chmod +x /app/scripts/install-codeql.sh /app/entrypoint.sh \
     && chown -R appuser:appuser /app
 
 ENV SPRING_PROFILES_ACTIVE=docker \
-    UPLOAD_FILE_PATH=/app/uploads/
+    UPLOAD_FILE_PATH=/app/uploads/ \
+    MAVEN_HOME=/usr/share/maven
+ENV PATH="$MAVEN_HOME/bin:/usr/local/go/bin:${PATH}"
 
 EXPOSE 8082
 ENTRYPOINT ["/app/entrypoint.sh"]

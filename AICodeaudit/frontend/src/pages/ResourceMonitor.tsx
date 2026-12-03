@@ -1,5 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Spin, Table, Tag, Typography } from 'antd';
+import OpsRefreshStamp from '../components/OpsRefreshStamp';
+import { localClockTime } from '../utils/localClock';
 import { get } from '../utils/api';
 import { useThemeTokens } from '../hooks/useThemeTokens';
 import HoverExpandAlert from '../components/HoverExpandAlert';
@@ -118,6 +120,7 @@ type Props = { embedded?: boolean };
 const ResourceMonitor: React.FC<Props> = ({ embedded = false }) => {
   const tokens = useThemeTokens();
   const [metrics, setMetrics] = useState<MetricsResponse | null>(null);
+  const [updatedAt, setUpdatedAt] = useState('');
   const [batchJobs, setBatchJobs] = useState<BatchScanJob[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string>('');
@@ -134,6 +137,7 @@ const ResourceMonitor: React.FC<Props> = ({ embedded = false }) => {
         if (mounted) {
           setMetrics(data);
           setBatchJobs(jobs || []);
+          setUpdatedAt(localClockTime());
         }
       } catch (e) {
         if (mounted) {
@@ -229,6 +233,9 @@ const ResourceMonitor: React.FC<Props> = ({ embedded = false }) => {
 
   return (
     <div>
+      <div style={{ textAlign: 'right', marginBottom: 4 }}>
+        <OpsRefreshStamp at={updatedAt} intervalMs={5000} />
+      </div>
       {!embedded && <Title level={3}>服务资源</Title>}
 
       {error && (

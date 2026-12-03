@@ -1,0 +1,133 @@
+import { cleanup, render, screen } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import BatchSummaryCard from './BatchSummaryCard';
+import type { BatchSummary } from './batchAudit/batchSummary';
+
+// 卡片配色取自主题风险色阶：直接用项目内置的浅色皮肤令牌，不手写桩值
+vi.mock('../hooks/useThemeTokens', async () => {
+  const { SKIN_REGISTRY } = await import('../themes/skins');
+  return { useThemeTokens: () => SKIN_REGISTRY['default-light'].tokens };
+});
+
+const stat = (key: string) => screen.getByTestId(`batch-summary-stat-${key}`);
+
+const fullSummary = (overrides: Partial<BatchSummary> = {}): BatchSummary => ({
+  schema: 'batch_summary/1',
+  status: 'done',
+  durationMs: 750_000,
+  model: { llmModelAudit: 'deepseek-v3', llmModelAuditProvider: 'openai' },
+  counts: { defectTotal: 4, confirmed: 2, review: 1, falsePositive: 1, skipped: 0, failed: 0, unprocessed: 0 },
+  severity: {
+    confirmed: { critical: 1, high: 1, medium: 0, low: 0, other: 0 },
+    review: { critical: 0, high: 0, medium: 1, low: 0, other: 0 },
+  },
+  confirmed: [
+    { defectId: 161076, name: 'ToolsController#ping', type: 'AUTH_BYPASS', severity: 'CRITICAL', file: 'src/ToolsController.java', line: '33', conclusion: '管理接口未校验角色' },
+    { defectId: 161080, name: 'OrderService#refund', type: '越权', severity: 'HIGH', file: 'src/OrderService.java', line: 118, conclusion: '退款未校验订单归属' },
+  ],
+  review: [
+    { defectId: 161091, name: 'FileUtils#read', severity: 'MEDIUM', file: 'src/FileUtils.java', line: 72, conclusion: '需人工复核路径穿越' },
+  ],
+  falsePositive: [{ defectId: 161100, name: 'XssFilter#check', severity: 'LOW' }],
+  ...overrides,
+});
+
+/**
+ * 批量审计收尾总结卡片：会话最后一条消息（batch_summary）的渲染。
+ * 分桶按缺陷计数；确认清单默认展开，其余清单折叠且展开才挂载（内存整改的惰性挂载约定）。
+ */
+describe('BatchSummaryCard', () => {
+  afterEach(cleanup);
+
+  it('标题行给完成状态、耗时与模型', () => {
+    render(<BatchSummaryCard summary={fullSummary()} />);
+
+    expect(screen.getByTestId('batch-summary-title')).toHaveTextContent('批次审计完成');
+    expect(screen.getByText('耗时 12 分 30 秒')).toBeInTheDocument();
+    expect(screen.getByText('模型 deepseek-v3')).toBeInTheDocument();
+  });
+
+  it('分桶统计按缺陷计数，未处理为 0 时不出现', () => {
+    render(<BatchSummaryCard summary={fullSummary()} />);
+
+    expect(stat('confirmed')).toHaveTextContent('2');
+    expect(stat('confirmed')).toHaveTextContent('确认');
+    expect(stat('review')).toHaveTextContent('1');
+    expect(stat('falsePositive')).toHaveTextContent('1');
+    expect(stat('skipped')).toHaveTextContent('0');
+    expect(screen.getByText('共 4 个漏洞')).toBeInTheDocument();
+    expect(screen.queryByTestId('batch-summary-stat-unprocessed')).toBeNull();
+  });
+
+  it('确认清单默认展开：严重级标签、缺陷、位置与结论摘要；并列出确认漏洞的严重级分布', () => {
+    render(<BatchSummaryCard summary={fullSummary()} />);
+
+    expect(screen.getByText('确认漏洞严重级：严重 1 · 高危 1 · 中危 0 · 低危 0')).toBeInTheDocument();
+    expect(screen.getByText('▸ 确认漏洞（2）')).toBeInTheDocument();
+    expect(screen.getByText('#161076 ToolsController#ping')).toBeInTheDocument();
+    expect(screen.getByText('严重')).toBeInTheDocument();
+    expect(screen.getByText('src/ToolsController.java:33')).toBeInTheDocument();
+    expect(screen.getByText('管理接口未校验角色')).toBeInTheDocument();
+    expect(screen.getByText('#161080 OrderService#refund')).toBeInTheDocument();
+  });
+
+  it('其余清单折叠且展开前不挂载内容', () => {
+    render(<BatchSummaryCard summary={fullSummary()} />);
+
+    expect(screen.getByText('▸ 需人工复核（1）')).toBeInTheDocument();
+    expect(screen.getByText('▸ 误报（1）')).toBeInTheDocument();
+    // 折叠区首次展开前不挂载 children（LazyDetails）
+    expect(screen.queryByText('#161091 FileUtils#read')).toBeNull();
+    expect(screen.queryByText('#161100 XssFilter#check')).toBeNull();
+  });
+
+  it('清单超出后端条数上限时说明还有多少条未列出', () => {
+    render(<BatchSummaryCard summary={fullSummary({ truncated: { confirmed: 18 } })} />);
+
+    expect(screen.getByText('另有 18 条未列出，见漏洞审计页')).toBeInTheDocument();
+    expect(screen.getByText('▸ 确认漏洞（2）')).toBeInTheDocument();
+  });
+
+  it('取消批次：标题为已取消，并显示未到达的缺陷数', () => {
+    render(<BatchSummaryCard summary={fullSummary({
+      status: 'cancelled',
+      counts: { defectTotal: 5, confirmed: 2, review: 1, falsePositive: 1, skipped: 0, failed: 0, unprocessed: 1 },
+    })} />);
+
+    expect(screen.getByTestId('batch-summary-title')).toHaveTextContent('批次审计已取消');
+    expect(stat('unprocessed')).toHaveTextContent('1');
+  });
+
+  it('没有可审计缺陷的空批次：只提示，不出统计与清单', () => {
+    render(<BatchSummaryCard summary={fullSummary({
+      durationMs: null,
+      model: null,
+      counts: { defectTotal: 0, confirmed: 0, review: 0, falsePositive: 0, skipped: 0, failed: 0, unprocessed: 0 },
+      confirmed: [],
+      review: [],
+      falsePositive: [],
+    })} />);
+
+    expect(screen.getByText(/本批次没有可审计的漏洞/)).toBeInTheDocument();
+    expect(screen.queryByTestId('batch-summary-stat-confirmed')).toBeNull();
+    expect(screen.queryByText(/耗时/)).toBeNull();
+    expect(screen.queryByText(/模型/)).toBeNull();
+  });
+
+  it('失败与跳过的条目带原因码', () => {
+    render(<BatchSummaryCard summary={fullSummary({
+      counts: { defectTotal: 3, confirmed: 0, review: 0, falsePositive: 0, skipped: 1, failed: 1, unprocessed: 1 },
+      confirmed: [],
+      review: [],
+      falsePositive: [],
+      skipped: [{ defectId: 7, name: '正在被另一任务处理', code: 'DEFECT_AUDIT_IN_FLIGHT', message: '该漏洞正在被另一审计任务处理' }],
+      failed: [{ defectId: 8, name: '模型调用失败', code: 'HTTP_500', message: '上游错误' }],
+    })} />);
+
+    // 折叠区：标题计数照常给出
+    expect(screen.getByText('▸ 跳过（1）')).toBeInTheDocument();
+    expect(screen.getByText('▸ 失败（1）')).toBeInTheDocument();
+    expect(stat('failed')).toHaveTextContent('1');
+    expect(stat('unprocessed')).toHaveTextContent('1');
+  });
+});

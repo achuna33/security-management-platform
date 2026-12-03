@@ -320,10 +320,10 @@ public class ExecutionEventController {
             String gateDetail = "批级";
             if (Boolean.TRUE.equals(planGatePassed)) {
                 gateStatus = "done";
-                gateDetail = "INV-1 通过";
+                gateDetail = "必检项已全部处置";
             } else if (Boolean.FALSE.equals(planGatePassed)) {
                 gateStatus = "error";
-                gateDetail = "INV-1 未过";
+                gateDetail = "仍有必检项未处置";
             } else if (auditComplete) {
                 gateStatus = "pending";
                 gateDetail = "批未关";
@@ -579,8 +579,8 @@ public class ExecutionEventController {
             steps.add(step("plan_gate",
                     "passed".equals(planGateStatus) ? "done" : "failed".equals(planGateStatus) ? "error"
                             : batchDone ? "skipped" : "pending",
-                    0, "passed".equals(planGateStatus) ? "INV-1 通过"
-                            : "failed".equals(planGateStatus) ? "INV-1 未过" : null));
+                    0, "passed".equals(planGateStatus) ? "必检项已全部处置"
+                            : "failed".equals(planGateStatus) ? "仍有必检项未处置" : null));
             steps.add(step("publish", published > 0 ? "done" : batchDone ? "skipped" : "pending", 0,
                     published > 0 ? published + " 次双写" : null));
             steps.add(step("complete", batchDone ? (batchFailed ? "error" : "done") : "pending", 0,

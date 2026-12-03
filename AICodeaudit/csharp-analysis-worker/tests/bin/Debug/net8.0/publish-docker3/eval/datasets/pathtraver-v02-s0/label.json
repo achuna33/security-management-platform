@@ -1,9 +1,0 @@
-{
-  "sampleId": "pathtraver-v02-s0",
-  "countsTowardMetrics": true,
-  "category": "pathtraver",
-  "vulnerable": true,
-  "expectedRule": "csharp-path-traversal",
-  "expectedFinding": "csharp-path-traversal",
-  "generatedBy": "csharp-generate-datasets@v1"
-}

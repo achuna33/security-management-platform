@@ -1,0 +1,178 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "contracts/finding-registry-v1/schema/finding-next-step-counts-response.schema.json",
+  "title": "GET /api/projects/{projectId}/findings/next-step-counts 响应 v1",
+  "description": "「下一步」分组计数(结果体验重做)。超过 3000 条、前端切到服务端模式时用;判定规则与前端 utils/nextStep.ts 同源(NextStepResolver),共享测试向量见 fixtures/next-step.vectors.json。范围:scope=task 且给了 taskId = 本次扫描检出(出现记录,历史任务回退到快照行关联的台账)∪ 项目内全部 fixed_candidate;scope=all = 全部台账;scope 缺省:给了 taskId 按 task,否则按 all",
+  "type": "object",
+  "required": [
+    "projectId",
+    "taskId",
+    "scopeTotal",
+    "aiAuditEnabled",
+    "groups",
+    "reasonBuckets",
+    "matrix",
+    "severityCounts",
+    "overdue"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "projectId": {
+      "type": "integer"
+    },
+    "taskId": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "description": "请求里的 taskId;没给为 null"
+    },
+    "scopeTotal": {
+      "type": "integer",
+      "description": "范围内的台账总数"
+    },
+    "aiAuditEnabled": {
+      "type": "boolean",
+      "description": "项目 AI 审计总开关(项目配置为 NULL 时按 true);未审计条目的分组依赖它"
+    },
+    "groups": {
+      "type": "object",
+      "description": "各「下一步」的条数；10 个键恒在，值为 0 也不省略，顺序 = NextStepResolver.ALL_STEPS",
+      "required": [
+        "priority_confirm",
+        "divergent",
+        "needs_human",
+        "pending_notify",
+        "pending_retest",
+        "pending_ai",
+        "pending_reverify",
+        "suspected_fp",
+        "follow_up",
+        "disposed"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "priority_confirm": {
+          "type": "integer",
+          "description": "优先确认"
+        },
+        "suspected_fp": {
+          "type": "integer",
+          "description": "疑似误报"
+        },
+        "divergent": {
+          "type": "integer",
+          "description": "有分歧"
+        },
+        "needs_human": {
+          "type": "integer",
+          "description": "需人工判断"
+        },
+        "pending_ai": {
+          "type": "integer",
+          "description": "待 AI 审计"
+        },
+        "pending_reverify": {
+          "type": "integer",
+          "description": "待复核修复"
+        },
+        "disposed": {
+          "type": "integer",
+          "description": "已结案（误报 / 已忽略 / 风险接受 / 已修复）"
+        },
+        "pending_notify": {
+          "type": "integer",
+          "description": "待通报（已确认，能通报且未通报；TODO-240）"
+        },
+        "pending_retest": {
+          "type": "integer",
+          "description": "待复测（已确认、发起过复测、之后没有完成的正式扫描；TODO-240）"
+        },
+        "follow_up": {
+          "type": "integer",
+          "description": "通报后待跟进（已确认且已通报或本项目不走通报）"
+        }
+      }
+    },
+    "reasonBuckets": {
+      "type": "object",
+      "description": "「需人工判断」按复核原因再分;5 个桶恒在(顺序固定);不按复核原因细分的条目(代码豁免、项目关 AI 且需鉴别)记在 none 下,有才出现",
+      "required": [
+        "evidence",
+        "supply",
+        "uncertain",
+        "parse",
+        "infra"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "evidence": {
+          "type": "integer",
+          "description": "证据缺失"
+        },
+        "supply": {
+          "type": "integer",
+          "description": "送码缺口"
+        },
+        "uncertain": {
+          "type": "integer",
+          "description": "模型未决"
+        },
+        "parse": {
+          "type": "integer",
+          "description": "无法解析"
+        },
+        "infra": {
+          "type": "integer",
+          "description": "审计失败"
+        },
+        "none": {
+          "type": "integer",
+          "description": "不细分(可缺省)"
+        }
+      }
+    },
+    "matrix": {
+      "type": "object",
+      "description": "判定矩阵:<aiVerdict>|<engineVerdict> → 条数;只出现非零的格",
+      "additionalProperties": {
+        "type": "integer"
+      }
+    },
+    "severityCounts": {
+      "type": "object",
+      "description": "范围内台账按严重程度计数;CRITICAL / HIGH / MEDIUM / LOW 四个键恒在,其它等级(如 INFORMATIONAL)出现才登记",
+      "required": [
+        "CRITICAL",
+        "HIGH",
+        "MEDIUM",
+        "LOW"
+      ],
+      "additionalProperties": {
+        "type": "integer"
+      },
+      "properties": {
+        "CRITICAL": {
+          "type": "integer"
+        },
+        "HIGH": {
+          "type": "integer"
+        },
+        "MEDIUM": {
+          "type": "integer"
+        },
+        "LOW": {
+          "type": "integer"
+        }
+      }
+    },
+    "overdue": {
+      "type": "integer",
+      "description": "范围内逾期条数:截止日期早于今天,且状态是待处理或已确认"
+    },
+    "notifyApplicable": {
+      "type": "boolean",
+      "description": "同 FindingListResponse.notifyApplicable（TODO-240）：pending_notify 组只在它为 true 时产生"
+    }
+  }
+}

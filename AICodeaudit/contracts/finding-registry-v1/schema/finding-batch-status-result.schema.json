@@ -15,6 +15,11 @@
     },
     "failed": {
       "type": "integer"
+    },
+    "failedIds": {
+      "type": "array",
+      "items": { "type": "integer" },
+      "description": "更新失败的台账 id(结果体验重做,2026-12 增量字段;与 failed 同数,null id 不计);前端据此保留失败行待重试"
     }
   }
 }

@@ -34,6 +34,13 @@ public class GatePolicyConfig {
      */
     private Boolean excludeSuppressedFromBaseline;
 
+    /**
+     * 未经确认的修复（疑似已修复）是否照常计入门禁（TODO-235）。
+     * 默认 false = 保持既有口径（不阻断）。未验证就视为未修复是更保守的选择：打开后，
+     * 疑似已修复的条目按 open 计入统计与阻断。
+     */
+    private Boolean blockUnverifiedFixed;
+
     /** 是否将组件漏洞纳入门禁统计 */
     private Boolean includeComponentVulns;
     private Integer maxComponentCritical;
@@ -62,6 +69,19 @@ public class GatePolicyConfig {
         config.setComponentAllowedStatuses(Arrays.asList("open", "confirmed"));
         config.setComponentMatchConfidences(Arrays.asList("high", "medium"));
         config.setExcludeLowResolutionConfidence(Boolean.TRUE);
+        config.setBlockUnverifiedFixed(Boolean.FALSE);
         return config;
+    }
+
+    /**
+     * 台账状态在门禁里的可见口径：打开 {@code blockUnverifiedFixed} 时，疑似已修复按 open 处理——
+     * 修复未经确认，不能让漏洞从门禁里消失。入参、返回值均为大写归一后的状态。
+     */
+    public String gateStatusOf(String normalizedStatus) {
+        if (normalizedStatus == null) {
+            return null;
+        }
+        boolean unverifiedFixed = "FIXED_CANDIDATE".equals(normalizedStatus);
+        return unverifiedFixed && Boolean.TRUE.equals(blockUnverifiedFixed) ? "OPEN" : normalizedStatus;
     }
 }

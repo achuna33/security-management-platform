@@ -1,0 +1,102 @@
+{
+  "totals": {
+    "systems": 2,
+    "projects": 5,
+    "open": 135,
+    "criticalOpen": 1,
+    "highOpen": 100,
+    "overdue": 3,
+    "dueWithin7Days": 4,
+    "newSincePrevious": 10,
+    "diffAvailable": false,
+    "incompleteScans": 2,
+    "pendingReverify": 14,
+    "riskAccepted": 1,
+    "firstConclusionMedianHours": 52.3,
+    "pendingNotify": 31,
+    "pendingRetest": 47,
+    "aiAgreement": {
+      "samples": 58,
+      "agree": 42,
+      "rate": 0.72
+    }
+  },
+  "systems": [
+    {
+      "systemId": 1,
+      "systemName": "ERP",
+      "businessLineId": 3,
+      "businessLineName": "核心交易",
+      "projectCount": 4,
+      "open": 120,
+      "confirmed": 31,
+      "criticalOpen": 1,
+      "highOpen": 90,
+      "overdue": 2,
+      "dueWithin7Days": 3,
+      "pendingReverify": 14,
+      "riskAccepted": 1,
+      "lastScanAt": "2026-11-11T00:36:00",
+      "lastScanTaskId": 991,
+      "lastScanComplete": false,
+      "incompleteReasons": [
+        "调用链查询被截断"
+      ],
+      "diffFromPrevious": {
+        "added": 10,
+        "fixed": 5,
+        "regressed": 1,
+        "diffAvailable": true,
+        "baselineAvailable": true
+      }
+    },
+    {
+      "systemId": 9,
+      "systemName": "门户",
+      "businessLineId": 5,
+      "businessLineName": "对外",
+      "projectCount": 1,
+      "open": 15,
+      "confirmed": 2,
+      "criticalOpen": 0,
+      "highOpen": 10,
+      "overdue": 1,
+      "dueWithin7Days": 1,
+      "pendingReverify": 0,
+      "riskAccepted": 0,
+      "lastScanAt": "2026-11-05T08:00:00",
+      "lastScanTaskId": 994,
+      "lastScanComplete": false,
+      "incompleteReasons": [
+        "调用链查询超时"
+      ],
+      "diffFromPrevious": {
+        "added": 0,
+        "fixed": 0,
+        "regressed": 0,
+        "diffAvailable": false,
+        "baselineAvailable": true
+      }
+    }
+  ],
+  "businessLines": [
+    {
+      "businessLineId": 3,
+      "businessLineName": "核心交易",
+      "systemCount": 1,
+      "criticalOpen": 1,
+      "highOpen": 90,
+      "overdue": 2,
+      "dueWithin7Days": 3
+    },
+    {
+      "businessLineId": 5,
+      "businessLineName": "对外",
+      "systemCount": 1,
+      "criticalOpen": 0,
+      "highOpen": 10,
+      "overdue": 1,
+      "dueWithin7Days": 1
+    }
+  ]
+}

@@ -1,0 +1,10 @@
+{
+  "id": 88012,
+  "findingId": 5001,
+  "action": "retest_request",
+  "beforeJson": null,
+  "afterJson": "{\"remark\":\"改完后复测\"}",
+  "operatorUsername": "zhangsan",
+  "auditTaskId": 1007,
+  "createdAt": "2026-12-02T09:31:00"
+}

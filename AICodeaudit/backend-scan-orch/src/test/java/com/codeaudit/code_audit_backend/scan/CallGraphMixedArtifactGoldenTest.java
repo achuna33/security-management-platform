@@ -131,14 +131,15 @@ class CallGraphMixedArtifactGoldenTest {
     }
 
     private static String findSyntheticAnonymousRunEdge(CallGraphProjectAccumulator accumulator) {
+        // 字节码边的方法 id 不带返回类型尾巴：与源码侧节点、索引登记同形，混编时两边才能连到同一个节点
         for (Map<String, Object> rel : accumulator.getRelationshipsList()) {
             Object callerId = rel.get("callerId");
             Object calleeId = rel.get("calleeId");
             Object sources = rel.get("sources");
             String caller = callerId != null ? String.valueOf(callerId) : "";
             String callee = calleeId != null ? String.valueOf(calleeId) : "";
-            if (caller.contains("MixedEdgeGolden$1.run()V")
-                    && callee.contains("MixedEdgeGolden.helper()V")
+            if (caller.contains("MixedEdgeGolden$1.run()")
+                    && callee.contains("MixedEdgeGolden.helper()")
                     && containsSource(sources, "SYNTHETIC")) {
                 return caller + " -> " + callee;
             }

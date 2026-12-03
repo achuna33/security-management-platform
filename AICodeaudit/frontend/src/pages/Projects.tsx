@@ -1,16 +1,30 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { Alert, Card, Typography, Table, Button, Modal, Form, Input, Select, message, Space, Dropdown, Empty, Segmented, Tooltip } from 'antd';
 import BatchReportModal from '../components/BatchReportModal';
-import { PlusOutlined, EditOutlined, DeleteOutlined, AppstoreOutlined, UploadOutlined, BugOutlined, SearchOutlined, ReloadOutlined, MoreOutlined, CodeOutlined, ArrowRightOutlined, SafetyCertificateOutlined, CheckCircleOutlined } from '@ant-design/icons';
+import { PlusOutlined, EditOutlined, DeleteOutlined, AppstoreOutlined, UploadOutlined, SearchOutlined, ReloadOutlined, MoreOutlined, CodeOutlined, ArrowRightOutlined, SafetyCertificateOutlined, CheckCircleOutlined } from '@ant-design/icons';
 import type { TableColumnsType } from 'antd';
 import { useNavigate } from 'react-router-dom';
 import { get, post, put, del } from '../utils/api';
+import { hasMenu } from '../utils/authz';
 import { usePageStyles } from '../hooks/usePageStyles';
 import { useThemeTokens } from '../hooks/useThemeTokens';
+import { useEngineCapabilities } from '../hooks/useEngineCapabilities';
+import { gateOptionsByCapability, languageUnavailableReason } from '../utils/analysisEngine';
 import WorkbenchPageHeader from '../components/WorkbenchPageHeader';
 
 const { Text } = Typography;
 const { Option } = Select;
+
+/** 新建/编辑项目的编程语言选项（按引擎注册状态门控，见 languageUnavailableReason）。 */
+const PROJECT_LANGUAGE_OPTIONS = [
+  { value: 'java', label: 'Java' },
+  { value: 'javascript', label: 'JavaScript' },
+  { value: 'python', label: 'Python' },
+  { value: 'csharp', label: 'C#' },
+  { value: 'cpp', label: 'C++' },
+  { value: 'go', label: 'Go' },
+  { value: 'php', label: 'PHP' },
+];
 
 interface Project {
   id: number;
@@ -36,6 +50,12 @@ const Projects: React.FC = () => {
   const [languageFilter, setLanguageFilter] = useState<string>();
   const [loadError, setLoadError] = useState(false);
   const [deletingId, setDeletingId] = useState<number | null>(null);
+  // 引擎注册状态门控：未注册/离线引擎对应的语言不可新选（可用性查询失败时按状态未知放行）
+  const { capabilities: engineCapabilities } = useEngineCapabilities();
+  const languageOptions = gateOptionsByCapability(
+    PROJECT_LANGUAGE_OPTIONS,
+    (option) => languageUnavailableReason(option.value, engineCapabilities),
+  );
 
   const fetchProjects = async () => {
     setIsLoading(true);
@@ -164,7 +184,8 @@ const Projects: React.FC = () => {
       render: (_, project: Project) => (
         <Space size={8}>
           <Button size="small" icon={<UploadOutlined />} onClick={() => navigate(`/file-upload?projectId=${project.id}`)} disabled={deletingId === project.id}>上传扫描</Button>
-          <Tooltip title="查看漏洞结果"><Button type="text" size="small" aria-label={`查看 ${project.name} 的漏洞结果`} icon={<BugOutlined />} onClick={() => navigate(`/projects/${project.id}/vulnerabilities`)} /></Tooltip>
+          {/* 入口同名同落点（v2 设计速赢 2）：有漏洞审计权限去工作队列，否则保留行列表 */}
+          <Button size="small" onClick={() => (hasMenu('defect_audit') ? navigate(`/defect-audit?projectId=${project.id}&tab=queue`) : navigate(`/projects/${project.id}/vulnerabilities`))}>查看扫描结果</Button>
           <BatchReportModal projectId={String(project.id)} />
           <Dropdown
             trigger={['click']}
@@ -216,7 +237,7 @@ const Projects: React.FC = () => {
         ))}
       </section>
       <section className="workbench-workflow" aria-label="审计流程">
-        <div className="workbench-workflow__intro"><strong>代码到结论，完整追踪</strong><p>上传源码，选择引擎，查看漏洞与扫描进度。</p></div>
+        <div className="workbench-workflow__intro"><strong>代码到结论，完整追踪</strong><p>上传源码，选择引擎，查看扫描结果与扫描进度。</p></div>
         <div className="workbench-workflow__steps">
           <div className="workbench-workflow__step"><span>01</span>上传代码</div><ArrowRightOutlined className="workbench-workflow__arrow" />
           <div className="workbench-workflow__step"><span>02</span>执行扫描</div><ArrowRightOutlined className="workbench-workflow__arrow" />
@@ -279,15 +300,7 @@ const Projects: React.FC = () => {
             label={<span style={{ fontSize: 13, fontWeight: 500 }}>编程语言</span>}
             rules={[{ required: true, message: '请选择编程语言' }]}
           >
-            <Select placeholder="请选择编程语言">
-              <Option value="java">Java</Option>
-              <Option value="javascript">JavaScript</Option>
-              <Option value="python">Python</Option>
-              <Option value="csharp">C#</Option>
-              <Option value="cpp">C++</Option>
-              <Option value="go">Go</Option>
-              <Option value="php">PHP</Option>
-            </Select>
+            <Select placeholder="请选择编程语言" options={languageOptions} />
           </Form.Item>
 
           <Form.Item

@@ -1,5 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Progress, Spin, Typography } from 'antd';
+import OpsRefreshStamp from '../components/OpsRefreshStamp';
+import { localClockTime } from '../utils/localClock';
 import { get } from '../utils/api';
 import { useThemeTokens } from '../hooks/useThemeTokens';
 import HoverExpandAlert from '../components/HoverExpandAlert';
@@ -36,6 +38,7 @@ type Props = { embedded?: boolean };
 const HostResourceMonitor: React.FC<Props> = ({ embedded = false }) => {
   const tokens = useThemeTokens();
   const [data, setData] = useState<HostResourceData | null>(null);
+  const [updatedAt, setUpdatedAt] = useState('');
   const [loading, setLoading] = useState(true);
   const [errorText, setErrorText] = useState('');
 
@@ -48,6 +51,7 @@ const HostResourceMonitor: React.FC<Props> = ({ embedded = false }) => {
         if (mounted) {
           setData(response);
           setErrorText('');
+          setUpdatedAt(localClockTime());
         }
       } catch (error) {
         if (mounted) {
@@ -83,6 +87,9 @@ const HostResourceMonitor: React.FC<Props> = ({ embedded = false }) => {
 
   return (
     <div>
+      <div style={{ textAlign: 'right', marginBottom: 4 }}>
+        <OpsRefreshStamp at={updatedAt} intervalMs={5000} note="数值为容器内当前采样，Docker Desktop 环境下 CPU 与负载口径可能不一致" />
+      </div>
       {!embedded && <Title level={3}>主机资源</Title>}
 
       {errorText && (

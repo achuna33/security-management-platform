@@ -61,6 +61,14 @@ public class EntryPatrolJobService {
     private final ConcurrentHashMap<Long, AtomicBoolean> activeCancels = new ConcurrentHashMap<Long, AtomicBoolean>();
 
     /**
+     * 项目级发起互斥锁（按 projectId），仅 {@link #createAndStartOrAttach} 使用：查进行中批次与
+     * 落库新批次必须同锁——不持锁时双击、或自动派发与手动发起并发，会各建一批、各带一个会话
+     * （2026-11-27 实证：同一项目 0.5s 内出现 2 个批量审计 + 2 个巡检会话，巡检同入口重复烧 token）。
+     * 进程内锁（单实例语义，同启动恢复「单机应用无需分布式锁」前提），多实例部署需改为 DB 级互斥。
+     */
+    private final ConcurrentHashMap<Long, Object> projectCreateLocks = new ConcurrentHashMap<Long, Object>();
+
+    /**
      * 批次级并发（2026-11-16 整改）：原 ThreadPoolExecutor(1, 2, queue 64, CallerRuns) 的
      * max=2 从未生效——JDK 语义「队列满才开 core 外线程」，64 容量队列锁死第二根线程，
      * 批次永远串行；且 CallerRuns 会在队列满时把 Spring 事件监听线程焊死在整批巡检上。
@@ -135,18 +143,88 @@ public class EntryPatrolJobService {
         }
     }
 
+    /**
+     * createAndStart 结果：jobId + 动态会话 id（会话创建失败时 chatSessionId 为 null）。
+     * {@code attached=true} 表示未新建作业：项目已有进行中批次，jobId/chatSessionId 指向该批次
+     * （见 {@link #createAndStartOrAttach}）。
+     */
     public static final class PatrolJobStartResult {
         private final Long jobId;
         private final Long chatSessionId;
+        private final boolean attached;
+        /** 仅 attached=true 时非空：被复用的进行中批次。 */
+        private final EntryPatrolJob existingJob;
 
         public PatrolJobStartResult(Long jobId, Long chatSessionId) {
+            this(jobId, chatSessionId, false, null);
+        }
+
+        private PatrolJobStartResult(Long jobId, Long chatSessionId, boolean attached, EntryPatrolJob existingJob) {
             this.jobId = jobId;
             this.chatSessionId = chatSessionId;
+            this.attached = attached;
+            this.existingJob = existingJob;
+        }
+
+        public static PatrolJobStartResult attached(EntryPatrolJob job, Long chatSessionId) {
+            return new PatrolJobStartResult(job.getId(), chatSessionId, true, job);
         }
 
         public Long getJobId() { return jobId; }
 
         public Long getChatSessionId() { return chatSessionId; }
+
+        public boolean isAttached() { return attached; }
+
+        public EntryPatrolJob getExistingJob() { return existingJob; }
+    }
+
+    public PatrolJobStartResult createAndStartOrAttach(Long projectId, Integer concurrency,
+                                                       Integer priorityFloor, Integer maxEntries) {
+        return createAndStartOrAttach(projectId, concurrency, priorityFloor, maxEntries, false);
+    }
+
+    /**
+     * 项目级互斥发起——手动发起（{@code attachIfActive=true}）与扫描后自动派发共用，口径同
+     * {@code AiAuditBatchJobService#createAndStartOrAttach}：锁内先查项目进行中批次（pending/running），
+     * 有则不新建、返回该批次（{@code attached=true}，chatSessionId 为其 entry_patrol:{jobId} 会话）；
+     * 无才新建。自动派发不能只靠监听器入口处的查重——查重后还要读配置与入口清单才创建，
+     * 期间手动发起可趁隙建批，故创建前必须在锁内终判。
+     */
+    public PatrolJobStartResult createAndStartOrAttach(Long projectId, Integer concurrency,
+                                                       Integer priorityFloor, Integer maxEntries,
+                                                       boolean fullRecheck) {
+        synchronized (projectCreateLocks.computeIfAbsent(projectId, k -> new Object())) {
+            EntryPatrolJob active = findActiveJob(projectId);
+            if (active != null) {
+                return attachTo(projectId, active);
+            }
+            return createAndStart(projectId, concurrency, priorityFloor, maxEntries, null, null, fullRecheck);
+        }
+    }
+
+    /** 项目进行中批次（pending/running）中最新的一条；无则 null。 */
+    private EntryPatrolJob findActiveJob(Long projectId) {
+        java.util.Optional<EntryPatrolJob> found = jobRepository.findTopByProjectIdAndStatusInOrderByIdDesc(
+                projectId, java.util.Arrays.asList(
+                        EntryPatrolJob.JobStatus.running, EntryPatrolJob.JobStatus.pending));
+        return found.isPresent() ? found.get() : null;
+    }
+
+    private PatrolJobStartResult attachTo(Long projectId, EntryPatrolJob active) {
+        Long sessionId = null;
+        try {
+            List<AiChatSession> sessions = aiChatSessionService.listChatSessions(projectId,
+                    "entry_patrol:" + active.getId());
+            if (sessions != null && !sessions.isEmpty()) {
+                sessionId = sessions.get(0).getId();
+            }
+        } catch (Exception e) {
+            log.warn("[EntryPatrol] 复用进行中批次时会话查找失败 jobId={}: {}", active.getId(), e.getMessage());
+        }
+        log.warn("[EntryPatrol] 项目已有进行中的巡检批次 #{}（{}），不新建 projectId={}",
+                active.getId(), active.getStatus(), projectId);
+        return PatrolJobStartResult.attached(active, sessionId);
     }
 
     public PatrolJobStartResult createAndStart(Long projectId, Integer concurrency,

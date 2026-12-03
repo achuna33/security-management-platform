@@ -14,7 +14,7 @@ public final class RbacDefaults {
     }
 
     public static final List<String> ADMIN_MENUS = Collections.unmodifiableList(Arrays.asList(
-            "dashboard", "ai_audit", "projects", "audit_tasks", "agent_records", "vulnerabilities", "component_risk", "repositories",
+            "dashboard", "ai_audit", "projects", "audit_tasks", "agent_records", "vulnerabilities", "component_risk",
             "relation_graph_query", "sast_rules", "env_variables", "user_management",
             "system_management", "system_management_systems", "business_line_management",
             "system_monitor", "system_monitor_task",
@@ -35,7 +35,7 @@ public final class RbacDefaults {
     ));
 
     public static final List<String> USER_MENUS = Collections.unmodifiableList(Arrays.asList(
-            "dashboard", "ai_audit", "projects", "audit_tasks", "agent_records", "vulnerabilities", "component_risk", "repositories",
+            "dashboard", "ai_audit", "projects", "audit_tasks", "agent_records", "vulnerabilities", "component_risk",
             "relation_graph_query", "defect_audit", "cpg_visualization",
             "vuln_ops", "vuln_ops_dashboard", "vuln_ops_my"
     ));
@@ -43,4 +43,12 @@ public final class RbacDefaults {
     public static final List<String> USER_PERMISSIONS = Collections.unmodifiableList(
             Arrays.asList("project:update", "security-agent:view")
     );
+
+    /**
+     * 已退役菜单（页面与接口均已下线，TODO-234）：不再播种、不进默认授权。
+     * 存量库由 DataInitializer 启动时把菜单行置为禁用（不删行）；
+     * RbacServiceImpl 读写授权时忽略这些键，避免持有退役前旧授权的角色保存失败。
+     */
+    public static final List<String> RETIRED_MENU_KEYS = Collections.unmodifiableList(
+            Collections.singletonList("repositories"));
 }

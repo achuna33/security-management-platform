@@ -664,7 +664,10 @@ public class SastRuleNeo4jEngine {
         // sink 命中非 PROVEN 封顶 0.9、静态兜底刻度统一——污点判定/可信度语义变化，
         // 供 ScanScopeVersionService 并入分析模型版本：增量/identical-replay 基线自动失效，
         // 避免克隆旧的 proofStatus/confidenceScore。
-        return "neo4j-callgraph+taint-v2.1";
+        // 2026-11-27（v2.2）：链查询对框架模型合成入口节点不可见，引擎与落库侧剥离合成链首——
+        // 此前被合成节点顶掉链首的候选整条 INCONCLUSIVE（靶场项目 239 漏报），不升版本的话
+        // 同制品重扫会原样回放旧的漏报结果。
+        return "neo4j-callgraph+taint-v2.2";
     }
 
     private static final class RuleExecutionState {

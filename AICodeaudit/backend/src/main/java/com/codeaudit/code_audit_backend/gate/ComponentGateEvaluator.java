@@ -38,8 +38,8 @@ public class ComponentGateEvaluator {
         List<ComponentVulnerability> filtered = new ArrayList<ComponentVulnerability>();
         for (ComponentVulnerability vuln : all) {
             if (!allowedStatuses.isEmpty()) {
-                String status = normalize(findingTriageService.resolveEffectiveStatus(
-                        vuln.getFindingId(), vuln.getStatus()));
+                String status = policy.gateStatusOf(normalize(findingTriageService.resolveEffectiveStatus(
+                        vuln.getFindingId(), vuln.getStatus())));
                 if (!allowedStatuses.contains(status)) {
                     continue;
                 }

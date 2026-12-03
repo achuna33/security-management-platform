@@ -1,13 +1,16 @@
 /**
- * TODO-095 黑板摘要行（零门槛入口）——项目内常驻一行黑板健康度。
- * 数据：GET /api/blackboard/summary（全局：∪ 图是世界模型，跨项目）。
- * 展示：黑板：N 方法 · M 边 · 修边 K；悬停 Popover 展开来源分布与判定分布。
- * 失败静默（返回 null），不打扰宿主页面。两处复用：缺陷复核页任务条 + 执行黑板弹窗头。
+ * TODO-095 调用图摘要行（零门槛入口）——项目内常驻一行调用图健康度。
+ * 数据：GET /api/blackboard/summary（全局：合并图是跨项目的世界模型）。
+ * 展示：调用图：N 个方法 · N 条调用关系；审计模型补充的调用关系 > 0 时追加一个标签
+ * （为 0 不显示）。悬停 Popover 展开来源分布与判定分布。
+ * 失败静默（返回 null），不打扰宿主页面。两处复用：漏洞审计页任务条 + 执行过程弹窗头。
+ * 面向用户的文案不出现「黑板 / 修边 / ∪ 图」等内部叫法。
  */
 import React from 'react';
 import { Popover, Spin, Tag } from 'antd';
 import { ArrowRightOutlined, PartitionOutlined } from '@ant-design/icons';
 import { get } from '../utils/api';
+import { useThemeTokens } from '../hooks/useThemeTokens';
 
 interface BlackboardSummary {
   methods?: number;
@@ -17,22 +20,27 @@ interface BlackboardSummary {
   verdicts?: Record<string, number> | null;
 }
 
+/** 调用关系来源（边 origin）的用户可读名称 */
 const ORIGIN_LABEL: Record<string, string> = {
-  SAST_SEEDED: 'SAST 引擎边',
-  LEGACY: '存量迁移边',
-  LLM_PROPOSED: '模型修边',
-  UNMARKED: '未标记',
+  SAST_SEEDED: 'SAST 规则确认',
+  LEGACY: '历史迁移',
+  LLM_PROPOSED: '模型补充',
+  UNMARKED: '未标注来源',
 };
 
 const VERDICT_LABEL: Record<string, string> = {
   CONFIRMED: '确认',
-  REFUTED: '否决',
+  REFUTED: '已否决',
   INCONCLUSIVE: '存疑',
 };
 
+const tabular: React.CSSProperties = { fontVariantNumeric: 'tabular-nums' };
+
 const BlackboardSummaryBadge: React.FC<{ compact?: boolean; onClick?: () => void }> = ({ compact, onClick }) => {
+  const tokens = useThemeTokens();
   const [summary, setSummary] = React.useState<BlackboardSummary | null>(null);
   const [failed, setFailed] = React.useState(false);
+  const [hovered, setHovered] = React.useState(false);
 
   React.useEffect(() => {
     let cancelled = false;
@@ -52,7 +60,7 @@ const BlackboardSummaryBadge: React.FC<{ compact?: boolean; onClick?: () => void
   if (!summary) {
     return (
       <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
-        <Spin size="small" /> 黑板…
+        <Spin size="small" /> 调用图…
       </span>
     );
   }
@@ -63,28 +71,42 @@ const BlackboardSummaryBadge: React.FC<{ compact?: boolean; onClick?: () => void
     .map(([k, v]) => ({ key: k, label: ORIGIN_LABEL[k] ?? k, value: v }));
   const verdictRows = Object.entries(summary.verdicts ?? {})
     .filter(([k]) => VERDICT_LABEL[k])
-    .map(([k, v]) => ({ label: VERDICT_LABEL[k], value: v }));
+    .map(([k, v]) => ({ key: k, label: VERDICT_LABEL[k], value: v }));
+
+  const rowStyle: React.CSSProperties = {
+    display: 'flex',
+    justifyContent: 'space-between',
+    fontSize: 12,
+    lineHeight: '22px',
+  };
+  const rowLabelStyle: React.CSSProperties = { color: tokens.color.text.tertiary };
 
   const content = (
     <div style={{ minWidth: 220 }}>
-      <div style={{ fontWeight: 600, marginBottom: 6 }}>∪ 调用图黑板</div>
+      <div style={{ fontWeight: 600, marginBottom: 6 }}>调用图构成（全部项目）</div>
+      <div style={{ ...rowStyle, color: tokens.color.text.tertiary }}>调用关系来源</div>
       {originRows.map((r) => (
-        <div key={r.key} style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, lineHeight: '22px' }}>
-          <span style={{ color: '#8c8c8c' }}>{r.label}</span>
-          <span style={{ fontVariantNumeric: 'tabular-nums' }}>{r.value.toLocaleString()}</span>
+        <div key={r.key} style={rowStyle}>
+          <span style={rowLabelStyle}>{r.label}</span>
+          <span style={tabular}>{r.value.toLocaleString()}</span>
         </div>
       ))}
-      <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, lineHeight: '22px' }}>
-        <span style={{ color: '#8c8c8c' }}>入口（EntryPoint）</span>
-        <span style={{ fontVariantNumeric: 'tabular-nums' }}>{Number(summary.entryPoints ?? 0).toLocaleString()}</span>
+      {llmEdges > 0 && (
+        <div style={{ fontSize: 12, lineHeight: '20px', color: tokens.color.text.tertiary, marginTop: 2 }}>
+          「模型补充」：审计模型提出、经代码证据复核后并入调用图的调用关系
+        </div>
+      )}
+      <div style={rowStyle}>
+        <span style={rowLabelStyle}>入口方法</span>
+        <span style={tabular}>{Number(summary.entryPoints ?? 0).toLocaleString()}</span>
       </div>
       {verdictRows.length > 0 && (
         <>
           <div style={{ fontWeight: 600, margin: '8px 0 2px' }}>链级判定</div>
           {verdictRows.map((r) => (
-            <div key={r.label} style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, lineHeight: '22px' }}>
-              <span style={{ color: '#8c8c8c' }}>{r.label}</span>
-              <span style={{ fontVariantNumeric: 'tabular-nums' }}>{r.value.toLocaleString()}</span>
+            <div key={r.key} style={rowStyle}>
+              <span style={rowLabelStyle}>{r.label}</span>
+              <span style={tabular}>{r.value.toLocaleString()}</span>
             </div>
           ))}
         </>
@@ -96,7 +118,7 @@ const BlackboardSummaryBadge: React.FC<{ compact?: boolean; onClick?: () => void
     <Popover content={content} placement="bottomLeft" trigger={onClick ? ['hover'] : ['hover', 'click']}>
       <span
         onClick={onClick}
-        title={onClick ? '点击打开当前选中漏洞的黑板链图' : undefined}
+        title={onClick ? '点击打开当前选中漏洞的调用链路图' : undefined}
         style={{
           display: 'inline-flex',
           alignItems: 'center',
@@ -105,32 +127,27 @@ const BlackboardSummaryBadge: React.FC<{ compact?: boolean; onClick?: () => void
           fontSize: compact ? 12 : 13,
           padding: '2px 8px',
           borderRadius: 6,
-          border: onClick ? '1px solid #d9d9d9' : '1px solid transparent',
-          background: onClick ? '#fafafa' : 'transparent',
+          border: onClick
+            ? `1px solid ${hovered ? tokens.color.primary : tokens.color.border.default}`
+            : '1px solid transparent',
+          background: onClick
+            ? (hovered ? tokens.color.interactive.selectedBg : tokens.color.bg.muted)
+            : 'transparent',
           transition: 'all .2s',
         }}
-        onMouseEnter={(e) => {
-          if (onClick) {
-            e.currentTarget.style.borderColor = '#91caff';
-            e.currentTarget.style.background = '#e6f4ff';
-          }
-        }}
-        onMouseLeave={(e) => {
-          if (onClick) {
-            e.currentTarget.style.borderColor = '#d9d9d9';
-            e.currentTarget.style.background = '#fafafa';
-          }
-        }}
+        onMouseEnter={() => setHovered(true)}
+        onMouseLeave={() => setHovered(false)}
       >
-        <PartitionOutlined style={{ color: '#1677ff' }} />
-        黑板：
-        <span style={{ fontVariantNumeric: 'tabular-nums' }}>{Number(summary.methods ?? 0).toLocaleString()}</span> 方法 ·
-        <span style={{ fontVariantNumeric: 'tabular-nums' }}>{Number(summary.edges ?? 0).toLocaleString()}</span> 边 ·
-        修边
-        <Tag color={llmEdges > 0 ? 'orange' : 'default'} style={{ marginInlineEnd: 0, fontSize: 11, lineHeight: '18px' }}>
-          {llmEdges}
-        </Tag>
-        {onClick && <ArrowRightOutlined style={{ fontSize: 11, color: '#8c8c8c' }} />}
+        <PartitionOutlined style={{ color: tokens.color.primary }} />
+        调用图：
+        <span style={tabular}>{Number(summary.methods ?? 0).toLocaleString()}</span> 个方法 ·
+        <span style={tabular}>{Number(summary.edges ?? 0).toLocaleString()}</span> 条调用关系
+        {llmEdges > 0 && (
+          <Tag color="orange" style={{ marginInlineEnd: 0, fontSize: 11, lineHeight: '18px' }}>
+            模型补充 {llmEdges.toLocaleString()} 条
+          </Tag>
+        )}
+        {onClick && <ArrowRightOutlined style={{ fontSize: 11, color: tokens.color.text.tertiary }} />}
       </span>
     </Popover>
   );

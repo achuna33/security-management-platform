@@ -12,6 +12,7 @@ import org.neo4j.driver.TransactionConfig;
 import org.neo4j.driver.TransactionWork;
 import org.neo4j.driver.Value;
 import org.neo4j.driver.types.Node;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -292,6 +293,66 @@ class SastCallChainQueryServiceTest {
         assertEquals("a", result.getRows().get(0).get("relationship"));
     }
 
+    /**
+     * 2026-11-27（靶场项目 239 漏报复盘）：框架模型合成入口节点对链查询不可见——sink 选择、
+     * 链首（root）与路径上任意位置三处都排除。合成节点立在真实入口上方时，"保留最深链"去重会把
+     * 真实入口链当成它的后缀丢掉，污点引擎随后按 NODE_ID_INVALID 中断。
+     */
+    @Test
+    void chainQueriesHideSyntheticFrameworkEntryNodes() {
+        Driver driver = mock(Driver.class);
+        Session session = mock(Session.class);
+        Transaction tx = mock(Transaction.class);
+        when(driver.session()).thenReturn(session);
+        when(session.readTransaction(
+                ArgumentMatchers.<TransactionWork<Object>>any(), any(TransactionConfig.class)))
+                .thenAnswer(invocation -> ((TransactionWork<?>) invocation.getArgument(0)).execute(tx));
+        List<String> cyphers = new ArrayList<String>();
+        when(tx.run(anyString(), ArgumentMatchers.<Map<String, Object>>any()))
+                .thenAnswer(invocation -> {
+                    String cypher = invocation.getArgument(0);
+                    cyphers.add(cypher);
+                    if (cypher.contains("RETURN count(sink)")) {
+                        return countResult(1L);
+                    }
+                    if (cypher.contains("AS sinkKey")) {
+                        return sinkKeyResult("com.example.Job.run()V");
+                    }
+                    return singleNodePathResult("com.example.Job.run()V");
+                });
+
+        SastScanProperties properties = new SastScanProperties();
+        properties.setCallChainLimit(10);
+        properties.setCallChainAutoExpandMaxLimit(10);
+        properties.setCallChainMaxDepth(3);
+        SastCallChainQueryService service = new SastCallChainQueryService(
+                driver, mock(Neo4jService.class), properties);
+
+        service.queryCallChainsDetailed(7, "com.example.Job.run.*", null);
+
+        String sinkCount = firstCypherContaining(cyphers, "RETURN count(sink)");
+        String sinkKey = firstCypherContaining(cyphers, "AS sinkKey");
+        String path = firstCypherContaining(cyphers, "CALLS*0..3");
+
+        assertTrue(sinkCount.contains("coalesce(sink.synthetic, false) = false"),
+                "sink 不能是合成节点: " + sinkCount);
+        assertTrue(sinkKey.contains("coalesce(sink.synthetic, false) = false"),
+                "sink 不能是合成节点: " + sinkKey);
+        assertTrue(path.contains("coalesce(root.synthetic, false) = false"),
+                "链首不能落在合成节点上: " + path);
+        assertTrue(path.contains("coalesce(node.synthetic, false) = false) "),
+                "路径上任意位置的合成节点都不可见: " + path);
+    }
+
+    private static String firstCypherContaining(List<String> cyphers, String marker) {
+        for (String cypher : cyphers) {
+            if (cypher.contains(marker)) {
+                return cypher;
+            }
+        }
+        throw new AssertionError("缺少查询: " + marker + "，实际发出: " + cyphers);
+    }
+
     @Test
     void queryMapperCallerGraphByMethodIdReturnsMultiplePathsAndMetadata() {
         Driver driver = mock(Driver.class);
@@ -377,8 +438,10 @@ class SastCallChainQueryServiceTest {
     @Test
     void iterativeFallbackMergesSingleNodeSink() {
         Neo4jService neo4jService = mock(Neo4jService.class);
+        List<String> cyphers = new ArrayList<String>();
         when(neo4jService.executeQuery(anyString())).thenAnswer(invocation -> {
             String cypher = invocation.getArgument(0);
+            cyphers.add(cypher);
             if (cypher.contains("RETURN a ORDER BY")) {
                 Map<String, Object> sink = row("a", "com.example.Job.run()V");
                 sink.remove("relationship");
@@ -396,6 +459,22 @@ class SastCallChainQueryServiceTest {
 
         assertEquals(1, result.getRows().size());
         assertEquals("a", result.getRows().get(0).get("relationship"));
+
+        // 迭代回退不走 CallsPathQueryBuilder，可见性条件是手写的：合成节点同样不可见
+        String sinkOnly = cyphers.get(0);
+        String oneHop = cyphers.get(1);
+        assertTrue(sinkOnly.contains("AND coalesce(a.synthetic, false) = false "),
+                "单节点 sink 不得是合成节点: " + sinkOnly);
+        assertTrue(oneHop.contains("AND coalesce(x.synthetic, false) = false "),
+                "调用者不得是合成节点: " + oneHop);
+        assertTrue(oneHop.contains("AND coalesce(z.synthetic, false) = false "),
+                "被调方不得是合成节点: " + oneHop);
+        // 继续向上扩展时，新前置的节点（v）与边（w）同样带上可见性条件
+        String extended = ReflectionTestUtils.invokeMethod(
+                SastCallChainQueryService.class, "extendQueryString", oneHop, 23);
+        assertTrue(extended.contains("(v:Method)-[w:CALLS]->(x:Method)"), extended);
+        assertTrue(extended.contains("AND coalesce(w.pendingGraphBuildNew, false) = false "
+                + "AND coalesce(v.synthetic, false) = false"), extended);
     }
 
     @Test

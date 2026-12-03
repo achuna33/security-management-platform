@@ -1,8 +1,0 @@
-{
-  "sampleId": "websocket-signalr-hub-vuln",
-  "countsTowardMetrics": false,
-  "category": "websocket",
-  "vulnerable": true,
-  "expectedFinding": "WebSocket 消息源 → sink（暂缓形态靶点：ASP.NET WebSocket / SignalR）",
-  "generatedBy": "csharp-generate-datasets@v1"
-}

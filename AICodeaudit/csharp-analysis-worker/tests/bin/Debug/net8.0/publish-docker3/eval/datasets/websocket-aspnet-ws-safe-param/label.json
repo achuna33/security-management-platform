@@ -1,8 +1,0 @@
-{
-  "sampleId": "websocket-aspnet-ws-safe-param",
-  "countsTowardMetrics": false,
-  "category": "websocket",
-  "vulnerable": false,
-  "expectedFinding": "",
-  "generatedBy": "csharp-generate-datasets@v1"
-}

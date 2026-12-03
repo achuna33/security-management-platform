@@ -1,0 +1,49 @@
+{
+  "page": 0,
+  "size": 20,
+  "total": 3,
+  "items": [
+    {
+      "id": 42,
+      "projectId": 1,
+      "status": "confirmed",
+      "severity": "CRITICAL",
+      "title": "SQL 注入",
+      "vulnNo": "AVUL-SAST-00000042",
+      "retestRequestedAt": "2026-11-20T10:00:00",
+      "retestPending": false,
+      "notifyApplicable": true,
+      "aiAuditEnabled": true,
+      "projectName": "订单系统 v1.3",
+      "systemName": "订单系统"
+    },
+    {
+      "id": 43,
+      "projectId": 2,
+      "status": "open",
+      "severity": "HIGH",
+      "title": "XSS",
+      "vulnNo": "AVUL-SAST-00000043",
+      "retestRequestedAt": null,
+      "retestPending": false,
+      "notifyApplicable": false,
+      "aiAuditEnabled": true,
+      "projectName": "门户 v2.0",
+      "systemName": "门户"
+    },
+    {
+      "id": 44,
+      "projectId": 2,
+      "status": "fixed_candidate",
+      "severity": "MEDIUM",
+      "title": "硬编码密钥",
+      "vulnNo": "AVUL-SAST-00000044",
+      "retestRequestedAt": null,
+      "retestPending": false,
+      "notifyApplicable": false,
+      "aiAuditEnabled": false,
+      "projectName": "门户 v2.0",
+      "systemName": "门户"
+    }
+  ]
+}

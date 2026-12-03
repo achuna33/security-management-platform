@@ -7,11 +7,14 @@ import {
 import {
   CATEGORY_ZH, OWASP_OF, VERDICT_LABEL, type EvidenceRef, type PatrolResultRow,
 } from './types';
+import type { PatrolDisposition } from './patrolDisposition';
+import { severityLabel } from '../../utils/severityDisplay';
 
 /**
  * 控制论证卡（呈现设计 §4.1/§9.2）——控制存在性范式发现的详情面：
- * 缺陷构成（复合缺陷）→ 防线层级论证 → 论证三元组 → 代码/检索证据 → 修复建议 → safe 对照。
+ * 问题构成（复合问题）→ 防线层级论证 → 论证三元组 → 代码/检索证据 → 修复建议 → 控制完备对照。
  * `discoverySource=LLM` 的行渲染本卡，SAST 行保持污点卡。
+ * 采信 / 驳回：传入 onAdopt / onReject 才渲染按钮；覆盖视图传入，扫描漏洞页的紧凑版保持只读。
  */
 
 const LADDER_GROUPS: Array<{ label: string; members: string[] }> = [
@@ -26,7 +29,7 @@ type LadderState = 'ok' | 'flaw' | 'miss' | 'na';
 
 const LADDER_META: Record<LadderState, { text: string; color: string; icon: React.ReactNode }> = {
   ok: { text: '存在', color: 'success', icon: <CheckCircleOutlined /> },
-  flaw: { text: '存在但缺陷', color: 'warning', icon: <WarningOutlined /> },
+  flaw: { text: '存在但无效', color: 'warning', icon: <WarningOutlined /> },
   miss: { text: '未发现', color: 'error', icon: <CloseCircleOutlined /> },
   na: { text: '未检索到', color: 'default', icon: <MinusOutlined /> },
 };
@@ -79,12 +82,34 @@ type Props = {
   /** 紧凑版（扫描漏洞页展开行）：隐藏头部动作区与部分次要段 */
   compact?: boolean;
   onViewSource?: (row: PatrolResultRow) => void;
+  /** 采信 Agent 论证（仅覆盖视图传入；传入才渲染按钮） */
   onAdopt?: (row: PatrolResultRow) => void;
+  /** 驳回（仅覆盖视图传入；传入才渲染按钮） */
   onReject?: (row: PatrolResultRow) => void;
+  /** 本条已做的处置：有值时显示「已采信 / 已驳回」徽标并收起处置按钮 */
+  disposition?: PatrolDisposition | null;
+  /** 没有处置权限：按钮禁用并提示 */
+  dispositionDisabled?: boolean;
+  /** 处置请求进行中 */
+  dispositionBusy?: boolean;
+};
+
+const DISPOSITION_BADGE: Record<PatrolDisposition, { text: string; color: string; tip: string }> = {
+  adopted: {
+    text: '已采信',
+    color: 'green',
+    tip: '已采信 Agent 论证：这条入口巡检发现已确认为漏洞（处理状态：已确认），并记入处置流水',
+  },
+  rejected: {
+    text: '已驳回',
+    color: 'default',
+    tip: '已驳回：这条入口巡检发现已按误报处理（处理状态：误报），并记入处置流水',
+  },
 };
 
 const ControlArgumentCard: React.FC<Props> = ({
   row, compact = false, onViewSource, onAdopt, onReject,
+  disposition = null, dispositionDisabled = false, dispositionBusy = false,
 }) => {
   const components = row.defectComponents ?? [];
   const evidenceRefs = row.evidenceRefs ?? [];
@@ -96,7 +121,7 @@ const ControlArgumentCard: React.FC<Props> = ({
     if (layers.length === 0) {
       return (
         <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-          智能体未产出层级证据（非鉴权族类目或 safe 结论）
+          智能体未产出层级证据（非鉴权类类目，或结论为控制完备）
         </Typography.Text>
       );
     }
@@ -143,7 +168,10 @@ const ControlArgumentCard: React.FC<Props> = ({
               {entryLabel(row)}
             </Typography.Text>
           </Tooltip>
-          {row.severity ? <Tag color={SEVERITY_COLOR[row.severity] ?? 'default'}>{row.severity}</Tag> : null}
+          {/* 严重程度用统一词表：此前直接显示 HIGH / MEDIUM 等英文枚举 */}
+          {row.severity ? (
+            <Tag color={SEVERITY_COLOR[row.severity] ?? 'default'}>{severityLabel(row.severity)}</Tag>
+          ) : null}
           {row.category ? (
             <Tooltip title={OWASP_OF[row.category] ?? ''}>
               <Tag>{CATEGORY_ZH[row.category] ?? row.category}</Tag>
@@ -155,6 +183,13 @@ const ControlArgumentCard: React.FC<Props> = ({
             </Tooltip>
           ) : null}
           <Tag color={VERDICT_COLOR[row.verdict] ?? 'default'}>{VERDICT_LABEL[row.verdict] ?? row.verdict}</Tag>
+          {disposition && (
+            <Tooltip title={DISPOSITION_BADGE[disposition].tip}>
+              <Tag color={DISPOSITION_BADGE[disposition].color} style={{ marginInlineEnd: 0 }}>
+                {DISPOSITION_BADGE[disposition].text}
+              </Tag>
+            </Tooltip>
+          )}
           {!compact && (
             <Space style={{ marginLeft: 'auto' }}>
               {onViewSource && (
@@ -162,12 +197,37 @@ const ControlArgumentCard: React.FC<Props> = ({
                   查看源码
                 </Button>
               )}
-              {onAdopt && row.verdict === 'confirmed' && (
-                <Button size="small" type="primary" onClick={() => onAdopt(row)}>采信 Agent 论证</Button>
+              {/* 已处置过的行只显示徽标，不再给处置按钮 */}
+              {!disposition && onAdopt && row.verdict === 'confirmed' && (
+                <Tooltip title={dispositionDisabled ? '没有处置权限' : undefined}>
+                  <Button
+                    size="small"
+                    type="primary"
+                    disabled={dispositionDisabled}
+                    loading={dispositionBusy}
+                    onClick={() => onAdopt(row)}
+                  >
+                    采信 Agent 论证
+                  </Button>
+                </Tooltip>
               )}
-              {onReject && (row.verdict === 'confirmed' || row.verdict === 'review') && (
-                <Button size="small" onClick={() => onReject(row)}>驳回</Button>
+              {!disposition && onReject && (row.verdict === 'confirmed' || row.verdict === 'review') && (
+                <Tooltip title={dispositionDisabled ? '没有处置权限' : undefined}>
+                  <Button
+                    size="small"
+                    disabled={dispositionDisabled}
+                    loading={dispositionBusy}
+                    onClick={() => onReject(row)}
+                  >
+                    驳回
+                  </Button>
+                </Tooltip>
               )}
+              {/* 无权限时按钮禁用：除悬停提示外，也给一行常显说明（触屏 / 键盘用户悬停不到） */}
+              {dispositionDisabled && !disposition
+                && ((onAdopt && row.verdict === 'confirmed') || (onReject && (row.verdict === 'confirmed' || row.verdict === 'review'))) && (
+                  <Typography.Text type="secondary" style={{ fontSize: 12 }}>没有处置权限</Typography.Text>
+                )}
             </Space>
           )}
         </div>
@@ -198,12 +258,12 @@ const ControlArgumentCard: React.FC<Props> = ({
         </div>
       </div>
 
-      {/* 缺陷构成（§9.2 复合缺陷） */}
+      {/* 问题构成（§9.2 复合问题） */}
       {components.length > 0 && (
         <div>
           <Typography.Title level={5} style={{ marginBottom: 6 }}>
             <BlockOutlined style={{ marginRight: 6 }} />
-            缺陷构成{components.length > 1 ? `（复合缺陷 ${components.length} 组件）` : ''}
+            问题构成{components.length > 1 ? `（复合问题，${components.length} 个组件）` : ''}
           </Typography.Title>
           <Space direction="vertical" style={{ width: '100%' }} size={6}>
             {components.map((c, i) => (
@@ -228,7 +288,7 @@ const ControlArgumentCard: React.FC<Props> = ({
               <Alert
                 type="warning"
                 showIcon
-                message="复合缺陷：单独修复任一组件仍存在另一通路，须一并处置"
+                message="复合问题：单独修复任一个组件，另一条通路仍然存在，须一并处置"
                 style={{ padding: '4px 10px', fontSize: 12 }}
               />
             )}

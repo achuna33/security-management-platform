@@ -88,8 +88,13 @@ public class AgentRecordQueryService {
      * （RUN_START 与 MODEL、TOOL、RUN_END 各类事件）组装为相位脊柱 + 工具步骤 + token 统计。
      */
     public Map<String, Object> execution(String runId) {
+        return execution(runId, null);
+    }
+
+    /** 带项目范围的重载：非超级管理员须显式给出 run 所属项目（TODO-241 / OPS-13，口径同 getRun / listEvents）。 */
+    public Map<String, Object> execution(String runId, Long projectId) {
         AnalysisRun run = requireRun(runId);
-        requireResourceScope(null, run.getProjectId());
+        requireResourceScope(projectId, run.getProjectId());
         List<AgentExecutionEvent> rows = events.findByRunIdOrderByIdAsc(run.getAnalysisRunId());
         List<Map<String, Object>> steps = new ArrayList<>();
         Map<String, Object> stats = new LinkedHashMap<>();

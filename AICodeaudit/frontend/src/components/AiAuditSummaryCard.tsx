@@ -1,6 +1,8 @@
 import React, { useMemo } from 'react';
-import { Button, Collapse, Empty, Tag, Typography, message } from 'antd';
+import { Button, Collapse, Empty, Tag, Tooltip, Typography, message } from 'antd';
 import {
+  AimOutlined,
+  ApiOutlined,
   CheckCircleFilled,
   CloseCircleFilled,
   CopyOutlined,
@@ -9,6 +11,7 @@ import {
 } from '@ant-design/icons';
 import { parseAiAuditResult } from '../utils/aiAuditContent';
 import { useThemeTokens } from '../hooks/useThemeTokens';
+import { describeReviewReason } from '../utils/reviewReasonDisplay';
 
 const { Text } = Typography;
 
@@ -19,13 +22,13 @@ type TriadValue = 'yes' | 'no' | 'unknown';
 
 const TRIAD_FIELDS: Array<{ key: string; label: string }> = [
   { key: 'taint_source_ok', label: '污点源可控' },
-  { key: 'reaches_sink_ok', label: '可达 Sink' },
+  { key: 'reaches_sink_ok', label: '可达危险操作' },
   { key: 'no_effective_sanitizer_ok', label: '无有效净化' },
 ];
 
 const EVIDENCE_FIELDS: Array<{ key: string; label: string }> = [
   { key: 'taint_source_evidence', label: '污点源证据' },
-  { key: 'reaches_sink_evidence', label: 'Sink 可达证据' },
+  { key: 'reaches_sink_evidence', label: '危险操作可达证据' },
   { key: 'sanitizer_evidence', label: '净化分析' },
 ];
 
@@ -162,7 +165,7 @@ const AiAuditSummaryCard: React.FC<{ aiAuditResult?: string | null }> = ({ aiAud
   const sectionGap: React.CSSProperties = { marginBottom: 12 };
 
   if (!parsed) {
-    return <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无评审内容" />;
+    return <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无审计内容" />;
   }
 
   /** 单路径结果的三项判定 + 位置 + 传播路径 + 证据折叠 */
@@ -225,7 +228,7 @@ const AiAuditSummaryCard: React.FC<{ aiAuditResult?: string | null }> = ({ aiAud
               color: tokens.color.text.primary,
             }}
           >
-            本轮评审需要补充代码{infoRequestReason ? `：${infoRequestReason}` : ''}
+            本轮审计需要补充代码{infoRequestReason ? `：${infoRequestReason}` : ''}
           </div>
         )}
 
@@ -287,7 +290,11 @@ const AiAuditSummaryCard: React.FC<{ aiAuditResult?: string | null }> = ({ aiAud
 
         {pocHttpRequest && (
           <div style={sectionGap}>
-            <span style={labelStyle}>📡 可利用数据包（可直接重放，{'{{host}}'} 为目标占位）</span>
+            {/* 未验证表述：平台没有发送过这个请求，静态证据不得写成「可利用 / 可直接重放」 */}
+            <span style={labelStyle}>
+              <ApiOutlined style={{ marginRight: 4 }} />
+              请求模板（未验证；{'{{host}}'} 为目标占位，平台未发送请求）
+            </span>
             <div
               style={{
                 ...boxStyle,
@@ -317,7 +324,10 @@ const AiAuditSummaryCard: React.FC<{ aiAuditResult?: string | null }> = ({ aiAud
 
         {exploitationSteps && (
           <div style={sectionGap}>
-            <span style={labelStyle}>🎯 利用方式（PoC 复现）</span>
+            <span style={labelStyle}>
+              <AimOutlined style={{ marginRight: 4 }} />
+              利用方式（PoC 复现）
+            </span>
             <div
               style={{
                 ...boxStyle,
@@ -422,7 +432,7 @@ const AiAuditSummaryCard: React.FC<{ aiAuditResult?: string | null }> = ({ aiAud
           label: (
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
               <Text type="secondary" style={{ fontSize: 12 }}>
-                评审原文
+                结论原文
               </Text>
               <Button
                 type="link"
@@ -452,27 +462,46 @@ const AiAuditSummaryCard: React.FC<{ aiAuditResult?: string | null }> = ({ aiAud
   if (pathRows) {
     const pathCount = asString(json?.pathCount);
     const decision = asString(json?.decision);
-    const reviewReason = asString(json?.review_reason);
+    const reviewReason = describeReviewReason(asString(json?.review_reason));
     return (
       <div>
         <div style={{ ...sectionGap, fontSize: 12, color: tokens.color.text.secondary }}>
           共 {pathCount ?? pathRows.length} 条调用链路径
-          {decision ? ` · ${DECISION_LABELS[decision] ?? decision}` : ''}
+          {decision ? (
+            <>
+              {' · '}
+              {DECISION_LABELS[decision] ?? (
+                // 码表没覆盖的聚合结论：原样显示但降为次要颜色，不冒充已知口径
+                <span style={{ color: tokens.color.text.tertiary }}>{decision}</span>
+              )}
+            </>
+          ) : ''}
         </div>
         {reviewReason && (
-          <div
-            style={{
-              ...sectionGap,
-              padding: '7px 10px',
-              background: tokens.mode === 'dark' ? 'rgba(250, 173, 20, 0.12)' : '#fffbe6',
-              borderLeft: `3px solid ${tokens.color.status.warning}`,
-              borderRadius: 6,
-              fontSize: 12,
-              color: tokens.color.text.primary,
-            }}
-          >
-            需人工复核归因：{reviewReason}
-          </div>
+          <Tooltip title={`原因代码：${reviewReason.rawCode}`}>
+            <div
+              style={{
+                ...sectionGap,
+                padding: '7px 10px',
+                background: tokens.mode === 'dark' ? 'rgba(250, 173, 20, 0.12)' : '#fffbe6',
+                borderLeft: `3px solid ${tokens.color.status.warning}`,
+                borderRadius: 6,
+                fontSize: 12,
+                color: tokens.color.text.primary,
+                cursor: 'help',
+              }}
+            >
+              需人工复核归因：<Text strong>{reviewReason.bucketLabel}</Text>｜
+              {reviewReason.segments.map((segment, idx) => (
+                <span
+                  key={idx}
+                  style={segment.isCode ? { color: tokens.color.text.tertiary } : undefined}
+                >
+                  {segment.text}
+                </span>
+              ))}
+            </div>
+          </Tooltip>
         )}
         <Collapse
           size="small"
@@ -532,7 +561,7 @@ const AiAuditSummaryCard: React.FC<{ aiAuditResult?: string | null }> = ({ aiAud
                     if (!nestedJson) {
                       return (
                         <Text type="secondary" style={{ fontSize: 12 }}>
-                          该路径无结构化评审内容
+                          该路径无结构化审计内容
                         </Text>
                       );
                     }
@@ -545,7 +574,7 @@ const AiAuditSummaryCard: React.FC<{ aiAuditResult?: string | null }> = ({ aiAud
                     return (
                       renderTextFieldFallback(nestedJson) ?? (
                         <Text type="secondary" style={{ fontSize: 12 }}>
-                          该路径无结构化评审内容
+                          该路径无结构化审计内容
                         </Text>
                       )
                     );

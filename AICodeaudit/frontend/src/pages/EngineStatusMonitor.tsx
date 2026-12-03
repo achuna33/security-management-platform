@@ -1,6 +1,9 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Alert, Badge, Button, Checkbox, Empty, InputNumber, Modal, Select, Space, Spin, Table, Typography, message } from 'antd';
 import { ClearOutlined, PlusCircleOutlined, ReloadOutlined } from '@ant-design/icons';
+import OpsRefreshStamp from '../components/OpsRefreshStamp';
+import { localClockTime } from '../utils/localClock';
+import { useEngineCapabilities } from '../hooks/useEngineCapabilities';
 import { get } from '../utils/api';
 import { useThemeTokens } from '../hooks/useThemeTokens';
 import HoverExpandAlert from '../components/HoverExpandAlert';
@@ -107,6 +110,13 @@ function analyzeOffline(
 const EngineStatusMonitor: React.FC<Props> = ({ embedded = false }) => {
   const tokens = useThemeTokens();
   const [data, setData] = useState<EngineMonitorResponse | null>(null);
+  const [updatedAt, setUpdatedAt] = useState('');
+  // TODO-241（运维验收 OPS-07a）：此前「已注册但全部离线」「从未注册」的引擎在监控页没有任何提示，
+  // 存活状态只能翻实例列表才知道。按引擎能力接口的判定结果给出巡检提示（派发是否受影响见下方说明）。
+  const { capabilities } = useEngineCapabilities();
+  const unavailableEngines = (capabilities?.engines ?? []).filter(
+    (engine) => engine.state === 'OFFLINE' || engine.state === 'UNREGISTERED',
+  );
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [errorText, setErrorText] = useState('');
@@ -131,6 +141,7 @@ const EngineStatusMonitor: React.FC<Props> = ({ embedded = false }) => {
       const response = await get<EngineMonitorResponse>('/api/system-monitor/engines');
       setData(response);
       setErrorText('');
+      setUpdatedAt(localClockTime());
     } catch (error) {
       setErrorText(error instanceof Error ? error.message : '加载扫描引擎状态失败');
     } finally {
@@ -202,6 +213,22 @@ const EngineStatusMonitor: React.FC<Props> = ({ embedded = false }) => {
 
   return (
     <div>
+      <div style={{ textAlign: 'right', marginBottom: 4 }}>
+        <OpsRefreshStamp at={updatedAt} intervalMs={10000} note="在线 = 最近 45 秒内有心跳；超过即标记离线" />
+      </div>
+      {unavailableEngines.length > 0 && (
+        <Alert
+          type="warning"
+          showIcon
+          style={{ marginBottom: 12 }}
+          title={`${unavailableEngines.length} 个引擎当前没有在线实例`}
+          // 部署复测时核对派发代码（RegistryWorkerEndpointResolver）：注册表里没有可路由的在线实例时，
+          // 派发回落到静态配置的 worker 地址，并不会因为心跳缺失而失败——提示只陈述能确认的事实。
+          description={`平台无法通过心跳确认这些引擎的 worker 是否存活：${unavailableEngines
+            .map((engine) => `${engine.engineCode}（${engine.state === 'OFFLINE' ? '在册实例全部离线' : '注册表里没有实例'}）`)
+            .join('、')}。扫描仍会派发到为这些引擎配置的 worker 地址；未配置地址或 worker 不可达时才会失败或降级。请确认对应的 worker 已启动、且能访问后端心跳地址；不再使用的实例可在本页「清理离线记录」。`}
+        />
+      )}
       <div className="ops-toolbar" style={{ marginBottom: 14 }}>
         <div>
           {!embedded && <Title level={3} style={{ margin: 0 }}>扫描引擎</Title>}

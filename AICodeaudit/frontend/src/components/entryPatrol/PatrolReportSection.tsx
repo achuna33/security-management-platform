@@ -62,8 +62,8 @@ const PatrolReportSection: React.FC<{ projectId: number | string }> = ({ project
       </Typography.Text>
       <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 8 }}>
         <Tag color="red">确认 {counts.confirmed ?? 0}</Tag>
-        <Tag color="orange">需复核 {counts.review ?? 0}</Tag>
-        <Tag color="green">safe {counts.rejected ?? 0}</Tag>
+        <Tag color="orange">需人工复核 {counts.review ?? 0}</Tag>
+        <Tag color="green">控制完备 {counts.rejected ?? 0}</Tag>
         <Tag>跳过 {counts.skipped ?? 0}</Tag>
         <Tag>失败 {counts.failed ?? 0}</Tag>
       </div>
@@ -103,11 +103,11 @@ const PatrolReportSection: React.FC<{ projectId: number | string }> = ({ project
             render: (c: string) => (c ? CATEGORY_ZH[c] ?? c : '—'),
           },
           {
-            title: '缺陷构成',
+            title: '问题构成',
             width: 90,
             render: (_, r) => {
               const n = (r.defectComponents ?? []).length;
-              return n > 1 ? <Tag color="red">复合 ×{n}</Tag> : (n === 1 ? '单缺陷' : '—');
+              return n > 1 ? <Tag color="red">复合问题 ×{n}</Tag> : (n === 1 ? '单一问题' : '—');
             },
           },
           {
@@ -116,7 +116,7 @@ const PatrolReportSection: React.FC<{ projectId: number | string }> = ({ project
             width: 110,
             render: (v: string) => (
               <Tag color={v === 'confirmed' ? 'red' : (v === 'review' ? 'orange' : (v === 'rejected' ? 'green' : 'default'))}>
-                {v === 'confirmed' ? 'Agent 确认' : (v === 'review' ? '需人工复核' : (v === 'rejected' ? 'safe' : v))}
+                {v === 'confirmed' ? 'Agent 确认' : (v === 'review' ? '需人工复核' : (v === 'rejected' ? '控制完备' : v))}
               </Tag>
             ),
           },

@@ -50,6 +50,7 @@ public class AiAuditLogController {
             @RequestParam(required = false) String scene,
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) LocalDateTime startTime,
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) LocalDateTime endTime,
+            @RequestParam(required = false) String excludeEventType,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "20") int size,
             @RequestParam(defaultValue = "createdAt") String sortBy,
@@ -59,7 +60,7 @@ public class AiAuditLogController {
 
         Page<AiAuditLogDTO> resultPage = aiAuditLogService.search(
                 eventType, status, projectId, defectId, jobId,
-                operatorUsername, scene, startTime, endTime, pageable);
+                operatorUsername, scene, startTime, endTime, excludeEventType, pageable);
 
         Map<String, Object> response = new HashMap<String, Object>();
         response.put("content", resultPage.getContent());

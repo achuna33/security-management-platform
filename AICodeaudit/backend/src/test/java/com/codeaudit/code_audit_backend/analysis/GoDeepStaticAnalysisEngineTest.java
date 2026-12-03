@@ -76,7 +76,8 @@ class GoDeepStaticAnalysisEngineTest {
                 .proofStatus(FindingVerdict.PROVEN)
                 .confidenceScore(0.91D)
                 .build();
-        when(workerClient.collectBlocking(eq("42:GO_DEEP:main"), any(AnalysisRequest.class)))
+        // 引擎走带进度回调的三参数重载（bridge::tick）；桩只匹配两参数时严格桩会报参数不匹配
+        when(workerClient.collectBlocking(eq("42:GO_DEEP:main"), any(AnalysisRequest.class), any()))
                 .thenReturn(AnalysisResult.builder()
                         .analysisRunId("42:GO_DEEP:main")
                         .engine(AnalysisEngineCodes.GO_DEEP)

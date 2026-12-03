@@ -30,6 +30,10 @@
       "type": ["string", "null"],
       "enum": ["full", "diff_added", "diff_added_regressed", null],
       "description": "新增代码审计模式,默认 full"
+    },
+    "blockUnverifiedFixed": {
+      "type": ["boolean", "null"],
+      "description": "未经确认的修复(疑似已修复)是否照常计入门禁。默认 false=保持既有口径(不阻断);打开后疑似已修复按 open 计入统计与阻断。TODO-235"
     }
   }
 }

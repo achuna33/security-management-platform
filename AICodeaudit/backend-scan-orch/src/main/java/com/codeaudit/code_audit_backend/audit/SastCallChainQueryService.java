@@ -821,6 +821,9 @@ public class SastCallChainQueryService {
                         + "AND coalesce(x.pendingGraphBuildNew, false) = false "
                         + "AND coalesce(z.pendingGraphBuildNew, false) = false "
                         + "AND coalesce(y.pendingGraphBuildNew, false) = false "
+                        // 节点可见性与 CallsPathQueryBuilder 同源：框架模型合成节点不可见
+                        + "AND coalesce(x.synthetic, false) = false "
+                        + "AND coalesce(z.synthetic, false) = false "
                         + "AND coalesce(z.logicalId, z.id) =~ \"%s\" "
                         + "RETURN x,y,z ORDER BY coalesce(x.logicalId, x.id), coalesce(z.logicalId, z.id) LIMIT %d",
                 projectIdVal, projectIdVal, escapedPattern, Math.max(1, limit));
@@ -887,6 +890,7 @@ public class SastCallChainQueryService {
         String query = String.format(
                 "MATCH (a:Method) WHERE a.projectId = %d "
                         + "AND coalesce(a.pendingGraphBuildNew, false) = false "
+                        + "AND coalesce(a.synthetic, false) = false "
                         + "AND coalesce(a.logicalId, a.id) =~ \"%s\" "
                         + "RETURN a ORDER BY coalesce(a.logicalId, a.id) LIMIT %d",
                 projectIdVal, escapedPattern, safeLimit);
@@ -921,7 +925,8 @@ public class SastCallChainQueryService {
         String matchPart1 = matchPart.substring(0, "MATCH ".length());
         String matchPart2 = matchPart.substring("MATCH ".length());
         String visibility = String.format(
-                " AND coalesce(%c.pendingGraphBuildNew, false) = false", relChar);
+                " AND coalesce(%c.pendingGraphBuildNew, false) = false "
+                        + "AND coalesce(%c.synthetic, false) = false", relChar, nodeChar);
         return String.format("%s%s%s%s RETURN %s,%s",
                 matchPart1, newPart, matchPart2, visibility, newReturnPart, returnPart);
     }

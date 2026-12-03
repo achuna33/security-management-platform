@@ -120,6 +120,23 @@ public interface AuditTaskRepository extends JpaRepository<AuditTask, Long> {
     Optional<AuditTask> findTopByProjectIdAndEngineAndStatusAndTaskKindOrderByEndTimeDescIdDesc(
             Long projectId, String engine, AuditTask.TaskStatus status, AuditTask.TaskKind taskKind);
 
+    /** 生命周期守卫（TODO-235）：同分支、同引擎族内是否有更晚的成功正式扫描。 */
+    boolean existsByProject_IdAndStatusAndTaskKindAndIdGreaterThanAndBranchNameAndEngineIn(
+            Long projectId,
+            AuditTask.TaskStatus status,
+            AuditTask.TaskKind taskKind,
+            Long id,
+            String branchName,
+            java.util.Collection<String> engines);
+
+    /** 同上，无分支任务的轨道。 */
+    boolean existsByProject_IdAndStatusAndTaskKindAndIdGreaterThanAndBranchNameIsNullAndEngineIn(
+            Long projectId,
+            AuditTask.TaskStatus status,
+            AuditTask.TaskKind taskKind,
+            Long id,
+            java.util.Collection<String> engines);
+
     long countByStatus(AuditTask.TaskStatus status);
 
     boolean existsByStatusIn(List<AuditTask.TaskStatus> statuses);
@@ -269,4 +286,26 @@ public interface AuditTaskRepository extends JpaRepository<AuditTask, Long> {
             @Param("taskKind") AuditTask.TaskKind taskKind,
             @Param("id") Long id
     );
+
+    /* ───────── 复测闭环的只读取数（结果体验 v2，TODO-240）───────── */
+
+    /**
+     * 一个项目「成功的正式扫描」全列表（排除对话快照），按开始时间升序、同时间按 id 升序——
+     * 「请求之后有没有完成过一次正式扫描」「这次扫描是不是请求之后的第一次」都以它为时间轴。
+     */
+    @Query("SELECT t FROM AuditTask t WHERE t.project.id = :projectId "
+            + "AND t.status = :status AND t.taskKind = :scanKind "
+            + "ORDER BY t.startTime ASC, t.id ASC")
+    java.util.List<AuditTask> findCompletedFormalScans(
+            @Param("projectId") Long projectId,
+            @Param("status") AuditTask.TaskStatus status,
+            @Param("scanKind") AuditTask.TaskKind scanKind);
+
+    /** 跨项目的成功正式扫描窄列投影（projectId、startTime）：治理面板的「待复测」计数一次取齐。 */
+    @Query("SELECT t.project.id, t.startTime FROM AuditTask t "
+            + "WHERE t.project.id IN :projectIds AND t.status = :status AND t.taskKind = :scanKind")
+    java.util.List<Object[]> findScanStartTimesByProjectIds(
+            @Param("projectIds") java.util.Collection<Long> projectIds,
+            @Param("status") AuditTask.TaskStatus status,
+            @Param("scanKind") AuditTask.TaskKind scanKind);
 }

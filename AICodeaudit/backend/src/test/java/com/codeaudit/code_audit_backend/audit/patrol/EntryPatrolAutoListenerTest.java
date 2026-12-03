@@ -24,11 +24,12 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
  * 扫描成功 → 自动入口巡检监听器单测：三态闸门（NULL 继承 aiAuditEnabled /
- * 显式 TRUE/FALSE 尊重）、全局旁路、批次防重、入口清单空四道门的行为契约。
+ * 显式 TRUE/FALSE 尊重）、全局旁路、前置扫描跳过、批次防重、入口清单空的行为契约。
  */
 @ExtendWith(MockitoExtension.class)
 class EntryPatrolAutoListenerTest {
@@ -76,23 +77,23 @@ class EntryPatrolAutoListenerTest {
     void 未配置巡检开关_NULL继承已开启的AI审计_自动发起巡检() {
         // V5 迁移后的核心场景：patrolFlag=NULL（系统默认）+ aiAuditEnabled=true → 继承放行
         readyToDispatch(config(null, Boolean.TRUE));
-        when(entryPatrolJobService.createAndStart(eq(68L), any(), any(), any()))
+        when(entryPatrolJobService.createAndStartOrAttach(eq(68L), any(), any(), any()))
                 .thenReturn(new EntryPatrolJobService.PatrolJobStartResult(8801L, null));
 
         listener.onScanTaskSucceeded(event());
 
-        verify(entryPatrolJobService).createAndStart(eq(68L), any(), any(), any());
+        verify(entryPatrolJobService).createAndStartOrAttach(eq(68L), any(), any(), any());
     }
 
     @Test
     void 显式TRUE_即使AI审计关闭也发起巡检() {
         readyToDispatch(config(Boolean.TRUE, Boolean.FALSE));
-        when(entryPatrolJobService.createAndStart(eq(68L), any(), any(), any()))
+        when(entryPatrolJobService.createAndStartOrAttach(eq(68L), any(), any(), any()))
                 .thenReturn(new EntryPatrolJobService.PatrolJobStartResult(8802L, null));
 
         listener.onScanTaskSucceeded(event());
 
-        verify(entryPatrolJobService).createAndStart(eq(68L), any(), any(), any());
+        verify(entryPatrolJobService).createAndStartOrAttach(eq(68L), any(), any(), any());
     }
 
     @Test
@@ -102,7 +103,7 @@ class EntryPatrolAutoListenerTest {
 
         listener.onScanTaskSucceeded(event());
 
-        verify(entryPatrolJobService, never()).createAndStart(anyLong(), any(), any(), any());
+        verify(entryPatrolJobService, never()).createAndStartOrAttach(anyLong(), any(), any(), any());
     }
 
     @Test
@@ -112,7 +113,7 @@ class EntryPatrolAutoListenerTest {
 
         listener.onScanTaskSucceeded(event());
 
-        verify(entryPatrolJobService, never()).createAndStart(anyLong(), any(), any(), any());
+        verify(entryPatrolJobService, never()).createAndStartOrAttach(anyLong(), any(), any(), any());
     }
 
     @Test
@@ -121,7 +122,7 @@ class EntryPatrolAutoListenerTest {
 
         listener.onScanTaskSucceeded(event());
 
-        verify(entryPatrolJobService, never()).createAndStart(anyLong(), any(), any(), any());
+        verify(entryPatrolJobService, never()).createAndStartOrAttach(anyLong(), any(), any(), any());
     }
 
     @Test
@@ -134,7 +135,7 @@ class EntryPatrolAutoListenerTest {
 
         listener.onScanTaskSucceeded(event());
 
-        verify(entryPatrolJobService, never()).createAndStart(anyLong(), any(), any(), any());
+        verify(entryPatrolJobService, never()).createAndStartOrAttach(anyLong(), any(), any(), any());
     }
 
     @Test
@@ -146,7 +147,7 @@ class EntryPatrolAutoListenerTest {
 
         listener.onScanTaskSucceeded(event());
 
-        verify(entryPatrolJobService, never()).createAndStart(anyLong(), any(), any(), any());
+        verify(entryPatrolJobService, never()).createAndStartOrAttach(anyLong(), any(), any(), any());
     }
 
     @Test
@@ -163,11 +164,11 @@ class EntryPatrolAutoListenerTest {
         ProjectConfigDTO configuration = config(null, Boolean.TRUE); configuration.setAiAuditContractMode(mode);
         when(projectConfigService.getProjectConfigByProjectId(68L)).thenReturn(configuration);
         when(entryPatrolJobRepository.findTop3ByProjectIdOrderByCreatedAtDesc(68L)).thenReturn(Collections.emptyList());
-        when(entryPatrolJobService.createAndStart(eq(68L), any(), any(), any()))
+        when(entryPatrolJobService.createAndStartOrAttach(eq(68L), any(), any(), any()))
                 .thenReturn(new EntryPatrolJobService.PatrolJobStartResult(8803L, null));
         listener.onScanTaskSucceeded(event());
         verify(entryInventoryService, never()).loadEntries(anyLong());
-        verify(entryPatrolJobService).createAndStart(eq(68L), any(), any(), any());
+        verify(entryPatrolJobService).createAndStartOrAttach(eq(68L), any(), any(), any());
     }
 
     @Test
@@ -177,7 +178,7 @@ class EntryPatrolAutoListenerTest {
         when(entryPatrolJobRepository.findTop3ByProjectIdOrderByCreatedAtDesc(68L)).thenReturn(Collections.emptyList());
         assertDoesNotThrow(() -> listener.onScanTaskSucceeded(event()));
         verify(entryInventoryService, never()).loadEntries(anyLong());
-        verify(entryPatrolJobService, never()).createAndStart(anyLong(), any(), any(), any());
+        verify(entryPatrolJobService, never()).createAndStartOrAttach(anyLong(), any(), any(), any());
     }
 
     @Test
@@ -185,10 +186,10 @@ class EntryPatrolAutoListenerTest {
         ProjectConfigDTO configuration = config(null, Boolean.TRUE); configuration.setAiAuditContractMode("SHADOW_V2");
         when(projectConfigService.getProjectConfigByProjectId(68L)).thenReturn(configuration);
         when(entryPatrolJobRepository.findTop3ByProjectIdOrderByCreatedAtDesc(68L)).thenReturn(Collections.emptyList());
-        when(entryPatrolJobService.createAndStart(eq(68L), any(), any(), any())).thenThrow(new IllegalStateException("READY_SNAPSHOT_REQUIRED"));
+        when(entryPatrolJobService.createAndStartOrAttach(eq(68L), any(), any(), any())).thenThrow(new IllegalStateException("READY_SNAPSHOT_REQUIRED"));
         assertDoesNotThrow(() -> listener.onScanTaskSucceeded(event()));
         verify(entryInventoryService, never()).loadEntries(anyLong());
-        verify(entryPatrolJobService).createAndStart(eq(68L), any(), any(), any());
+        verify(entryPatrolJobService).createAndStartOrAttach(eq(68L), any(), any(), any());
     }
 
     @Test
@@ -198,7 +199,30 @@ class EntryPatrolAutoListenerTest {
         listener.onScanTaskSucceeded(event());
 
         verify(projectConfigService, never()).getProjectConfigByProjectId(anyLong());
-        verify(entryPatrolJobService, never()).createAndStart(anyLong(), any(), any(), any());
+        verify(entryPatrolJobService, never()).createAndStartOrAttach(anyLong(), any(), any(), any());
+    }
+
+    @Test
+    void 前置扫描成功_巡检由发起方显式创建_不自动派发() {
+        // AI 审计工作台「发起批量审计」的前置扫描：发起方会在扫描成功后显式创建巡检批次，
+        // 这里再派发就是同一动作派发两遍——闸门在全局开关之后、任何查询之前
+        listener.onScanTaskSucceeded(new ScanTaskSucceededEvent(this, 323L, 68L,
+                ScanTaskSucceededEvent.TRIGGER_AI_AUDIT_PRESCAN));
+
+        verifyNoInteractions(projectConfigService, entryPatrolJobRepository, entryInventoryService);
+        verify(entryPatrolJobService, never()).createAndStartOrAttach(anyLong(), any(), any(), any());
+    }
+
+    @Test
+    void 普通扫描触发源_照常自动发起巡检() {
+        // triggerSource 非空但不是前置扫描（如扫描页 web-ui）：不得被前置扫描闸门误伤
+        readyToDispatch(config(null, Boolean.TRUE));
+        when(entryPatrolJobService.createAndStartOrAttach(eq(68L), any(), any(), any()))
+                .thenReturn(new EntryPatrolJobService.PatrolJobStartResult(8804L, null));
+
+        listener.onScanTaskSucceeded(new ScanTaskSucceededEvent(this, 323L, 68L, "web-ui"));
+
+        verify(entryPatrolJobService).createAndStartOrAttach(eq(68L), any(), any(), any());
     }
 
     @Test
@@ -207,6 +231,6 @@ class EntryPatrolAutoListenerTest {
                 .thenThrow(new IllegalStateException("db down"));
 
         assertDoesNotThrow(() -> listener.onScanTaskSucceeded(event()));
-        verify(entryPatrolJobService, never()).createAndStart(anyLong(), any(), any(), any());
+        verify(entryPatrolJobService, never()).createAndStartOrAttach(anyLong(), any(), any(), any());
     }
 }

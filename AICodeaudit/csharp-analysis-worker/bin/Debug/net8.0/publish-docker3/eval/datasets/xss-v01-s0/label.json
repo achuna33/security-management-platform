@@ -1,9 +1,0 @@
-{
-  "sampleId": "xss-v01-s0",
-  "countsTowardMetrics": true,
-  "category": "xss",
-  "vulnerable": true,
-  "expectedRule": "csharp-xss",
-  "expectedFinding": "csharp-xss",
-  "generatedBy": "csharp-generate-datasets@v1"
-}

@@ -1,0 +1,60 @@
+# Release 叠加层：仅「镜像版发布包」使用，源码仓库的开发流程不加载本文件。
+#
+# install/docker/compose-common.sh 识别到本文件后自动追加到 -f 列表，把源码 compose 中的
+# build: 段全部替换为预构建镜像（随 aicodeaudit-*-images-*.tar.gz 经 docker load 导入）。
+# 安装机因此不需要源码、构建工具链与外网。
+#
+# 约束：
+#   - 需要 Docker Compose >= 2.24.0（!reset / !override 标签），install.sh 会校验版本
+#   - AICODEAUDIT_VERSION / MINIO_IMAGE 由 compose-common.sh 从包内 MANIFEST.txt 注入，
+#     镜像 tag 必须与之严格一致（后端与引擎同版本号发布，安装引擎时也会校验）
+#
+# 后端 / 引擎分包：
+#   后端安装包默认只启动「后端程序」：mysql / neo4j / minio / security-agent-verifier /
+#   backend / frontend（standalone、full-stack 剖面另加漏洞运营两个服务）。
+#   java-analysis-worker、ai-audit-worker、go-analysis-worker 三个常驻 worker 属于
+#   「引擎程序」，各自挂在 engine-<name> profile 下，由 ./install-engines.sh 按所选引擎
+#   写入 COMPOSE_PROFILES 逐个开启；PHP / Node / C# / Python / C++ 五个引擎沿用各自的
+#   *-deep overlay（release 模式下自动叠加同名 docker-compose.release.<x>-deep.yml）。
+services:
+  security-agent-verifier:
+    build: !reset null
+    image: aicodeaudit/security-agent-verifier:${AICODEAUDIT_VERSION:?AICODEAUDIT_VERSION 未设置}
+
+  backend:
+    build: !reset null
+    image: aicodeaudit/backend:${AICODEAUDIT_VERSION:?AICODEAUDIT_VERSION 未设置}
+    # 源码 compose 中 backend 还依赖 ai-audit-worker（属引擎程序）；后端单独安装时该服务
+    # 未启用，依赖收敛为 mysql / neo4j / security-agent-verifier。standalone / full-stack
+    # 剖面对 vuln-ops-backend 的依赖由 docker-compose.release.vuln-ops.yml 追加。
+    depends_on: !override
+      mysql:
+        condition: service_healthy
+      neo4j:
+        condition: service_healthy
+      security-agent-verifier:
+        condition: service_healthy
+
+  frontend:
+    build: !reset null
+    image: aicodeaudit/frontend:${AICODEAUDIT_VERSION:?AICODEAUDIT_VERSION 未设置}
+
+  java-analysis-worker:
+    build: !reset null
+    image: aicodeaudit/java-analysis-worker:${AICODEAUDIT_VERSION:?AICODEAUDIT_VERSION 未设置}
+    profiles: ["engine-java"]
+
+  ai-audit-worker:
+    build: !reset null
+    image: aicodeaudit/ai-audit-worker:${AICODEAUDIT_VERSION:?AICODEAUDIT_VERSION 未设置}
+    profiles: ["engine-ai"]
+
+  go-analysis-worker:
+    build: !reset null
+    image: aicodeaudit/go-analysis-worker:${AICODEAUDIT_VERSION:?AICODEAUDIT_VERSION 未设置}
+    profiles: ["engine-go"]
+
+  minio:
+    # 源码 compose 跟随 latest；镜像版由打包脚本解析出固定版本写入 MANIFEST.txt 后注入，
+    # 保证离线包可复现。缺省值仅为在源码树里做 compose config 校验用。
+    image: ${MINIO_IMAGE:-minio/minio:latest}

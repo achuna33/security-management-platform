@@ -192,16 +192,19 @@ task_plan.md
 go-analysis-worker/bin/
 config/llm-benchmark.key
 
+# 引擎分发包（scripts/pack-engine-dist.sh 产物；*.tar.gz 已被通用规则忽略，这里补上 index.json）
+engine-dist/
+
 # eval 语料运行时缓存——gold-diff 下载解压的真实仓库副本（ofbiz/linkis/fineract 等，
 # 26 万+文件 3.1G），按 README 指引可重建；语料标注(labels/cases)与种子正常入库
 eval/realworld-corpus/gold-diff/.cache/
 
-# C# worker 病态构建产物——tests 输出目录递归嵌套（构建路径 bug 产生的 tests/bin/.../tests/bin 树）、
-# publish 暂存目录、Release bin 内误拷的 eval 数据集/嵌套 tests 输出；均可重建
-csharp-analysis-worker/tests/bin/Debug/net8.0/tests/
-csharp-analysis-worker/publish-docker*/
-csharp-analysis-worker/bin/Release/net8.0/eval/
-csharp-analysis-worker/bin/Release/net8.0/publish-docker*/
-csharp-analysis-worker/bin/Release/net8.0/tests/
-csharp-analysis-worker/bin/Debug/net8.0/tests/
-csharp-analysis-worker/obj/**/PublishOutputs.*
+# C# worker 构建产物——bin/ obj/ publish* 一律不入库（dotnet build / publish 可重建）。
+# 早期规则只匹配了病态嵌套树里的少数子路径（tests 输出目录递归成 tests/bin/.../tests/bin），
+# 结果约 3800 个 DLL / apphost 被误提交；其中 publish-docker2 还是 macOS arm64 产物，
+# 会被 scripts/pack-engine-dist.sh 的 publish* 通配误取。源码树只保留 *.csproj、源码与测试夹具。
+csharp-analysis-worker/bin/
+csharp-analysis-worker/obj/
+csharp-analysis-worker/tests/bin/
+csharp-analysis-worker/tests/obj/
+csharp-analysis-worker/publish*/

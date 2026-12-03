@@ -26,6 +26,14 @@
         "string",
         "null"
       ]
+    },
+    "resolutionType": {
+      "type": ["string", "null"],
+      "description": "处置归因(可选):control_added / upstream_covered / risk_accepted 联动校验后覆盖默认归因;fixed 下另可显式传 code_fixed(扫描已验证的修复)或 manual_closed(未经复测,缺省);其余取值忽略走默认"
+    },
+    "statusExpiresAt": {
+      "type": ["string", "null"],
+      "description": "处置到期时间(可选,结果体验重做):仅 status=risk_accepted / ignored 时写入,其它状态忽略并清空;接受 ISO 日期时间(可带时区偏移)或纯日期(按当天 23:59:59 到期);不传 = 不改动现有到期时间;新填的值早于当前时间返回 400"
     }
   }
 }

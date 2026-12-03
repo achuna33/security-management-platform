@@ -31,7 +31,7 @@ class InterfaceImplementationBridgeAugmenterTest {
                 + "  public void run(String value) { userService.save(value); }\n"
                 + "}\n";
 
-        MethodCallGraphGenerator preScan = new MethodCallGraphGenerator();
+        MethodCallGraphGenerator preScan = new ThreePassPreScan();
         preScan.preScanDeclarations(contract, "com.bridge.UserService");
         preScan.preScanDeclarations(implementation, "com.bridge.UserServiceImpl");
         preScan.preScanDeclarations(controller, "com.bridge.UserController");
@@ -88,7 +88,7 @@ class InterfaceImplementationBridgeAugmenterTest {
                 + "  public void save(String value) {}\n"
                 + "}\n";
 
-        MethodCallGraphGenerator preScan = new MethodCallGraphGenerator();
+        MethodCallGraphGenerator preScan = new ThreePassPreScan();
         preScan.preScanDeclarations(contract, "com.bridge.UserService");
         preScan.preScanDeclarations(first, "com.bridge.UserServiceImpl");
         preScan.preScanDeclarations(second, "com.bridge.OtherServiceImpl");

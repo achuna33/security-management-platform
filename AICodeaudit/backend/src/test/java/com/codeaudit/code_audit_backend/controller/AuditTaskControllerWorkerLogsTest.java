@@ -52,12 +52,36 @@ class AuditTaskControllerWorkerLogsTest {
 
     @Test
     void returnsExplicitMissingReasonWhenNoLog() {
-        when(auditTaskService.getAuditTaskEntityById(8L)).thenReturn(new AuditTask());
+        AuditTask internal = new AuditTask();
+        internal.setEngine("INTERNAL");
+        when(auditTaskService.getAuditTaskEntityById(8L)).thenReturn(internal);
         when(workerLogStore.read(WorkerLogStore.OWNER_TASK, "8", 500)).thenReturn(Optional.empty());
 
         ResponseEntity<WorkerLogViewDTO> response = newController().getWorkerLogs(8L, 500);
 
         assertFalse(response.getBody().isAvailable());
-        assertTrue(response.getBody().getMissingReason().contains("未接入"));
+        // 任务还在保留期内：说明是哪类引擎不产生日志，而不是被清理
+        String reason = response.getBody().getMissingReason();
+        assertTrue(reason.contains("没有留下 worker 日志"));
+        assertTrue(reason.contains("引擎：INTERNAL"), "应点名该任务的引擎");
+        assertTrue(reason.contains("内置引擎"), "应说明内置引擎不产生 worker 日志");
+    }
+
+    @Test
+    void explainsRetentionCleanupWhenTheTaskIsOlderThanTheRetentionWindow() {
+        AuditTask old = new AuditTask();
+        old.setEngine("NODE_SAST");
+        old.setEndTime(java.time.LocalDateTime.now().minusDays(30));
+        when(auditTaskService.getAuditTaskEntityById(9L)).thenReturn(old);
+        when(workerLogStore.read(WorkerLogStore.OWNER_TASK, "9", 500)).thenReturn(Optional.empty());
+        when(workerLogStore.isBeyondRetention(old.getEndTime())).thenReturn(true);
+        when(workerLogStore.getRetentionDays()).thenReturn(7);
+
+        ResponseEntity<WorkerLogViewDTO> response = newController().getWorkerLogs(9L, 500);
+
+        String reason = response.getBody().getMissingReason();
+        assertTrue(reason.contains("超过保留期"));
+        assertTrue(reason.contains("7"));
+        assertTrue(reason.contains("app.worker-log.retention-days"), "应告诉人保留期在哪调");
     }
 }

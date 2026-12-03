@@ -60,6 +60,8 @@ export type DefectAuditRecord = {
   /** 发现来源：SAST / LLM / HYBRID（双源同 sink 合并，TODO-159；缺省 SAST） */
   discoverySource?: string | null;
   aiSuggestedStatus?: string;
+  /** 修复方式（后端 FindingResolutionTypes；处置后由接口返回行回填，如 code_fixed / manual_closed） */
+  resolutionType?: string | null;
   diffStatus?: string;
   entryReach?: EntryReachChain[] | null;
   httpRequests?: Array<Record<string, unknown>> | null;

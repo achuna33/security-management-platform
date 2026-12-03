@@ -9,6 +9,7 @@ import { ReloadOutlined } from '@ant-design/icons';
 import ExecutionBlackboard from '../components/ExecutionBlackboard';
 import type { ExecutionStep } from '../utils/executionSteps';
 import { PHASE_META } from '../utils/executionSteps';
+import { toolNameLabel } from '../utils/toolNameLabels';
 
 const { Title, Text } = Typography;
 
@@ -21,7 +22,7 @@ function baseSteps(): ExecutionStep[] {
   return BASE_ORDER.map((key) => ({
     key,
     label: PHASE_META[key]?.label ?? key,
-    icon: PHASE_META[key]?.icon ?? '⚙️',
+    icon: PHASE_META[key]?.icon ?? 'step',
     status: 'pending' as const,
     description: PHASE_META[key]?.description,
   }));
@@ -43,14 +44,16 @@ function setStatus(steps: ExecutionStep[], key: string, patch: Partial<Execution
 function insertTool(steps: ExecutionStep[], toolName: string, durationMs: number): ExecutionStep[] {
   const next = [...steps];
   const at = next.findIndex((s) => s.key === 'chain_contract');
+  const display = toolNameLabel(toolName);
   next.splice(at, 0, {
     key: `tool:${toolName}`,
-    label: toolName,
-    icon: '🔧',
+    label: display.label,
+    unmappedLabel: !display.mapped,
+    icon: 'tool',
     status: 'done',
     durationMs,
     detail: 'tool_call',
-    description: `Agent 调用工具 ${toolName}，结果实时返回模型`,
+    description: `Agent 调用工具 ${display.label}，结果实时返回模型`,
   });
   return next;
 }
@@ -67,14 +70,14 @@ const SCRIPT: Frame[] = [
   (s) => insertTool(s, 'run_sast_rules', 450),
   (s) => setStatus(advance(s, 'chain_contract', '校验 3 条链'), 'llm', { status: 'done', detail: '1 轮完成', durationMs: 8200 }),
   (s) => setStatus(s, 'chain_contract', { status: 'done', detail: '漏链 1 条', durationMs: 300 }),
-  (s) => setStatus(advance(s, 'repair', '追问补链'), 'repair', { detail: 'CHAIN_SUPERSET_VIOLATION' }),
+  (s) => setStatus(advance(s, 'repair', '追问补链'), 'repair', { detail: '漏链 1 条待补齐' }),
   // 回环：修复后 llm 重新激活重审
   (s) => setStatus(advance(s, 'llm', '轮次 2/2'), 'repair', { status: 'done', durationMs: 900 }),
   (s) => advance(s, 'chain_contract', '复审 3 条链'),
   (s) => setStatus(advance(s, 'edge_intake', '1 条边待验'), 'chain_contract', { status: 'done', detail: '通过 3/3', durationMs: 260 }),
   (s) => setStatus(advance(s, 'saving', '写入 3 链'), 'edge_intake', { status: 'done', detail: '1 边已验入图', durationMs: 410 }),
-  (s) => setStatus(advance(s, 'plan_gate', 'INV-1'), 'saving', { status: 'done', durationMs: 620 }),
-  (s) => setStatus(advance(s, 'publish', '双写'), 'plan_gate', { status: 'done', durationMs: 90 }),
+  (s) => setStatus(advance(s, 'plan_gate', '必检项核对'), 'saving', { status: 'done', durationMs: 620 }),
+  (s) => setStatus(advance(s, 'publish', '同步'), 'plan_gate', { status: 'done', durationMs: 90 }),
   (s) => setStatus(advance(s, 'complete'), 'publish', { status: 'done', durationMs: 150 }),
   (s) => setStatus(s, 'complete', { status: 'done', durationMs: 60, detail: '审计完成' }),
 ];
@@ -138,14 +141,14 @@ export default function BlackboardDemo() {
 
   return (
     <div style={{ padding: 24, maxWidth: 1060, margin: '0 auto' }}>
-      <Title level={4}>🧲 执行过程黑板（画布流程图）</Title>
+      <Title level={4}>执行过程（画布流程图）</Title>
       <Text type="secondary" style={{ display: 'block', marginBottom: 12 }}>
         模拟 PI Agent 审计全流程——主干蛇形推进一屏尽收，工具节点挂模型推理右侧，
-        链契约漏链触发「修复 → 回炉重审」回环边；活跃节点脉冲 + 连线流动。
+        调用链漏链触发「补齐处置 → 回炉重审」回环边；活跃节点脉冲 + 连线流动。
       </Text>
       <Space style={{ marginBottom: 12 }}>
         <Button onClick={replay} icon={<ReloadOutlined />}>重播</Button>
-        <Button onClick={() => setPlaying(!playing)}>{playing ? '⏸ 暂停' : '▶ 继续'}</Button>
+        <Button onClick={() => setPlaying(!playing)}>{playing ? '暂停' : '继续'}</Button>
         <Text type="secondary" style={{ fontSize: 12 }}>
           帧 {Math.min(frame + 1, SCRIPT.length)}/{SCRIPT.length}
         </Text>

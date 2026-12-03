@@ -50,13 +50,15 @@ public interface AgentConversationLogRepository extends JpaRepository<AgentConve
             + "group by case when e.defectId is null then 'chat_or_report' else 'audit' end")
     List<Object[]> aggregateTokenUsageByScene(@Param("from") LocalDateTime from, @Param("to") LocalDateTime to);
 
-    /** 时间范围内按日聚合（date 为 java.sql.Date，由 MySQL DATE() 经 JPQL function 透出）。 */
-    @Query("select function('date', e.createdAt), count(e), "
-            + "coalesce(sum(e.promptTokens), 0), coalesce(sum(e.completionTokens), 0) "
+    /**
+     * 时间范围内 assistant 行的时间与 token 数（逐行返回，不聚合）。
+     * 按日分桶由调用方按服务器本地日做（见 TokenUsageController）：库内时间实际按 UTC 存，
+     * 在 SQL 里用 DATE() 分组得到的是 UTC 日，与本地日期标签对不上。
+     */
+    @Query("select e.createdAt, e.promptTokens, e.completionTokens "
             + "from AgentConversationLogEntity e "
-            + "where e.role = 'assistant' and e.createdAt >= :from and e.createdAt < :to "
-            + "group by function('date', e.createdAt) order by function('date', e.createdAt) asc")
-    List<Object[]> aggregateTokenUsageDaily(@Param("from") LocalDateTime from, @Param("to") LocalDateTime to);
+            + "where e.role = 'assistant' and e.createdAt >= :from and e.createdAt < :to")
+    List<Object[]> listAssistantUsage(@Param("from") LocalDateTime from, @Param("to") LocalDateTime to);
 
     /** 时间范围内按模型聚合。 */
     @Query("select e.model, count(e), "

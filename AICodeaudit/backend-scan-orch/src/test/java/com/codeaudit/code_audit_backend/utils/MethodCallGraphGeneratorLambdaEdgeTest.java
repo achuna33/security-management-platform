@@ -52,8 +52,9 @@ class MethodCallGraphGeneratorLambdaEdgeTest {
                 .analyzeClass(compileInMemory(), "com.example.lambda.Handler");
 
         // viaLambda → lambda$viaLambda$0（lambda 体合成的 implMethod）
+        // 字节码图的方法 id 不带返回类型尾巴（JvmMethodIds.normalizeIndexId），与索引登记、源码侧节点同形
         Set<String> viaLambdaCallees = graph.get(
-                "com.example.lambda.Handler.viaLambda(Ljava/lang/String;)Ljava/lang/String;");
+                "com.example.lambda.Handler.viaLambda(Ljava/lang/String;)");
         assertNotNull(viaLambdaCallees, "viaLambda 应入图");
         boolean hasLambdaImplEdge = false;
         for (String callee : viaLambdaCallees) {
@@ -81,7 +82,7 @@ class MethodCallGraphGeneratorLambdaEdgeTest {
                 .analyzeClass(compileInMemory(), "com.example.lambda.Handler");
 
         Set<String> viaRefCallees = graph.get(
-                "com.example.lambda.Handler.viaMethodRef(Ljava/lang/String;)Ljava/lang/String;");
+                "com.example.lambda.Handler.viaMethodRef(Ljava/lang/String;)");
         assertNotNull(viaRefCallees, "viaMethodRef 应入图");
         boolean hasLoadEdge = false;
         for (String callee : viaRefCallees) {

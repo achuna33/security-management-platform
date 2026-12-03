@@ -169,7 +169,7 @@ export type EntryInventoryRow = {
 
 export const VERDICT_LABEL: Record<PatrolVerdict, string> = {
   confirmed: 'Agent 确认',
-  rejected: 'safe（不是漏洞）',
+  rejected: '控制完备（不是漏洞）',
   review: '需人工复核',
   skipped: '跳过',
   failed: '失败',
@@ -194,6 +194,6 @@ export const CATEGORY_ZH: Record<string, string> = {
   SENSITIVE_DATA_EXPOSURE: '敏感数据暴露',
   SESSION_FIXATION: '会话固定',
   WEAK_PASSWORD: '弱认证机制',
-  BUSINESS_LOGIC: '业务逻辑缺陷',
+  BUSINESS_LOGIC: '业务逻辑漏洞',
   INFORMATION_LEAK: '信息泄露',
 };

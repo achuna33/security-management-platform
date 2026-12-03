@@ -38,6 +38,7 @@
 | GET | `/project-configs/project/{projectId}` | 项目配置（引擎、file_uuid） 🔒 |
 | POST | `/project-configs` | 保存项目配置 🔒 |
 | DELETE | `/project-configs/project/{projectId}` | 删除配置 🔒 |
+| GET | `/git/branches` | Git 远程分支列表（参数 `gitUrl`、可选 `credentialId`；项目配置选择代码来源分支用） 🔒 |
 
 ---
 
@@ -181,19 +182,6 @@
 | GET/PUT | `/ai-audit/model-config` | 模型配置 🔒 |
 | GET/POST/DELETE | `/ai-audit/rag/*` | RAG 知识库 🔒 |
 | GET | `/ai-audit/report/generate-md` | 生成审计报告 🔒 |
-
----
-
-## 代码仓库
-
-| 方法 | 路径 | 说明 |
-|------|------|------|
-| GET | `/repositories` | 仓库列表 🔒 |
-| GET | `/repositories/{id}` | 仓库详情 🔒 |
-| POST | `/repositories/{id}/sync` | 同步 🔒 |
-| GET | `/repositories/{id}/git/tree` | Git 目录树 🔒 |
-| GET | `/repositories/{id}/git/file/content` | 文件内容 🔒 |
-| POST | `/repositories/{id}/git/diff` | Diff 🔒 |
 
 ---
 

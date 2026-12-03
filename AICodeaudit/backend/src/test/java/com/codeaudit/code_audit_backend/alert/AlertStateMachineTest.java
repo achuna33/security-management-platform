@@ -143,6 +143,51 @@ class AlertStateMachineTest {
     }
 
     @Test
+    void repeatNotifyBacksOffSoLongRunningAlertsStopNaggingEveryHalfHour() {
+        // TODO-241 / OPS-06：重发间隔 30m → 1h → 2h …，封顶 cooldown × repeatBackoffMaxMultiplier
+        properties.setCooldownMinutes(30);
+        properties.setRepeatBackoffMaxMultiplier(4);
+        for (int i = 0; i < 2; i++) {
+            stateMachine.submitBatch(AlertRecord.RULE_FALLBACK_RATE, Arrays.asList(fallbackBreach("JAVA_DEEP")));
+        }
+        verify(notifier, times(1)).notifyTriggered(any(AlertRecord.class), any(AlertSignal.class), anyBoolean());
+
+        clock.advance(Duration.ofMinutes(31));   // 首次重发：间隔仍为 30m
+        stateMachine.submitBatch(AlertRecord.RULE_FALLBACK_RATE, Arrays.asList(fallbackBreach("JAVA_DEEP")));
+        verify(notifier, times(2)).notifyTriggered(any(AlertRecord.class), any(AlertSignal.class), anyBoolean());
+
+        clock.advance(Duration.ofMinutes(31));   // 第二次重发需距上次 60m：31m 时不重发
+        stateMachine.submitBatch(AlertRecord.RULE_FALLBACK_RATE, Arrays.asList(fallbackBreach("JAVA_DEEP")));
+        verify(notifier, times(2)).notifyTriggered(any(AlertRecord.class), any(AlertSignal.class), anyBoolean());
+
+        clock.advance(Duration.ofMinutes(31));   // 累计 62m ≥ 60m：重发
+        stateMachine.submitBatch(AlertRecord.RULE_FALLBACK_RATE, Arrays.asList(fallbackBreach("JAVA_DEEP")));
+        verify(notifier, times(3)).notifyTriggered(any(AlertRecord.class), any(AlertSignal.class), anyBoolean());
+
+        clock.advance(Duration.ofMinutes(61));   // 第三次重发需 120m（封顶 4 × 30m）
+        stateMachine.submitBatch(AlertRecord.RULE_FALLBACK_RATE, Arrays.asList(fallbackBreach("JAVA_DEEP")));
+        verify(notifier, times(3)).notifyTriggered(any(AlertRecord.class), any(AlertSignal.class), anyBoolean());
+
+        clock.advance(Duration.ofMinutes(60));
+        stateMachine.submitBatch(AlertRecord.RULE_FALLBACK_RATE, Arrays.asList(fallbackBreach("JAVA_DEEP")));
+        verify(notifier, times(4)).notifyTriggered(any(AlertRecord.class), any(AlertSignal.class), anyBoolean());
+    }
+
+    @Test
+    void repeatBackoffCanBeDisabledToKeepTheFlatCadence() {
+        properties.setCooldownMinutes(30);
+        properties.setRepeatBackoffMaxMultiplier(1);
+        for (int i = 0; i < 2; i++) {
+            stateMachine.submitBatch(AlertRecord.RULE_FALLBACK_RATE, Arrays.asList(fallbackBreach("JAVA_DEEP")));
+        }
+        for (int expected = 2; expected <= 4; expected++) {
+            clock.advance(Duration.ofMinutes(31));
+            stateMachine.submitBatch(AlertRecord.RULE_FALLBACK_RATE, Arrays.asList(fallbackBreach("JAVA_DEEP")));
+            verify(notifier, times(expected)).notifyTriggered(any(AlertRecord.class), any(AlertSignal.class), anyBoolean());
+        }
+    }
+
+    @Test
     void firingShouldResolveAfterTwoNormalRounds() {
         for (int i = 0; i < 2; i++) {
             stateMachine.submitBatch(AlertRecord.RULE_FALLBACK_RATE, Arrays.asList(fallbackBreach("JAVA_DEEP")));

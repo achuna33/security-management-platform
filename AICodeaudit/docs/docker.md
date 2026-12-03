@@ -9,8 +9,8 @@
 ## 前置条件
 
 - [Docker](https://docs.docker.com/get-docker/) 20.10+
-- [Docker Compose](https://docs.docker.com/compose/install/) v2（`docker compose` 子命令）
-- 宿主机已运行 Docker 守护进程（CodeQL 扫描默认走 **docker** 模式，会调用宿主机 Docker）
+- [Docker Compose](https://docs.docker.com/compose/install/) v2（`docker compose` 子命令）；**镜像版发布包需要 >= 2.24.0**
+- 宿主机已运行 Docker 守护进程
 - 已安装 **curl**（安装/就绪探测使用）
 
 ## 部署剖面
@@ -31,7 +31,36 @@
 - `redis`：事件总线（默认关闭；不叠则行为与改造前一致）
 - `php-deep` / `node-deep` / `csharp-deep` / `python-deep` / `cpp-deep`：对应语言 HTTP worker
 - `java-deep`：`JAVA_DEEP_WORKER_ENABLED=true`（容器默认已在核心栈）
-- `codeql`：去掉 backend 的 `docker.sock`，CodeQL 改 local（默认仍挂 socket）
+- `codeql`：CodeQL 以独立容器运行；compose 默认不挂载宿主机 `docker.sock`（镜像版发布包不含此 overlay）
+
+> 以上是**源码仓库**的用法（`--build` 从源码构建）。从 GitHub Release 下载的镜像版不构建镜像，见下文「镜像版发布包」。
+
+## 镜像版发布包（GitHub Release）
+
+Release 里的 Docker 安装包只含脚本与 compose，全部服务镜像在同版本的镜像包里，安装只做 `docker load`，**不从源码构建、不访问外网**。分「后端程序」与「引擎程序」两个包，须同版本。
+
+```bash
+# 后端程序
+tar xzf aicodeaudit-docker-<版本>.tar.gz && cd aicodeaudit-docker-<版本>
+chmod +x 一键启动.sh install.sh start.sh stop.sh status.sh
+./install.sh --images ../aicodeaudit-backend-images-<版本>-linux-amd64.tar.gz
+
+# 扫描引擎（可选）：八个 worker —— Java / Go / AI 技能 / PHP / Node / C# / Python / C++
+cd .. && tar xzf aicodeaudit-engines-docker-<版本>.tar.gz && cd aicodeaudit-engines-docker-<版本>
+./install.sh --images ../aicodeaudit-engines-images-<版本>-linux-amd64.tar.gz
+```
+
+| 操作 | 命令 |
+|------|------|
+| 只启用部分引擎 | `./install.sh --engines go,php --images <引擎镜像包>`（`none` 为全部停用） |
+| 升级到新版本 | 解压新版本后 `./install.sh --upgrade-from <旧版本目录> --images <新镜像包>`，随后用同版本引擎包重做引擎安装 |
+| 查看状态 | 后端目录 `./status.sh`；「运维监控 → 扫描引擎」确认各 worker 在线 |
+
+要点：
+
+- 安装脚本检测到 `docker-compose.release.yml` 即为镜像版，`start.sh` 的 `--build` 被忽略；升级只能换镜像包。
+- compose 项目名固定为 `aicodeaudit-release`，跨版本共用数据卷。新目录没有 `.env` 而旧数据卷还在时安装会**拒绝**，必须带 `--upgrade-from` 沿用旧 `.env`，避免生成对不上数据库的新密码。
+- 引擎安装会校验后端目录版本与引擎包一致，不一致即中止。
 
 ## 一键安装（首次）
 
@@ -108,10 +137,10 @@ docker compose down -v   # 同时删除数据卷
 | `LICENSE_ENFORCEMENT` | 强制开启 License 校验（`true`/`1`） | Compose 注入 `true` |
 | `AICODEAUDIT_DEPLOYMENT_MODE` | 部署模式标记（`production` 等） | Compose 注入 `production` |
 | `LICENSE_BOOTSTRAP_SECRET` | 首次上传 `.lic` 的 Bootstrap 密钥（≥16 字符） | `install.sh` 自动生成 |
-| `CODEQL_RUNNER_MODE` | `docker` / `local` | `docker` |
+| `CODEQL_RUNNER_MODE` | `docker` / `local` | `local` |
 | `JAVA_OPTS` | 后端 JVM 参数 | `-Xms512m -Xmx2g` |
 
-修改 `.env` 后执行 `./start.sh`（代码变更加 `--build`）。修改 `JWT_SECRET` 后须重启 `backend`，所有已登录用户需重新登录。宿主默认只映射前端网关（`${APP_PORT:-8081}`）；MinIO / worker / backend 仅 compose 内网可达。CodeQL 默认仍挂载宿主机 `docker.sock`（可用 `COMPOSE_OVERLAYS=codeql` 改为 local）。
+修改 `.env` 后执行 `./start.sh`（源码仓库中代码变更加 `--build`；镜像版发布包不支持 `--build`，升级见「镜像版发布包」）。修改 `JWT_SECRET` 后须重启 `backend`，所有已登录用户需重新登录。宿主默认只映射前端网关（`${APP_PORT:-8081}`）；MinIO / worker / backend 仅 compose 内网可达。compose 默认不挂载宿主机 `docker.sock`，CodeQL 默认 `local` 模式。
 
 ## 数据库初始化
 
@@ -119,14 +148,21 @@ MySQL 容器只创建空库 `aicodeaudit`。**表结构、索引与默认 admin 
 
 ## CodeQL（可选）
 
-- **docker 模式（默认）**：挂载 `/var/run/docker.sock`，在宿主机运行 CodeQL 容器。
-- **local 模式**：将 `codeql-*.zip` 放入 `third-party/`，设置 `CODEQL_RUNNER_MODE=local` 后重建镜像。
+- **local 模式（默认）**：backend 容器内直接调用 CodeQL CLI（`tools/codeql/`），不挂载 `docker.sock`。
+- **docker 模式**：需显式设置 `CODEQL_RUNNER_MODE=docker`，并自行把宿主机 `docker.sock` 挂给 backend。
+- CodeQL CLI 不随发布包分发（许可证限制）；`scripts/install-codeql.sh` 可用于获取，或把 `codeql-*.zip` 放入 `third-party/`。
 
 ## 数据持久化
 
 - `mysql_data` — MySQL
 - `neo4j_data` — Neo4j
 - `uploads_data` — 上传文件
+- `minio_data` — 补码内容库对象存储（MinIO 为持久层时）
+- `engine_dist_data` — 扫描引擎安装包分发目录（「引擎安装命令」下载源）
+- `redis_data` — 仅启用 `redis` overlay 时
+- `vuln_ops_uploads` — 仅 standalone / full-stack 剖面（漏洞运营上传）
+
+镜像版的 compose 项目名固定为 `aicodeaudit-release`，实际卷名为 `aicodeaudit-release_<卷名>`。
 
 重复安装时上述卷默认保留。若 `.env` 中数据库密码与卷内初始化密码不一致，backend 将无法连库（安装脚本在检测到已有卷时会跳过密码轮换并给出 WARN）。
 
@@ -145,7 +181,7 @@ backend 内置自建 Agent（AI 审计直连模型供应商 HTTP，无 Dify 中�
 1. **backend 一直未 healthy**：`docker compose logs backend`，常见为数据库密码不一致或首次初始化较慢（healthcheck `start_period` 约 3 分钟）。
 2. **neo4j 不健康**：`docker compose logs neo4j`，检查 `NEO4J_PASSWORD`。
 3. **AI 审计连不上模型供应商**：设置 → 模型与密钥，确认 Endpoint / API Key / 模型名；自建 Agent 从 backend 直连供应商。
-4. **CodeQL 失败**：确认宿主机 `docker ps` 正常。
+4. **CodeQL 失败**：`local` 模式确认 CodeQL CLI 已就位（`tools/codeql/`）；`docker` 模式再确认宿主机 `docker ps` 正常。
 5. **端口占用**：修改 `APP_PORT`，例如 `9080`。
 6. **旧环境曾部署 Dify**：新版安装/启动不再拉起 Dify；`dify/docker` 占位目录已随 Dify 拆除从仓库删除（2026-10），旧环境残留容器可 `docker rm -f $(docker ps -aq --filter name=dify)` 后清理对应卷。
 

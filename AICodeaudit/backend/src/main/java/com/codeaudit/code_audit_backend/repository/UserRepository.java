@@ -11,4 +11,7 @@ public interface UserRepository extends JpaRepository<User, Long> {
     boolean existsByUsername(String username);
     boolean existsByEmail(String email);
     long countByRoleCodeIgnoreCase(String roleCode);
+
+    /** 指定状态的用户，按用户名排序（台账「可指派用户」端点取启用状态的用户）。 */
+    java.util.List<User> findByStatusOrderByUsernameAsc(User.UserStatus status);
 }

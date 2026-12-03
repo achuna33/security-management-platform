@@ -6,6 +6,7 @@ import com.codeaudit.code_audit_backend.repository.ProjectRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -29,6 +30,9 @@ import java.util.Map;
  */
 @RestController
 @RequestMapping("/api/system-monitor/token-usage")
+// TODO-241（运维验收 OPS-30）：运维监控读接口含主机 / 连接 / 引擎 / 告警 / Token 用量等内部信息，
+// 此前无授权声明、落到「登录即可」，普通用户可越过菜单直接读取。与「运维监控」菜单的可见角色对齐。
+@PreAuthorize("hasAnyAuthority('ROLE_SUPER_ADMIN','ROLE_ADMIN')")
 public class TokenUsageController {
 
     private static final Logger log = LoggerFactory.getLogger(TokenUsageController.class);
@@ -93,23 +97,14 @@ public class TokenUsageController {
         body.put("summary", summary);
         body.put("byScene", byScene);
 
-        // 按日趋势（缺失日补零，前端图表连续）
-        Map<String, long[]> dailyMap = new LinkedHashMap<String, long[]>();
-        for (int i = capped - 1; i >= 0; i--) {
-            dailyMap.put(to.minusDays(i + 1).toLocalDate().toString(), new long[3]);
-        }
+        // 按日趋势（缺失日补零，前端图表连续）。按服务器本地日分桶，与上面的汇总同一批数据。
+        Map<String, long[]> dailyMap;
         try {
-            for (Object[] row : conversationLogRepository.aggregateTokenUsageDaily(from, to)) {
-                String date = toLocalDateString(row[0]);
-                long[] slot = dailyMap.get(date);
-                if (slot != null) {
-                    slot[0] = asLong(row[1]);
-                    slot[1] = asLong(row[2]);
-                    slot[2] = asLong(row[3]);
-                }
-            }
+            dailyMap = bucketByLocalDay(conversationLogRepository.listAssistantUsage(from, to),
+                    from.toLocalDate(), to.toLocalDate());
         } catch (Exception e) {
             log.warn("token 用量按日聚合失败: {}", e.getMessage());
+            dailyMap = bucketByLocalDay(null, from.toLocalDate(), to.toLocalDate());
         }
         List<Map<String, Object>> daily = new ArrayList<Map<String, Object>>();
         for (Map.Entry<String, long[]> entry : dailyMap.entrySet()) {
@@ -196,17 +191,42 @@ public class TokenUsageController {
         }
     }
 
-    /** MySQL DATE() 经 Hibernate 透出为 java.sql.Date；H2 等其它方言可能直接给 LocalDate/String。 */
-    private static String toLocalDateString(Object value) {
-        if (value == null) {
-            return null;
+    /**
+     * 按服务器本地日分桶（TODO-241 部署复测发现）：此前在 SQL 里用 DATE(created_at) 分组——库内时间实际按 UTC 存，
+     * 得到的是 UTC 日，而日期标签按服务器本地日生成：本地 0～8 点的调用被画到前一天，首日这段时间的还会因日期键
+     * 对不上被丢弃（实测 30 天窗口少 613 次，按日合计对不上汇总）。改为把每行时间取回后按本地日分桶。
+     * 行形态为 {@code [createdAt, promptTokens, completionTokens]}；键为 [from, toExclusive) 内的每一天，缺失日补零。
+     */
+    static Map<String, long[]> bucketByLocalDay(List<Object[]> rows, LocalDate from, LocalDate toExclusive) {
+        Map<String, long[]> buckets = new LinkedHashMap<String, long[]>();
+        for (LocalDate day = from; day.isBefore(toExclusive); day = day.plusDays(1)) {
+            buckets.put(day.toString(), new long[3]);
         }
-        if (value instanceof LocalDate) {
-            return value.toString();
+        if (rows == null) {
+            return buckets;
+        }
+        for (Object[] row : rows) {
+            LocalDateTime createdAt = toLocalDateTime(row[0]);
+            long[] slot = createdAt == null ? null : buckets.get(createdAt.toLocalDate().toString());
+            if (slot != null) {
+                slot[0]++;
+                slot[1] += asLong(row[1]);
+                slot[2] += asLong(row[2]);
+            }
+        }
+        return buckets;
+    }
+
+    private static LocalDateTime toLocalDateTime(Object value) {
+        if (value instanceof LocalDateTime) {
+            return (LocalDateTime) value;
+        }
+        if (value instanceof java.sql.Timestamp) {
+            return ((java.sql.Timestamp) value).toLocalDateTime();
         }
         if (value instanceof Date) {
-            return new java.sql.Date(((Date) value).getTime()).toLocalDate().toString();
+            return new java.sql.Timestamp(((Date) value).getTime()).toLocalDateTime();
         }
-        return String.valueOf(value);
+        return null;
     }
 }

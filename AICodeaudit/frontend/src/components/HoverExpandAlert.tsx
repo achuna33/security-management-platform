@@ -11,6 +11,11 @@ interface HoverExpandAlertProps {
   description?: React.ReactNode;
   /** 标题行右侧动作（如「前往」按钮），收起时也保持可点 */
   action?: React.ReactNode;
+  /**
+   * 常驻展开：正文始终可见，不随鼠标移开而收起。
+   * 用于必须被看到的待办列表（如「疑似已修复」待复核）——藏在悬停里的待办等于没有。
+   */
+  pinned?: boolean;
   style?: React.CSSProperties;
   className?: string;
 }
@@ -27,10 +32,12 @@ const HoverExpandAlert: React.FC<HoverExpandAlertProps> = ({
   message,
   description,
   action,
+  pinned = false,
   style,
   className,
 }) => {
   const [expanded, setExpanded] = useState(false);
+  const isOpen = pinned || expanded;
   const bodyRef = useRef<HTMLDivElement>(null);
   const [bodyHeight, setBodyHeight] = useState<number>(0);
 
@@ -65,11 +72,11 @@ const HoverExpandAlert: React.FC<HoverExpandAlertProps> = ({
       className={className}
       style={style}
       tabIndex={0}
-      aria-expanded={expanded}
-      onMouseEnter={expand}
-      onMouseLeave={() => setExpanded(false)}
-      onFocus={expand}
-      onBlur={(e) => {
+      aria-expanded={isOpen}
+      onMouseEnter={pinned ? undefined : expand}
+      onMouseLeave={pinned ? undefined : () => setExpanded(false)}
+      onFocus={pinned ? undefined : expand}
+      onBlur={pinned ? undefined : (e) => {
         if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
           setExpanded(false);
         }
@@ -85,7 +92,7 @@ const HoverExpandAlert: React.FC<HoverExpandAlertProps> = ({
                 style={{
                   flex: 1,
                   minWidth: 0,
-                  whiteSpace: expanded ? 'normal' : 'nowrap',
+                  whiteSpace: isOpen ? 'normal' : 'nowrap',
                   overflow: 'hidden',
                   textOverflow: 'ellipsis',
                 }}
@@ -93,23 +100,25 @@ const HoverExpandAlert: React.FC<HoverExpandAlertProps> = ({
                 {message}
               </span>
               {action}
-              <RightOutlined
-                aria-label={expanded ? '收起' : '悬停展开'}
-                style={{
-                  flexShrink: 0,
-                  fontSize: 12,
-                  color: 'rgba(0, 0, 0, 0.45)',
-                  transform: expanded ? 'rotate(90deg)' : 'rotate(0deg)',
-                  transition: 'transform .2s ease',
-                }}
-              />
+              {pinned ? null : (
+                <RightOutlined
+                  aria-label={isOpen ? '收起' : '悬停展开'}
+                  style={{
+                    flexShrink: 0,
+                    fontSize: 12,
+                    color: 'rgba(0, 0, 0, 0.45)',
+                    transform: isOpen ? 'rotate(90deg)' : 'rotate(0deg)',
+                    transition: 'transform .2s ease',
+                  }}
+                />
+              )}
             </div>
             {description ? (
               <div
                 style={{
-                  maxHeight: expanded ? bodyHeight : 0,
-                  marginTop: expanded ? 8 : 0,
-                  opacity: expanded ? 1 : 0,
+                  maxHeight: isOpen ? bodyHeight : 0,
+                  marginTop: isOpen ? 8 : 0,
+                  opacity: isOpen ? 1 : 0,
                   overflow: 'hidden',
                   transition: 'max-height .25s ease, margin-top .25s ease, opacity .2s ease',
                 }}

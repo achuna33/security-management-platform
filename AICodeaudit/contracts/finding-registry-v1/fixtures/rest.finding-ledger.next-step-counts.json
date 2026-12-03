@@ -1,0 +1,30 @@
+{
+  "groups": {
+    "priority_confirm": 320,
+    "divergent": 41,
+    "needs_human": 180,
+    "pending_notify": 31,
+    "pending_retest": 47,
+    "pending_ai": 96,
+    "pending_reverify": 210,
+    "suspected_fp": 150,
+    "follow_up": 220,
+    "disposed": 900
+  },
+  "reasonBuckets": {
+    "evidence": 90,
+    "supply": 40,
+    "uncertain": 30,
+    "parse": 8,
+    "infra": 12
+  },
+  "scopeTotal": 2195,
+  "openBySeverity": {
+    "CRITICAL": 40,
+    "HIGH": 322,
+    "MEDIUM": 620,
+    "LOW": 1020,
+    "UNKNOWN": 6
+  },
+  "overdue": 18
+}

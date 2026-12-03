@@ -19,7 +19,7 @@ JAVA8_HOME="${JAVA8_HOME:-/Library/Java/JavaVirtualMachines/jdk-1.8.jdk/Contents
 echo "==> [1/5] 打包 backend（JDK8）"
 (cd "$ROOT" && JAVA_HOME="$JAVA8_HOME" mvn -q -pl backend -am -DskipTests clean package)
 
-# 版本随 CalVer 迭代（2026.10-SNAPSHOT...），动态探测产物而非硬编码 jar 名
+# 版本随 CalVer 迭代（2026.11-SNAPSHOT...），动态探测产物而非硬编码 jar 名
 JAR="$(ls -t "$ROOT"/backend/target/code-audit-backend-*.jar 2>/dev/null | head -1)"
 if [ -z "$JAR" ]; then
   echo "!! 打包产物不存在：$ROOT/backend/target/code-audit-backend-*.jar" >&2

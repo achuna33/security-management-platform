@@ -19,12 +19,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.contains;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 
 /**
  * 批量审计动态会话记录器单测：缺陷级消息聚合（思考缓冲 + 工具轨迹入元数据）、
- * 路径级消息不消费缓冲、落库异常不外抛（旁路哲学）。
+ * 路径级消息不消费缓冲、收尾总结消息（batch_summary）、落库异常不外抛（旁路哲学）。
  */
 @ExtendWith(MockitoExtension.class)
 class BatchAuditSessionRecorderTest {
@@ -126,6 +128,55 @@ class BatchAuditSessionRecorderTest {
                     .total(3).processed(2).skippedCount(1).failedCount(0).status("success").build());
             recorder.onError("boom");
         });
+    }
+
+    // ── 收尾总结（batch_summary）：会话最后一条消息，结论来自此前的缺陷级终态 ──────────
+
+    @Test
+    void 批次结束写入总结消息_结论来自此前的缺陷级终态() {
+        session.setProjectId(68L);
+        recorder.onStart("sess", "defect_audit");
+        recorder.onSaved(HitDefectAuditSavedPayload.builder()
+                .defectId(42L).status("saved").aiAuditConclusion("存在漏洞").defect(vuln("SQL 注入")).build());
+        recorder.onSaved(HitDefectAuditSavedPayload.builder()
+                .defectId(43L).status("saved").aiAuditConclusion("不是漏洞").defect(vuln("XSS")).build());
+
+        recorder.onDone(HitDefectAuditBatchResult.builder()
+                .total(2).processed(2).skippedCount(0).failedCount(0).status("done").build());
+
+        ArgumentCaptor<String> contentCap = ArgumentCaptor.forClass(String.class);
+        ArgumentCaptor<String> metaCap = ArgumentCaptor.forClass(String.class);
+        verify(sessionService).persistMessage(eq(session), eq("assistant"),
+                eq(BatchAuditSessionRecorder.CATEGORY_BATCH_SUMMARY),
+                contentCap.capture(), eq(null), eq(null), metaCap.capture());
+        String content = contentCap.getValue();
+        assertTrue(content.startsWith("🏁 批次结束：完成 2 / 跳过 0 / 失败 0 / 总数 2"), content);
+        assertTrue(content.contains("确认 1 · 需复核 0 · 误报 1 · 跳过 0 · 失败 0"), content);
+        assertTrue(content.contains("#42 SQL 注入"), content);
+
+        Map<String, Object> meta = JSON.parseObject(metaCap.getValue());
+        Map<?, ?> summary = (Map<?, ?>) meta.get("summary");
+        assertEquals("batch_summary/1", summary.get("schema"));
+        assertEquals(68L, ((Number) summary.get("projectId")).longValue());
+        Map<?, ?> counts = (Map<?, ?>) summary.get("counts");
+        assertEquals(2, ((Number) counts.get("defectTotal")).intValue());
+        assertEquals(1, ((Number) counts.get("confirmed")).intValue());
+        assertEquals(1, ((Number) counts.get("falsePositive")).intValue());
+
+        // 收尾只留这一条总结，不再另写一行批次结束事件
+        verify(sessionService, never()).persistMessage(eq(session), eq("assistant"), eq("batch_event"),
+                contains("批次结束"), any(), any(), any());
+    }
+
+    @Test
+    void 批次失败只写失败行_不写总结() {
+        recorder.onStart("sess", "defect_audit");
+        recorder.onError("boom");
+
+        verify(sessionService).persistMessage(eq(session), eq("assistant"), eq("batch_event"),
+                contains("批次执行失败"), eq(null), eq(null), eq(null));
+        verify(sessionService, never()).persistMessage(any(), anyString(),
+                eq(BatchAuditSessionRecorder.CATEGORY_BATCH_SUMMARY), any(), any(), any(), any());
     }
 
     private static VulnerabilityDTO vuln(String name) {

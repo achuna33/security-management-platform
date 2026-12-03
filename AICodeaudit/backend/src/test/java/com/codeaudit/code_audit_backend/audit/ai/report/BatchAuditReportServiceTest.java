@@ -197,8 +197,9 @@ class BatchAuditReportServiceTest {
         List<?> defects = (List<?>) report.get("defects");
         assertEquals(1, defects.size());
         Map<?, ?> row = (Map<?, ?>) defects.get(0);
-        // 判定码中文化（不再是「判定码 ANY_PATH_VULNERABLE」）
-        assertEquals("任一路径判定为漏洞", row.get("decision"));
+        // 判定列走统一词表（存在漏洞 / 不是漏洞 / 需人工复核 / 还不确定），不再是「判定码 ANY_PATH_VULNERABLE」
+        assertEquals("存在漏洞", row.get("decision"));
+        assertEquals("存在漏洞", row.get("conclusion"), "结论列不再输出「存在漏洞！」之类的原始文案");
         assertEquals("Entry.run → DocumentBuilder.parse", row.get("path"));
         assertEquals(chainSummary, row.get("chainSummary"));
         // 位置带行号；入口类型与逐路径证据可用
@@ -284,6 +285,76 @@ class BatchAuditReportServiceTest {
         assertEquals("NEEDS_REVIEW", BatchAuditReportService.conclusionBucket("需要人工复核"));
         assertEquals("CONFIRMED", BatchAuditReportService.conclusionBucket("存在漏洞！"));
         assertNull(BatchAuditReportService.conclusionBucket("  "));
+    }
+
+    /**
+     * 明细表「结论 / 判定」两列只用统一词表：存在漏洞 / 不是漏洞 / 需人工复核 / 还不确定 / 未审计。
+     * 裸英文枚举（CONFIRMED、NEEDS_REVIEW…）与「判定码 XXX」都不得出现在列里；识别不了的结论保留原文，不冒充安全。
+     */
+    @Test
+    void defectRowsUseTheUnifiedVerdictVocabularyWithoutBareEnums() {
+        VulnerabilityDTO vulnerable = vuln(1L, "存在漏洞！", "high", "{\"decision\":\"ANY_PATH_VULNERABLE\"}");
+        at(vulnerable, "a");
+        VulnerabilityDTO falsePositive = vuln(2L, "不是漏洞！", "high", "{\"decision\":\"ALL_PATHS_NOT_VULNERABLE\"}");
+        at(falsePositive, "b");
+        VulnerabilityDTO review = vuln(3L, "需要人工复核", "high", "{\"decision\":\"PATH_REVIEW_REQUIRED\"}");
+        at(review, "c");
+        VulnerabilityDTO waiting = vuln(4L, "还不确定～", "high", "{\"decision\":\"WAITING_FOR_PATHS\"}");
+        at(waiting, "d");
+        VulnerabilityDTO exempt = vuln(5L, "不适用（第三方代码豁免）", "low", "{\"decision\":\"ALL_PATHS_NOT_VULNERABLE\"}");
+        at(exempt, "e");
+        VulnerabilityDTO noAggregate = vuln(6L, "vulnerable", "high", null);
+        at(noAggregate, "f");
+        VulnerabilityDTO unrecognised = vuln(7L, "some brand-new verdict", "low", "{\"decision\":\"CONFIRMED\"}");
+        at(unrecognised, "g");
+        when(vulnerabilityService.getVulnerabilitiesByProjectId(7L)).thenReturn(new ArrayList<VulnerabilityDTO>(
+                Arrays.asList(vulnerable, falsePositive, review, waiting, exempt, noAggregate, unrecognised)));
+        when(jdbc.queryForList(anyString(), eq(Object.class.cast(7L)))).thenReturn(new ArrayList<Map<String, Object>>());
+        when(chainStoreService.verdictSummary(org.mockito.ArgumentMatchers.anyLong()))
+                .thenReturn(java.util.Collections.<String, Integer>emptyMap());
+
+        Map<String, Object> report = service.buildReport(7L, false);
+        List<?> defects = (List<?>) report.get("defects");
+
+        Map<Long, Map<?, ?>> rows = new LinkedHashMap<Long, Map<?, ?>>();
+        for (Object item : defects) {
+            Map<?, ?> row = (Map<?, ?>) item;
+            rows.put(((Number) row.get("defectId")).longValue(), row);
+        }
+        assertEquals("存在漏洞", rows.get(1L).get("decision"));
+        assertEquals("存在漏洞", rows.get(1L).get("conclusion"));
+        assertEquals("不是漏洞", rows.get(2L).get("decision"));
+        assertEquals("不是漏洞", rows.get(2L).get("conclusion"));
+        assertEquals("需人工复核", rows.get(3L).get("decision"));
+        assertEquals("需人工复核", rows.get(3L).get("conclusion"));
+        assertEquals("还不确定", rows.get(4L).get("decision"));
+        assertEquals("还不确定", rows.get(4L).get("conclusion"));
+        assertEquals("不是漏洞", rows.get(5L).get("decision"));
+        assertEquals("不是漏洞（第三方代码豁免）", rows.get(5L).get("conclusion"));
+        // 没有聚合 JSON：按模型结论归类，判定列不留空；英文结论也归进词表
+        assertEquals("存在漏洞", rows.get(6L).get("decision"));
+        assertEquals("存在漏洞", rows.get(6L).get("conclusion"));
+        // 未收录的判定码不输出「判定码 XXX」；结论文本归不了类时保留原文，不猜成「不是漏洞」
+        assertEquals("some brand-new verdict", rows.get(7L).get("decision"));
+        assertEquals("some brand-new verdict", rows.get(7L).get("conclusion"));
+
+        String markdown = String.valueOf(service.buildReport(7L, false).get("markdown"));
+        assertFalse(markdown.contains("判定码 "), markdown);
+        assertFalse(markdown.contains("| CONFIRMED |"), markdown);
+        assertFalse(markdown.contains("任一路径判定为漏洞"), markdown);
+        assertTrue(markdown.contains("| 存在漏洞 |"), markdown);
+    }
+
+    @Test
+    void verdictLabelsCoverUnauditedAndClipNothingIntoABareEnum() {
+        assertEquals("未审计", BatchAuditVerdictLabels.conclusionLabel(null));
+        assertEquals("未审计", BatchAuditVerdictLabels.conclusionLabel("  "));
+        assertEquals("未审计", BatchAuditVerdictLabels.decisionLabel(null, null));
+        assertEquals("需人工复核", BatchAuditVerdictLabels.decisionLabel("NEEDS_REVIEW", "存在漏洞！"));
+        assertEquals("还不确定", BatchAuditVerdictLabels.decisionLabel("WAITING_FOR_PATHS", null));
+        // 码未收录：交给结论归类
+        assertEquals("不是漏洞", BatchAuditVerdictLabels.decisionLabel("FIXED", "false positive"));
+        assertEquals("需人工复核", BatchAuditVerdictLabels.conclusionLabel("需要人工复核"));
     }
 
     @Test

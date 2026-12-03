@@ -8,5 +8,6 @@
   "ignoreTypes": [],
   "requireHit": true,
   "baselineRevision": null,
-  "baselineMode": "diff_added_regressed"
+  "baselineMode": "diff_added_regressed",
+  "blockUnverifiedFixed": false
 }

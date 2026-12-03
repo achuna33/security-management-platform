@@ -71,6 +71,8 @@ class VulnOpsFindingSyncServiceTest {
     private VulnNumberAssignService vulnNumberAssignService;
     @Mock
     private ObjectProvider<VulnOpsSystemSyncService> systemSyncServiceProvider;
+    @Mock
+    private ObjectProvider<com.codeaudit.code_audit_backend.integration.vulnops.SastRuleNameSupplier> ruleNameSupplierProvider;
 
     private VulnOpsFindingSyncService service;
 
@@ -87,10 +89,12 @@ class VulnOpsFindingSyncServiceTest {
                 securityAgentFindingRepository,
                 systemRepository,
                 vulnNumberAssignService,
-                systemSyncServiceProvider);
+                systemSyncServiceProvider,
+                ruleNameSupplierProvider);
 
         lenient().when(apiClient.isConfigured()).thenReturn(true);
         lenient().when(systemSyncServiceProvider.getIfAvailable()).thenReturn(null);
+        lenient().when(ruleNameSupplierProvider.getIfAvailable()).thenReturn(null);
         lenient().when(properties.getSyncFindingStatusSet())
                 .thenReturn(FindingSyncEligibility.DEFAULT_SYNC_STATUSES);
         lenient().when(properties.getFindingBatchSize()).thenReturn(200);

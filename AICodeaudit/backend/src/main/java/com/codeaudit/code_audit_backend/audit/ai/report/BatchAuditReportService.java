@@ -376,8 +376,8 @@ public class BatchAuditReportService {
     private static final String SEV_MEDIUM = "medium";
     private static final String SEV_LOW = "low";
 
-    /** 结论三态：确认（存在漏洞）/ 待人工复核 / 误报（不是漏洞）。无法识别返回 null。 */
-    static String conclusionBucket(String conclusion) {
+    /** 结论三态：确认（存在漏洞）/ 待人工复核 / 误报（不是漏洞）。无法识别返回 null。批量审计收尾总结（BatchAuditSummaryBuilder）共用本口径。 */
+    public static String conclusionBucket(String conclusion) {
         if (!StringUtils.hasText(conclusion)) {
             return null;
         }
@@ -407,7 +407,7 @@ public class BatchAuditReportService {
     }
 
     /** 严重度归一：库存英文（high/CRITICAL/…，大小写不一）与中文（高危/严重/…）→ critical/high/medium/low。 */
-    static String severityBucket(String severity) {
+    public static String severityBucket(String severity) {
         if (!StringUtils.hasText(severity)) {
             return null;
         }
@@ -604,9 +604,10 @@ public class BatchAuditReportService {
                     + (StringUtils.hasText(v.getMethodName()) ? "#" + v.getMethodName() : "")
                     + (StringUtils.hasText(v.getLine()) ? ":" + v.getLine() : "");
             row.put("location", clip(location, 100));
-            row.put("conclusion", clip(v.getAiAuditConclusion(), 40));
-            // 聚合 JSON → 判定码中文 + 路径文本
-            String[] digestAndPath = aggregateDigest(v.getAiAuditResult());
+            // 结论用统一词表（存在漏洞 / 不是漏洞 / 需人工复核 / 还不确定），不再输出「存在漏洞！」之类的原始文案
+            row.put("conclusion", clip(BatchAuditVerdictLabels.conclusionLabel(v.getAiAuditConclusion()), 40));
+            // 聚合 JSON → 判定词表 + 路径文本
+            String[] digestAndPath = aggregateDigest(v.getAiAuditResult(), v.getAiAuditConclusion());
             row.put("decision", digestAndPath[0]);
             row.put("path", digestAndPath[1]);
             // 逐路径证据摘录 + 入口类型/框架（污点源/汇点/净化判定依据，展开行与 Markdown 佐证）
@@ -654,19 +655,18 @@ public class BatchAuditReportService {
         return rows;
     }
 
-    /** 聚合 JSON → [判定中文, 路径文本]。解析失败回退空。 */
-    private static String[] aggregateDigest(String aiAuditResult) {
+    /** 聚合 JSON → [判定词表, 路径文本]。判定取聚合判定码，码未收录时按模型结论归类；解析失败回退空。 */
+    private static String[] aggregateDigest(String aiAuditResult, String conclusion) {
         String[] out = {null, null};
         if (!StringUtils.hasText(aiAuditResult)) {
+            // 没有聚合 JSON 也给出判定：按模型结论归类，列里不留空
+            out[0] = BatchAuditVerdictLabels.decisionLabel(null, conclusion);
             return out;
         }
         try {
             JSONObject root = JSON.parseObject(aiAuditResult.trim());
             String decision = root.getString("decision");
-            out[0] = decision != null
-                    ? com.codeaudit.code_audit_backend.audit.ai.crossdefect.CrossDefectContextPrompts
-                            .decisionZhPublic(decision)
-                    : null;
+            out[0] = BatchAuditVerdictLabels.decisionLabel(decision, conclusion);
             StringBuilder path = new StringBuilder();
             List<Object> pathResults = root.getJSONArray("pathResults");
             if (pathResults != null) {

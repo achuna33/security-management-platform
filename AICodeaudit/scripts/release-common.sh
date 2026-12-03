@@ -309,3 +309,32 @@ release_file_sha256() {
     LC_ALL=C LANG=C shasum -a 256 "$_file" | awk '{print $1}'
   fi
 }
+
+# 镜像平台标识（os-arch，如 linux-amd64）：IMAGE_PLATFORM 可覆盖；默认取本机 docker daemon 平台
+release_image_platform() {
+  if [ -n "${IMAGE_PLATFORM:-}" ]; then
+    printf '%s\n' "$IMAGE_PLATFORM"
+    return 0
+  fi
+  if command -v docker >/dev/null 2>&1 && \
+     docker version --format '{{.Server.Os}}-{{.Server.Arch}}' >/dev/null 2>&1; then
+    docker version --format '{{.Server.Os}}-{{.Server.Arch}}'
+  else
+    printf '%s\n' unknown
+  fi
+}
+
+# 发布包敏感文件守卫：包内只允许 *.example 配置，不得出现 .env 实值、License、证书与私钥。
+# 发现即失败，防止把本地凭据打进对外分发的安装包。
+release_forbid_sensitive_files() {
+  _dir="$1"
+  _found="$(find "$_dir" \
+    \( -name '.env' -o \( -name '.env.*' ! -name '.env.example' \) \
+       -o -name '*.lic' -o -name '*.pem' -o -name '*.key' -o -name '*.p12' \
+       -o -name 'id_rsa*' -o -name 'secrets.*' \) -print 2>/dev/null | head -n 20)"
+  if [ -n "$_found" ]; then
+    release_err "发布包内发现敏感文件，已中止打包："
+    printf '%s\n' "$_found" >&2
+    return 1
+  fi
+}

@@ -2,11 +2,11 @@
  * 分析判定（污点引擎 verdict）的统一展示映射，全站颜色语义以此为准。
  *
  * 与后端 FindingVerdict / TaintEvidenceVerdictPolicy 保持一致，改语义时两端同步：
- * - 已证明：污点贯通 sink 危险参数位且证据链完整（无假设源/弱绑定）→ 红（确认漏洞，危险）
- * - 候选：污点到达 sink，但链路含假设污点源或跨跳弱绑定 → 橙（待人工复核）
+ * - 已证明：污点贯通危险操作参数位且证据链完整（无假设源/弱绑定）→ 红（确认漏洞，危险）
+ * - 候选：污点到达危险操作，但链路含假设污点源或跨跳弱绑定 → 橙（待人工复核）
  * - 已净化：污点流被净化函数截断 → 青
- * - 不可达：污点未到达 sink 危险参数位 → 绿（误报/无需处理）
- * - 证据不足：未达 sink 且链路含假设成分 → 灰
+ * - 不可达：污点未到达危险操作参数位 → 绿（误报/无需处理）
+ * - 证据不足：未达危险操作且链路含假设成分 → 灰
  */
 
 export type FindingVerdictKey =
@@ -28,27 +28,27 @@ export const VERDICT_META: Record<FindingVerdictKey, VerdictDisplayMeta> = {
   PROVEN: {
     label: '已证明',
     color: 'red',
-    description: '污点贯通至 sink 危险参数位，证据链完整（无假设源/弱绑定），确认漏洞',
+    description: '污点贯通至危险操作的参数位，证据链完整（无假设源/弱绑定），确认漏洞',
   },
   CANDIDATE: {
     label: '候选',
     color: 'orange',
-    description: '污点到达 sink，但链路含假设污点源或跨跳弱绑定，需人工复核',
+    description: '污点到达危险操作，但链路含假设污点源或跨跳弱绑定，需人工复核',
   },
   SANITIZED: {
     label: '已净化',
     color: 'cyan',
-    description: '污点流在链内被净化函数截断，未进入 sink',
+    description: '污点流在链内被净化函数截断，未到达危险操作',
   },
   NOT_REACHABLE: {
     label: '不可达',
     color: 'green',
-    description: '污点未到达 sink 危险参数位，判定为误报/无需处理',
+    description: '污点未到达危险操作的参数位，判定为误报/无需处理',
   },
   INCONCLUSIVE: {
     label: '证据不足',
     color: 'default',
-    description: '未到达 sink 且链路含假设成分，无法给出结论',
+    description: '未到达危险操作且链路含假设成分，无法给出结论',
   },
 };
 

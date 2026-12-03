@@ -1,7 +1,7 @@
 /**
  * S6/TODO-074：审计计划页——范围定义权移交后的可视化（方案 06 §4.4）。
- * 计划概览（模式/来源分布环图/mandatory 计数/截断标注）+ 单元表（来源/状态/深度/优先级）
- * + INV-1 守门告警 + 信任边界配置入口。空计划/开关关闭显示引导空态。
+ * 计划概览（模式/来源分布环图/必检项计数/截断标注）+ 单元表（来源/状态/深度/优先级）
+ * + 必检项缺口告警 + 信任边界配置入口。空计划/开关关闭显示引导空态。
  */
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
@@ -195,13 +195,13 @@ const AuditPlan: React.FC = () => {
 
   return (
     <div style={{ padding: '0 4px' }}>
-      {/* INV-1 守门告警 */}
+      {/* 必检项缺口告警 */}
       {latestPlan.contractVersion !== 2 && gapText && (
         <Alert
           type="error"
           showIcon
           icon={<SafetyOutlined />}
-          message="审计计划 INV-1 守门未通过"
+          message="审计计划的必检项未全部完成"
           description={gapText}
           style={{ marginBottom: 12 }}
         />
@@ -239,13 +239,13 @@ const AuditPlan: React.FC = () => {
                       <Tag color="orange" style={{ marginLeft: 6 }}>已截断</Tag>
                     )}
                   </Descriptions.Item>
-                  <Descriptions.Item label="mandatory">
+                  <Descriptions.Item label="必检项">
                     <Text strong>{plan.mandatoryCount ?? 0}</Text>
                     {plan.mandatoryMissing != null && plan.mandatoryMissing > 0 && (
-                      <Tag color="red" style={{ marginLeft: 6 }}>缺 {plan.mandatoryMissing}</Tag>
+                      <Tag color="red" style={{ marginLeft: 6 }}>未完成 {plan.mandatoryMissing}</Tag>
                     )}
                   </Descriptions.Item>
-                  <Descriptions.Item label="处置率">
+                  <Descriptions.Item label="必检项完成率">
                     {coverageText(plan.mandatoryDispositionRate)}
                   </Descriptions.Item>
                 </Descriptions>
@@ -309,7 +309,7 @@ const AuditPlan: React.FC = () => {
                 width: '30%',
                 render: (key: string, unit) => (
                   <Space>
-                    {unit.mandatory && <Tag color="red" style={{ margin: 0 }}>★</Tag>}
+                    {unit.mandatory && <Tag color="red" style={{ margin: 0 }} title="必检项">★</Tag>}
                     <Text code style={{ fontSize: 11 }}>{key}</Text>
                   </Space>
                 ),
@@ -487,7 +487,7 @@ const AuditPlan: React.FC = () => {
                 ellipsis: true,
                 render: (key: string, unit) => (
                   <Space>
-                    {unit.mandatory && <Tag color="red" style={{ margin: 0 }}>*</Tag>}
+                    {unit.mandatory && <Tag color="red" style={{ margin: 0 }} title="必检项">*</Tag>}
                     <Text code style={{ fontSize: 11 }}>{key}</Text>
                   </Space>
                 ),

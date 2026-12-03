@@ -58,6 +58,8 @@ public class VulnOpsFindingSyncService {
     private final SystemRepository systemRepository;
     private final VulnNumberAssignService vulnNumberAssignService;
     private final ObjectProvider<VulnOpsSystemSyncService> systemSyncServiceProvider;
+    /** 规则名集合（backend 侧规则目录；缺失时判别退回「只与记录自身字段比对」，TODO-240）。 */
+    private final ObjectProvider<SastRuleNameSupplier> ruleNameSupplierProvider;
 
     public VulnOpsFindingSyncService(
             VulnOpsIntegrationProperties properties,
@@ -70,7 +72,8 @@ public class VulnOpsFindingSyncService {
             SecurityAgentFindingRepository securityAgentFindingRepository,
             SystemRepository systemRepository,
             VulnNumberAssignService vulnNumberAssignService,
-            ObjectProvider<VulnOpsSystemSyncService> systemSyncServiceProvider) {
+            ObjectProvider<VulnOpsSystemSyncService> systemSyncServiceProvider,
+            ObjectProvider<SastRuleNameSupplier> ruleNameSupplierProvider) {
         this.properties = properties;
         this.apiClient = apiClient;
         this.systemMappingRepository = systemMappingRepository;
@@ -82,6 +85,7 @@ public class VulnOpsFindingSyncService {
         this.systemRepository = systemRepository;
         this.vulnNumberAssignService = vulnNumberAssignService;
         this.systemSyncServiceProvider = systemSyncServiceProvider;
+        this.ruleNameSupplierProvider = ruleNameSupplierProvider;
     }
 
     public boolean isConfigured() {
@@ -108,6 +112,8 @@ public class VulnOpsFindingSyncService {
         List<VulnOpsFindingSyncItem> items = new ArrayList<>();
         List<ProjectFinding> eligibleFindings = new ArrayList<>();
         int skipped = 0;
+        // 规则名集合一次取齐（修复建议过滤用），不随台账条数重复读规则目录
+        java.util.Collection<String> ruleNames = resolveRuleNames();
         for (ProjectFinding finding : findings) {
             if (!FindingSyncEligibility.isEligible(finding, allowedStatuses)) {
                 skipped++;
@@ -115,7 +121,7 @@ public class VulnOpsFindingSyncService {
             }
             ProjectFinding assigned = vulnNumberAssignService.ensureAssigned(finding);
             eligibleFindings.add(assigned);
-            items.add(toSyncItem(assigned, project, system, auditTaskId));
+            items.add(toSyncItem(assigned, project, system, auditTaskId, ruleNames));
         }
 
         return syncPreparedFindings(project, system, auditTaskId, findings.size(), skipped, items, eligibleFindings);
@@ -189,7 +195,7 @@ public class VulnOpsFindingSyncService {
 
         ProjectFinding assigned = vulnNumberAssignService.ensureAssigned(persisted);
         List<VulnOpsFindingSyncItem> items = new ArrayList<>();
-        items.add(toSyncItem(assigned, project, system, auditTaskId));
+        items.add(toSyncItem(assigned, project, system, auditTaskId, resolveRuleNames()));
         List<ProjectFinding> eligibleFindings = new ArrayList<>();
         eligibleFindings.add(assigned);
 
@@ -281,7 +287,8 @@ public class VulnOpsFindingSyncService {
         }
         System system = systemRepository.findById(project.getSystemId())
                 .orElseThrow(() -> new IllegalArgumentException("系统不存在: " + project.getSystemId()));
-        VulnOpsFindingSyncItem item = toSyncItem(finding, project, system, finding.getLastSeenTaskId());
+        VulnOpsFindingSyncItem item = toSyncItem(finding, project, system, finding.getLastSeenTaskId(),
+                resolveRuleNames());
         return sha256Hex(JSON.toJSONString(item));
     }
 
@@ -326,21 +333,42 @@ public class VulnOpsFindingSyncService {
             ProjectFinding finding,
             Project project,
             System system,
-            Long auditTaskId) {
+            Long auditTaskId,
+            java.util.Collection<String> ruleNames) {
         if ("sca".equalsIgnoreCase(finding.getKind())) {
             return toScaSyncItem(finding, project, system, auditTaskId);
         }
         if ("agent".equalsIgnoreCase(finding.getKind())) {
-            return toAgentSyncItem(finding, project, system, auditTaskId);
+            return toAgentSyncItem(finding, project, system, auditTaskId, ruleNames);
         }
-        return toSastSyncItem(finding, project, system, auditTaskId);
+        return toSastSyncItem(finding, project, system, auditTaskId, ruleNames);
+    }
+
+    /**
+     * 规则目录的规则名集合（trim 去重）；backend 侧未提供目录或读取失败返回 null——
+     * 判别退回「只与记录自身字段比对」，不阻断通报（TODO-240 修复建议过滤）。
+     */
+    private java.util.Collection<String> resolveRuleNames() {
+        SastRuleNameSupplier supplier = ruleNameSupplierProvider != null
+                ? ruleNameSupplierProvider.getIfAvailable() : null;
+        if (supplier == null) {
+            return null;
+        }
+        try {
+            java.util.Collection<String> names = supplier.ruleNames();
+            return names == null ? null : com.codeaudit.code_audit_backend.finding.FindingFixSuggestion.normalizeRuleNames(names);
+        } catch (Exception ex) {
+            logger.warn("Failed to load SAST rule names for fix suggestion filter: {}", ex.getMessage());
+            return null;
+        }
     }
 
     private VulnOpsFindingSyncItem toAgentSyncItem(
             ProjectFinding finding,
             Project project,
             System system,
-            Long auditTaskId) {
+            Long auditTaskId,
+            java.util.Collection<String> ruleNames) {
         Long taskId = auditTaskId != null ? auditTaskId : finding.getLastSeenTaskId();
         Optional<SecurityAgentFinding> snapshot = resolveAgentSnapshot(finding.getId(), taskId);
 
@@ -367,7 +395,14 @@ public class VulnOpsFindingSyncService {
             item.setType("Security Agent-" + agentFinding.getModule());
             item.setDescription(buildAgentProblemDescription(agentFinding, finding));
             item.setVulContent(buildAgentVulContent(agentFinding, finding));
-            item.setFixSuggestion(agentFinding.getRecommendation());
+            // 修复建议过滤（TODO-240）：占位句（如 playbook 提示语）、与标题相同的文案不算建议
+            item.setFixSuggestion(com.codeaudit.code_audit_backend.finding.FindingFixSuggestion.resolve(
+                    agentFinding.getRecommendation(),
+                    finding.getTitle(),
+                    agentFinding.getTitle(),
+                    agentFinding.getRuleKey(),
+                    ruleNames,
+                    null));
         } else {
             item.setName(firstNonBlank(finding.getTitle(), "Security Agent 发现"));
             item.setType("Security Agent");
@@ -384,7 +419,8 @@ public class VulnOpsFindingSyncService {
             ProjectFinding finding,
             Project project,
             System system,
-            Long auditTaskId) {
+            Long auditTaskId,
+            java.util.Collection<String> ruleNames) {
         Long taskId = auditTaskId != null ? auditTaskId : finding.getLastSeenTaskId();
         Optional<Vulnerability> snapshot = taskId != null
                 ? vulnerabilityRepository.findFirstByFindingIdAndAuditTaskId(finding.getId(), taskId)
@@ -413,13 +449,22 @@ public class VulnOpsFindingSyncService {
             item.setName(firstNonBlank(v.getName(), finding.getTitle(), finding.getKind(), "SAST漏洞"));
             item.setType(v.getType());
             item.setDescription(buildSastProblemDescription(v, finding));
-            item.setVulContent(buildSastVulContent(v, finding));
-            item.setFixSuggestion(v.getRecommendation());
+            // 修复建议过滤（TODO-240）：空值、等于规则名 / 标题 / 漏洞名、4 句占位句都不算建议；
+            // 规则建议无效时回填 AI 审计结果里的 fix_suggestions，再没有就不带（正文第 5 节同样不输出）
+            String fixSuggestion = com.codeaudit.code_audit_backend.finding.FindingFixSuggestion.resolve(
+                    v.getRecommendation(),
+                    finding.getTitle(),
+                    v.getName(),
+                    v.getSlink(),
+                    ruleNames,
+                    v.getAiAuditResult());
+            item.setVulContent(buildSastVulContent(v, finding, fixSuggestion));
+            item.setFixSuggestion(fixSuggestion);
         } else {
             item.setName(firstNonBlank(finding.getTitle(), finding.getKind(), "SAST漏洞"));
             item.setType(finding.getKind());
             item.setDescription(buildSastProblemDescription(null, finding));
-            item.setVulContent(buildSastVulContent(null, finding));
+            item.setVulContent(buildSastVulContent(null, finding, null));
         }
 
         if (StringUtils.hasText(finding.getAiAuditConclusion())) {
@@ -550,8 +595,8 @@ public class VulnOpsFindingSyncService {
         return sb.toString().trim();
     }
 
-    /** 测试过程 / 定位信息 → vuln-ops vulContent */
-    private String buildSastVulContent(Vulnerability snapshot, ProjectFinding finding) {
+    /** 测试过程 / 定位信息 → vuln-ops vulContent；fixSuggestion 是过滤后的修复建议（可回填 AI，null = 没有建议）。 */
+    private String buildSastVulContent(Vulnerability snapshot, ProjectFinding finding, String fixSuggestion) {
         StringBuilder sb = new StringBuilder();
         appendHeading(sb, "漏洞全貌");
         if (snapshot != null) {
@@ -589,9 +634,11 @@ public class VulnOpsFindingSyncService {
                 appendCodeBlock(sb, snapshot.getAiAuditResult(), DETAIL_TEXT_LIMIT);
             }
 
-            if (StringUtils.hasText(snapshot.getRecommendation())) {
+            // 修复建议（TODO-240）：只输出过滤后的建议（规则建议或 AI 回填）；
+            // 规则名 / 占位句不算建议，整节不输出——不拿别的东西冒充修复建议
+            if (StringUtils.hasText(fixSuggestion)) {
                 appendHeading(sb, "5. 修复建议");
-                appendParagraph(sb, snapshot.getRecommendation());
+                appendParagraph(sb, fixSuggestion);
             }
         } else if (StringUtils.hasText(finding.getTitle())) {
             appendParagraph(sb, finding.getTitle());

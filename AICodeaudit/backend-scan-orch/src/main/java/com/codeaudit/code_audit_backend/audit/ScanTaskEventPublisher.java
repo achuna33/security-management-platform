@@ -24,11 +24,17 @@ public class ScanTaskEventPublisher {
 
     /** 发布扫描成功事件；绝不外抛。taskId/projectId 缺失时静默跳过。 */
     public void taskSucceeded(Long taskId, Long projectId) {
+        taskSucceeded(taskId, projectId, null);
+    }
+
+    /** 同上，携带任务触发源（audit_tasks.trigger_source）：监听器据此区分前置扫描与普通扫描。 */
+    public void taskSucceeded(Long taskId, Long projectId, String triggerSource) {
         if (taskId == null || projectId == null) {
             return;
         }
         try {
-            applicationEventPublisher.publishEvent(new ScanTaskSucceededEvent(this, taskId, projectId));
+            applicationEventPublisher.publishEvent(
+                    new ScanTaskSucceededEvent(this, taskId, projectId, triggerSource));
         } catch (Exception ex) {
             log.warn("ScanTaskSucceededEvent 发布失败 taskId={}: {}", taskId, ex.getMessage());
         }

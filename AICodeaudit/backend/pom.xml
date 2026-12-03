@@ -10,7 +10,7 @@
 	</parent>
 	<groupId>com.codeaudit</groupId>
 	<artifactId>code-audit-backend</artifactId>
-	<version>2026.10-SNAPSHOT</version>
+	<version>2026.11-SNAPSHOT</version>
 	<name>code-audit-backend</name>
 	<description>Demo project for Spring Boot</description>
 	<url/>
@@ -194,13 +194,13 @@
 		<dependency>
 			<groupId>com.codeaudit</groupId>
 			<artifactId>code-audit-backend-common</artifactId>
-			<version>2026.10-SNAPSHOT</version>
+			<version>2026.11-SNAPSHOT</version>
 		</dependency>
 		<!-- 微服务改造 M1：扫描编排域模块（平移批次一起，backend 为组装壳，包名不变） -->
 		<dependency>
 			<groupId>com.codeaudit</groupId>
 			<artifactId>code-audit-backend-scan-orch</artifactId>
-			<version>2026.10-SNAPSHOT</version>
+			<version>2026.11-SNAPSHOT</version>
 		</dependency>
 		<!-- 微服务改造 M0：Redis Streams 事件总线（audit.eventbus.enabled 默认关闭） -->
 		<dependency>

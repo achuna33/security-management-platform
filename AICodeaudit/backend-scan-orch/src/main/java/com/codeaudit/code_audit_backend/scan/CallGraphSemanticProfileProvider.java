@@ -34,7 +34,7 @@ public class CallGraphSemanticProfileProvider {
     @Value("${scan.callgraph.reflection.model-version:reflection-model-1}")
     private String reflectionModelVersion;
 
-    @Value("${scan.callgraph.framework-model-version:framework-model-1}")
+    @Value("${scan.callgraph.framework-model-version:framework-model-2}")
     private String frameworkModelVersion;
 
     @Value("${scan.callgraph.classpath-resolver-version:classpath-resolver-1}")

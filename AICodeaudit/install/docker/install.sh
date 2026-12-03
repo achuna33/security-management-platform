@@ -9,6 +9,8 @@ cd "$ROOT_DIR"
 NO_BUILD=0
 STANDALONE=0
 INSTALL_PROFILE=""
+IMAGES_TARBALLS=""
+UPGRADE_FROM=""
 
 usage() {
   cat <<'EOF'
@@ -20,6 +22,11 @@ usage() {
                     standalone  代码审计 + 漏洞运营（别名 platform）
                     full-stack  代码审计 + 漏洞运营
   --standalone    同 --profile standalone（兼容旧参数）
+  --images 路径   导入镜像包后再启动（可重复指定）。镜像版发布包必用：
+                    ./install.sh --images ../aicodeaudit-backend-images-<版本>-linux-amd64.tar.gz
+  --upgrade-from 旧目录
+                  升级：沿用旧版本安装目录的 .env（数据库密码、JWT 密钥、token、引擎开关）。
+                  本目录没有 .env 时才生效；镜像版解压新版本到新目录后应带上此参数
   --no-build      docker compose up -d（不 --build）
   -h, --help      显示帮助
 
@@ -53,12 +60,45 @@ while [ $# -gt 0 ]; do
       INSTALL_PROFILE="$2"
       shift 2
       ;;
+    --images)
+      if [ -z "${2:-}" ]; then
+        echo "未知参数: --images 需要镜像包路径" >&2
+        usage
+        exit 1
+      fi
+      IMAGES_TARBALLS="${IMAGES_TARBALLS:+${IMAGES_TARBALLS}
+}$2"
+      shift 2
+      ;;
+    --upgrade-from)
+      if [ -z "${2:-}" ]; then
+        echo "未知参数: --upgrade-from 需要旧版本安装目录" >&2
+        usage
+        exit 1
+      fi
+      UPGRADE_FROM="$2"
+      shift 2
+      ;;
     -h|--help) usage; exit 0 ;;
     *) echo "未知参数: $1" >&2; usage; exit 1 ;;
   esac
 done
 
 . "$INSTALL_DIR/compose-common.sh"
+
+# --images 可多次指定；按换行分隔保存，路径可含空格
+load_images_tarballs() {
+  [ -n "$IMAGES_TARBALLS" ] || return 0
+  __ifs="$IFS"
+  IFS="
+"
+  # shellcheck disable=SC2086
+  set -- $IMAGES_TARBALLS
+  IFS="$__ifs"
+  for __f in "$@"; do
+    load_images_tarball "$__f"
+  done
+}
 
 if [ -n "$INSTALL_PROFILE" ]; then
   case "$(normalize_compose_mode "$INSTALL_PROFILE")" in
@@ -88,7 +128,25 @@ random_password() {
 ensure_env_file() {
   if [ -f "$ROOT_DIR/.env" ]; then
     info "已存在 .env"
-    return
+    return 0
+  fi
+  # 升级：沿用旧版本目录的 .env。数据库密码、JWT 密钥、各类 token、引擎开关都必须与数据卷一致，
+  # 重新生成会导致 backend 连不上旧数据卷里的数据库。
+  if [ -n "$UPGRADE_FROM" ]; then
+    if [ ! -f "$UPGRADE_FROM/.env" ]; then
+      error "--upgrade-from 指定的目录中没有 .env: $UPGRADE_FROM"
+      exit 1
+    fi
+    cp "$UPGRADE_FROM/.env" "$ROOT_DIR/.env"
+    info "已沿用旧版本目录的 .env: $UPGRADE_FROM/.env"
+    return 0
+  fi
+  # 守卫：本项目已有数据卷却没有 .env（典型的「解压新版本到新目录」）。绝不静默生成新密码。
+  if is_release_layout && release_volume_exists mysql_data; then
+    error "检测到已有安装的数据卷，但本目录没有 .env，已中止（避免生成新密码后连不上旧数据）。"
+    error "升级：./install.sh --upgrade-from <旧版本安装目录> --images <镜像包>"
+    error "全新安装：先备份并删除旧数据卷（docker volume ls | grep mysql_data），或改 .env.example 的 COMPOSE_PROJECT_NAME。"
+    exit 1
   fi
   if [ ! -f "$ROOT_DIR/.env.example" ]; then
     error "缺少 .env.example"
@@ -156,8 +214,16 @@ main() {
   check_docker
   COMPOSE="$(compose_cmd)"
   check_install_prerequisites
+  check_compose_for_release
 
+  # 先确定 .env（新建 / 升级沿用 / 有数据卷却无 .env 时中止），再导入镜像——
+  # 避免在守卫拒绝安装之前就已经导入数 GB 镜像
   ensure_env_file
+
+  if [ -n "$IMAGES_TARBALLS" ]; then
+    load_images_tarballs
+  fi
+
   ensure_compose_mode_env
   detect_existing_install
   rotate_default_passwords
@@ -177,13 +243,14 @@ main() {
 
   info "校验 Compose 配置 ..."
   compose config >/dev/null
+  ensure_release_images_loaded
 
-  if [ "$NO_BUILD" -eq 0 ]; then
+  if [ "$NO_BUILD" -eq 0 ] && ! is_release_layout; then
     info "启动容器（首次可能需数分钟）..."
     compose up -d --build
   else
-    info "使用 --no-build：不重建镜像，仅启动/更新容器"
-    compose up -d
+    info "启动容器（不构建镜像；镜像版使用已导入的预构建镜像）..."
+    compose_up
   fi
 
   info "等待服务就绪..."

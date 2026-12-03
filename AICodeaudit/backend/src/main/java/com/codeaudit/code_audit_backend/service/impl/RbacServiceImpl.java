@@ -154,7 +154,7 @@ public class RbacServiceImpl implements RbacService {
                 .sorted()
                 .collect(Collectors.toList());
 
-        List<String> normalizedMenuKeys = normalizeItems(menuKeys);
+        List<String> normalizedMenuKeys = withoutRetiredMenus(normalizeItems(menuKeys));
         validateMenus(normalizedMenuKeys);
         normalizedMenuKeys = includeParentMenus(normalizedMenuKeys);
         roleMenuRepository.deleteByRoleCode(normalizedRole);
@@ -263,6 +263,17 @@ public class RbacServiceImpl implements RbacService {
         }
     }
 
+    /**
+     * 退役菜单键（{@link RbacDefaults#RETIRED_MENU_KEYS}）不对外下发、也不参与校验：
+     * 菜单行已置为禁用，若照常校验，持有退役前旧授权的角色一保存就会报「菜单不存在或已禁用」。
+     * 旧授权行不删，角色下次保存菜单时按本次提交的键重写，自然清除。
+     */
+    private List<String> withoutRetiredMenus(List<String> menuKeys) {
+        return menuKeys.stream()
+                .filter(menuKey -> !RbacDefaults.RETIRED_MENU_KEYS.contains(menuKey))
+                .collect(Collectors.toList());
+    }
+
     private void validateMenus(List<String> menuKeys) {
         Set<String> allMenus = menuRepository.findByEnabledTrueOrderBySortOrderAscIdAsc().stream()
                 .map(MenuEntity::getMenuKey)
@@ -325,11 +336,11 @@ public class RbacServiceImpl implements RbacService {
                     .sorted()
                     .collect(Collectors.toList());
         } else {
-            menus = roleMenuRepository.findByRoleCode(roleCode)
+            menus = withoutRetiredMenus(roleMenuRepository.findByRoleCode(roleCode)
                     .stream()
                     .map(RoleMenuEntity::getMenuKey)
                     .sorted()
-                    .collect(Collectors.toList());
+                    .collect(Collectors.toList()));
             permissions = rolePermissionRepository.findByRoleCode(roleCode)
                     .stream()
                     .map(RolePermissionEntity::getPermissionCode)

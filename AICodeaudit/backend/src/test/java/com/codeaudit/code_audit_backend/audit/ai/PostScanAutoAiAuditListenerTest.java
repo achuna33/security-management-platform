@@ -22,15 +22,17 @@ import com.codeaudit.code_audit_backend.service.VulnerabilityService;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
- * 扫描成功 → 自动发起 AI 审计监听器单测：四道闸门（全局开关/项目总开关/批次防重/待审非空）
+ * 扫描成功 → 自动发起 AI 审计监听器单测：闸门（全局开关/前置扫描/项目总开关/批次防重/待审非空）
  * 与异常不外抛的行为契约验证。
  */
 @ExtendWith(MockitoExtension.class)
@@ -93,12 +95,12 @@ class PostScanAutoAiAuditListenerTest {
         noActiveJob();
         when(vulnerabilityService.getVulnerabilitiesByProjectId(68L))
                 .thenReturn(Arrays.asList(auditedVuln(1L), unauditedVuln(2L), unauditedVuln(3L)));
-        when(aiAuditBatchJobService.createAndStart(68L, true, false, 0))
+        when(aiAuditBatchJobService.createAndStartOrAttach(68L, true, false, 0, null))
                 .thenReturn(new AiAuditBatchJobService.BatchJobStartResult(9901L, 8801L));
 
         listener.onScanTaskSucceeded(event());
 
-        verify(aiAuditBatchJobService).createAndStart(68L, true, false, 0);
+        verify(aiAuditBatchJobService).createAndStartOrAttach(68L, true, false, 0, null);
     }
 
     @Test
@@ -107,7 +109,7 @@ class PostScanAutoAiAuditListenerTest {
 
         listener.onScanTaskSucceeded(event());
 
-        verify(aiAuditBatchJobService, never()).createAndStart(anyLong(), eq(true), eq(false), eq(0));
+        verify(aiAuditBatchJobService, never()).createAndStartOrAttach(anyLong(), eq(true), eq(false), eq(0), any());
     }
 
     @Test
@@ -116,7 +118,7 @@ class PostScanAutoAiAuditListenerTest {
 
         listener.onScanTaskSucceeded(event());
 
-        verify(aiAuditBatchJobService, never()).createAndStart(anyLong(), eq(true), eq(false), eq(0));
+        verify(aiAuditBatchJobService, never()).createAndStartOrAttach(anyLong(), eq(true), eq(false), eq(0), any());
     }
 
     @Test
@@ -128,7 +130,7 @@ class PostScanAutoAiAuditListenerTest {
 
         listener.onScanTaskSucceeded(event());
 
-        verify(aiAuditBatchJobService, never()).createAndStart(anyLong(), eq(true), eq(false), eq(0));
+        verify(aiAuditBatchJobService, never()).createAndStartOrAttach(anyLong(), eq(true), eq(false), eq(0), any());
     }
 
     @Test
@@ -140,7 +142,7 @@ class PostScanAutoAiAuditListenerTest {
 
         listener.onScanTaskSucceeded(event());
 
-        verify(aiAuditBatchJobService, never()).createAndStart(anyLong(), eq(true), eq(false), eq(0));
+        verify(aiAuditBatchJobService, never()).createAndStartOrAttach(anyLong(), eq(true), eq(false), eq(0), any());
     }
 
     @Test
@@ -150,7 +152,36 @@ class PostScanAutoAiAuditListenerTest {
         listener.onScanTaskSucceeded(event());
 
         verify(projectConfigService, never()).getProjectConfigByProjectId(anyLong());
-        verify(aiAuditBatchJobService, never()).createAndStart(anyLong(), eq(true), eq(false), eq(0));
+        verify(aiAuditBatchJobService, never()).createAndStartOrAttach(anyLong(), eq(true), eq(false), eq(0), any());
+    }
+
+    @Test
+    void 前置扫描成功_批次由发起方显式创建_不自动派发() {
+        // AI 审计工作台「发起批量审计」的前置扫描：发起方会在扫描成功后显式创建批次，
+        // 这里再派发就是同一动作派发两遍（2026-11-27 实证：2 个批量审计 + 2 个巡检会话）
+        listener.onScanTaskSucceeded(new ScanTaskSucceededEvent(this, 323L, 68L,
+                ScanTaskSucceededEvent.TRIGGER_AI_AUDIT_PRESCAN));
+
+        verifyNoInteractions(projectConfigService, vulnerabilityService, auditTaskService,
+                aiAuditBatchJobRepository);
+        verify(aiAuditBatchJobService, never()).createAndStartOrAttach(
+                anyLong(), anyBoolean(), anyBoolean(), anyInt(), any());
+        verify(aiAuditBatchJobService, never()).createAndStartOrAttachWithDefectIds(anyLong(), any(), anyInt());
+    }
+
+    @Test
+    void 普通扫描触发源_照常自动派发() {
+        // triggerSource 非空但不是前置扫描（如扫描页 web-ui）：不得被前置扫描闸门误伤
+        when(projectConfigService.getProjectConfigByProjectId(68L)).thenReturn(config(true));
+        noActiveJob();
+        when(vulnerabilityService.getVulnerabilitiesByProjectId(68L))
+                .thenReturn(Collections.singletonList(unauditedVuln(2L)));
+        when(aiAuditBatchJobService.createAndStartOrAttach(68L, true, false, 0, null))
+                .thenReturn(new AiAuditBatchJobService.BatchJobStartResult(9904L, 8804L));
+
+        listener.onScanTaskSucceeded(new ScanTaskSucceededEvent(this, 323L, 68L, "web-ui"));
+
+        verify(aiAuditBatchJobService).createAndStartOrAttach(68L, true, false, 0, null);
     }
 
     @Test
@@ -159,7 +190,7 @@ class PostScanAutoAiAuditListenerTest {
                 .thenThrow(new IllegalStateException("db down"));
 
         assertDoesNotThrow(() -> listener.onScanTaskSucceeded(event()));
-        verify(aiAuditBatchJobService, never()).createAndStart(anyLong(), eq(true), eq(false), eq(0));
+        verify(aiAuditBatchJobService, never()).createAndStartOrAttach(anyLong(), eq(true), eq(false), eq(0), any());
     }
 
     @Test
@@ -172,15 +203,15 @@ class PostScanAutoAiAuditListenerTest {
         VulnerabilityDTO criticalLow = candidateVuln(3L, "CRITICAL", 0.4D);
         when(vulnerabilityService.getVulnerabilitiesByProjectId(68L))
                 .thenReturn(Arrays.asList(high, criticalHigh, criticalLow, auditedVuln(4L)));
-        when(aiAuditBatchJobService.createAndStartWithDefectIds(eq(68L), any(), eq(0)))
+        when(aiAuditBatchJobService.createAndStartOrAttachWithDefectIds(eq(68L), any(), eq(0)))
                 .thenReturn(new AiAuditBatchJobService.BatchJobStartResult(9902L, 8802L));
 
         listener.onScanTaskSucceeded(event());
 
         // 常规增量批次不派发（阈值口径候选为0）
-        verify(aiAuditBatchJobService, never()).createAndStart(anyLong(), eq(true), eq(false), eq(0));
+        verify(aiAuditBatchJobService, never()).createAndStartOrAttach(anyLong(), eq(true), eq(false), eq(0), any());
         // 兜底批次：按 严重级(CRITICAL 优先) → 置信度降序 → id 升序 取 topN=2
-        verify(aiAuditBatchJobService).createAndStartWithDefectIds(68L, Arrays.asList(2L, 3L), 0);
+        verify(aiAuditBatchJobService).createAndStartOrAttachWithDefectIds(68L, Arrays.asList(2L, 3L), 0);
     }
 
     @Test
@@ -193,8 +224,8 @@ class PostScanAutoAiAuditListenerTest {
 
         listener.onScanTaskSucceeded(event());
 
-        verify(aiAuditBatchJobService, never()).createAndStart(anyLong(), eq(true), eq(false), eq(0));
-        verify(aiAuditBatchJobService, never()).createAndStartWithDefectIds(anyLong(), any(), anyInt());
+        verify(aiAuditBatchJobService, never()).createAndStartOrAttach(anyLong(), eq(true), eq(false), eq(0), any());
+        verify(aiAuditBatchJobService, never()).createAndStartOrAttachWithDefectIds(anyLong(), any(), anyInt());
     }
 
     @Test
@@ -203,13 +234,13 @@ class PostScanAutoAiAuditListenerTest {
         noActiveJob();
         when(vulnerabilityService.getVulnerabilitiesByProjectId(68L))
                 .thenReturn(Arrays.asList(auditedVuln(1L), unauditedVuln(2L)));
-        when(aiAuditBatchJobService.createAndStart(68L, true, false, 0))
+        when(aiAuditBatchJobService.createAndStartOrAttach(68L, true, false, 0, null))
                 .thenReturn(new AiAuditBatchJobService.BatchJobStartResult(9903L, 8803L));
 
         listener.onScanTaskSucceeded(event());
 
-        verify(aiAuditBatchJobService).createAndStart(68L, true, false, 0);
-        verify(aiAuditBatchJobService, never()).createAndStartWithDefectIds(anyLong(), any(), anyInt());
+        verify(aiAuditBatchJobService).createAndStartOrAttach(68L, true, false, 0, null);
+        verify(aiAuditBatchJobService, never()).createAndStartOrAttachWithDefectIds(anyLong(), any(), anyInt());
     }
 
     /** 未审且显式低置信（模拟快速引擎 CANDIDATE 产物），阈值口径下不可入选 */
@@ -245,7 +276,7 @@ class PostScanAutoAiAuditListenerTest {
 
         assertDoesNotThrow(() -> listener.onScanTaskSucceeded(event()));
         // 同步路径绝不创建批次（修复前：立即建 0/0 空转批）
-        verify(aiAuditBatchJobService, never()).createAndStart(anyLong(), org.mockito.ArgumentMatchers.anyBoolean(),
-                org.mockito.ArgumentMatchers.anyBoolean(), anyInt());
+        verify(aiAuditBatchJobService, never()).createAndStartOrAttach(anyLong(), org.mockito.ArgumentMatchers.anyBoolean(),
+                org.mockito.ArgumentMatchers.anyBoolean(), anyInt(), any());
     }
 }

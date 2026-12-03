@@ -45,6 +45,12 @@ export const REFUTE_REASON_LABELS: Record<string, string> = {
 /** 后端 ChainContractMarker 追加进 aiAuditResult 的违规标记 */
 export const CHAIN_VIOLATION_MARKER = '<!--CHAIN_CONTRACT:CHAIN_SUPERSET_VIOLATION';
 
+/** 违规标记计数项 → 用户可读名称（parseViolationMarker 返回的 key） */
+export const CHAIN_VIOLATION_KIND_LABELS: Record<string, string> = {
+  missing: '待处理的调用链',
+  refutedNoEvidence: '否决缺少证据',
+};
+
 export interface ChainEvidenceRefView {
   file?: string | null;
   lineStart?: number | null;

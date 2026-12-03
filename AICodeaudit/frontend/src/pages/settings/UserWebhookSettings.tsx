@@ -33,6 +33,7 @@ import {
   type WebhookEndpointRow,
   type WebhookEventType,
 } from '../../constants/webhookEvents';
+import { webhookUrlValidator } from '../../utils/webhookUrl';
 import { useThemeTokens } from '../../hooks/useThemeTokens';
 
 const { Text } = Typography;
@@ -317,7 +318,7 @@ const UserWebhookSettings: React.FC = () => {
             name="url"
             rules={[
               { required: true, message: '请输入 URL' },
-              { type: 'url', message: '请输入有效的 HTTP(S) 地址' },
+              { validator: webhookUrlValidator },
             ]}
           >
             <Input placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/..." prefix={<ApiOutlined />} />

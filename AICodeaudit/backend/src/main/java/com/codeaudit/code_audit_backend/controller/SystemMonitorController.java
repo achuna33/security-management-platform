@@ -5,6 +5,7 @@ import com.codeaudit.code_audit_backend.engine.EngineRegistryService;
 import com.codeaudit.code_audit_backend.service.ConnectionStatusService;
 import com.sun.management.OperatingSystemMXBean;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -22,6 +23,9 @@ import java.util.Map;
 
 @RestController
 @RequestMapping("/api/system-monitor")
+// TODO-241（运维验收 OPS-30）：运维监控读接口含主机 / 连接 / 引擎 / 告警 / Token 用量等内部信息，
+// 此前无授权声明、落到「登录即可」，普通用户可越过菜单直接读取。与「运维监控」菜单的可见角色对齐。
+@PreAuthorize("hasAnyAuthority('ROLE_SUPER_ADMIN','ROLE_ADMIN')")
 public class SystemMonitorController {
 
     private final ConnectionStatusService connectionStatusService;

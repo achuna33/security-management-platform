@@ -15,7 +15,8 @@ AICodeaudit 有两种部署方式。请先阅读 **[docs/installation.md](../doc
 
 | 脚本 | 用途 |
 |------|------|
-| `./install.sh` | 首次安装（根目录转发） |
+| `./install.sh` | 首次安装（根目录转发）；镜像版发布包加 `--images <镜像包>`，升级加 `--upgrade-from <旧目录>` |
+| `install-engines.sh` | 镜像版：把扫描引擎（八个 worker）接入同版本的后端安装目录，随引擎安装包分发 |
 | `./start.sh` | 日常启动 |
 | `./status.sh` | 状态与健康检查 |
 | `./stop.sh` | 停止容器 |
@@ -52,5 +53,7 @@ sh install/native/install.sh         # macOS
 | Git 克隆开发 | 改 `install/docker/` 或 `install/native/` |
 | 下载 `aicodeaudit-*.tar.gz` | 解压后使用包内 `install/...`（打包拷贝，见 [STRUCTURE.md](STRUCTURE.md)） |
 | 维护者打包 | `sh scripts/pack-all-releases.sh` |
+
+GitHub Release 的 Docker 安装包是**镜像版**：含 `docker-compose.release.yml`，安装脚本据此改为「导入镜像包、不从源码构建」，并区分「后端程序」与「引擎程序」两个包。详见 [docs/docker.md](../docs/docker.md)「镜像版发布包」。
 
 **不要**在 `Releases/dist/` 里直接改安装逻辑。

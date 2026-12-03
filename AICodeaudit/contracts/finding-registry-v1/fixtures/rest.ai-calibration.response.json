@@ -1,0 +1,45 @@
+{
+  "projectId": 7,
+  "windowDays": 30,
+  "minSamples": 30,
+  "overall": {
+    "samples": 58,
+    "agree": 42,
+    "rate": 0.72
+  },
+  "byVerdict": {
+    "vulnerable": {
+      "samples": 40,
+      "agree": 32,
+      "rate": 0.8
+    },
+    "not_vulnerable": {
+      "samples": 18,
+      "agree": 10,
+      "rate": 0.56
+    }
+  },
+  "byType": [
+    {
+      "type": "SQL_INJECTION",
+      "label": "SQL_INJECTION",
+      "samples": 30,
+      "agree": 25,
+      "rate": 0.83
+    },
+    {
+      "type": "XSS",
+      "label": "XSS",
+      "samples": 12,
+      "agree": 6,
+      "rate": 0.5
+    },
+    {
+      "type": "UNKNOWN",
+      "label": "UNKNOWN",
+      "samples": 8,
+      "agree": 3,
+      "rate": null
+    }
+  ]
+}

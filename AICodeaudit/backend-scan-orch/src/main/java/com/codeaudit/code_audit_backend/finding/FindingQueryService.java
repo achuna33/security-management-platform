@@ -31,6 +31,7 @@ public class FindingQueryService {
     private final FindingCommentRepository findingCommentRepository;
     private final FindingActivityLogRepository findingActivityLogRepository;
     private final ProjectService projectService;
+    private final FindingTaskPresenceService presenceService;
 
     public Map<String, Object> listFindings(Long projectId,
                                             String kind,
@@ -113,6 +114,13 @@ public class FindingQueryService {
         dto.setRemark(finding.getRemark());
         dto.setAiAuditResult(finding.getAiAuditResult());
         dto.setAiAuditConclusion(finding.getAiAuditConclusion());
+        // 实体列透出（结果体验重做）：复核码、最近处置元数据、到期时间
+        dto.setReviewReasonCode(finding.getReviewReasonCode());
+        dto.setLastStatusChangedAt(finding.getLastStatusChangedAt());
+        dto.setLastStatusChangedBy(finding.getLastStatusChangedBy());
+        dto.setStatusExpiresAt(finding.getStatusExpiresAt());
+        // AI 结论所基于的任务：解析已加载的 aiAuditResult，不产生额外查询
+        dto.setAiAuditedTaskId(FindingAuditTaskRef.latestAuditedTaskId(finding.getAiAuditResult()));
         dto.setAiSuggestedStatus(finding.getAiSuggestedStatus());
         dto.setFirstSeenTaskId(finding.getFirstSeenTaskId());
         dto.setFirstSeenAt(finding.getFirstSeenAt());
@@ -125,6 +133,22 @@ public class FindingQueryService {
         dto.setAbsentCount(finding.getAbsentCount());
         dto.setFixedCandidateAt(finding.getFixedCandidateAt());
         dto.setVerifiedFixedAt(finding.getVerifiedFixedAt());
+        dto.setAbsenceDismissedAt(finding.getAbsenceDismissedAt());
+        dto.setAbsenceDismissedBy(finding.getAbsenceDismissedBy());
+        if (presenceService != null) {
+            // 待复核列表据此展示「为什么认为它可能已修复」
+            String evidenceCode = FindingTaskPresenceService.text(
+                    presenceService.readMap(finding.getAbsenceEvidence()), "code");
+            dto.setAbsenceEvidenceCode(evidenceCode);
+            dto.setAbsenceEvidenceLabel(FindingAbsenceEvidenceService.Evidence.fromCode(evidenceCode).getLabel());
+        }
+        if (presenceService != null) {
+            // 待复核列表据此显示落点；SCA 行与巡检行的位置快照里没有源码位置，三者为 null
+            Map<String, Object> lastSeenLocation = presenceService.readMap(finding.getLastSeenLocation());
+            dto.setLastSeenFile(FindingTaskPresenceService.text(lastSeenLocation, "file"));
+            dto.setLastSeenLine(FindingTaskPresenceService.text(lastSeenLocation, "line"));
+            dto.setLastSeenMethod(FindingTaskPresenceService.text(lastSeenLocation, "methodName"));
+        }
         dto.setOccurrenceCount(finding.getOccurrenceCount());
         dto.setRegressionCount(finding.getRegressionCount());
         dto.setVulnNo(finding.getVulnNo());

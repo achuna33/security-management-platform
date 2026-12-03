@@ -13,7 +13,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * P0 授权面收口锁定（2026-10 专家复审整改）：
  * SecurityConfig 必须在 URL 层对高危前缀设最低角色——任意 Cypher 透传(SUPER_ADMIN)、
- * 规则/系统/仓库写与项目删除(ADMIN+);CI token 端点不得被角色规则误伤。
+ * 规则/系统写与项目删除(ADMIN+);CI token 端点不得被角色规则误伤。
  */
 class SecurityConfigHardeningTest {
 
@@ -41,7 +41,7 @@ class SecurityConfigHardeningTest {
     @Test
     void ruleAndSystemWritesRequireAdminFloor() {
         for (String path : new String[]{"/api/systems/**", "/api/sast-rules/**",
-                "/api/repositories/**", "/api/codeql-rules/**", "/api/component-ignore-rules/**"}) {
+                "/api/codeql-rules/**", "/api/component-ignore-rules/**"}) {
             assertTrue(SOURCE.contains("\"" + path + "\""), "收口规则必须覆盖: " + path);
         }
         int idx = SOURCE.indexOf("/api/sast-rules/**");

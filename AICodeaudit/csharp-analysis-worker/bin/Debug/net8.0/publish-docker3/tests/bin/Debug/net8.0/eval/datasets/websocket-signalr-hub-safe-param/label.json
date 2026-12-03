@@ -1,8 +1,0 @@
-{
-  "sampleId": "websocket-signalr-hub-safe-param",
-  "countsTowardMetrics": false,
-  "category": "websocket",
-  "vulnerable": false,
-  "expectedFinding": "",
-  "generatedBy": "csharp-generate-datasets@v1"
-}

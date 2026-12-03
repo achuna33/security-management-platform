@@ -14,6 +14,7 @@ import org.springframework.stereotype.Component;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 
 /**
  * 告警评估调度（方案 §3）：照 EngineRegistrySweeper 模式——开关短路、吞异常保活。
@@ -87,6 +88,34 @@ public class AlertScheduler {
         run(AlertRecord.RULE_CODESTORE_IMPORT_FAILED, properties.getCodestoreImport().isEnabled(),
                 () -> stateMachine.submitBatch(AlertRecord.RULE_CODESTORE_IMPORT_FAILED,
                         codestoreImportFailedRule.collect()));
+    }
+
+    /**
+     * 一次性信号过期（TODO-241 / OPS-03）：supply_gap_file_present 由审计编排直接写成触发中，
+     * 没有规则负责恢复，此前会永远计入「触发中」。超过 oneShotTtlMinutes 仍未恢复的自动转为已恢复
+     * （缺口仍在时编排会按小时重新触发一条，不会因此漏报）。
+     */
+    @Scheduled(fixedDelayString = "${ops.alert.one-shot-expire-interval-ms:300000}")
+    public void expireOneShotSignals() {
+        int ttlMinutes = properties.getOneShotTtlMinutes();
+        if (!properties.isEnabled() || ttlMinutes <= 0) {
+            return;
+        }
+        try {
+            Instant cutoff = clock.instant().minus(Duration.ofMinutes(ttlMinutes));
+            List<AlertRecord> stale = recordRepository.findByRuleKeyAndStatusAndFirstTriggeredAtBefore(
+                    AlertRecord.RULE_SUPPLY_GAP_FILE_PRESENT, AlertRecord.STATUS_FIRING, cutoff);
+            int expired = 0;
+            for (AlertRecord record : stale) {
+                expired += recordRepository.markResolvedIfStillFiring(record.getId(), clock.instant());
+            }
+            if (expired > 0) {
+                log.info("alert one-shot signals expired rule={} count={}",
+                        AlertRecord.RULE_SUPPLY_GAP_FILE_PRESENT, expired);
+            }
+        } catch (Exception e) {
+            log.warn("alert one-shot expire failed: {}", e.getMessage());
+        }
     }
 
     @Scheduled(cron = "${ops.alert.cleanup-cron:0 40 3 * * *}")

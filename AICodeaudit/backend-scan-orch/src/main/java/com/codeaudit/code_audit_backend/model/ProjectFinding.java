@@ -95,6 +95,24 @@ public class ProjectFinding {
     @Column(name = "last_seen_branch", length = 255)
     private String lastSeenBranch;
 
+    /** 最近一次被报出时的位置快照（JSON）：台账不随发现行删除，修复证据分级据此定位落点（TODO-235） */
+    @Column(name = "last_seen_location", columnDefinition = "TEXT")
+    private String lastSeenLocation;
+
+    /** 最近一次缺席的证据（JSON：code/strength/absentTaskId/referenceTaskId/gradedAt），TODO-235 */
+    @Column(name = "absence_evidence", columnDefinition = "TEXT")
+    private String absenceEvidence;
+
+    /** 人工驳回「疑似已修复」的时间/操作人/当时的证据等级：之后只有证据升级才重新进入待复核 */
+    @Column(name = "absence_dismissed_at")
+    private LocalDateTime absenceDismissedAt;
+
+    @Column(name = "absence_dismissed_by", length = 64)
+    private String absenceDismissedBy;
+
+    @Column(name = "absence_dismissed_evidence", length = 32)
+    private String absenceDismissedEvidence;
+
     @Column(name = "last_absent_task_id")
     private Long lastAbsentTaskId;
 

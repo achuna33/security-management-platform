@@ -1,0 +1,112 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "contracts/finding-registry-v1/schema/ai-calibration-response.schema.json",
+  "title": "GET /api/projects/{projectId}/ai-calibration 响应 v1",
+  "description": "AI 结论与人工结论的一致比例（TODO-240 结果体验 v2 §6.3）。人工结论本身可能有误，只叫一致率，不叫准确率。只统计「AI 结论早于人工处置」的样本：AI 结论经 NextStepResolver.aiVerdictOf 归一只取 vulnerable / not_vulnerable；AI 审计时间取审计路径行的最后更新时间（不在 SQL 读 ai_audit_result）；人工结论时间 = 处置流水第一条 status_change（after.status ∈ confirmed/false_positive/ignored/risk_accepted/fixed）或 auto_close_confirm；ignored / risk_accepted 不是真伪判断，不计样本。样本 < minSamples 时 rate 为 null。来源:AiCalibrationService。",
+  "type": "object",
+  "required": [
+    "projectId",
+    "windowDays",
+    "minSamples",
+    "overall",
+    "byVerdict",
+    "byType"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "projectId": {
+      "type": "integer"
+    },
+    "windowDays": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "minSamples": {
+      "type": "integer",
+      "const": 30
+    },
+    "overall": {
+      "$ref": "#/definitions/bucket"
+    },
+    "byVerdict": {
+      "type": "object",
+      "required": [
+        "vulnerable",
+        "not_vulnerable"
+      ],
+      "properties": {
+        "vulnerable": {
+          "$ref": "#/definitions/bucket"
+        },
+        "not_vulnerable": {
+          "$ref": "#/definitions/bucket"
+        }
+      }
+    },
+    "byType": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "type",
+          "samples",
+          "agree",
+          "rate"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "漏洞类型码（代表快照行 / 标题解析）；取不到 UNKNOWN"
+          },
+          "label": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "samples": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "agree": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "rate": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "与人工一致的比例（0–1）；samples < minSamples 为 null"
+          }
+        }
+      }
+    }
+  },
+  "definitions": {
+    "bucket": {
+      "type": "object",
+      "required": [
+        "samples",
+        "agree",
+        "rate"
+      ],
+      "properties": {
+        "samples": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "agree": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "rate": {
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      }
+    }
+  }
+}

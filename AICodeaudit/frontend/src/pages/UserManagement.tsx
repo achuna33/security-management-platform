@@ -430,14 +430,23 @@ const UserManagement: React.FC<UserManagementProps> = ({ embedded = false, view 
                 编辑
               </Button>
               {user.status === 'active' ? (
-                <Button
-                  icon={<LockOutlined />}
-                  size="small"
-                  disabled={!hasPermission('user:status')}
-                  onClick={() => handleDeactivate(user.id)}
+                // TODO-241（运维验收 OPS-27）：禁用是即刻生效的状态变更，先确认并说明影响
+                <Popconfirm
+                  title={`禁用账号「${user.username}」？`}
+                  description="禁用后该账号立即无法登录，已登录的会话也会失效；之后可再激活。"
+                  okText="禁用"
+                  okButtonProps={{ danger: true }}
+                  cancelText="取消"
+                  onConfirm={() => handleDeactivate(user.id)}
                 >
-                  禁用
-                </Button>
+                  <Button
+                    icon={<LockOutlined />}
+                    size="small"
+                    disabled={!hasPermission('user:status')}
+                  >
+                    禁用
+                  </Button>
+                </Popconfirm>
               ) : (
                 <Button
                   icon={<UnlockOutlined />}
@@ -450,7 +459,9 @@ const UserManagement: React.FC<UserManagementProps> = ({ embedded = false, view 
               )}
               {hasPermission('user:delete') && (
                 <Popconfirm
-                  title="确定要删除这个用户吗？"
+                  title={`删除用户「${user.username}」？`}
+                  description="删除后不可恢复，该账号无法再登录。"
+                  okButtonProps={{ danger: true }}
                   onConfirm={() => handleDelete(user.id)}
                   okText="确定"
                   cancelText="取消"

@@ -34,12 +34,39 @@ export const WEBHOOK_EVENT_OPTIONS = [
 
 export type WebhookEventType = (typeof WEBHOOK_EVENT_OPTIONS)[number]['value'];
 
+/**
+ * 运维告警事件（TODO-241 / OPS-06）：后端 AlertWebhookNotifier 会派发这两类事件，
+ * 但此前界面的事件目录里没有，经界面创建的端点永远订阅不到告警。
+ * 告警不归属项目、含引擎实例等内部运行信息，只开放给系统级端点，不在个人 Webhook 里提供。
+ */
+export const WEBHOOK_OPS_EVENT_OPTIONS = [
+  {
+    value: 'ops.alert.triggered',
+    label: '告警触发',
+    description: '运维告警触发，以及持续未恢复时的重复通知（引擎离线、队列积压、降级率超标、补码内容库导入失败等）',
+    color: 'volcano',
+  },
+  {
+    value: 'ops.alert.resolved',
+    label: '告警恢复',
+    description: '运维告警恢复正常',
+    color: 'green',
+  },
+] as const;
+
+export type WebhookOpsEventType = (typeof WEBHOOK_OPS_EVENT_OPTIONS)[number]['value'];
+
+/** 系统级端点（平台设置 → Webhook 通知）可选的全部事件 = 扫描类 + 运维告警类。 */
+export const WEBHOOK_SYSTEM_EVENT_OPTIONS = [...WEBHOOK_EVENT_OPTIONS, ...WEBHOOK_OPS_EVENT_OPTIONS] as const;
+
+export type WebhookSystemEventType = (typeof WEBHOOK_SYSTEM_EVENT_OPTIONS)[number]['value'];
+
 export interface WebhookEndpointRow {
   id: number;
   name: string;
   url: string;
   enabled: boolean;
-  events: WebhookEventType[];
+  events: Array<WebhookEventType | WebhookOpsEventType>;
   projectId?: number | null;
   secretMasked?: string;
   lastDeliveryAt?: string;

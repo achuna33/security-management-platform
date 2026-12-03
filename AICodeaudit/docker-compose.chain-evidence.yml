@@ -5,7 +5,7 @@
 services:
   backend:
     volumes:
-      - ./backend/target/code-audit-backend-2026.10-SNAPSHOT.jar:/app/app.jar:ro
+      - ./backend/target/code-audit-backend-2026.11-SNAPSHOT.jar:/app/app.jar:ro
     environment:
       JAVA_OPTS: >-
         -XX:+UseG1GC -XX:MaxGCPauseMillis=200 -XX:+ParallelRefProcEnabled

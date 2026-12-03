@@ -1,339 +1,191 @@
-# GitHub Releases 发布与双安装版设计方案
+# GitHub Releases 发布设计（后端程序 / 引擎程序）
 
-> **历史说明（2026-10）**：Dify 已从运行时、安装与打包链中拆除。本文档中涉及 Dify 的内容（源码拉取、离线包、中间件）均为历史设计；**当前发布物不再包含任何 Dify 相关产物**。AI 模型在后台「设置 → 模型与密钥」配置，由自建 Agent 直连模型供应商。
+> **历史说明（2026-10）**：Dify 已从运行时、安装与打包链中拆除。本文档不涉及任何 Dify 产物。AI 模型在后台「设置 → 模型与密钥」配置，由自建 Agent 直连模型供应商。
 
-## 1. 目标
+## 1. 目标与原则
 
-| 目标 | 说明 |
+| 原则 | 说明 |
 |------|------|
-| **制品上 Releases** | 用户从 [GitHub Releases](https://docs.github.com/en/repositories/releasing-projects-on-github) 下载，无需克隆全仓库即可部署 |
-| **Docker 安装版** | 一条命令拉起 Compose（前端 + backend + MySQL + Neo4j + worker），依赖宿主机 Docker |
-| **非 Docker 安装版** | JAR + 前端静态资源 + 文档，本机 JDK / MySQL / Neo4j |
-| **版本可追溯** | Tag ↔ 构建提交 ↔ 附件 SHA256 ↔ Release Notes |
+| **制品上 Releases** | 用户从 GitHub Releases 下载安装包即可部署，无需克隆仓库；仓库为私有，下载需登录 |
+| **两类交付物** | 「后端程序」与「引擎程序」分成两组资产，可分别下载、分别安装 |
+| **同一 tag、同一 Release、同版本号** | 后端与引擎之间没有运行时兼容门禁，**不设独立版本线**（原因见下） |
+| **镜像随 Release 分发** | `docker save` 导出的镜像包作为附件；安装只 `docker load`，不依赖仓库、不访问外网 |
+| **版本可追溯** | Tag ↔ 构建提交 ↔ `SHA256SUMS` ↔ `MANIFEST.txt` ↔ CHANGELOG 小节 |
 
-不在 Releases 中打包的内容（保持现有策略）：
+**为什么后端与引擎必须同版本号**：规则包是按任务内联下发给 worker 的，`contractVersion` / `engineVersion` 只在注册表里记录、从不比对。后端和引擎各自发版时，错配会静默发生——引擎照常接单，结果不对也没有告警。因此两类制品从同一个 tag 构建，引擎安装脚本在安装期校验后端目录的 `MANIFEST.txt` 版本与引擎包一致，不一致即中止（`--force` 可跳过，不推荐）。
 
-- **历史**：Dify 全量源码 / 离线包 / 中间件 —— 2026-10 起已从运行时与打包链拆除，发布物不再包含
-- CodeQL CLI zip、`tools/codeql/`（见 `third-party/` 与安装文档）
-- License 私钥、`.env` 真实密码
+**为什么不推 GHCR**：私有仓库的 GHCR 镜像拉取需要每个安装点配置 PAT；目标环境多为无外网内网。镜像 tar.gz 作为 Release 附件同时满足联网与离线两种场景。GHCR 作为后续可选项（见 §10）。
 
----
+**不打包进 Release 的内容**：
 
-## 2. 总体架构
+- **CodeQL CLI**：GitHub CodeQL Terms 只允许用于开源、研究与演示代码库，本项目为商业授权场景。引擎包内的 `scripts/install-codeql.sh` 供用户自行获取。
+- License 私钥、`.env` 真实密码（打包脚本有敏感文件守卫）。
 
-```mermaid
-flowchart LR
-  subgraph ci [CI 发布流水线]
-    Tag[Git tag vX.Y.Z]
-    BuildNative[build-native 制品]
-    BuildDocker[build-docker 制品]
-    BuildImages[可选: push GHCR 镜像]
-    Upload[上传到 GitHub Release]
-  end
-
-  subgraph gh [GitHub Release vX.Y.Z]
-    N[native tarball]
-    D[docker tarball]
-    I[backend/frontend 镜像]
-    Notes[Release Notes]
-  end
-
-  subgraph users [用户]
-    U1[非 Docker 用户]
-    U2[Docker 用户]
-  end
-
-  Tag --> BuildNative --> N
-  Tag --> BuildDocker --> D
-  Tag --> BuildImages --> I
-  N --> Upload
-  D --> Upload
-  I --> Upload
-  Upload --> gh
-  N --> U1
-  D --> U2
-  I --> U2
-```
-
-**原则**：源码仓库继续开发；**Releases 只放可部署制品 + 安装脚本子集**；安装文档在 Release Notes 中链接到 `docs/installation.md`（或制品内 `INSTALL.md`）。
-
----
-
-## 3. 版本与 Tag 规范
+## 2. 版本与 tag
 
 | 项 | 规范 |
 |----|------|
-| Git Tag | `vMAJOR.MINOR.PATCH`（如 `v1.0.0`），与 [SemVer](https://semver.org/) 对齐 |
-| Maven / 制品版本 | 发布前将 `backend/pom.xml` 中 `<version>` 从 `0.0.1-SNAPSHOT` 改为 `1.0.0`（去掉 `-SNAPSHOT`） |
-| Release 目录名 | 与 Tag 一致：`1.0.0`（无 `v` 前缀）或 `v1.0.0`（二选一，建议 **附件名用 `1.0.0`，Tag 用 `v1.0.0`**） |
-| 预发布 | `v1.0.0-rc.1` + GitHub **pre-release** 勾选 |
+| Git tag | `vYYYY.MM`，月内补丁 `vYYYY.MM.N`；预发布 `vYYYY.MM-rc.N`（日历版本，见 `CONTRIBUTING.md`） |
+| Maven / 前端基线 | Maven `YYYY.MM-SNAPSHOT`，前端 `YYYY.MM.0`，由 `scripts/release-monthly.sh` 统一升位 |
+| 制品版本 | 取自 tag（去掉 `v`），与 Maven 的 `-SNAPSHOT` 基线**年月必须一致**（`build-release.sh` 的版本守卫） |
+| Release 名称 | `AICodeaudit v<版本>` |
 
-本地 `Releases/<version>/` 与 CI 输出目录结构保持一致，便于对照。
+## 3. Release 资产清单
 
----
+**后端程序**
 
-## 4. Release 附件清单（建议）
+| 附件 | 说明 | 典型大小 |
+|------|------|----------|
+| `aicodeaudit-docker-<v>.tar.gz` | Docker 后端安装包：安装脚本 + 全部 compose 文件 + 文档 | < 1 MB |
+| `aicodeaudit-backend-images-<v>-<os>-<arch>.tar.gz` | 后端镜像包：backend、frontend、frontend-integrated、security-agent-verifier、vuln-ops-backend、vuln-ops-frontend、MySQL、Neo4j、MinIO、Redis | ~1 GB |
+| `aicodeaudit-native-<v>.tar.gz` | 非 Docker 安装包：JAR + 前端静态资源 + 裸机安装脚本 | ~100 MB |
+| `aicodeaudit-backend-<v>.jar` | 单独后端 JAR（仅升级后端） | ~100 MB |
 
-每个正式版本 **vX.Y.Z** 发布以下资产（命名示例）：
+**引擎程序**
 
-| 附件 | 安装版 | 内容 | 典型大小 |
-|------|--------|------|----------|
-| `aicodeaudit-native-X.Y.Z.tar.gz` | **非 Docker** | 见 §5 | ~70–100 MB |
-| `aicodeaudit-native-X.Y.Z.tar.gz.sha256` | 非 Docker | 校验和 | 极小 |
-| `aicodeaudit-docker-X.Y.Z.tar.gz` | **Docker** | 见 §6（JAR + 前端 dist，无源码） | ~65–80 MB（无镜像） |
-| `aicodeaudit-docker-X.Y.Z.tar.gz.sha256` | Docker | 校验和 | 极小 |
-| `aicodeaudit-backend-X.Y.Z.jar` | 可选 | 单独 JAR，方便只升级后端 | ~64 MB |
-| `aicodeaudit-frontend-X.Y.Z.tar.gz` | 可选 | 仅静态前端 | ~3 MB |
+| 附件 | 说明 | 典型大小 |
+|------|------|----------|
+| `aicodeaudit-engines-docker-<v>.tar.gz` | Docker 引擎安装包：`install-engines.sh` + 说明 | < 1 MB |
+| `aicodeaudit-engines-images-<v>-<os>-<arch>.tar.gz` | 引擎镜像包：Java、Go、AI 技能、PHP、Node、C#、Python、C++ 八个 worker | ~800 MB |
+| `aicodeaudit-engines-dist-<v>.tar.gz` | engine-dist 分发包：`<ENGINE>-<v>.tar.gz` × 8 + `index.json`，供产品内「引擎安装命令」使用 | ~100 MB |
 
-**Phase 2（推荐生产 Docker）** 增加容器镜像，不强制打进 tar：
+每个附件配 `.sha256`，另有汇总的 `SHA256SUMS`。镜像包单独成文件是因为 GitHub 单个附件上限 2 GiB。表中大小与 §7 的耗时均为估算，首次 rc 发布后按实测修订。
 
-| 镜像 | 说明 |
+## 4. Docker 镜像版设计
+
+### 4.1 release 叠加层
+
+源码仓库的 compose 文件（`docker-compose*.yml`）保持 `build:` 不变，仍是开发流程的唯一来源。发布包**原样携带**这些文件，另加一组只在发布包里生效的叠加层：
+
+| 文件 | 作用 |
 |------|------|
-| `ghcr.io/<org>/aicodeaudit-backend:X.Y.Z` | 后端 |
-| `ghcr.io/<org>/aicodeaudit-frontend:X.Y.Z` | 前端（nginx 托管静态 + 反代） |
+| `docker-compose.release.yml` | 把全部应用服务的 `build:` 置空（`!reset`）并指定 `image: aicodeaudit/<服务>:${AICODEAUDIT_VERSION}`；三个常驻 worker（java-analysis / ai-audit / go-analysis）各挂一个 profile（`engine-java` / `engine-ai` / `engine-go`）；`backend.depends_on` 改写为只依赖 mysql、neo4j、security-agent-verifier；MinIO 固定版本 |
+| `docker-compose.release.vuln-ops.yml` | standalone / full-stack 剖面：漏洞运营两个镜像、前端切到集成版镜像、补回对 vuln-ops-backend 的依赖 |
+| `docker-compose.release.{php,node,csharp,python,cpp}-deep.yml` | 各 overlay 引擎的 `build:` → 镜像 |
 
-GitHub 自动生成的 *Source code (zip/tar)* 保留，不作为主推安装包。
+`install/docker/compose-common.sh` 检测到 `docker-compose.release.yml` 即进入 **release 模式**：按剖面自动追加这些文件，`up` 固定 `--no-build --pull never`，启动前校验当前剖面所需镜像全部已在本机。源码仓库没有这些叠加层，开发行为不变。需要 Docker Compose >= 2.24.0（`!reset` / `!override` 标签）。
 
----
-
-## 5. 非 Docker 安装版（Native）制品设计
-
-### 5.1 包内目录结构
-
-解压 `aicodeaudit-native-1.0.0.tar.gz` 后：
-
-```
-aicodeaudit-native-1.0.0/
-├── INSTALL.md                 # 本版快速安装（链到非 Docker 文档要点）
-├── MANIFEST.txt               # version / git_commit / built_at
-├── backend/
-│   ├── code-audit-backend.jar
-│   └── RUN.md
-├── frontend/                  # Vite dist 全量
-│   ├── index.html
-│   └── assets/
-├── config/
-│   ├── application.properties.example   # 生产外部配置模板
-│   └── env.example                      # MYSQL_PASSWORD、NEO4J_PASSWORD、JWT_SECRET 等
-└── install/native/
-    ├── check-prereqs.sh
-    └── setup-local.sh         # 可选：生成配置说明
-```
-
-### 5.2 用户安装路径
+### 4.2 安装流程
 
 ```text
-1. 安装 JDK 8、MySQL、Neo4j
-2. 解压 native 包
-3. 复制 config/env.example → 环境变量或 application 覆盖
-4. java -jar backend/code-audit-backend.jar
-5. nginx root → frontend/；/api → :8082
+后端：解压 aicodeaudit-docker-<v>.tar.gz
+      → ./install.sh --images ../aicodeaudit-backend-images-<v>-<平台>.tar.gz
+        生成 .env（随机密码 / 密钥 / token）→ docker load → compose up -d → 等待就绪
+
+引擎：解压 aicodeaudit-engines-docker-<v>.tar.gz
+      → ./install.sh --images ../aicodeaudit-engines-images-<v>-<平台>.tar.gz
+        校验后端版本一致 → docker load → 写 .env（COMPOSE_PROFILES / COMPOSE_OVERLAYS）
+        → 调用后端目录 start.sh（backend 因环境变量变化被重建，worker 启动）
 ```
 
-与现有 [install-native.md](install-native.md)、[Releases/README.md](../Releases/README.md) 一致；**制品内 `INSTALL.md` 写「下载版」最短路径**。
+`./一键启动.sh` 在镜像版下会自动查找同级目录中同版本的后端镜像包。
 
-### 5.3 构建来源
+### 4.3 升级与数据卷
 
-- 已有：`scripts/build-release.sh` → `Releases/<version>/`
-- 发布脚本扩展：`scripts/pack-native-release.sh` 将上述目录打 tar.gz 并写 `.sha256`
+发布包目录名带版本号。compose 默认用目录名作项目名，这样每个版本都会得到一套**全新的数据卷**，升级后等同于空库。因此发布包的 `.env.example` 注入固定的 `COMPOSE_PROJECT_NAME=aicodeaudit-release`（打包时注入，源码仓库不受影响），跨版本共用同一项目与数据卷。
 
----
+升级：解压新版本到新目录，执行 `./install.sh --upgrade-from <旧目录> --images <新镜像包>`，沿用旧目录的 `.env`。**新目录没有 `.env` 而旧数据卷还在时，安装直接拒绝**，不会静默生成对不上数据库的新密码。从固定项目名之前的旧安装升级，需手工迁移数据卷。
 
-## 6. Docker 安装版制品设计
+### 4.4 后端镜像的工具链
 
-Docker 版 Releases **不强制包含 JAR/前端 dist**（镜像或现场 build 二选一）。
+发布镜像 `docker/backend.Dockerfile.release` 只 COPY 预构建 JAR，但运行期工具链与现网生产镜像 `backend.Dockerfile.standalone` 保持一致（python3、php-cli、Node 20、Go 1.22、Composer、运行期 Maven 与 Maven 配置）。少任何一项，依赖该工具的功能（「依赖拉取」开关、Python AST、技能脚本钩子）都会在发布版降级。
 
-### 6.1 方案 A（Phase 1，与现网一致）：源码 + Compose + 安装脚本
+前端镜像有两个 tag：`aicodeaudit/frontend`（core，不含漏洞运营反代）与 `aicodeaudit/frontend-integrated`（standalone / full-stack）。
 
-`aicodeaudit-docker-1.0.0.tar.gz` 内容（**不含 backend/frontend 源码**）：
+MinIO 在源码 compose 中跟随 `latest`；发布流程用 `scripts/resolve-minio-image.sh` 解析出发行 tag 并重打固定引用，写入发布包的 `MANIFEST.txt`，安装时注入。
 
-```
-aicodeaudit-docker-1.0.0/
-├── INSTALL.md
-├── MANIFEST.txt
-├── artifacts/
-│   ├── backend/code-audit-backend.jar
-│   └── frontend/              # Vite 构建产物
-├── docker-compose.yml         # 已指向 docker/*.Dockerfile.release
-├── docker-compose.standalone.yml
-├── .env.example
-├── install.sh / start.sh / …
-├── install/docker/
-├── docker/
-│   ├── backend.Dockerfile.release
-│   ├── frontend.Dockerfile.release
-│   ├── backend/entrypoint.sh
-│   └── nginx/default.conf
-├── scripts/install-codeql.sh
-├── third-party/  tools/        # 卷挂载占位
-└── docs/
-```
+## 5. 非 Docker 版
 
-用户流程：
+`aicodeaudit-native-<v>.tar.gz` 沿用原有设计（JAR + 静态前端 + `install/native/`）。
+
+`aicodeaudit-engines-dist-<v>.tar.gz` 把包内 `engine-dist/` 放入后端的 `engine.install.dist-dir`（Docker 部署：`docker cp engine-dist/. <backend 容器>:/app/engine-dist/`），之后在产品「运维监控 → 扫描引擎」生成安装命令。engine-dist **不含运行时**：目标容器需已有对应运行时（JDK 17、PHP 8+、Node 18+、.NET 8、Python），各引擎的预检命令见包内 `engine-manifest.json`。
+
+## 6. 构建与打包脚本
+
+| 脚本（`AICodeaudit/scripts/`） | 产出 |
+|------|------|
+| `build-release.sh` | 经聚合 pom 构建（`-pl backend -am`，干净机器无需预先 install 兄弟模块）；前端；漏洞运营后端与前端 → `Releases/<v>/`；版本年月守卫 |
+| `pack-native-release.sh` | `aicodeaudit-native-<v>.tar.gz`、`aicodeaudit-backend-<v>.jar` |
+| `pack-docker-release.sh` | `aicodeaudit-docker-<v>.tar.gz`（注入固定 compose 项目名） |
+| `pack-images-release.sh` | 后端镜像包、引擎镜像包（`docker save \| gzip`） |
+| `pack-engine-dist.sh` | `engine-dist/<ENGINE>-<v>.tar.gz` × 8 + `index.json`；`STRICT=1` 任一引擎缺产物即失败 |
+| `pack-engines-release.sh` | `aicodeaudit-engines-docker-<v>.tar.gz`、`aicodeaudit-engines-dist-<v>.tar.gz`；校验八个引擎包齐全且版本一致 |
+| `resolve-minio-image.sh` | 解析并固定 MinIO 镜像引用 |
+| `render-release-notes.sh` | 由 `CHANGELOG.md` 对应小节生成发布说明 |
+
+本地完整打包：
 
 ```bash
-tar xzf aicodeaudit-docker-1.0.0.tar.gz && cd aicodeaudit-docker-1.0.0
-cp .env.example .env
-./install.sh          # compose up --build（不再拉取模型中间件）
+cd AICodeaudit
+STRICT=1 sh scripts/pack-engine-dist.sh      # 需 JDK 17 / Go / Node / PHP+composer / .NET 8 SDK
+sh scripts/pack-native-release.sh            # 同时完成后端 + 前端 + 漏洞运营构建
+SKIP_BUILD=1 sh scripts/pack-docker-release.sh
+sh scripts/pack-engines-release.sh
+sh scripts/pack-images-release.sh            # 需 Docker；本机架构决定文件名中的平台标识
 ```
 
-**优点**：与仓库行为一致，无需 GHCR。  
-**缺点**：首次 `install.sh` 需 **Docker 构建** backend/frontend（git + 网络用于拉基础镜像）。
+## 7. CI 流水线（`.github/workflows/release.yml`）
 
-### 6.2 方案 B（Phase 2，推荐生产）：预构建镜像 + 精简 Compose
+触发：推送 `v*` 标签。
 
-Release 附件改为「轻量包」+ GHCR 镜像：
+| job | 内容 |
+|-----|------|
+| `build-engines` | JDK 17 / Go / Node / PHP+composer / .NET 8 SDK → `STRICT=1 pack-engine-dist.sh` → `pack-engines-release.sh`；产物约 100 MB，经 `upload-artifact` 传给下一个 job（保留 1 天） |
+| `release` | JDK 8 + Node 20 → `pack-native-release.sh`（含后端、前端、漏洞运营构建）→ `pack-docker-release.sh` → `pack-images-release.sh`（全部镜像 + 两个镜像包）→ 汇总到 `dist/release/` → 生成发布说明 → 上传 |
 
-- `docker-compose.release.yml` 中 `image: ghcr.io/.../aicodeaudit-backend:1.0.0`，**去掉 build 段**
-- `install.sh` 增加 `--from-release`：不 `--build`，只 `compose pull && up`
-- AI 模型由自建 Agent 直连模型供应商，安装时不拉取任何模型中间件；安装后在后台「设置 → 模型与密钥」配置
+**为什么镜像在 `release` job 内构建并直接上传**：私有仓库（GitHub Free）的 Actions 存储额度只有 500 MB，约 2 GB 的镜像 tar.gz 不能经 `upload-artifact` 在 job 之间中转。
 
-**优点**：安装快、可复现。  
-**缺点**：需维护 GHCR 权限与 CI push。
+发布规则：
 
-### 6.3 Docker 与非 Docker 对比（Release 视角）
+- 上传步骤只从 `dist/release/` 取文件，并开启 `fail_on_unmatched_files`，杜绝「Release 建了但没有附件」。
+- 标签含 `-rc` 时落为**草稿**，人工核对附件后再发布；正式标签直接发布。
+- 发布说明由 `CHANGELOG.md` 的 `## v<年.月>` 小节生成。
+- 每次 Release 约消耗 60–70 分钟 Actions 额度（私有仓库每月 2000 分钟）。
 
-| 维度 | Native 附件 | Docker 附件（A） | Docker 附件（B） |
-|------|-------------|------------------|------------------|
-| 是否含 JAR/静态站 | ✅ | ❌（现场 build） | ❌（用镜像） |
-| 宿主机依赖 | JDK、DB | Docker、git、curl | Docker、git |
-| 适合场景 | 裸机、内网无 Docker | 通用 Compose | 生产快速部署 |
+`ci.yml` 在每次推送时校验 release 叠加层：四种剖面与各 overlay 组合可解析、不含任何 `build:` 段、后端单独安装时不包含引擎 worker。
 
----
+## 8. 发布操作
 
-## 7. GitHub Release 页面与文档
-
-### 7.1 Release Notes 模板
-
-```markdown
-## AICodeaudit v1.0.0
-
-### 安装包
-
-| 类型 | 文件 | 说明 |
-|------|------|------|
-| 非 Docker | `aicodeaudit-native-1.0.0.tar.gz` | JAR + 前端静态资源 |
-| Docker | `aicodeaudit-docker-1.0.0.tar.gz` | Compose + 一键 install/start |
-
-SHA256 见同版本 `*.sha256` 文件。
-
-### 快速开始
-
-- **Docker**：解压 docker 包 → `cp .env.example .env` → `./install.sh`
-- **非 Docker**：解压 native 包 → 见包内 `INSTALL.md`
-
-完整文档：[安装方式总览](https://github.com/<org>/AICodeaudit/blob/v1.0.0/docs/installation.md)
-
-### 组件版本
-
-- JDK（非 Docker）：8
+```bash
+scripts/release-monthly.sh --dry-run     # 预演
+scripts/release-monthly.sh               # 定稿 CHANGELOG → 打 tag → 推送 → 升下月基线 → 滚动到下月分支
 ```
 
-### 7.2 仓库内文档映射
+脚本要求工作区干净；**打 tag 前校验 HEAD 已推送且 CI 已通过**（tag 一旦推送即触发对外发布）。确认风险后可用 `--skip-ci-check` 跳过。
 
-| 文档 | 受众 |
-|------|------|
-| [installation.md](installation.md) | 选型 |
-| [docker.md](docker.md) | Docker 版 |
-| [install-native.md](install-native.md) | 非 Docker 版 |
-| [github-releases-design.md](github-releases-design.md) | 维护者 / CI |
+首次验证建议用预发布标签干跑：
 
----
-
-## 8. CI/CD 流水线设计（GitHub Actions）
-
-触发：`push` tag `v*` 或 `workflow_dispatch`（手动指定版本）。
-
-```yaml
-# 逻辑分段（示意，非最终 YAML）
-jobs:
-  build-native:
-    - JDK 8 + jenv/maven
-    - Node 20
-    - sh scripts/build-release.sh  # RELEASE_VERSION=1.0.0
-    - sh scripts/pack-native-release.sh
-    - upload: aicodeaudit-native-*.tar.gz + .sha256
-
-  build-docker-bundle:
-    - sh scripts/pack-docker-release.sh
-    - upload: aicodeaudit-docker-*.tar.gz + .sha256
-
-  build-images:          # Phase 2
-    - docker buildx backend / frontend
-    - push ghcr.io/...:X.Y.Z
-
-  github-release:
-    - needs: [build-native, build-docker-bundle, build-images?]
-    - softprops/action-gh-release
-    - body from .github/release-notes-template.md
+```bash
+git tag v2026.11-rc.1 && git push origin v2026.11-rc.1
 ```
 
-**权限**：`contents: write`、`packages: write`（若推 GHCR）。
+`release.yml` 会生成一个草稿 Release；核对附件、在干净宿主上完成安装验证后，删除草稿与该标签，再打正式标签。
 
-**密钥**：不使用仓库 Secrets 写 `.env`；仅 `GITHUB_TOKEN` 发布。
+## 9. 安全与合规
 
----
+- 每个附件配 `.sha256`，另有 `SHA256SUMS`。
+- 打包脚本内置敏感文件守卫：包内出现 `.env` 实值、`*.lic`、`*.pem`、`*.key` 等即中止。
+- 制品内只含 `*.example` 配置；License 公钥在 JAR 内，`.lic` 由客户持有。
+- `-rc` 标签只产生草稿，不会对外发布。
 
-## 9. 本地 `Releases/` 与 GitHub Releases 关系
+## 10. 范围外与后续
 
-| 位置 | 用途 |
-|------|------|
-| `Releases/<version>/` | 本地构建输出、调试；**gitignore 二进制** |
-| `Releases/README.md` | 说明本地目录 ≠ GitHub Releases |
-| GitHub Releases 附件 | 对外分发渠道；由 CI 上传，**不提交进 git** |
+| 项 | 说明 |
+|----|------|
+| arm64 镜像与引擎二进制 | 当前只出 linux/amd64；arm64 需 buildx/QEMU 或 arm64 runner，引擎 dist 需交叉编译 |
+| GHCR 推送 | 可作为联网环境的加速选项；私有仓库拉取需 PAT |
+| 非 Docker 版引擎运行时 | engine-dist 不随包分发 JDK 17 / Node / PHP / .NET / Python |
+| 跨主机引擎节点 | 依赖 S3/MinIO 制品分发（集群方案 §5.3） |
+| 后端 / 引擎独立版本线 | 需先实现运行时兼容门禁（注册表比对 `contractVersion`，不匹配时拒收并回落） |
+| `workflow_dispatch` | 需要工作流文件存在于默认分支 `main`；当前 `main` 落后于月度分支，暂不可用 |
 
-`Releases/latest.txt` 可保留为本地指针；GitHub 以 **Latest release** 标签为准。
-
----
-
-## 10. 安全与合规
-
-- 每个 tar.gz / jar 发布 **SHA256** 文件；Release Notes 中说明校验命令
-- 制品内仅 `.example` 配置，不含真实密钥
-- License 公钥在 JAR 内；`.lic` 由客户持有，不进 Releases
-- 可选：Phase 3 增加 `cosign sign` 镜像签名
-
----
-
-## 11. 实施阶段建议
-
-| 阶段 | 交付 | 工作量 |
-|------|------|--------|
-| **P0** | `pack-native-release.sh`、`pack-docker-release.sh`；文档 `INSTALL.md` 模板；手动 `gh release create` 上传 | 小 |
-| **P1** | `.github/workflows/release.yml`  tag 自动构建并上传 native + docker 包 | 中 |
-| **P2** | GHCR 镜像 + `docker-compose.release.yml` + install `--pull` | 中 |
-| **P3** | 多架构镜像、`draft`/`prerelease` 流程、SBOM | 大 |
-
----
-
-## 12. 决策项（需产品/维护者确认）
-
-1. **Docker Phase 1 是否包含完整 `backend/`、`frontend/` 源码**（tar 变大 ~数十 MB）还是仅 Dockerfile + 预构建镜像（Phase 2）？
-2. **版本号单一来源**：仅 `pom.xml` 还是增加根目录 `VERSION` 文件供前端/脚本读取？
-3. **最低支持平台**：Native 是否区分 `linux-amd64` / `darwin-arm64`（JAR 通用，主要差在外层脚本与文档）？
-
----
-
-## 13. 与现有仓库的对应关系
-
-| 已有能力 | 设计中的用法 |
-|----------|----------------|
-| `scripts/build-release.sh` | Native 制品核心构建 |
-| `install/docker/*` | Docker 包内安装脚本 |
-| `install/native/*` | Native 包内辅助脚本 |
-| `docs/installation.md` | Release Notes 链接总览 |
-| `.gitignore` Releases/* | 继续忽略本地二进制；CI 直传 GitHub |
-
-## 14. 实现状态（已落地）
+## 11. 实现状态
 
 | 项 | 路径 |
 |----|------|
-| Native 打包 | `scripts/pack-native-release.sh` |
-| Docker 打包 | `scripts/pack-docker-release.sh` |
-| 一键打包 | `scripts/pack-all-releases.sh` |
-| CI 发布 | `.github/workflows/release.yml`（`push` tag `v*`） |
-| 安装说明模板 | `scripts/templates/INSTALL-*.md` |
-
-**默认决策**：Docker 包仅含 **预构建制品** + `docker/*.Dockerfile.release`；版本号来自 `pom.xml` / Tag；Native 为通用 tar。
-
-**发布步骤**：改 `pom.xml` 版本 → `git tag v1.0.0` → `git push origin v1.0.0`。
+| CI 发布 | [`.github/workflows/release.yml`](../../.github/workflows/release.yml) |
+| release 叠加层 | `AICodeaudit/docker-compose.release*.yml` |
+| 安装脚本 | `AICodeaudit/install/docker/`（`install.sh`、`install-engines.sh`、`compose-common.sh`） |
+| 打包脚本 | `AICodeaudit/scripts/pack-*.sh`、`build-release.sh` |
+| 月度发布脚本 | `scripts/release-monthly.sh` |
+| 安装说明模板 | `AICodeaudit/scripts/templates/INSTALL-*.md` |

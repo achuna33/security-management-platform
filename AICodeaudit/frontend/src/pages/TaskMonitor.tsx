@@ -1,7 +1,9 @@
 import { summarizeChainDispositions, type ChainDispositionView } from '../utils/chainDispositions';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  Alert,
   Button,
+  Input,
   message,
   Modal,
   Progress,
@@ -16,6 +18,8 @@ import {
 } from 'antd';
 import { ReloadOutlined, FileTextOutlined, DeleteOutlined } from '@ant-design/icons';
 import { get, post } from '../utils/api';
+import OpsRefreshStamp from '../components/OpsRefreshStamp';
+import { localClockTime } from '../utils/localClock';
 import { canClearSystemData } from '../utils/authz';
 import WorkerLogDrawer from '../components/WorkerLogDrawer';
 import HoverExpandAlert from '../components/HoverExpandAlert';
@@ -26,6 +30,7 @@ import {
   type StageEvent,
   type TaskProgressWithEvents,
 } from '../utils/scanTaskProgress';
+import { humanizeTechnicalText } from '../utils/humanizeTechnicalText';
 
 /** 服务端分页响应（/api/audit-tasks?page=N）：与 CodeRepositoryController 分页壳同构。 */
 interface PagedTasks {
@@ -57,6 +62,7 @@ interface TaskMetrics {
   runningCount?: number;
   failedCount?: number;
   timeoutCount?: number;
+  cancelledCount?: number;
   totalCount?: number;
   runtime?: {
     queueDepth?: number;
@@ -102,6 +108,9 @@ const normalizeStatus = (status: string) => {
 
 type Props = { embedded?: boolean };
 
+/** 清空任务数据的确认短语：与设置页「数据清理 → 清除审计任务数据」保持一致。 */
+const CLEAR_AUDIT_TASKS_PHRASE = '清除审计任务';
+
 const TaskMonitor: React.FC<Props> = ({ embedded = false }) => {
   const tokens = useThemeTokens();
   const [tasks, setTasks] = useState<TaskItem[]>([]);
@@ -109,6 +118,7 @@ const TaskMonitor: React.FC<Props> = ({ embedded = false }) => {
   const [chainSummary, setChainSummary] = useState<Record<number, string> | null>(null);
   const [metrics, setMetrics] = useState<TaskMetrics | null>(null);
   const [patrolMetrics, setPatrolMetrics] = useState<PatrolMetrics | null>(null);
+  const [updatedAt, setUpdatedAt] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('all');
   // 服务端分页（避免全量清单 5s 轮询对后端的线性压力）：当前页 + 总数
   const [page, setPage] = useState<number>(1);
@@ -157,6 +167,7 @@ const TaskMonitor: React.FC<Props> = ({ embedded = false }) => {
       setTotal(pagedResp?.total || 0);
       setMetrics(metricsResp);
       setPatrolMetrics(patrolResp);
+      setUpdatedAt(localClockTime());
       // 已展开行：随轮询联动刷新真实阶段时间线（运行中阶段耗时/明细持续推进）
       expandedKeysRef.current.forEach((id) => fetchProgress(id));
     } catch (error) {
@@ -166,32 +177,38 @@ const TaskMonitor: React.FC<Props> = ({ embedded = false }) => {
     }
   }, [fetchProgress, page, statusFilter]);
 
-  /** 清空任务数据（复用 /api/clear/audit-tasks，与设置页危险区同一后端通道）：
-   *  二次确认 + 成功后重置分页/展开态并强制刷新。 */
-  const confirmClearData = useCallback(() => {
-    Modal.confirm({
-      title: '清空任务数据',
-      content: '将删除全部扫描任务、阶段事件与关联漏洞数据，操作不可恢复。确定继续吗？',
-      okText: '清空',
-      okButtonProps: { danger: true },
-      cancelText: '取消',
-      onOk: async () => {
-        try {
-          await post<void>('/api/clear/audit-tasks', undefined);
-          message.success('任务数据已清空');
-          expandedKeysRef.current.clear();
-          setExpandedKeys([]);
-          setChainSummary(null);
-          setProgressByTask({});
-          setPage(1);
-          await loadData(true);
-        } catch (error) {
-          message.error(error instanceof Error ? error.message : '清空失败，请稍后重试');
-          throw error;
-        }
-      },
-    });
-  }, [loadData]);
+  /** 清空任务数据（复用 /api/clear/audit-tasks，与设置页「数据清理」同一后端通道）。
+   *  TODO-241（运维验收 OPS-02）：与设置页保持同一种防护——数量预览 + 输入确认短语，
+   *  确认按钮在短语匹配前不可用、打开时不持有焦点；成功后重置分页/展开态并强制刷新。 */
+  const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
+  const [clearConfirmText, setClearConfirmText] = useState('');
+  const [clearing, setClearing] = useState(false);
+  const clearConfirmReady = clearConfirmText.trim() === CLEAR_AUDIT_TASKS_PHRASE;
+  const closeClearConfirm = () => {
+    if (clearing) return;
+    setClearConfirmOpen(false);
+    setClearConfirmText('');
+  };
+  const clearAuditTasks = async () => {
+    if (!clearConfirmReady) return;
+    setClearing(true);
+    try {
+      await post<void>('/api/clear/audit-tasks', undefined);
+      message.success('任务数据已清空');
+      setClearConfirmOpen(false);
+      setClearConfirmText('');
+      expandedKeysRef.current.clear();
+      setExpandedKeys([]);
+      setChainSummary(null);
+      setProgressByTask({});
+      setPage(1);
+      await loadData(true);
+    } catch (error) {
+      message.error(error instanceof Error ? error.message : '清空失败，请稍后重试');
+    } finally {
+      setClearing(false);
+    }
+  };
 
   useEffect(() => {
     loadData(true);
@@ -228,6 +245,14 @@ const TaskMonitor: React.FC<Props> = ({ embedded = false }) => {
       color: tokens.color.status.error,
     },
     {
+      // TODO-241（运维验收 OPS-10）：已取消的任务此前没有卡片，几张卡加起来对不上总数
+      key: 'cancelled',
+      label: '已取消',
+      value: metrics?.cancelledCount ?? 0,
+      color: tokens.color.text.tertiary,
+      title: '执行中 + 排队中 + 执行成功 + 失败 / 超时 + 已取消 = 全部任务',
+    },
+    {
       key: 'queue',
       label: '队列深度',
       value: metrics?.runtime?.queueDepth ?? 0,
@@ -247,7 +272,7 @@ const TaskMonitor: React.FC<Props> = ({ embedded = false }) => {
     },
   ];
 
-  const { Title, Text } = Typography;
+  const { Title, Text, Paragraph } = Typography;
 
   const statusPill = (status: string) => {
     const normalized = normalizeStatus(status);
@@ -271,6 +296,9 @@ const TaskMonitor: React.FC<Props> = ({ embedded = false }) => {
 
   return (
     <div style={{ padding: embedded ? 0 : 0 }}>
+      <div style={{ textAlign: 'right', marginBottom: 4 }}>
+        <OpsRefreshStamp at={updatedAt} intervalMs={5000} />
+      </div>
       {!embedded && (
         <Space style={{ width: '100%', justifyContent: 'space-between', marginBottom: 16 }}>
           <Title level={3} style={{ margin: 0 }}>任务监控</Title>
@@ -303,7 +331,7 @@ const TaskMonitor: React.FC<Props> = ({ embedded = false }) => {
             刷新
           </Button>
           {canClearSystemData() && (
-            <Button danger icon={<DeleteOutlined />} onClick={confirmClearData}>
+            <Button danger icon={<DeleteOutlined />} onClick={() => setClearConfirmOpen(true)}>
               清空数据
             </Button>
           )}
@@ -407,7 +435,7 @@ const TaskMonitor: React.FC<Props> = ({ embedded = false }) => {
                       const s = summarizeChainDispositions(data.chains);
                       setChainSummary((prev) => ({
                         ...(prev ?? {}),
-                        [record.id]: `✅${s.CONFIRMED} 否决${s.REFUTED} 存疑${s.INCONCLUSIVE}${s.undisposed > 0 ? ` 未处置${s.undisposed}` : ''}`,
+                        [record.id]: `✅${s.CONFIRMED} 否决${s.REFUTED} 存疑${s.INCONCLUSIVE}${s.undisposed > 0 ? ` 待处理${s.undisposed}` : ''}`,
                       }));
                     }
                   })
@@ -444,7 +472,8 @@ const TaskMonitor: React.FC<Props> = ({ embedded = false }) => {
               render: (_, record) => {
                 const progress = record.progressPercent || 0;
                 const isRunning = normalizeStatus(record.status) === 'running';
-                const detail = record.progressDetail;
+                // 后端进度原文带内部词（分片 / sink / INV-1 等），进页面先过替换表
+                const detail = humanizeTechnicalText(record.progressDetail);
                 return (
                   <div>
                     <Progress
@@ -492,20 +521,21 @@ const TaskMonitor: React.FC<Props> = ({ embedded = false }) => {
               ),
             },
             {
-              title: 'INV-1',
+              title: '必检项',
               key: 'planGate',
               width: 80,
               render: (_: unknown, record: TaskItem) => {
                 const missing = record.planMandatoryMissing;
                 if (missing != null && missing > 0) {
                   return (
-                    <Tag color="red" style={{ margin: 0 }}>
-                      {'\u7F3A'.replace('\\u', '\\u') || ''}
-                      {missing}
-                    </Tag>
+                    <Tooltip title={`审计计划的必检项未完成 ${missing} 项`}>
+                      <Tag color="red" style={{ margin: 0 }}>
+                        未完成 {missing}
+                      </Tag>
+                    </Tooltip>
                   );
                 }
-                return <Tag color="green" style={{ margin: 0 }}>OK</Tag>;
+                return <Tag color="green" style={{ margin: 0 }}>通过</Tag>;
               },
             },
             {
@@ -551,6 +581,54 @@ const TaskMonitor: React.FC<Props> = ({ embedded = false }) => {
         open={workerLogTaskId != null}
         onClose={() => setWorkerLogTaskId(null)}
       />
+      <Modal
+        title="清除审计任务数据"
+        open={clearConfirmOpen}
+        onCancel={closeClearConfirm}
+        onOk={clearAuditTasks}
+        okText="清除"
+        cancelText="取消"
+        okType="danger"
+        confirmLoading={clearing}
+        cancelButtonProps={{ autoFocus: true }}
+        okButtonProps={{ disabled: !clearConfirmReady }}
+        maskClosable={false}
+        destroyOnHidden
+      >
+        <Space direction="vertical" size={12} style={{ width: '100%' }}>
+          <Alert
+            type="error"
+            showIcon
+            title="该操作不可恢复"
+            description="将清除所有审计任务及其关联漏洞数据。系统台账、项目和凭证不会删除。"
+          />
+          {metrics?.totalCount != null && (
+            <Paragraph style={{ marginBottom: 0 }}>
+              当前共有 <Text strong>{metrics.totalCount}</Text> 条扫描任务，将连同阶段事件与关联漏洞数据一起清除。
+            </Paragraph>
+          )}
+          {(metrics?.runningCount ?? 0) > 0 && (
+            <Alert
+              type="warning"
+              showIcon
+              title={`其中 ${metrics?.runningCount} 个任务正在运行`}
+              description="清除会直接中断这些任务；如非紧急，建议等待运行结束后再清除。"
+            />
+          )}
+          <div>
+            <Paragraph style={{ marginBottom: 8 }}>
+              请输入 <Text code>{CLEAR_AUDIT_TASKS_PHRASE}</Text> 以确认执行。
+            </Paragraph>
+            <Input
+              value={clearConfirmText}
+              onChange={(event) => setClearConfirmText(event.target.value)}
+              placeholder={CLEAR_AUDIT_TASKS_PHRASE}
+              autoComplete="off"
+              disabled={clearing}
+            />
+          </div>
+        </Space>
+      </Modal>
     </div>
   );
 };

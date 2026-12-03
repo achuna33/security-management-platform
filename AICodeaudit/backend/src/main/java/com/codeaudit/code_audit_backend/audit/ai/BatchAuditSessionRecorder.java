@@ -19,15 +19,22 @@ import java.util.concurrent.atomic.AtomicInteger;
  *
  * <p>消息模型（前端按 category 渲染）：
  * <ul>
- *   <li>{@code batch_event}：批次级系统事件（开始/统计/汇总/失败）</li>
+ *   <li>{@code batch_event}：批次级系统事件（开始/统计/失败）</li>
  *   <li>{@code batch_defect}：缺陷/路径终态消息；thinking 列存该缺陷思考流缓冲，
  *       contextMetadataJson 携带 {defectId, defectName, conclusion, toolTrace}——
  *       toolTrace 条目形状与 chat Agent 循环一致（seq/turn/tool/status/durationMs），
  *       经 /chat/history 的 toolTrace 字段透出，前端按既有工具卡片渲染。</li>
+ *   <li>{@code batch_summary}：批次收尾总结（会话最后一条消息；批次失败无 onDone 时不写）。
+ *       正文是可读多行文本（首行为批次结束计数行），contextMetadataJson.summary 为结构化摘要
+ *       （结论分桶 / 严重级分布 / 确认与复核清单等，由 {@link BatchAuditSummaryBuilder} 生成，
+ *       不进 LLM），经 /chat/history 的 summary 字段透出，前端渲染为总结卡片。</li>
  * </ul>
  */
 @Slf4j
 public class BatchAuditSessionRecorder implements HitDefectAuditProgressReporter {
+
+    /** 批次收尾总结消息类别（/chat/history 对该类别行附带 summary 对象）。 */
+    public static final String CATEGORY_BATCH_SUMMARY = "batch_summary";
 
     /** 单缺陷思考流缓冲上限（防长审计把 thinking 撑爆；正文另有 60k 截断约定）。 */
     private static final int MAX_THINKING_BUFFER_CHARS = 20_000;
@@ -39,6 +46,10 @@ public class BatchAuditSessionRecorder implements HitDefectAuditProgressReporter
     private final AiChatSession session;
 
     private final Map<Long, DefectBuffer> buffers = new ConcurrentHashMap<>();
+    /** 逐缺陷终态累计：批次结束时装订成收尾总结（结论 / 跳过 / 失败），平时只累计不落库。 */
+    private final BatchAuditSummaryBuilder.OutcomeTally outcomeTally = new BatchAuditSummaryBuilder.OutcomeTally();
+    /** 批次开始时刻（onStart），收尾总结的耗时口径；未经 onStart 直接结束时为 null。 */
+    private volatile Long startedAtMillis;
 
     private static final class DefectBuffer {
         final StringBuilder thinking = new StringBuilder();
@@ -54,6 +65,7 @@ public class BatchAuditSessionRecorder implements HitDefectAuditProgressReporter
 
     @Override
     public void onStart(String sessionId, String scene) {
+        startedAtMillis = System.currentTimeMillis();
         persistEvent("🚀 批量审计已开始");
     }
 
@@ -133,6 +145,7 @@ public class BatchAuditSessionRecorder implements HitDefectAuditProgressReporter
         if (payload == null || payload.getDefectId() == null) {
             return;
         }
+        outcomeTally.saved(payload);
         boolean pathLevel = payload.getPathId() != null && payload.getDefect() == null;
         if (pathLevel) {
             persistDefect(payload.getDefectId(), null,
@@ -157,6 +170,7 @@ public class BatchAuditSessionRecorder implements HitDefectAuditProgressReporter
         if (payload == null || payload.getDefectId() == null) {
             return;
         }
+        outcomeTally.issue(payload, false);
         persistDefect(payload.getDefectId(), null,
                 "⏭️ 缺陷 #" + payload.getDefectId() + " 跳过：" + safeText(payload.getMessage()),
                 null, payload.getCode(), isDefectTerminal(payload), null);
@@ -167,22 +181,40 @@ public class BatchAuditSessionRecorder implements HitDefectAuditProgressReporter
         if (payload == null || payload.getDefectId() == null) {
             return;
         }
+        outcomeTally.issue(payload, true);
         persistDefect(payload.getDefectId(), null,
                 "❌ 缺陷 #" + payload.getDefectId() + " 审计失败：" + safeText(payload.getMessage())
                         + (payload.getCode() != null ? "（" + payload.getCode() + "）" : ""),
                 null, payload.getCode(), isDefectTerminal(payload), null);
     }
 
+    /**
+     * 批次收尾：把逐缺陷终态装订成总结，作为会话最后一条消息（category=batch_summary）落库。
+     * 总结生成失败时退化为只写批次结束计数行——收尾留痕不得影响审计主流程。
+     */
     @Override
     public void onDone(HitDefectAuditBatchResult result) {
         if (result == null) {
             return;
         }
-        String status = "cancelled".equals(result.getStatus()) ? "（已取消）" : "";
-        persistEvent("🏁 批次结束" + status + "：完成 " + result.getProcessed()
-                + " / 跳过 " + result.getSkippedCount()
-                + " / 失败 " + result.getFailedCount()
-                + " / 总数 " + result.getTotal());
+        long finishedAtMillis = System.currentTimeMillis();
+        BatchAuditSummaryBuilder.Built built;
+        try {
+            built = BatchAuditSummaryBuilder.build(result, outcomeTally, session.getProjectId(),
+                    startedAtMillis, finishedAtMillis);
+        } catch (Exception e) {
+            log.warn("批量审计总结生成失败，退化为批次结束计数行: {}", e.getMessage());
+            persistEvent(BatchAuditSummaryBuilder.finishLine(result));
+            return;
+        }
+        Map<String, Object> metadata = new LinkedHashMap<>();
+        metadata.put("summary", built.summary);
+        try {
+            sessionService.persistMessage(session, "assistant", CATEGORY_BATCH_SUMMARY,
+                    built.text, null, null, JSON.toJSONString(metadata));
+        } catch (Exception e) {
+            log.warn("批量审计会话总结消息落库失败: {}", e.getMessage());
+        }
     }
 
     @Override
@@ -283,7 +315,8 @@ public class BatchAuditSessionRecorder implements HitDefectAuditProgressReporter
         return "缺陷 #" + defectId + " " + defectName(defectId, defect);
     }
 
-    private static String defectName(Long defectId, VulnerabilityDTO defect) {
+    /** 缺陷显示名：名称 &gt; 类型 &gt; 方法名（收尾总结的清单条目共用）。 */
+    static String defectName(Long defectId, VulnerabilityDTO defect) {
         if (defect == null) {
             return "";
         }

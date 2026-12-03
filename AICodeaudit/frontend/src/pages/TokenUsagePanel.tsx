@@ -11,6 +11,8 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
+import OpsRefreshStamp from '../components/OpsRefreshStamp';
+import { localClockTime } from '../utils/localClock';
 import { get } from '../utils/api';
 import { useThemeTokens } from '../hooks/useThemeTokens';
 
@@ -97,6 +99,7 @@ const TokenUsagePanel: React.FC<{ embedded?: boolean }> = () => {
   const tokens = useThemeTokens();
   const [days, setDays] = useState<number>(30);
   const [data, setData] = useState<TokenUsageResponse | null>(null);
+  const [updatedAt, setUpdatedAt] = useState('');
   const [error, setError] = useState<string>('');
   const [refreshKey, setRefreshKey] = useState<number>(0);
 
@@ -110,6 +113,7 @@ const TokenUsagePanel: React.FC<{ embedded?: boolean }> = () => {
         if (mounted) {
           setData(response);
           setError('');
+          setUpdatedAt(localClockTime());
         }
       } catch (e) {
         if (mounted) {
@@ -162,6 +166,9 @@ const TokenUsagePanel: React.FC<{ embedded?: boolean }> = () => {
 
   return (
     <section className="ops-section">
+      <div style={{ textAlign: 'right', marginBottom: 4 }}>
+        <OpsRefreshStamp at={updatedAt} intervalMs={60000} note="按自然日（服务器本地日期）统计" />
+      </div>
       <div
         style={{
           display: 'flex',

@@ -197,8 +197,13 @@ const HttpRequestTemplatePanel: React.FC<Props> = ({ record, selectedPathKey }) 
       )}
 
       {selected?.entryLogicalId && (
-        <Text type="secondary" style={{ display: 'block', marginTop: 10, fontSize: 12, overflowWrap: 'anywhere' }}>
-          入口：{selected.entryLogicalId}
+        // entryLogicalId 是内部标识：正文显示入口路由（方法 + 路径），标识只在悬停时给排查用
+        <Text
+          type="secondary"
+          style={{ display: 'block', marginTop: 10, fontSize: 12, overflowWrap: 'anywhere' }}
+          title={`入口标识：${selected.entryLogicalId}`}
+        >
+          入口：{[selected.method, selected.path].filter(Boolean).join(' ') || '未解析出路由'}
         </Text>
       )}
 

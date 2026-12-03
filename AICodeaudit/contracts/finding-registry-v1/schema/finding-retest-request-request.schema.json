@@ -1,0 +1,15 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "contracts/finding-registry-v1/schema/finding-retest-request-request.schema.json",
+  "title": "POST /api/projects/{projectId}/findings/{findingId}/retest-request 请求 v1",
+  "description": "提交复测(结果体验重做 §9.4):只记一条流水(action=retest_request),不改状态。请求体与备注都可选(空对象、不带请求体均视为未填)。响应 = finding-activity-log。写权限:ROLE_SUPER_ADMIN 或 perm:vulnerability:update_status",
+  "type": "object",
+  "required": [],
+  "additionalProperties": false,
+  "properties": {
+    "remark": {
+      "type": ["string", "null"],
+      "description": "复测备注,可选"
+    }
+  }
+}

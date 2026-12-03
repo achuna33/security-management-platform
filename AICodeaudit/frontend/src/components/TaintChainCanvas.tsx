@@ -49,7 +49,7 @@ const CHIP_GAP = 4;
 const FATE_TEXT: Record<string, string> = {
   FLOWING: '贯通（用户可控内容可到达 SINK）',
   CUT: '截断（净化点阻断，不可达 SINK）',
-  PENDING: '待定（未处置/存疑）',
+  PENDING: '待定（待处理/存疑）',
 };
 
 function chainLayout(nodes: TaintNode[], topOffset = 0) {

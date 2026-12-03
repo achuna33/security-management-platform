@@ -603,7 +603,7 @@ export function getAiConclusionTagProps(conclusion?: string | null): {
   label: string;
 } {
   if (!conclusion) {
-    return { color: 'default', label: '未审查' };
+    return { color: 'default', label: '未审计' };
   }
   if (conclusion.includes('不是漏洞')) {
     return { color: 'default', label: conclusion };
@@ -614,7 +614,8 @@ export function getAiConclusionTagProps(conclusion?: string | null): {
   if (conclusion.includes('存在漏洞')) {
     return { color: 'red', label: conclusion };
   }
-  return { color: 'green', label: conclusion };
+  // 识别不了的结论用中性色：此前兜底成绿色，等于把「没看懂」显示成「安全」
+  return { color: 'default', label: conclusion };
 }
 
 export function getAiConclusionTagPropsFromRecord(
@@ -625,9 +626,9 @@ export function getAiConclusionTagPropsFromRecord(
   if (conclusion) {
     return getAiConclusionTagProps(conclusion);
   }
-  // 有审计原文但结论未解析出来时，避免误显示「未审查」
+  // 有审计原文但结论未解析出来时，避免误显示「未审计」
   if (aiAuditResult?.trim()) {
     return { color: 'orange', label: '结论待解析' };
   }
-  return { color: 'default', label: '未审查' };
+  return { color: 'default', label: '未审计' };
 }

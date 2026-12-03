@@ -1,0 +1,133 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "contracts/finding-registry-v1/schema/finding-ledger-next-step-counts-response.schema.json",
+  "title": "GET /api/finding-ledger/next-step-counts 响应 v1",
+  "description": "跨项目「下一步」计数（TODO-240）：同跨项目台账筛选参数（除 nextStep / page / size）。groups 恒为 10 键零填充（与 NextStepResolver.ALL_STEPS 同序）；openBySeverity = 未关闭（open / confirmed / fixed_candidate）按严重程度计数，未知等级归 UNKNOWN；overdue 口径与单项目列表一致。来源:FindingLedgerController。",
+  "type": "object",
+  "required": [
+    "groups",
+    "reasonBuckets",
+    "scopeTotal",
+    "openBySeverity",
+    "overdue"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "groups": {
+      "type": "object",
+      "description": "各「下一步」的条数；10 个键恒在（零填充），顺序 = NextStepResolver.ALL_STEPS",
+      "required": [
+        "priority_confirm",
+        "divergent",
+        "needs_human",
+        "pending_notify",
+        "pending_retest",
+        "pending_ai",
+        "pending_reverify",
+        "suspected_fp",
+        "follow_up",
+        "disposed"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "priority_confirm": {
+          "type": "integer"
+        },
+        "divergent": {
+          "type": "integer"
+        },
+        "needs_human": {
+          "type": "integer"
+        },
+        "pending_notify": {
+          "type": "integer"
+        },
+        "pending_retest": {
+          "type": "integer"
+        },
+        "pending_ai": {
+          "type": "integer"
+        },
+        "pending_reverify": {
+          "type": "integer"
+        },
+        "suspected_fp": {
+          "type": "integer"
+        },
+        "follow_up": {
+          "type": "integer"
+        },
+        "disposed": {
+          "type": "integer"
+        }
+      }
+    },
+    "reasonBuckets": {
+      "type": "object",
+      "required": [
+        "evidence",
+        "supply",
+        "uncertain",
+        "parse",
+        "infra"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "evidence": {
+          "type": "integer"
+        },
+        "supply": {
+          "type": "integer"
+        },
+        "uncertain": {
+          "type": "integer"
+        },
+        "parse": {
+          "type": "integer"
+        },
+        "infra": {
+          "type": "integer"
+        },
+        "none": {
+          "type": "integer"
+        }
+      }
+    },
+    "scopeTotal": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "openBySeverity": {
+      "type": "object",
+      "description": "未关闭（open / confirmed / fixed_candidate）按严重程度计数；未知等级归 UNKNOWN",
+      "required": [
+        "CRITICAL",
+        "HIGH",
+        "MEDIUM",
+        "LOW",
+        "UNKNOWN"
+      ],
+      "properties": {
+        "CRITICAL": {
+          "type": "integer"
+        },
+        "HIGH": {
+          "type": "integer"
+        },
+        "MEDIUM": {
+          "type": "integer"
+        },
+        "LOW": {
+          "type": "integer"
+        },
+        "UNKNOWN": {
+          "type": "integer"
+        }
+      }
+    },
+    "overdue": {
+      "type": "integer",
+      "minimum": 0
+    }
+  }
+}

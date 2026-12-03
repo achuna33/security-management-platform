@@ -9,7 +9,9 @@ import { usePageStyles } from '../hooks/usePageStyles';
 import { useAgentRecordsQuery } from '../hooks/useAgentRecordsQuery';
 import ExecutionBlackboard from '../components/ExecutionBlackboard';
 import HoverExpandAlert from '../components/HoverExpandAlert';
-import { PHASE_META, type ExecutionStep } from '../utils/executionSteps';
+import { PHASE_LABELS, PHASE_META, type ExecutionStep } from '../utils/executionSteps';
+import { stepKeyLabel } from '../utils/toolNameLabels';
+import { isSuperAdmin } from '../utils/authz';
 import {
   AGENT_EVENT_LABELS, AGENT_ROLE_LABELS, agentEventMessage, agentRecordStatus, providerLabel, agentRecordsQuery, formatAgentValue,
   type AgentEventRecord, type AgentHistoryMessage, type AgentRecordPage, type AgentRunRecord, type AgentSessionRecord,
@@ -20,6 +22,15 @@ const PAGE_SIZE = 20;
 const timeLabel = (value?: string | null) => value && dayjs(value).isValid() ? dayjs(value).format('YYYY-MM-DD HH:mm:ss') : '—';
 const runPath = (runId: string) => `/api/agent-records/runs/${encodeURIComponent(runId)}`;
 const sessionPath = (sessionId: string) => `/api/agent-records/sessions/${encodeURIComponent(sessionId)}`;
+/** 非超级管理员按项目查看：详情类请求带上 projectId，由服务端校验 run / 会话确属该项目。 */
+const scopedPath = (path: string, projectId: string) =>
+  projectId ? `${path}${path.includes('?') ? '&' : '?'}projectId=${encodeURIComponent(projectId)}` : path;
+const SCOPE_NOTICE = {
+  type: 'info' as const,
+  showIcon: true,
+  title: '请先指定项目',
+  description: 'Agent 记录按项目查看：请在上方「项目 ID」中填写项目后查询；也可以从「审计任务」里对应任务的「Agent 记录」进入，会自动带上项目。只有超级管理员可以不指定项目、查看全部项目。',
+};
 
 function StatusTag({ status }: { status?: string | null }) {
   const meta = agentRecordStatus(status);
@@ -83,33 +94,38 @@ function EventStep({ event }: { event: AgentEventRecord }) {
   </Card>;
 }
 
-/** PR-5（黑板对接）：AI_MEM 运行执行黑板——/runs/{runId}/execution 蛇形画布。 */
-function RunBlackboard({ runId, active, autoRefresh }: { runId: string; active: boolean; autoRefresh: boolean }) {
+/** PR-5：AI_MEM 运行执行过程——/runs/{runId}/execution 蛇形画布。 */
+function RunBlackboard({ runId, projectId, active, autoRefresh }: { runId: string; projectId: string; active: boolean; autoRefresh: boolean }) {
   const data = useAgentRecordsQuery<{
     steps?: Array<{ key: string; status: string; durationMs?: number; detail?: string }>;
     stats?: { llmCalls?: number; toolCalls?: number; durationMs?: number; tokensIn?: number; tokensOut?: number };
-  }>(`${runPath(runId)}/execution`, autoRefresh && active ? 4000 : 0);
-  const steps: ExecutionStep[] = (data.data?.steps ?? []).map((s) => ({
-    key: s.key,
-    label: s.key.startsWith('tool:') ? s.key.replace('tool:', '') : PHASE_META[s.key]?.label ?? s.key,
-    status: s.status as ExecutionStep['status'],
-    durationMs: s.durationMs,
-    detail: s.detail,
-    icon: s.key.startsWith('tool:') ? '🔧' : PHASE_META[s.key]?.icon ?? '⚙️',
-  }));
+  }>(scopedPath(`${runPath(runId)}/execution`, projectId), autoRefresh && active ? 4000 : 0);
+  const steps: ExecutionStep[] = (data.data?.steps ?? []).map((s) => {
+    // 工具步骤名翻成中文；没映射的原样显示并标记，渲染时降为次要颜色
+    const display = stepKeyLabel(s.key, PHASE_LABELS);
+    return {
+      key: s.key,
+      label: display.label,
+      unmappedLabel: !display.mapped,
+      status: s.status as ExecutionStep['status'],
+      durationMs: s.durationMs,
+      detail: s.detail,
+      icon: PHASE_META[s.key]?.icon ?? 'tool',
+    };
+  });
   if (!data.data || steps.length === 0) return null;
   return <div style={{ marginBottom: 16 }}>
     <ExecutionBlackboard steps={steps} stats={data.data.stats} />
   </div>;
 }
 
-function RunDetail({ runId, autoRefresh }: { runId: string; autoRefresh: boolean }) {
+function RunDetail({ runId, projectId, autoRefresh }: { runId: string; projectId: string; autoRefresh: boolean }) {
   const [tab, setTab] = useState('steps');
   const [page, setPage] = useState(0);
   const [eventType, setEventType] = useState('');
-  const detail = useAgentRecordsQuery<AgentRunRecord>(runPath(runId), autoRefresh ? 4000 : 0);
+  const detail = useAgentRecordsQuery<AgentRunRecord>(scopedPath(runPath(runId), projectId), autoRefresh ? 4000 : 0);
   const active = agentRecordStatus(detail.data?.status).active;
-  const query = agentRecordsQuery({ page, size: PAGE_SIZE, eventType: tab === 'messages' ? 'MESSAGE' : eventType });
+  const query = agentRecordsQuery({ page, size: PAGE_SIZE, eventType: tab === 'messages' ? 'MESSAGE' : eventType, projectId });
   const events = useAgentRecordsQuery<AgentRecordPage<AgentEventRecord>>(`${runPath(runId)}/events?${query}`, autoRefresh && active ? 4000 : 0);
   const refresh = () => { detail.refresh(); events.refresh(); };
   const record = detail.data;
@@ -137,7 +153,7 @@ function RunDetail({ runId, autoRefresh }: { runId: string; autoRefresh: boolean
       {record.metrics && Object.keys(record.metrics).length > 0 && <Collapse size="small" style={{ marginBottom: 12 }} items={[{
         key: 'metrics', label: '运行统计', children: <RecordedText text={formatAgentValue(record.metrics)} />,
       }]} />}
-      <RunBlackboard runId={runId} active={active} autoRefresh={autoRefresh} />
+      <RunBlackboard runId={runId} projectId={projectId} active={active} autoRefresh={autoRefresh} />
     </>}
     <Tabs activeKey={tab} onChange={(value) => { setTab(value); setPage(0); }} items={[
       { key: 'steps', label: '执行步骤' }, { key: 'messages', label: '对话内容' },
@@ -158,10 +174,10 @@ function RunDetail({ runId, autoRefresh }: { runId: string; autoRefresh: boolean
   </div>;
 }
 
-function SessionDetail({ sessionId, autoRefresh }: { sessionId: string; autoRefresh: boolean }) {
+function SessionDetail({ sessionId, projectId, autoRefresh }: { sessionId: string; projectId: string; autoRefresh: boolean }) {
   const [page, setPage] = useState(0);
-  const detail = useAgentRecordsQuery<AgentSessionRecord>(sessionPath(sessionId), autoRefresh ? 4000 : 0);
-  const messages = useAgentRecordsQuery<AgentRecordPage<AgentHistoryMessage>>(`${sessionPath(sessionId)}/messages?${agentRecordsQuery({ page, size: PAGE_SIZE })}`, autoRefresh ? 4000 : 0);
+  const detail = useAgentRecordsQuery<AgentSessionRecord>(scopedPath(sessionPath(sessionId), projectId), autoRefresh ? 4000 : 0);
+  const messages = useAgentRecordsQuery<AgentRecordPage<AgentHistoryMessage>>(`${sessionPath(sessionId)}/messages?${agentRecordsQuery({ page, size: PAGE_SIZE, projectId })}`, autoRefresh ? 4000 : 0);
   const record = detail.data;
   return <>
     <Button icon={<ReloadOutlined />} style={{ marginBottom: 16 }} loading={detail.loading || messages.loading} onClick={() => { detail.refresh(); messages.refresh(); }}>刷新会话</Button>
@@ -209,9 +225,12 @@ const AgentRecords: React.FC = () => {
   const runId = params.get('runId');
   const sessionId = params.get('sessionId');
   const selected = tab === 'runs' ? runId : sessionId;
+  // TODO-241（OPS-13）：不带项目的全局列表只有超级管理员可用（服务端 AgentRecordQueryService.requireListScope）。
+  // 其他角色进入本页先引导选项目，不发注定 403 的请求。
+  const scopeMissing = !isSuperAdmin() && !projectId;
   const query = agentRecordsQuery({ page, size: PAGE_SIZE, projectId, ...(tab === 'runs' ? { taskId, status } : { scene }) });
-  const runs = useAgentRecordsQuery<AgentRecordPage<AgentRunRecord>>(tab === 'runs' ? `/api/agent-records/runs?${query}` : null, autoRefresh ? 4000 : 0);
-  const sessions = useAgentRecordsQuery<AgentRecordPage<AgentSessionRecord>>(tab === 'sessions' ? `/api/agent-records/sessions?${query}` : null, autoRefresh ? 4000 : 0);
+  const runs = useAgentRecordsQuery<AgentRecordPage<AgentRunRecord>>(tab === 'runs' && !scopeMissing ? `/api/agent-records/runs?${query}` : null, autoRefresh ? 4000 : 0);
+  const sessions = useAgentRecordsQuery<AgentRecordPage<AgentSessionRecord>>(tab === 'sessions' && !scopeMissing ? `/api/agent-records/sessions?${query}` : null, autoRefresh ? 4000 : 0);
   const activeQuery = tab === 'runs' ? runs : sessions;
 
   useEffect(() => { setProjectInput(projectId); setTaskInput(taskId); setPage(0); }, [projectId, taskId]);
@@ -274,8 +293,9 @@ const AgentRecords: React.FC = () => {
         <Button onClick={() => { setProjectInput(''); setTaskInput(''); setStatus(''); setScene(''); setPage(0); setParams(tab === 'sessions' ? { tab } : {}); }}>清除筛选</Button>
       </Space>
       {tab === 'sessions' && taskId && <HoverExpandAlert type="info" message={`当前显示项目 ${projectId || '全部'} 的历史会话；历史会话没有扫描任务关联，不按任务 ${taskId} 筛选。`} style={{ marginBottom: 12 }} />}
+      {scopeMissing && <Alert {...SCOPE_NOTICE} style={{ marginBottom: 16 }} />}
       <LoadError error={activeQuery.error} retry={activeQuery.refresh} />
-      {tab === 'runs' ? <Table<AgentRunRecord> rowKey="runId" loading={runs.loading && !runs.data} dataSource={runs.data?.content || []} columns={runColumns} scroll={{ x: 1250 }}
+      {scopeMissing ? null : tab === 'runs' ? <Table<AgentRunRecord> rowKey="runId" loading={runs.loading && !runs.data} dataSource={runs.data?.content || []} columns={runColumns} scroll={{ x: 1250 }}
         locale={{ emptyText: runs.error ? '加载失败，请重试。' : '没有匹配的巡检运行记录。此页仅收录 AI 巡检（管理面批量模板发起的全量技能审计）的运行；项目扫描的 AI 复核轨迹请前往 AI 审计工作台的「审计日志」。' }}
         pagination={{ current: page + 1, pageSize: PAGE_SIZE, total: runs.data?.totalElements || 0, showSizeChanger: false, onChange: (value) => setPage(value - 1) }} />
         : <Table<AgentSessionRecord> rowKey="sessionId" loading={sessions.loading && !sessions.data} dataSource={sessions.data?.content || []} columns={sessionColumns} scroll={{ x: 1100 }}
@@ -283,8 +303,12 @@ const AgentRecords: React.FC = () => {
           pagination={{ current: page + 1, pageSize: PAGE_SIZE, total: sessions.data?.totalElements || 0, showSizeChanger: false, onChange: (value) => setPage(value - 1) }} />}
     </Card>
     <Drawer rootClassName="agent-records-drawer" title={tab === 'runs' ? '巡检执行记录' : '历史对话'} open={Boolean(selected)} onClose={() => changeSelection(null)} width="min(960px, 94vw)">
-      {tab === 'runs' && runId && <RunDetail key={runId} runId={runId} autoRefresh={autoRefresh} />}
-      {tab === 'sessions' && sessionId && <SessionDetail key={sessionId} sessionId={sessionId} autoRefresh={autoRefresh} />}
+      {scopeMissing
+        ? <Alert {...SCOPE_NOTICE} />
+        : <>
+          {tab === 'runs' && runId && <RunDetail key={runId} runId={runId} projectId={projectId} autoRefresh={autoRefresh} />}
+          {tab === 'sessions' && sessionId && <SessionDetail key={sessionId} sessionId={sessionId} projectId={projectId} autoRefresh={autoRefresh} />}
+        </>}
     </Drawer>
   </div>;
 };

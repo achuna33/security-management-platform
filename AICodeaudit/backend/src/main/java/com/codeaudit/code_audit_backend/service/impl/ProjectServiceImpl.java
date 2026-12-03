@@ -7,6 +7,7 @@ import com.codeaudit.code_audit_backend.repository.AuditTaskRepository;
 import com.codeaudit.code_audit_backend.repository.ComponentVulnerabilityRepository;
 import com.codeaudit.code_audit_backend.repository.FindingActivityLogRepository;
 import com.codeaudit.code_audit_backend.repository.FindingCommentRepository;
+import com.codeaudit.code_audit_backend.repository.FindingTaskPresenceRepository;
 import com.codeaudit.code_audit_backend.repository.GitConfigRepository;
 import com.codeaudit.code_audit_backend.repository.ProjectComponentRepository;
 import com.codeaudit.code_audit_backend.repository.ProjectConfigRepository;
@@ -57,6 +58,7 @@ public class ProjectServiceImpl implements ProjectService {
     private final ProjectFindingRepository projectFindingRepository;
     private final FindingActivityLogRepository findingActivityLogRepository;
     private final FindingCommentRepository findingCommentRepository;
+    private final FindingTaskPresenceRepository findingTaskPresenceRepository;
     private final ObjectProvider<VulnOpsSystemSyncService> vulnOpsSystemSyncServiceProvider;
     private final ProjectGraphMutationGuard projectGraphMutationGuard;
 
@@ -124,6 +126,8 @@ public class ProjectServiceImpl implements ProjectService {
             // MySQL：先删子表再删 projects（Hibernate 生成的 FK 通常无 ON DELETE CASCADE）
             findingActivityLogRepository.deleteByProjectId(id);
             findingCommentRepository.deleteByProjectId(id);
+            // 任务-台账出现记录引用台账 id，须先于台账删除（TODO-235）
+            findingTaskPresenceRepository.deleteByProjectId(id);
             projectFindingRepository.deleteByProjectId(id);
             scanResultRepository.deleteByProjectId(id);
             vulnerabilityRepository.deleteByProjectId(id);

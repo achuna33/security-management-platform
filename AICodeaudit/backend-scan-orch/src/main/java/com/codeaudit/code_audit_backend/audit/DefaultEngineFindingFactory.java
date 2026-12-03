@@ -4,6 +4,7 @@ import com.codeaudit.code_audit_backend.analysis.EvidenceStep;
 import com.codeaudit.code_audit_backend.analysis.FindingVerdict;
 import com.codeaudit.code_audit_backend.analysis.UnifiedFinding;
 import com.codeaudit.code_audit_backend.analysis.UnifiedFindingFingerprint;
+import com.codeaudit.code_audit_backend.audit.callchain.CallsPathQueryBuilder;
 import com.codeaudit.code_audit_backend.audit.cpg.taint.TaintFindingKeys;
 import com.codeaudit.code_audit_backend.entity.SastRule;
 import org.springframework.util.StringUtils;
@@ -380,6 +381,10 @@ public final class DefaultEngineFindingFactory {
                 continue;
             }
             Map<?, ?> properties = (Map<?, ?>) propertiesObject;
+            if (CallsPathQueryBuilder.isSyntheticNode(properties)) {
+                // 框架模型合成入口节点：与污点引擎同口径从链上剥离，链首与查表键落在真实入口上
+                continue;
+            }
             String file = text(properties.get("file"));
             String className = text(properties.get("className"));
             if (!StringUtils.hasText(file)) {

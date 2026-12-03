@@ -56,6 +56,27 @@ class FindingRegistryV1ContractConformanceTest {
             put("rest.findings.assign-request", "finding-assign-request");
             put("rest.findings.update-severity-request", "finding-update-severity-request");
             put("rest.gate.policy", "gate-policy");
+            // 结果体验重做（2026-12）：轻量行、下一步计数、修复点聚合、可指派用户、只记流水的两个动作、JSON 错误体、共享测试向量
+            put("rest.findings.list-light-response", "finding-list-response");
+            put("rest.findings.update-status-request.with-expiry", "finding-update-status-request");
+            put("rest.findings.next-step-counts", "finding-next-step-counts-response");
+            put("rest.findings.fix-clusters", "finding-fix-clusters-response");
+            put("rest.findings.assignable-users", "finding-assignable-users");
+            put("rest.findings.ai-dissent-request", "finding-ai-dissent-request");
+            put("rest.findings.ai-dissent-response", "finding-activity-log");
+            put("rest.findings.retest-request-request", "finding-retest-request-request");
+            put("rest.findings.retest-request-response", "finding-activity-log");
+            put("rest.findings.diff-error-response", "finding-error-response");
+            put("next-step.vectors", "next-step-vectors");
+            // P1 管理视角与报告增强（2026-12）：台账口径聚合、导出前预估（api.md §7 / §8）
+            put("rest.dashboard.governance-response", "dashboard-governance-response");
+            put("rest.vulnerabilities.report-estimate-response", "vulnerability-report-estimate-response");
+            // 结果体验 v2（TODO-240，2026-12）：复测闭环、AI 校准、最小埋点、跨项目台账
+            put("rest.retests.summary-response", "retest-summary-response");
+            put("rest.ai-calibration.response", "ai-calibration-response");
+            put("rest.usage-events.request", "usage-event-request");
+            put("rest.finding-ledger.list-response", "finding-ledger-response");
+            put("rest.finding-ledger.next-step-counts", "finding-ledger-next-step-counts-response");
         }
     };
 

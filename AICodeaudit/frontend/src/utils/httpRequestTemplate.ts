@@ -71,7 +71,7 @@ export const HTTP_REQUEST_STATUS_NOTES: Record<string, string> = {
   ABSENT_NO_RESULT: '结论为「存在漏洞」，但没有对应的审计原文，无从取到请求包。',
   NOT_CONFIRMED: 'AI 结论为「不是漏洞」，不提供请求包。',
   REVIEW_PENDING: 'AI 结论为待复核，尚无请求包。',
-  NOT_AUDITED: '尚未进行 AI 审计，没有请求包。',
+  NOT_AUDITED: 'AI 结论为未审计，没有请求包。',
 };
 const STATUS_NOTE_UNKNOWN = '没有请求包，后端也没有给出原因说明。';
 

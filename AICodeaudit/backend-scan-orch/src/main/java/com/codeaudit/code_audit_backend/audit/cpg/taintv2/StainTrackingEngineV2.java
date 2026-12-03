@@ -2,6 +2,7 @@ package com.codeaudit.code_audit_backend.audit.cpg.taintv2;
 
 import com.codeaudit.code_audit_backend.analysis.FindingVerdict;
 import com.codeaudit.code_audit_backend.analysis.chain.graph.CallGraphAdjacency;
+import com.codeaudit.code_audit_backend.audit.callchain.CallsPathQueryBuilder;
 import com.codeaudit.code_audit_backend.audit.cpg.CPGFlowService;
 import com.codeaudit.code_audit_backend.audit.cpg.CPGGraph;
 import com.codeaudit.code_audit_backend.audit.cpg.taint.ChainTrace;
@@ -668,7 +669,20 @@ public class StainTrackingEngineV2 {
         // M4 修复：链中间节点缺失时不再静默压缩链路（A→B→C 被压成 A→C 会导致跨跳参数绑定错位），
         // 标记 chainIncomplete，由 trackSingleResult 降级为 INCONCLUSIVE 并透出原因
         boolean chainIncomplete = false;
+        // vulnKey 取链首节点的属性；链首指第一个真实节点（合成入口节点已剥离）
+        String rootVar = null;
+        int syntheticStripped = 0;
         for (String v : relationshipParts) {
+            if (CallsPathQueryBuilder.isSyntheticNode(nodeProperties(result.get(v)))) {
+                // 框架模型合成入口节点（framework:<modelId>:<entryId>）不是可分析的类方法：从链上剥离，
+                // 以其后的真实入口为链首继续逐跳分析。此前走到 trackSingleResult 的标识格式校验，
+                // 整条链按 NODE_ID_INVALID 中断（2026-11-27 靶场项目 239 漏报复盘）
+                syntheticStripped++;
+                continue;
+            }
+            if (rootVar == null) {
+                rootVar = v;
+            }
             Object classInfoObj = result.get(v);
             if (!(classInfoObj instanceof Map)) {
                 log.warn("关系路径节点 '{}' 在 result 中不存在或类型不正确，标记链路不完整", v);
@@ -700,7 +714,11 @@ public class StainTrackingEngineV2 {
             log.warn("relationship 未包含可解析的方法节点，跳过本条结果，ruleId={}", ruleId);
             return null;
         }
-        String firstVar = relationshipParts.length > 0 ? relationshipParts[0] : "x";
+        if (syntheticStripped > 0) {
+            log.info("event=taint.synthetic-entry-stripped ruleId={} stripped={} root={}",
+                    ruleId, syntheticStripped, stainClassTrack.get(0));
+        }
+        String firstVar = rootVar != null ? rootVar : "x";
         Map<String, Object> rootNodeMap = result.get(firstVar) instanceof Map
                 ? (Map<String, Object>) result.get(firstVar) : null;
         Map<String, Object> properties = rootNodeMap != null && rootNodeMap.get("properties") instanceof Map
@@ -1075,6 +1093,16 @@ public class StainTrackingEngineV2 {
     private static String propertyText(Map<String, Object> properties, String key) {
         Object value = properties != null ? properties.get(key) : null;
         return value != null ? String.valueOf(value) : "";
+    }
+
+    /** 行结构里节点 Map 的 {@code properties}；节点不是 Map 或缺 properties 时返回 null。 */
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> nodeProperties(Object nodeObject) {
+        if (!(nodeObject instanceof Map)) {
+            return null;
+        }
+        Object propertiesObject = ((Map<?, ?>) nodeObject).get("properties");
+        return propertiesObject instanceof Map ? (Map<String, Object>) propertiesObject : null;
     }
 
     private static final class ChainWork {

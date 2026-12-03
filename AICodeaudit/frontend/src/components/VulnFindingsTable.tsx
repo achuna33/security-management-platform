@@ -106,7 +106,7 @@ const VulnFindingsTable = ({ result, theme: T, exportInfo, onDownload }: VulnTab
   };
 
   const downloadCsv = () => {
-    const header = ['严重度', 'CVSS', '依赖', '生态', '当前版本', '修复版本', '漏洞编号', '范围', '简介', '链接'];
+    const header = ['严重程度', 'CVSS', '依赖', '生态', '当前版本', '修复版本', '漏洞编号', '范围', '简介', '链接'];
     const rows = findings.map((f) => [
       f.label || '未标注', f.score ?? '', f.name || '', f.ecosystem || '', f.version || '',
       Array.isArray(f.fixed) ? f.fixed.join(' / ') : (f.fixed || ''), (f.cves || []).join('; ') || f.id || '',
@@ -142,7 +142,7 @@ const VulnFindingsTable = ({ result, theme: T, exportInfo, onDownload }: VulnTab
     <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
       <thead>
         <tr>
-          {['严重度', '依赖', '当前版本', '修复版本', '漏洞编号', '简介'].map((h) => (
+          {['严重程度', '依赖', '当前版本', '修复版本', '漏洞编号', '简介'].map((h) => (
             <th key={h} style={{
               textAlign: 'left', padding: '7px 10px', whiteSpace: 'nowrap',
               fontFamily: T.fontMono, fontSize: 10.5, fontWeight: 600, letterSpacing: '0.05em',

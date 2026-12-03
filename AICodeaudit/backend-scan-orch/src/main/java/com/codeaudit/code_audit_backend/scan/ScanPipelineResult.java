@@ -92,6 +92,13 @@ public class ScanPipelineResult {
         // persistedVulnerabilities 是最终写入 vulnerabilities 的行数（台账关闭时省略）。
         if (mergeResult != null) {
             summary.put("persistedVulnerabilities", mergeResult.getSastCount());
+            // 生命周期结论的可观测性：缺席推断是否执行、未执行的原因（可比性守卫）
+            Map<String, Object> findingLifecycle = new HashMap<String, Object>();
+            findingLifecycle.put("absenceInferenceApplied", mergeResult.isAbsenceInferenceApplied());
+            findingLifecycle.put("guardReasons", mergeResult.getGuardReasons());
+            findingLifecycle.put("created", mergeResult.getCreated());
+            findingLifecycle.put("regressed", mergeResult.getRegressed());
+            summary.put("findingLifecycle", findingLifecycle);
         }
         summary.put("totalFiles", 1);
         List<AnalysisWarning> combinedWarnings = new ArrayList<AnalysisWarning>();

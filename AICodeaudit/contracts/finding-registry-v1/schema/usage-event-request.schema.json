@@ -1,0 +1,50 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "contracts/finding-registry-v1/schema/usage-event-request.schema.json",
+  "title": "POST /api/usage-events 请求 v1",
+  "description": "最小埋点事件（TODO-240 结果体验 v2 §6.4）：只记类型与 id，不带漏洞内容。type 必须匹配 ^[a-z][a-z0-9_]{0,63}$；props 序列化超过 4096 字符整体丢弃（只留类型）。登录即可上报；写入失败只记 warn 日志，恒返回 204（响应体为空）。前端事件类型见 UsageEventType（overview_open / group_open / row_open / detail_action / batch_action / retest_conclusion_open），后端只校验格式不校验枚举——新增类型不改表。存储：新表 usage_events（索引 (event_type, created_at)）。来源:UsageEventController。",
+  "type": "object",
+  "required": [
+    "type"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "type": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]{0,63}$"
+    },
+    "projectId": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "taskId": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "findingId": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "props": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "description": "附加属性（键值对）；序列化超过 4096 字符整体丢弃",
+      "additionalProperties": {
+        "type": [
+          "string",
+          "number",
+          "boolean",
+          "null"
+        ]
+      }
+    }
+  }
+}

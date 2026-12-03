@@ -1,0 +1,20 @@
+[
+  {
+    "type": "overview_open",
+    "projectId": 7,
+    "taskId": null,
+    "findingId": null,
+    "props": {
+      "source": "dashboard"
+    }
+  },
+  {
+    "type": "retest_conclusion_open",
+    "projectId": 7,
+    "taskId": 500,
+    "findingId": 42,
+    "props": {
+      "conclusion": "detected"
+    }
+  }
+]

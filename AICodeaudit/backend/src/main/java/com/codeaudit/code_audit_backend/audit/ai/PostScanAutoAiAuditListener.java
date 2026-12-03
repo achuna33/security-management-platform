@@ -37,7 +37,10 @@ import lombok.RequiredArgsConstructor;
  *       项目级 aiAuditEnabled 与全局开关双重闸门约束；</li>
  *   <li>所有跳过/派发决策均记 WARN 日志（容器控制台默认 WARN 起），确保「扫描完成后
  *       为什么没自动深审」可从日志直接回答；</li>
- *   <li>全局旁路开关 {@code ai.audit.auto-start-after-scan}（默认 true）供运维一键停用。</li>
+ *   <li>全局旁路开关 {@code ai.audit.auto-start-after-scan}（默认 true）供运维一键停用；</li>
+ *   <li>AI 审计工作台「发起批量审计」的前置扫描（触发源
+ *       {@link ScanTaskSucceededEvent#TRIGGER_AI_AUDIT_PRESCAN}）不自动派发：扫描只是该发起流程
+ *       内部的一步，批次由发起方在扫描成功后显式创建，再自动派发就是同一动作派发两遍。</li>
  * </ul>
  *
  * <p>监听器整体 try/catch：任何异常不得传播回事件发布方（扫描完成主流程）。
@@ -85,16 +88,21 @@ public class PostScanAutoAiAuditListener {
     @EventListener
     public void onScanTaskSucceeded(ScanTaskSucceededEvent event) {
         try {
-            autoStart(event.getTaskId(), event.getProjectId());
+            autoStart(event.getTaskId(), event.getProjectId(), event.getTriggerSource());
         } catch (Exception ex) {
             log.warn("扫描后自动发起 AI 审计失败 taskId={} projectId={}: {}",
                     event.getTaskId(), event.getProjectId(), ex.getMessage());
         }
     }
 
-    private void autoStart(Long taskId, Long projectId) {
+    private void autoStart(Long taskId, Long projectId, String triggerSource) {
         if (!autoStartAfterScan) {
             log.warn("全局开关 ai.audit.auto-start-after-scan 已关闭，跳过自动派发 projectId={} taskId={}",
+                    projectId, taskId);
+            return;
+        }
+        if (ScanTaskSucceededEvent.isAiAuditPrescan(triggerSource)) {
+            log.warn("前置扫描（AI 审计发起流程内）成功，批次由发起方显式创建，跳过自动派发 projectId={} taskId={}",
                     projectId, taskId);
             return;
         }
@@ -122,7 +130,7 @@ public class PostScanAutoAiAuditListener {
                     visible, expected, projectId, taskId);
             persistWaitScheduler.schedule(() -> {
                 try {
-                    autoStart(taskId, projectId);
+                    autoStart(taskId, projectId, triggerSource);
                 } catch (Exception ex) {
                     log.warn("延迟重试自动派发失败 taskId={} projectId={}: {}",
                             taskId, projectId, ex.getMessage());
@@ -138,7 +146,12 @@ public class PostScanAutoAiAuditListener {
                 all, null, threshold, scopeFilter, true, false).size();
         if (pending > 0) {
             AiAuditBatchJobService.BatchJobStartResult started =
-                    aiAuditBatchJobService.createAndStart(projectId, true, false, 0);
+                    aiAuditBatchJobService.createAndStartOrAttach(projectId, true, false, 0, null);
+            if (started.isAttached()) {
+                log.warn("候选筛选期间项目已启动 AI 审计批次 #{}，跳过自动派发 projectId={} taskId={}",
+                        started.getJobId(), projectId, taskId);
+                return;
+            }
             log.warn("扫描成功自动发起 AI 漏洞审计 projectId={} taskId={} jobId={} 待审={} 条（阈值={} 漏洞总数={}）",
                     projectId, taskId, started.getJobId(), pending, threshold,
                     all == null ? 0 : all.size());
@@ -172,7 +185,12 @@ public class PostScanAutoAiAuditListener {
             return;
         }
         AiAuditBatchJobService.BatchJobStartResult started =
-                aiAuditBatchJobService.createAndStartWithDefectIds(projectId, fallbackDefectIds, 0);
+                aiAuditBatchJobService.createAndStartOrAttachWithDefectIds(projectId, fallbackDefectIds, 0);
+        if (started.isAttached()) {
+            log.warn("候选筛选期间项目已启动 AI 审计批次 #{}，跳过兜底派发 projectId={} taskId={}",
+                    started.getJobId(), projectId, taskId);
+            return;
+        }
         log.warn("待审候选为0但仍有 {} 条未审漏洞（均低于阈值 {}），自动兜底派发 topN={} jobId={} "
                         + "projectId={} taskId={}",
                 unaudited.size(), threshold, fallbackDefectIds.size(), started.getJobId(), projectId, taskId);

@@ -86,6 +86,17 @@ public class WorkerLogStore {
     @Value("${app.worker-log.fetch-max-lines:5000}")
     private int fetchMaxLines = 5000;
 
+    /** 保留天数（读取端用它解释「为什么没有日志」）。 */
+    public int getRetentionDays() {
+        return Math.max(1, retentionDays);
+    }
+
+    /** 该时间点之后没有新活动的日志，是否已过保留期并被清理。 */
+    public boolean isBeyondRetention(java.time.LocalDateTime lastActivityAt) {
+        return lastActivityAt != null
+                && lastActivityAt.isBefore(java.time.LocalDateTime.now().minusDays(getRetentionDays()));
+    }
+
     public WorkerLogStore(ObjectProvider<AuditTaskRepository> taskRepositoryProvider,
                           ObjectProvider<VulnIntelSyncRunRepository> vulnintelRunRepositoryProvider) {
         this.taskRepositoryProvider = taskRepositoryProvider;

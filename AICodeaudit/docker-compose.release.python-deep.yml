@@ -1,0 +1,6 @@
+# Release 叠加层（PYTHON_SAST）：紧跟 docker-compose.python-deep.yml 加载，把 build: 换成预构建镜像。
+# 仅镜像版发布包使用；说明见 docker-compose.release.yml。
+services:
+  python-analysis-worker:
+    build: !reset null
+    image: aicodeaudit/python-analysis-worker:${AICODEAUDIT_VERSION:?AICODEAUDIT_VERSION 未设置}

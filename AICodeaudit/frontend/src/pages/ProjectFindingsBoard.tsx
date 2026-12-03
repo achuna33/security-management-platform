@@ -9,6 +9,7 @@ import {
   Dropdown,
   Empty,
   Input,
+  Modal,
   Segmented,
   Select,
   Space,
@@ -39,14 +40,13 @@ import { get, patch, post } from '../utils/api';
 import { useThemeTokens } from '../hooks/useThemeTokens';
 import HoverExpandAlert from '../components/HoverExpandAlert';
 import { buildVulnOpsUrl } from '../utils/vulnOpsNavigation';
-import { formatReviewReason } from '../utils/reviewReason';
+import { describeReviewReason } from '../utils/reviewReasonDisplay';
 import { hasMenu } from '../utils/authz';
 import { useVulnOpsIntegration } from '../contexts/VulnOpsIntegrationContext';
 import {
   isVulnOpsIntegrationReady,
   VULN_OPS_INTEGRATION_REQUIRED_TIP,
 } from '../config/vulnOps';
-import { getRiskTagStyle } from '../themes/riskStyles';
 import type { ThemeTokens } from '../themes/types';
 import {
   VULNERABILITY_STATUS_OPTIONS,
@@ -54,12 +54,26 @@ import {
   vulnerabilityStatusTagColor,
 } from '../utils/vulnerabilityStatus';
 import { analysisEngineLabel } from '../utils/analysisEngine';
+import { sortByPriority } from '../utils/defectSort';
+import { SeverityTag, SyncStatusTag } from '../components/finding/primitives';
+import { autoTitleDisplay, vulnerabilityHeadlineText } from '../components/finding/overview/overviewModel';
+import { overdueDays } from '../components/finding/detail/dispositionModel';
+import { severityLabel } from '../utils/severityDisplay';
+import {
+  confirmAutoCloseHint,
+  explainAbsenceEvidence,
+  isNoInputSourceReason,
+  NO_INPUT_SOURCE_BLOCK_TEXT,
+} from '../components/finding/queue/queueVocabulary';
 import {
   AI_CONCLUSION_FILTER_OPTIONS,
   classifyAiConclusion,
+  countHiddenByScreening,
+  describeScreeningHidden,
   passesScreening,
   STAGED_AI_CONCLUSION_FILTERS,
 } from '../utils/defectFilters';
+import { formatAbsenceEvidence, normalizeRejectReason, REJECT_REASON_MAX_LENGTH } from '../utils/findingLifecycle';
 
 const { Text, Title } = Typography;
 
@@ -88,6 +102,17 @@ type ProjectFinding = {
   lastSeenAt?: string;
   occurrenceCount?: number;
   regressionCount?: number;
+  /** 缺席证据（TODO-235）：待复核列表据此说明「为什么认为它可能已修复」 */
+  lastAbsentTaskId?: number | null;
+  absentCount?: number | null;
+  absenceEvidenceCode?: string | null;
+  absenceEvidenceLabel?: string | null;
+  /** 最近一次报出的落点（后端从台账的位置快照解析）：待复核行据此显示文件与行号 */
+  lastSeenFile?: string | null;
+  lastSeenLine?: string | null;
+  lastSeenMethod?: string | null;
+  /** 代表快照行 id：有值时可以从台账行进漏洞审计工作台 */
+  snapshotId?: number | null;
 };
 
 type FindingsListResponse = {
@@ -190,21 +215,6 @@ const severityLevel = (severity?: string): 'high' | 'medium' | 'low' => {
   return 'low';
 };
 
-const severityLabel = (severity?: string): string => {
-  switch ((severity || '').toUpperCase()) {
-    case 'CRITICAL':
-      return '严重';
-    case 'HIGH':
-      return '高危';
-    case 'MEDIUM':
-      return '中危';
-    case 'LOW':
-      return '低危';
-    default:
-      return severity || '未知';
-  }
-};
-
 const statusAccent = (tokens: ThemeTokens, status: string): string => {
   switch (status) {
     case 'confirmed':
@@ -230,6 +240,12 @@ const parseFindingTitle = (title?: string): ParsedTitle => {
     return { headline: '未命名漏洞', subtitle: '', full: '' };
   }
 
+  // 自动生成的标题「类.方法:行.类型」：与工作队列同一种解析，同一条漏洞在两处标题一致
+  const auto = autoTitleDisplay(full);
+  if (auto) {
+    return { ...auto, full };
+  }
+
   const dotIdx = full.lastIndexOf('.');
   if (dotIdx > 0 && dotIdx < full.length - 1) {
     const beforeDot = full.slice(0, dotIdx);
@@ -239,12 +255,13 @@ const parseFindingTitle = (title?: string): ParsedTitle => {
     const spaceIdx = full.indexOf(' ');
     const extra = spaceIdx > 0 ? full.slice(spaceIdx + 1).trim() : '';
     if (extra && !extra.startsWith(shortClass)) {
-      return { headline: extra, subtitle: `${shortClass}.${methodName}`, full };
+      return { headline: vulnerabilityHeadlineText(extra), subtitle: `${shortClass}.${methodName}`, full };
     }
-    return { headline: methodName, subtitle: `${shortClass}.${methodName}`, full };
+    return { headline: vulnerabilityHeadlineText(methodName), subtitle: `${shortClass}.${methodName}`, full };
   }
 
-  return { headline: full, subtitle: '', full };
+  // 标题是裸类型码（如 SQL_INJECTION）时换成中文名；悬停仍给原始标题
+  return { headline: vulnerabilityHeadlineText(full), subtitle: '', full };
 };
 
 const SCA_TITLE_SEP = ' · ';
@@ -291,12 +308,8 @@ const kindLabel = (kind?: string): string => {
   return kind.toUpperCase();
 };
 
-const SEVERITY_OPTIONS = [
-  { value: 'CRITICAL', label: '严重' },
-  { value: 'HIGH', label: '高危' },
-  { value: 'MEDIUM', label: '中危' },
-  { value: 'LOW', label: '低危' },
-] as const;
+/** 严重程度取值固定四档；中文名走统一词表 severityLabel，不在这里手写。 */
+const SEVERITY_OPTIONS = ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW'] as const;
 
 const formatDateTime = (value?: string): string => {
   if (!value) return '-';
@@ -440,21 +453,6 @@ const reviewStatusMeta = (status?: string): { label: string; color: string } => 
   }
 };
 
-const vulnOpsSyncMeta = (status?: string): { label: string; color: string } => {
-  switch ((status || '').toLowerCase()) {
-    case 'synced':
-      return { label: '已同步', color: 'success' };
-    case 'failed':
-      return { label: '失败', color: 'error' };
-    case 'partial':
-      return { label: '部分失败', color: 'warning' };
-    case 'pending':
-      return { label: '待同步', color: 'processing' };
-    default:
-      return { label: '未同步', color: 'default' };
-  }
-};
-
 const sortFindings = (items: ProjectFinding[]): ProjectFinding[] => {
   return [...items].sort((a, b) => {
     const sa = SEVERITY_ORDER[(a.severity || '').toUpperCase()] ?? 99;
@@ -464,18 +462,40 @@ const sortFindings = (items: ProjectFinding[]): ProjectFinding[] => {
   });
 };
 
-const SeverityBadge: React.FC<{ severity?: string; tokens: ThemeTokens }> = ({ severity, tokens }) => {
+// 统一词表基元：严重 / 高危 / 中危 / 低危（严重用独立的 critical 色阶），与工作队列、导出一致
+const SeverityBadge: React.FC<{ severity?: string; tokens: ThemeTokens }> = ({ severity }) => {
   if (!severity) return <Text type="secondary">-</Text>;
-  const level = severityLevel(severity);
-  const style = getRiskTagStyle(
-    tokens,
-    level === 'high' ? '高风险' : level === 'medium' ? '中风险' : '低风险'
-  );
-  return (
-    <span style={{ ...style, fontSize: 11, padding: '2px 8px', lineHeight: '20px', whiteSpace: 'nowrap' }}>
-      {severityLabel(severity)}
-    </span>
-  );
+  return <SeverityTag severity={severity} />;
+};
+
+/** 台账行的落点文案：`文件:L行 · 方法`；巡检行与旧数据没有位置快照时返回 null。 */
+const findingLocation = (item: ProjectFinding): string | null => {
+  if (!item.lastSeenFile) return null;
+  const line = item.lastSeenLine ? `:L${item.lastSeenLine}` : '';
+  const method = item.lastSeenMethod ? ` · ${item.lastSeenMethod}` : '';
+  return `${item.lastSeenFile}${line}${method}`;
+};
+
+/**
+ * 待复核行的落点：优先用台账的位置快照。位置快照机制上线前建立的存量台账没有快照
+ * （出现记录与快照行也已不在），只能退回标题里解析出的「类名:行号」——它没有文件路径，
+ * 所以在悬停说明里讲清楚，不冒充完整落点。
+ */
+const describeFindingLocation = (
+  item: ProjectFinding,
+  titleSubtitle: string
+): { text: string; note?: string } => {
+  const location = findingLocation(item);
+  if (location) {
+    return { text: location };
+  }
+  if (titleSubtitle) {
+    return {
+      text: titleSubtitle,
+      note: '这条台账建立时还没有位置快照，只能从标题解析出类名、方法与行号，没有文件路径。',
+    };
+  }
+  return { text: item.kind === 'llm' ? '入口巡检发现' : '位置未记录' };
 };
 
 type EditableSeverityBadgeProps = {
@@ -492,9 +512,9 @@ const EditableSeverityBadge: React.FC<EditableSeverityBadgeProps> = ({
   onChange,
 }) => {
   const normalized = (severity || '').toUpperCase();
-  const menuItems: MenuProps['items'] = SEVERITY_OPTIONS.map((option) => ({
-    key: option.value,
-    label: <SeverityBadge severity={option.value} tokens={tokens} />,
+  const menuItems: MenuProps['items'] = SEVERITY_OPTIONS.map((value) => ({
+    key: value,
+    label: <SeverityBadge severity={value} tokens={tokens} />,
     disabled: loading,
   }));
 
@@ -570,13 +590,32 @@ const EditableStatusTag: React.FC<EditableStatusTagProps> = ({ status, loading, 
   );
 };
 
+/** 截止日期：有才显示；已过期的写逾期天数（逾期只对待处理 / 已确认成立，与处置进度同一口径）。 */
+const DueDateText: React.FC<{ finding: ProjectFinding; block?: boolean }> = ({ finding, block = false }) => {
+  if (!finding.dueDate) return null;
+  const overdue = overdueDays(finding.dueDate, finding.status);
+  return (
+    <Text
+      type={overdue != null ? 'danger' : 'secondary'}
+      style={{ fontSize: 11, display: block ? 'block' : 'inline', marginBottom: block ? 6 : 0, whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}
+    >
+      截止 {formatDateTime(finding.dueDate)}
+      {overdue != null ? ` · 逾期 ${overdue} 天` : ''}
+    </Text>
+  );
+};
+
 type FindingCardProps = {
   finding: ProjectFinding;
   tokens: ThemeTokens;
   onOpenAgentEvidence?: (finding: ProjectFinding) => void;
+  /** 点卡片打开轻详情 */
+  onOpenDetail?: (finding: ProjectFinding) => void;
+  /** 有快照行的卡片提供「看证据」 */
+  onOpenAudit?: (target?: { findingId: number; snapshotId?: number | null }) => void;
 };
 
-const FindingCard: React.FC<FindingCardProps> = ({ finding, tokens, onOpenAgentEvidence }) => {
+const FindingCard: React.FC<FindingCardProps> = ({ finding, tokens, onOpenAgentEvidence, onOpenDetail, onOpenAudit }) => {
   const parsed = getFindingDisplay(finding);
   const level = severityLevel(finding.severity);
   const stripeColor =
@@ -589,6 +628,15 @@ const FindingCard: React.FC<FindingCardProps> = ({ finding, tokens, onOpenAgentE
   return (
     <Tooltip title={parsed.full || parsed.headline} placement="topLeft" mouseEnterDelay={0.35}>
       <div
+        role={onOpenDetail ? 'button' : undefined}
+        tabIndex={onOpenDetail ? 0 : undefined}
+        onClick={() => onOpenDetail?.(finding)}
+        onKeyDown={(event) => {
+          if (onOpenDetail && (event.key === 'Enter' || event.key === ' ')) {
+            event.preventDefault();
+            onOpenDetail(finding);
+          }
+        }}
         style={{
           flexShrink: 0,
           background: tokens.color.bg.elevated,
@@ -597,6 +645,7 @@ const FindingCard: React.FC<FindingCardProps> = ({ finding, tokens, onOpenAgentE
           padding: '10px 12px 10px 14px',
           position: 'relative',
           overflow: 'hidden',
+          cursor: onOpenDetail ? 'pointer' : 'default',
         }}
       >
         <div
@@ -617,6 +666,21 @@ const FindingCard: React.FC<FindingCardProps> = ({ finding, tokens, onOpenAgentE
             <Text type="secondary" style={{ fontSize: 11, flexShrink: 0, fontFamily: 'monospace' }}>
               {finding.vulnNo || `#${finding.id}`}
             </Text>
+            {finding.snapshotId != null && onOpenAudit && (
+              <Tooltip title="进漏洞审计工作台并定位到这条漏洞">
+                <Button
+                  type="link"
+                  size="small"
+                  style={{ height: 20, padding: '0 4px' }}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    onOpenAudit({ findingId: finding.id, snapshotId: finding.snapshotId });
+                  }}
+                >
+                  看证据
+                </Button>
+              </Tooltip>
+            )}
             {(finding.kind || '').toLowerCase() === 'agent' && (
               <Tooltip title="查看 Agent 证据">
                 <Button
@@ -624,7 +688,10 @@ const FindingCard: React.FC<FindingCardProps> = ({ finding, tokens, onOpenAgentE
                   size="small"
                   icon={<EyeOutlined />}
                   aria-label="查看 Agent 证据"
-                  onClick={() => onOpenAgentEvidence?.(finding)}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    onOpenAgentEvidence?.(finding);
+                  }}
                 />
               </Tooltip>
             )}
@@ -639,12 +706,11 @@ const FindingCard: React.FC<FindingCardProps> = ({ finding, tokens, onOpenAgentE
             {parsed.subtitle}
           </Text>
         )}
+        <DueDateText finding={finding} block />
         <Space size={4} wrap>
           <SeverityBadge severity={finding.severity} tokens={tokens} />
           <Tag style={{ margin: 0, fontSize: 10 }}>{kindLabel(finding.kind)}</Tag>
-          <Tag color={vulnOpsSyncMeta(finding.vulnOpsSyncStatus).color} style={{ margin: 0, fontSize: 10 }}>
-            {vulnOpsSyncMeta(finding.vulnOpsSyncStatus).label}
-          </Tag>
+          <SyncStatusTag status={finding.vulnOpsSyncStatus} error={finding.vulnOpsLastSyncError} />
           {finding.aiSuggestedStatus && (
             <Tag icon={<RobotOutlined />} color="processing" style={{ margin: 0, fontSize: 10 }}>
               AI
@@ -657,18 +723,42 @@ const FindingCard: React.FC<FindingCardProps> = ({ finding, tokens, onOpenAgentE
 };
 
 type ProjectFindingsBoardProps = {
+  /** 只渲染看板（作为工作队列的看板视图）：不出页头指标、通报按钮、列表/看板切换、筛选条与待复核告警条；缺省 full，行为不变 */
+  view?: 'full' | 'board';
+  /** 显式项目 id：嵌入工作队列时优先于路由参数 */
+  projectId?: number | string | null;
+  /** 为 false 时不加载（页签未激活） */
+  active?: boolean;
   taskId?: number;
   engine?: string;
+  /** 嵌入漏洞审计页时切到「漏洞审计」页签：被隐藏条目的提示要能把人带到能处理的地方；带定位参数时进工作台并定位到该漏洞 */
+  onOpenAudit?: (target?: { findingId: number; snapshotId?: number | null }) => void;
+  /** 点卡片打开轻详情 */
+  onOpenDetail?: (finding: ProjectFinding) => void;
+  /** 看板只显示前 500 条时，把人带到完整列表 */
+  onOpenFullList?: () => void;
 };
 
-const ProjectFindingsBoard: React.FC<ProjectFindingsBoardProps> = ({ taskId, engine }) => {
+const ProjectFindingsBoard: React.FC<ProjectFindingsBoardProps> = ({
+  view = 'full',
+  projectId: propProjectId,
+  active = true,
+  taskId,
+  engine,
+  onOpenAudit,
+  onOpenDetail,
+  onOpenFullList,
+}) => {
   const tokens = useThemeTokens();
   const navigate = useNavigate();
   const { id } = useParams<{ id?: string }>();
   const [searchParams] = useSearchParams();
   const projectId = useMemo(
-    () => (id ? String(id) : null) || searchParams.get('projectId'),
-    [id, searchParams]
+    () =>
+      propProjectId != null && propProjectId !== ''
+        ? String(propProjectId)
+        : (id ? String(id) : null) || searchParams.get('projectId'),
+    [id, searchParams, propProjectId]
   );
   const projectName = searchParams.get('projectName');
   const { configured: vulnOpsConfigured, loading: vulnOpsIntegrationLoading } = useVulnOpsIntegration();
@@ -687,6 +777,14 @@ const ProjectFindingsBoard: React.FC<ProjectFindingsBoardProps> = ({ taskId, eng
   const [aiAuditEnabled, setAiAuditEnabled] = useState(true);
   const [opsMetrics, setOpsMetrics] = useState<OpsMetrics | null>(null);
   const [pendingAutoClose, setPendingAutoClose] = useState<ProjectFinding[]>([]);
+  // 驳回「疑似已修复」：弹窗收集可选原因。驳回会留下记忆——之后只有证据升级才会再次提醒
+  const [rejectTarget, setRejectTarget] = useState<ProjectFinding | null>(null);
+  const [rejectReason, setRejectReason] = useState('');
+  // 确认「疑似已修复」先弹确认框：证据弱或未知时要明说无法区分真修复与检测丢失
+  const [confirmTarget, setConfirmTarget] = useState<ProjectFinding | null>(null);
+  // 行内改成「误报」或「已修复」必须填理由并二次确认
+  const [statusReasonTarget, setStatusReasonTarget] = useState<{ finding: ProjectFinding; status: string; resolutionType?: string } | null>(null);
+  const [statusReason, setStatusReason] = useState('');
   const [actionId, setActionId] = useState<number | null>(null);
   const [updatingField, setUpdatingField] = useState<{ id: number; field: 'severity' | 'status' } | null>(null);
   const [backfillHint, setBackfillHint] = useState<string | null>(null);
@@ -794,25 +892,25 @@ const ProjectFindingsBoard: React.FC<ProjectFindingsBoardProps> = ({ taskId, eng
       }>(`/api/integrations/vuln-ops/finding-sync/projects/${projectId}`, {});
       if ((result.findingCount ?? 0) === 0) {
         message.info(
-          `无已确认漏洞可同步（台账 ${result.totalFindings ?? 0} 条，已跳过 ${result.skipped ?? 0} 条未确认项）`
+          `无已确认漏洞可通报（台账 ${result.totalFindings ?? 0} 条，已跳过 ${result.skipped ?? 0} 条未确认项）`
         );
       } else if ((result.partial ?? 0) > 0) {
         message.warning(
-          `同步完成，但有 ${result.partial} 条需复核（新建 ${result.created ?? 0}，更新 ${result.updated ?? 0}，失败 ${result.failed ?? 0}）`
+          `通报完成，但有 ${result.partial} 条需人工复核（新建 ${result.created ?? 0}，更新 ${result.updated ?? 0}，失败 ${result.failed ?? 0}）`
         );
       } else if ((result.failed ?? 0) > 0) {
         message.warning(
-          `同步完成：新建 ${result.created ?? 0} 条，更新 ${result.updated ?? 0} 条，失败 ${result.failed} 条${
+          `通报完成：新建 ${result.created ?? 0} 条，更新 ${result.updated ?? 0} 条，失败 ${result.failed} 条${
             result.error ? `（${result.error}）` : ''
           }`
         );
       } else {
         message.success(
-          `已同步 ${result.findingCount} 条已确认漏洞（新建 ${result.created ?? 0}，更新 ${result.updated ?? 0}，跳过 ${result.skipped ?? 0} 条）`
+          `已通报 ${result.findingCount} 条已确认漏洞（新建 ${result.created ?? 0}，更新 ${result.updated ?? 0}，跳过 ${result.skipped ?? 0} 条）`
         );
       }
     } catch (error) {
-      message.error(error instanceof Error ? error.message : '同步到漏洞运营失败');
+      message.error(error instanceof Error ? error.message : '通报到漏洞运营失败');
     } finally {
       setVulnOpsSyncing(false);
       void loadData(false);
@@ -820,28 +918,47 @@ const ProjectFindingsBoard: React.FC<ProjectFindingsBoardProps> = ({ taskId, eng
   }, [loadData, projectId]);
 
   useEffect(() => {
-    loadData();
-  }, [loadData]);
+    if (active) {
+      loadData();
+    }
+  }, [loadData, active]);
 
-  const filteredFindings = useMemo(() => {
+  // 页头只取前 500 条：服务端总数更大时必须说出来，未展示的条目不代表不存在
+  const truncatedTotal = findingsTotal > findings.length ? findingsTotal : null;
+
+  const { filteredFindings, screeningHiddenText } = useMemo(() => {
     const kw = keyword.trim().toLowerCase();
-    // 甄别口径（结果视图）先于看板筛选：LLM 未开启时隐藏需 LLM 鉴别的 SAST 候选；
-    // 开启时只显示已鉴别（是/不是漏洞），待甄别条目在缺陷审计页工作区处理
-    const screening = { aiAuditEnabled, mode: 'results' as const };
-    return findings.filter((f) => {
-      if (!passesScreening(f, screening)) return false;
+    // 用户自己的筛选条件（不含甄别口径）
+    const matchesBoardFilters = (f: ProjectFinding): boolean => {
       if (statusFilter !== 'all' && (f.status || 'open') !== statusFilter) return false;
       if (severityFilter !== 'all' && (f.severity || '').toUpperCase() !== severityFilter) return false;
       if (kindFilter !== 'all' && (f.kind || '').toLowerCase() !== kindFilter) return false;
       if (aiConclusionFilter !== 'all' && classifyAiConclusion(f) !== aiConclusionFilter) return false;
       if (!kw) return true;
-      const haystack = [f.title, f.remark, f.fingerprint, String(f.id), f.kind, f.severity]
+      const haystack = [f.title, f.remark, f.fingerprint, String(f.id), f.kind, f.severity, f.vulnNo]
         .filter(Boolean)
         .join(' ')
         .toLowerCase();
       return haystack.includes(kw);
-    });
+    };
+    // 甄别口径（结果视图）先于看板筛选：LLM 未开启时隐藏需 LLM 鉴别的 SAST 候选；
+    // 开启时只显示已鉴别（是/不是漏洞），待甄别条目在漏洞审计页处理。
+    // 被口径隐藏的条目必须报数（未展示 ≠ 不存在），此前是静默剔除。
+    const screening = { aiAuditEnabled, mode: 'results' as const };
+    return {
+      filteredFindings: findings.filter((f) => passesScreening(f, screening) && matchesBoardFilters(f)),
+      screeningHiddenText: describeScreeningHidden(
+        countHiddenByScreening(findings, matchesBoardFilters, screening),
+        aiAuditEnabled
+      ),
+    };
   }, [findings, aiAuditEnabled, keyword, severityFilter, kindFilter, statusFilter, aiConclusionFilter]);
+
+  /** 待复核列表按默认顺序排（严重程度降序），后端返回的是无序全量 */
+  const pendingAutoCloseSorted = useMemo(
+    () => sortByPriority([...pendingAutoClose]),
+    [pendingAutoClose]
+  );
 
   const grouped = useMemo(() => {
     const map: Record<string, ProjectFinding[]> = {};
@@ -905,30 +1022,45 @@ const ProjectFindingsBoard: React.FC<ProjectFindingsBoardProps> = ({ taskId, eng
         { severity }
       );
       applyFindingUpdate(updated);
-      message.success('等级已更新');
+      message.success('严重程度已更新');
     } catch {
-      message.error('更新等级失败');
+      message.error('更新严重程度失败');
     } finally {
       setUpdatingField(null);
     }
   }, [projectId, applyFindingUpdate]);
 
-  const handleUpdateStatus = useCallback(async (findingId: number, status: string, resolutionType?: string) => {
+  const handleUpdateStatus = useCallback(async (findingId: number, status: string, resolutionType?: string, remark?: string) => {
     if (!projectId) return;
     setUpdatingField({ id: findingId, field: 'status' });
     try {
+      const body: { status: string; resolutionType?: string; remark?: string } = { status };
+      if (resolutionType) body.resolutionType = resolutionType;
+      if (remark) body.remark = remark;
       const updated = await patch<ProjectFinding>(
         `/api/projects/${projectId}/findings/${findingId}/status`,
-        resolutionType ? { status, resolutionType } : { status }
+        body
       );
       applyFindingUpdate(updated);
-      message.success('状态已更新');
-    } catch {
-      message.error('更新状态失败');
+      message.success('处理状态已更新');
+    } catch (error) {
+      // 403 = 没有处置权限，不是会话失效：说清楚原因而不是只剩一句「失败」
+      const forbidden = typeof error === 'object' && error !== null && (error as { status?: number }).status === 403;
+      message.error(forbidden ? '没有处置权限：服务器拒绝了这次操作' : '更新处理状态失败');
     } finally {
       setUpdatingField(null);
     }
   }, [projectId, applyFindingUpdate]);
+
+  /** 改成「误报」或「已修复」必须填理由并二次确认；其它状态保持单击即生效。 */
+  const requestStatusChange = useCallback((finding: ProjectFinding, status: string, resolutionType?: string) => {
+    if (status === 'false_positive' || status === 'fixed') {
+      setStatusReason('');
+      setStatusReasonTarget({ finding, status, resolutionType });
+      return;
+    }
+    void handleUpdateStatus(finding.id, status, resolutionType);
+  }, [handleUpdateStatus]);
 
   const openAgentEvidence = useCallback(async (finding: ProjectFinding) => {
     setSelectedAgentFinding(finding);
@@ -983,7 +1115,7 @@ const ProjectFindingsBoard: React.FC<ProjectFindingsBoardProps> = ({ taskId, eng
         },
       },
       {
-        title: '等级',
+        title: '严重程度',
         dataIndex: 'severity',
         width: 80,
         render: (severity: string, record) => (
@@ -1004,35 +1136,40 @@ const ProjectFindingsBoard: React.FC<ProjectFindingsBoardProps> = ({ taskId, eng
         ),
       },
       {
-        title: '状态',
+        title: '处理状态',
         dataIndex: 'status',
         width: 96,
         render: (status: string, record) => (
           <EditableStatusTag
             status={status}
             loading={updatingField?.id === record.id && updatingField.field === 'status'}
-            onChange={(value) => handleUpdateStatus(record.id, value)}
+            onChange={(value) => requestStatusChange(record, value)}
           />
         ),
       },
       {
-        title: '运营同步',
+        title: '通报状态',
         dataIndex: 'vulnOpsSyncStatus',
         width: 122,
         render: (_: string, record) => {
-          const meta = vulnOpsSyncMeta(record.vulnOpsSyncStatus);
           const details = [
             record.vulnOpsLastSyncAt ? `时间：${formatDateTime(record.vulnOpsLastSyncAt)}` : '',
             record.vulnOpsLastSyncError ? `错误：${record.vulnOpsLastSyncError}` : '',
           ].filter(Boolean).join('\n');
           return (
             <Tooltip title={details || undefined}>
-              <Tag color={meta.color} style={{ margin: 0, fontSize: 11 }}>
-                {meta.label}
-              </Tag>
+              <span>
+                <SyncStatusTag status={record.vulnOpsSyncStatus} error={record.vulnOpsLastSyncError} />
+              </span>
             </Tooltip>
           );
         },
+      },
+      {
+        title: '截止日期',
+        dataIndex: 'dueDate',
+        width: 150,
+        render: (_: string, record) => (record.dueDate ? <DueDateText finding={record} /> : <Text type="secondary">-</Text>),
       },
       {
         title: '最近出现',
@@ -1083,9 +1220,9 @@ const ProjectFindingsBoard: React.FC<ProjectFindingsBoardProps> = ({ taskId, eng
                   items,
                   onClick: ({ key }) => {
                     if (key === 'risk_accepted') {
-                      handleUpdateStatus(record.id, 'risk_accepted', 'risk_accepted');
+                      requestStatusChange(record, 'risk_accepted', 'risk_accepted');
                     } else {
-                      handleUpdateStatus(record.id, 'fixed', key);
+                      requestStatusChange(record, 'fixed', key);
                     }
                   },
                 }}
@@ -1099,7 +1236,7 @@ const ProjectFindingsBoard: React.FC<ProjectFindingsBoardProps> = ({ taskId, eng
         },
       },
     ],
-    [handleUpdateSeverity, handleUpdateStatus, openAgentEvidence, tokens, updatingField]
+    [handleUpdateSeverity, requestStatusChange, openAgentEvidence, tokens, updatingField]
   );
 
   const handleConfirmAutoClose = async (findingId: number) => {
@@ -1116,12 +1253,18 @@ const ProjectFindingsBoard: React.FC<ProjectFindingsBoardProps> = ({ taskId, eng
     }
   };
 
-  const handleRejectAutoClose = async (findingId: number) => {
+  const closeRejectDialog = () => {
+    setRejectTarget(null);
+    setRejectReason('');
+  };
+
+  const handleRejectAutoClose = async (findingId: number, reason: string) => {
     if (!projectId) return;
     setActionId(findingId);
     try {
-      await post(`/api/projects/${projectId}/findings/${findingId}/reject-auto-close`, {});
+      await post(`/api/projects/${projectId}/findings/${findingId}/reject-auto-close`, reason ? { reason } : {});
       message.success('已驳回自动关闭');
+      closeRejectDialog();
       await loadData(false);
     } catch {
       message.error('驳回失败');
@@ -1139,6 +1282,8 @@ const ProjectFindingsBoard: React.FC<ProjectFindingsBoardProps> = ({ taskId, eng
   }
 
   const emptyColumnCount = BOARD_STATUSES.filter((s) => (statusCounts[s] ?? 0) === 0).length;
+  // 看板视图（工作队列里嵌入）：只留看板与必须常驻的计数提示
+  const boardOnly = view === 'board';
 
   return (
     <div
@@ -1152,6 +1297,7 @@ const ProjectFindingsBoard: React.FC<ProjectFindingsBoardProps> = ({ taskId, eng
       <Spin spinning={loading || syncing}>
         <Space direction="vertical" size={14} style={{ width: '100%' }}>
           {/* 页头 */}
+          {!boardOnly && (
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12, flexWrap: 'wrap' }}>
             <div style={{ display: 'flex', gap: 12, alignItems: 'center' }}>
               <div
@@ -1172,25 +1318,24 @@ const ProjectFindingsBoard: React.FC<ProjectFindingsBoardProps> = ({ taskId, eng
                   漏洞运营
                 </Title>
                 <Text type="secondary" style={{ fontSize: 12 }}>
-                  本次扫描检出 {opsMetrics?.detection?.totalFindings ?? '-'} 条
-                  （SAST {opsMetrics?.detection?.sast ?? 0} + SCA {opsMetrics?.detection?.sca ?? 0}）
-                  · 台账 {stats.total} 条
-                  {(opsMetrics?.triage?.fixed ?? 0) > 0 ? `（含已关闭 ${opsMetrics?.triage?.fixed}）` : ''}
-                  · 待处理 {stats.open}
+                  {/* 这里只报台账口径的数字。此前开头的「本次扫描检出 N 条」取的是原始行数
+                      （同漏洞的多条路径各算一行），与漏洞审计页按漏洞计的「本次扫描检出」对不上，已移除。 */}
+                  台账 {stats.total} 条
+                  {(opsMetrics?.triage?.fixed ?? 0) > 0
+                    ? `（含已修复 ${opsMetrics?.triage?.fixed}） `
+                    : ' '}
+                  · 待处理 {opsMetrics?.triage?.open ?? stats.open}{' '}
                   · 高危及以上 {stats.bySeverity.critical + stats.bySeverity.high}
                 </Text>
                 <Space size={6} wrap style={{ marginTop: 6 }}>
                   <Tag color="processing" style={{ margin: 0 }}>
-                    扫描统计：{analysisEngineLabel(opsMetrics?.scan?.engine || scopedEngine)}
+                    扫描引擎：{analysisEngineLabel(opsMetrics?.scan?.engine || scopedEngine)}
                   </Tag>
                   {(opsMetrics?.scan?.lastTaskId || scopedTaskId) && (
                     <Tag style={{ margin: 0 }}>
                       任务 #{opsMetrics?.scan?.lastTaskId || scopedTaskId}
                     </Tag>
                   )}
-                  <Text type="secondary" style={{ fontSize: 12 }}>
-                    下方台账保留跨引擎生命周期与处置历史
-                  </Text>
                 </Space>
               </div>
             </div>
@@ -1208,9 +1353,9 @@ const ProjectFindingsBoard: React.FC<ProjectFindingsBoardProps> = ({ taskId, eng
                       }
                       void syncToVulnOps();
                     }}
-                    title={canOpenVulnOps ? '仅同步已确认为漏洞的台账项' : VULN_OPS_INTEGRATION_REQUIRED_TIP}
+                    title={canOpenVulnOps ? '仅通报已确认为漏洞的台账项' : VULN_OPS_INTEGRATION_REQUIRED_TIP}
                   >
-                    同步到漏洞运营
+                    通报到漏洞运营
                   </Button>
                   <Button
                     icon={<FileProtectOutlined />}
@@ -1245,8 +1390,10 @@ const ProjectFindingsBoard: React.FC<ProjectFindingsBoardProps> = ({ taskId, eng
               </Button>
             </Space>
           </div>
+          )}
 
           {/* 状态分布条 — 可点击筛选 */}
+          {!boardOnly && (
           <div
             style={{
               display: 'flex',
@@ -1286,8 +1433,10 @@ const ProjectFindingsBoard: React.FC<ProjectFindingsBoardProps> = ({ taskId, eng
               );
             })}
           </div>
+          )}
 
           {/* 筛选 */}
+          {!boardOnly && (
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
             <Input
               allowClear
@@ -1302,11 +1451,8 @@ const ProjectFindingsBoard: React.FC<ProjectFindingsBoardProps> = ({ taskId, eng
               onChange={setSeverityFilter}
               style={{ width: 110 }}
               options={[
-                { value: 'all', label: '全部等级' },
-                { value: 'CRITICAL', label: '严重' },
-                { value: 'HIGH', label: '高危' },
-                { value: 'MEDIUM', label: '中危' },
-                { value: 'LOW', label: '低危' },
+                { value: 'all', label: '全部严重程度' },
+                ...SEVERITY_OPTIONS.map((value) => ({ value, label: severityLabel(value) })),
               ]}
             />
             <Select
@@ -1339,15 +1485,51 @@ const ProjectFindingsBoard: React.FC<ProjectFindingsBoardProps> = ({ taskId, eng
               {filteredFindings.length} 条结果
             </Text>
           </div>
+          )}
 
           {backfillHint && (
             <Alert type="info" showIcon message={backfillHint} closable onClose={() => setBackfillHint(null)} />
           )}
 
-          {pendingAutoClose.length > 0 && (
+          {truncatedTotal != null && (
+            <Alert
+              type="warning"
+              showIcon
+              title={`已展示前 ${findings.length} 条，共 ${truncatedTotal} 条；未展示的 ${truncatedTotal - findings.length} 条不代表不存在——请缩小筛选范围查看`}
+              description="看板与列表只加载了前 500 条台账。"
+              action={
+                onOpenFullList ? (
+                  <Button size="small" onClick={onOpenFullList}>
+                    查看完整台账
+                  </Button>
+                ) : (
+                  <span style={{ fontSize: 12 }}>完整台账请到工作队列查看</span>
+                )
+              }
+            />
+          )}
+
+          {screeningHiddenText ? (
+            <Alert
+              type="info"
+              showIcon
+              message={screeningHiddenText}
+              action={
+                onOpenAudit ? (
+                  <Button size="small" onClick={() => onOpenAudit()}>
+                    去漏洞审计
+                  </Button>
+                ) : undefined
+              }
+            />
+          ) : null}
+
+          {!boardOnly && pendingAutoCloseSorted.length > 0 && (
             <HoverExpandAlert
               type="warning"
-              message={`${pendingAutoClose.length} 条待复核自动关闭`}
+              // 常驻展开：这是要人逐条确认的待办，不该藏在悬停里
+              pinned
+              message={`${pendingAutoCloseSorted.length} 条疑似已修复，等待确认是否已修复`}
               description={
                 <div
                   style={{
@@ -1356,8 +1538,10 @@ const ProjectFindingsBoard: React.FC<ProjectFindingsBoardProps> = ({ taskId, eng
                     paddingRight: 8,
                   }}
                 >
-                  {pendingAutoClose.map((item) => {
+                  {pendingAutoCloseSorted.map((item) => {
                     const parsed = getFindingDisplay(item);
+                    const evidence = formatAbsenceEvidence(item);
+                    const location = describeFindingLocation(item, parsed.subtitle);
                     return (
                       <div
                         key={item.id}
@@ -1371,23 +1555,55 @@ const ProjectFindingsBoard: React.FC<ProjectFindingsBoardProps> = ({ taskId, eng
                           borderBottom: '1px solid rgba(217, 169, 0, 0.18)',
                         }}
                       >
-                        <Text
-                          ellipsis={{ tooltip: `#${item.id} ${parsed.headline}` }}
-                          style={{
-                            flex: 1,
-                            minWidth: 0,
-                            whiteSpace: 'nowrap',
-                          }}
-                        >
-                          <Text strong>#{item.id}</Text> {parsed.headline}
-                        </Text>
+                        <div style={{ flex: 1, minWidth: 0 }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                            <SeverityBadge severity={item.severity} tokens={tokens} />
+                            <Text
+                              ellipsis={{ tooltip: `${item.vulnNo || `#${item.id}`} ${parsed.headline}` }}
+                              style={{ display: 'block', whiteSpace: 'nowrap', minWidth: 0 }}
+                            >
+                              {/* 统一编号；没有编号才回退内部数字 id */}
+                              <Text strong style={{ fontFamily: 'var(--font-mono, monospace)' }}>
+                                {item.vulnNo || `#${item.id}`}
+                              </Text>{' '}
+                              {parsed.headline}
+                            </Text>
+                          </div>
+                          {/* 落点：复核人要知道「改的是哪里」。有位置快照给「文件:行 · 方法」；
+                              存量台账没有快照时退回标题里的「类名:行号」并在悬停里说明；再没有就如实写未记录 */}
+                          <Text
+                            type="secondary"
+                            style={{ fontSize: 12, display: 'block' }}
+                            title={location.note}
+                            ellipsis
+                          >
+                            <span style={{ fontFamily: 'var(--font-mono, monospace)' }}>
+                              {location.text}
+                            </span>
+                          </Text>
+                          {evidence && (
+                            <Text type="secondary" style={{ fontSize: 12 }} title={evidence}>
+                              {evidence}
+                            </Text>
+                          )}
+                        </div>
                         <Space size={4} style={{ flexShrink: 0 }}>
+                          {item.snapshotId != null && onOpenAudit && (
+                            <Button
+                              size="small"
+                              type="link"
+                              style={{ padding: '0 4px' }}
+                              onClick={() => onOpenAudit({ findingId: item.id, snapshotId: item.snapshotId })}
+                            >
+                              看证据
+                            </Button>
+                          )}
                           <Button
                             size="small"
                             type="primary"
                             icon={<CheckCircleOutlined />}
                             loading={actionId === item.id}
-                            onClick={() => handleConfirmAutoClose(item.id)}
+                            onClick={() => setConfirmTarget(item)}
                           >
                             确认
                           </Button>
@@ -1395,8 +1611,10 @@ const ProjectFindingsBoard: React.FC<ProjectFindingsBoardProps> = ({ taskId, eng
                             size="small"
                             danger
                             icon={<CloseCircleOutlined />}
-                            loading={actionId === item.id}
-                            onClick={() => handleRejectAutoClose(item.id)}
+                            onClick={() => {
+                              setRejectReason('');
+                              setRejectTarget(item);
+                            }}
                           >
                             驳回
                           </Button>
@@ -1409,8 +1627,105 @@ const ProjectFindingsBoard: React.FC<ProjectFindingsBoardProps> = ({ taskId, eng
             />
           )}
 
+          {/* 确认「疑似已修复」：先把证据等级与它的含义摆出来，再让人决定 */}
+          <Modal
+            open={confirmTarget !== null}
+            title="确认已修复"
+            okText="确认已修复"
+            cancelText="取消"
+            okButtonProps={{ loading: confirmTarget !== null && actionId === confirmTarget.id }}
+            onOk={() => {
+              if (!confirmTarget) return;
+              const target = confirmTarget;
+              void handleConfirmAutoClose(target.id).then(() => setConfirmTarget(null));
+            }}
+            onCancel={() => setConfirmTarget(null)}
+          >
+            {confirmTarget && (
+              <Space direction="vertical" size={10} style={{ width: '100%' }}>
+                <Space size={6} wrap>
+                  <SeverityBadge severity={confirmTarget.severity} tokens={tokens} />
+                  <Text strong style={{ fontFamily: 'var(--font-mono, monospace)' }}>
+                    {confirmTarget.vulnNo || `#${confirmTarget.id}`}
+                  </Text>
+                  <Text strong>{getFindingDisplay(confirmTarget).headline}</Text>
+                </Space>
+                <Text type="secondary">{confirmAutoCloseHint(explainAbsenceEvidence(confirmTarget))}</Text>
+                <Text type="secondary" style={{ fontSize: 12 }}>
+                  确认后处理状态变为「已修复」；系统只在落点文件已删除、依赖包已移除这类强证据下才自动确认，其余都需要你确认。
+                </Text>
+              </Space>
+            )}
+          </Modal>
+
+          {/* 行内改成「误报」或「已修复」：必填理由 + 二次确认 */}
+          <Modal
+            open={statusReasonTarget !== null}
+            title={statusReasonTarget ? `改为「${vulnerabilityStatusLabel(statusReasonTarget.status)}」：填写理由` : ''}
+            okText="确定"
+            cancelText="取消"
+            okButtonProps={{
+              danger: true,
+              disabled: !statusReason.trim() || isNoInputSourceReason(statusReason),
+            }}
+            onOk={() => {
+              if (!statusReasonTarget || !statusReason.trim()) return;
+              const target = statusReasonTarget;
+              void handleUpdateStatus(target.finding.id, target.status, target.resolutionType, statusReason.trim()).then(() =>
+                setStatusReasonTarget(null)
+              );
+            }}
+            onCancel={() => setStatusReasonTarget(null)}
+          >
+            <Text type="secondary">
+              {statusReasonTarget?.status === 'fixed'
+                ? '未经扫描验证。建议改为发起复测；只有确认代码确已修复时才直接标记为已修复。'
+                : '如理由是「未发现输入源」，请改用「已忽略」或补充依据——静态分析未识别到输入源，不等于不可达。'}
+            </Text>
+            <Input.TextArea
+              rows={3}
+              maxLength={500}
+              showCount
+              autoFocus
+              style={{ marginTop: 12 }}
+              value={statusReason}
+              onChange={(e) => setStatusReason(e.target.value)}
+              placeholder="理由（必填）"
+            />
+            {isNoInputSourceReason(statusReason) && (
+              <Text type="danger" style={{ display: 'block', marginTop: 8, fontSize: 12 }}>
+                {NO_INPUT_SOURCE_BLOCK_TEXT}
+              </Text>
+            )}
+          </Modal>
+
+          <Modal
+            open={rejectTarget !== null}
+            title="驳回「疑似已修复」"
+            okText="驳回"
+            cancelText="取消"
+            okButtonProps={{ danger: true, loading: rejectTarget !== null && actionId === rejectTarget.id }}
+            onOk={() => {
+              if (rejectTarget) handleRejectAutoClose(rejectTarget.id, normalizeRejectReason(rejectReason));
+            }}
+            onCancel={closeRejectDialog}
+          >
+            <Text type="secondary">
+              驳回后漏洞回到待处理。后续扫描只有在证据升级时才会再次提醒，例如落点文件后来被删除。
+            </Text>
+            <Input.TextArea
+              rows={3}
+              maxLength={REJECT_REASON_MAX_LENGTH}
+              showCount
+              style={{ marginTop: 12 }}
+              value={rejectReason}
+              onChange={(e) => setRejectReason(e.target.value)}
+              placeholder="驳回原因（可选），例如：扫描器对该写法存在盲区"
+            />
+          </Modal>
+
           {/* 主内容 */}
-          {viewMode === 'list' ? (
+          {!boardOnly && viewMode === 'list' ? (
             <Table
               rowKey="id"
               size="middle"
@@ -1498,6 +1813,8 @@ const ProjectFindingsBoard: React.FC<ProjectFindingsBoardProps> = ({ taskId, eng
                               finding={finding}
                               tokens={tokens}
                               onOpenAgentEvidence={openAgentEvidence}
+                              onOpenDetail={onOpenDetail}
+                              onOpenAudit={onOpenAudit}
                             />
                           ))
                         )}
@@ -1610,8 +1927,14 @@ const ProjectFindingsBoard: React.FC<ProjectFindingsBoardProps> = ({ taskId, eng
                       <HoverExpandAlert
                         type={evidence.reviewStatus === 'REJECTED' ? 'warning' : 'info'}
                         style={{ marginTop: 12 }}
-                        message="复核说明"
-                        description={formatReviewReason(evidence.reviewReason)}
+                        message="需人工复核的原因"
+                        // 正文只放中文译文与分桶，原始原因码放进悬停提示（不把内部码当正文）
+                        description={(() => {
+                          const display = describeReviewReason(evidence.reviewReason);
+                          if (!display) return '—';
+                          const text = `${display.bucketLabel}：${display.segments.map((segment) => segment.text).join('')}`;
+                          return display.rawCode ? `${text}（原因代码：${display.rawCode}）` : text;
+                        })()}
                       />
                     ) : null}
                     <div style={{ marginTop: 14 }}>

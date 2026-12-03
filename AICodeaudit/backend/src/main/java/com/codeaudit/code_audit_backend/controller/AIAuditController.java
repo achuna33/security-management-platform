@@ -374,13 +374,20 @@ public class AIAuditController {
         return ResponseEntity.ok(agentReadinessService.ensureReadyDetailed(projectId, modelSnapshot));
     }
 
+    /**
+     * 创建异步审计任务。{@code attachIfActive=true}（AI 审计工作台「发起批量审计」使用）：项目已有
+     * 进行中批次时不新建，返回该批次并置 {@code attached=true}——双击、或扫描后自动派发与手动发起
+     * 并发时不再出现重复批次/重复会话。不带该参数的调用方（如审计抽屉按缺陷审计）需要一个专属
+     * 批次承载后续 SSE 流，保持原语义：总是新建。
+     */
     @PostMapping("/hit-defects/jobs")
     public ResponseEntity<Map<String, Object>> createHitDefectsJob(
             @RequestParam Long projectId,
             @RequestParam(required = false) Boolean skipAudited,
             @RequestParam(required = false) Boolean force,
             @RequestParam(required = false) Integer concurrency,
-            @RequestParam(required = false) String reviewReasonCodes) {
+            @RequestParam(required = false) String reviewReasonCodes,
+            @RequestParam(required = false) Boolean attachIfActive) {
         boolean forceFlag = Boolean.TRUE.equals(force);
         boolean skipFlag = Boolean.TRUE.equals(skipAudited);
         if (skipAudited == null && force == null) {
@@ -399,14 +406,21 @@ public class AIAuditController {
                     .filter(s -> !s.isEmpty())
                     .collect(java.util.stream.Collectors.toSet());
         }
-        AiAuditBatchJobService.BatchJobStartResult started = aiAuditBatchJobService.createAndStart(
-                projectId, effectiveSkip, forceFlag, concurrency != null ? concurrency : 0,
-                reasonCodes.isEmpty() ? null : reasonCodes);
+        int effectiveConcurrency = concurrency != null ? concurrency : 0;
+        java.util.Set<String> effectiveReasonCodes = reasonCodes.isEmpty() ? null : reasonCodes;
+        AiAuditBatchJobService.BatchJobStartResult started = Boolean.TRUE.equals(attachIfActive)
+                ? aiAuditBatchJobService.createAndStartOrAttach(
+                        projectId, effectiveSkip, forceFlag, effectiveConcurrency, effectiveReasonCodes)
+                : aiAuditBatchJobService.createAndStart(
+                        projectId, effectiveSkip, forceFlag, effectiveConcurrency, effectiveReasonCodes);
         Map<String, Object> body = new HashMap<>();
         body.put("jobId", started.getJobId());
         body.put("sessionId", started.getChatSessionId());
         body.put("status", "running");
-        body.put("mode", forceFlag ? "full" : "increment");
+        // attached=true 时请求的 force/skip 并未生效：mode 如实回报被复用批次的口径
+        boolean jobForce = started.isAttached() ? started.isAttachedJobForce() : forceFlag;
+        body.put("mode", jobForce ? "full" : "increment");
+        body.put("attached", started.isAttached());
         return ResponseEntity.ok(body);
     }
 
@@ -1704,6 +1718,15 @@ public class AIAuditController {
                     row.put("toolTrace", toolTrace);
                 }
             }
+            // 批量审计收尾总结（category=batch_summary）：contextMetadataJson.summary 透出为 summary 对象，
+            // 供前端渲染总结卡片（summary / full 视图都带；该消息不含 thinking / toolTrace）
+            if (com.codeaudit.code_audit_backend.audit.ai.BatchAuditSessionRecorder.CATEGORY_BATCH_SUMMARY
+                    .equals(record.getCategory())) {
+                Map<String, Object> batchSummary = readBatchSummaryMetadata(record.getContextMetadataJson());
+                if (batchSummary != null) {
+                    row.put("summary", batchSummary);
+                }
+            }
             messages.add(row);
         }
         result.put("conversationId", conversationId);
@@ -2534,6 +2557,22 @@ public class AIAuditController {
             return objectMapper.readValue(raw, HitDefectAuditModelSnapshot.class);
         } catch (Exception e) {
             logger.warn("解析消息模型快照失败: {}", e.getMessage());
+            return null;
+        }
+    }
+
+    /** 批量审计收尾总结消息（batch_summary）的 contextMetadataJson.summary → Map；无/非法返回 null。 */
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> readBatchSummaryMetadata(String raw) {
+        if (raw == null || raw.trim().isEmpty()) {
+            return null;
+        }
+        try {
+            Map<String, Object> parsed = objectMapper.readValue(raw,
+                    new com.fasterxml.jackson.core.type.TypeReference<Map<String, Object>>() {});
+            Object summary = parsed.get("summary");
+            return summary instanceof Map ? (Map<String, Object>) summary : null;
+        } catch (Exception e) {
             return null;
         }
     }

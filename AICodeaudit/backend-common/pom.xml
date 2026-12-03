@@ -18,7 +18,7 @@
 	-->
 	<groupId>com.codeaudit</groupId>
 	<artifactId>code-audit-backend-common</artifactId>
-	<version>2026.10-SNAPSHOT</version>
+	<version>2026.11-SNAPSHOT</version>
 	<name>code-audit-backend-common</name>
 	<description>跨服务共享契约库：事件信封 / 事件名 / ArtifactStore 抽象</description>
 

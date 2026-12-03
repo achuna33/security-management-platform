@@ -1530,7 +1530,10 @@ public class MethodCallGraphGenerator {
                 if ("<clinit>".equals(method.name)) {
                     continue;
                 }
-                String callerKey = currentClassName + "." + method.name + method.desc;
+                // 与索引登记、接口补边目标、visitMethod 路径同形：去掉 ASM desc 的返回类型尾巴。
+                // 否则同一方法会有两个节点（带尾巴的真实方法体、不带尾巴的补边目标），
+                // 字节码调用链在接口调用处断开（实测 spring-beans 5.3.31：8506 条包内边里 1663 条落在不存在的节点上）
+                String callerKey = JvmMethodIds.normalizeIndexId(currentClassName + "." + method.name + method.desc);
                 Set<String> callees = methodCallGraph.computeIfAbsent(callerKey, k -> new HashSet<String>());
 
                 if (method.instructions != null) {
@@ -1546,7 +1549,8 @@ public class MethodCallGraphGenerator {
                                 continue;
                             }
                             String ownerClassName = min.owner.replace('/', '.');
-                            String calledMethodFullName = ownerClassName + "." + min.name + min.desc;
+                            String calledMethodFullName = JvmMethodIds.normalizeIndexId(
+                                    ownerClassName + "." + min.name + min.desc);
                             callees.add(calledMethodFullName);
                             methodCallGraph.putIfAbsent(calledMethodFullName, new HashSet<String>());
                             recordCallSite(callerKey, calledMethodFullName, currentLine);

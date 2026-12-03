@@ -1,0 +1,37 @@
+{
+  "projectId": 1,
+  "taskId": 500,
+  "scopeTotal": 214,
+  "aiAuditEnabled": true,
+  "groups": {
+    "priority_confirm": 38,
+    "divergent": 6,
+    "needs_human": 47,
+    "pending_notify": 5,
+    "pending_retest": 9,
+    "pending_ai": 3,
+    "pending_reverify": 14,
+    "suspected_fp": 100,
+    "follow_up": 13,
+    "disposed": 0
+  },
+  "reasonBuckets": {
+    "evidence": 21,
+    "supply": 12,
+    "uncertain": 9,
+    "parse": 0,
+    "infra": 5
+  },
+  "matrix": {
+    "vulnerable|PROVEN": 30,
+    "not_vulnerable|SANITIZED": 80
+  },
+  "severityCounts": {
+    "CRITICAL": 0,
+    "HIGH": 180,
+    "MEDIUM": 30,
+    "LOW": 4
+  },
+  "overdue": 5,
+  "notifyApplicable": true
+}

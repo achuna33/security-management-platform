@@ -1,0 +1,20 @@
+# Release 叠加层（漏洞运营剖面）：standalone / full-stack 追加，紧跟 docker-compose.release.yml。
+# 仅镜像版发布包使用；说明见 docker-compose.release.yml。
+services:
+  backend:
+    # docker-compose.release.yml 已把 backend.depends_on 整体改写，这里补回漏洞运营依赖
+    depends_on:
+      vuln-ops-backend:
+        condition: service_healthy
+
+  frontend:
+    # 漏洞运营剖面需要带 /vuln-ops-app/、/vuln-ops-api/ 反代的 nginx 配置（集成版前端镜像）
+    image: aicodeaudit/frontend-integrated:${AICODEAUDIT_VERSION:?AICODEAUDIT_VERSION 未设置}
+
+  vuln-ops-backend:
+    build: !reset null
+    image: aicodeaudit/vuln-ops-backend:${AICODEAUDIT_VERSION:?AICODEAUDIT_VERSION 未设置}
+
+  vuln-ops-frontend:
+    build: !reset null
+    image: aicodeaudit/vuln-ops-frontend:${AICODEAUDIT_VERSION:?AICODEAUDIT_VERSION 未设置}

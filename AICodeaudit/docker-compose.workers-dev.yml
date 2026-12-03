@@ -17,7 +17,7 @@ services:
       - ./node-analysis-worker/src:/app/src
   backend:
     volumes:
-      - ./backend/target/code-audit-backend-2026.10-SNAPSHOT.jar:/app/app.jar:ro
+      - ./backend/target/code-audit-backend-2026.11-SNAPSHOT.jar:/app/app.jar:ro
     environment:
       # deprecated 变量在 base compose 默认空串,空 env 会覆盖 @Value 默认值导致
       # boolean 转换失败(该开关已由 AI_AUDIT_CHAIN_FUSION_MODE 接管)——显式置 false

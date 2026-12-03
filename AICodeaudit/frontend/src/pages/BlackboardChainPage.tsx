@@ -27,6 +27,7 @@ import TaintChainCanvas from '../components/TaintChainCanvas';
 import TaintChainForceCanvas from '../components/TaintChainForceCanvas';
 import BlackboardSummaryBadge from '../components/BlackboardSummaryBadge';
 import { get } from '../utils/api';
+import { severityLabel } from '../utils/severityDisplay';
 
 /** TODO-130：chain-context 端点视图（实时邻域 + 审计轨迹）。 */
 interface ChainContextNeighbor {
@@ -263,21 +264,22 @@ const BlackboardChainPage: React.FC = () => {
   if (!defectId) {
     return (
       <div style={{ padding: 24 }}>
-        <Empty description="缺少 defectId 参数" />
+        <Empty description="缺少漏洞参数，请从漏洞审计页进入" />
       </div>
     );
   }
 
   const active = (chains ?? []).find((c) => c.chainId === activeChainId) ?? (chains ?? [])[0] ?? null;
-  const backUrl = projectId ? `/defect-audit?projectId=${projectId}` : '/defect-audit';
+  // 集成方把 /defect-audit 的默认落点改成了「扫描概览」页签：这里指向漏洞审计工作台，需显式带 tab=defect
+  const backUrl = projectId ? `/defect-audit?projectId=${projectId}&tab=defect` : '/defect-audit';
 
   return (
     <div style={{ padding: '16px 20px' }}>
       <Breadcrumb
         style={{ marginBottom: 12 }}
         items={[
-          { icon: <HomeOutlined />, title: <a onClick={() => navigate(backUrl)}>缺陷复核</a> },
-          { title: '黑板链视角' },
+          { icon: <HomeOutlined />, title: <a onClick={() => navigate(backUrl)}>漏洞复核</a> },
+          { title: '调用链视角' },
         ]}
       />
 
@@ -294,9 +296,14 @@ const BlackboardChainPage: React.FC = () => {
             />
             <LinkOutlined style={{ color: '#1677ff' }} />
             <Title level={5} style={{ margin: 0, ellipsis: true }}>
-              {defectHint.label || `缺陷 #${defectId}`}
+              {defectHint.label || `漏洞 #${defectId}`}
             </Title>
-            {defectHint.severity && <Tag color={defectHint.severity === 'HIGH' ? 'red' : 'orange'}>{defectHint.severity}</Tag>}
+            {/* 严重程度用统一词表：此前直接显示 HIGH / MEDIUM 等英文枚举 */}
+            {defectHint.severity && (
+              <Tag color={['CRITICAL', 'HIGH'].includes(String(defectHint.severity).toUpperCase()) ? 'red' : 'orange'}>
+                {severityLabel(defectHint.severity)}
+              </Tag>
+            )}
             {defectHint.file && (
               <Text type="secondary" style={{ fontSize: 12 }} ellipsis>
                 {defectHint.file}{defectHint.line ? `:${defectHint.line}` : ''}
@@ -314,7 +321,7 @@ const BlackboardChainPage: React.FC = () => {
           <Spin tip="加载链数据…" />
         </div>
       ) : (chains ?? []).length === 0 ? (
-        <Empty description="该缺陷暂无可视化链（链节点不足或未做链级处置）" style={{ padding: 48 }} />
+        <Empty description="该漏洞暂无可视化调用链（链节点不足，或尚未做链级处置）" style={{ padding: 48 }} />
       ) : (
         <Row gutter={12}>
           {(chains ?? []).length > 1 && viewMode === 'snake' && (

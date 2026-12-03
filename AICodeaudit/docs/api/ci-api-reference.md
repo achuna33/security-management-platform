@@ -332,6 +332,21 @@ Query 参数：`?force=true` 等价于 body.force。
 兼容字段 `summary`、`added`、`fixed`、`regressed` 继续保留。新调用方应优先使用
 `comparisonSummary`、`lifecycleSummary` 和 `changes`。
 
+**基线可得上报（TODO-235）**：响应带 `baselineAvailable`。平台默认的覆盖/全量扫描会删除旧任务的发现行，
+diff 对每个任务都先用发现行，再用任务-台账出现记录补齐发现行里已经没有的台账（覆盖扫描只删 SAST 发现行，
+Agent 行与组件行会留下，不能据此认为该任务的 SAST 结果还在）；两者都没有时才退回台账首次出现任务：
+
+| `baselineAvailable` | 含义 | 调用方应如何理解 |
+|---|---|---|
+| `true` | 基线任务有发现行或出现记录 | `fixed` 可信 |
+| `false` | 基线任务两者都没有（早于出现记录机制上线） | `fixed` 恒为空、不可信；`added` 为按台账首次出现任务判定的结果 |
+
+两个任务都必须是正式扫描：对话 SCA 快照任务返回 `400`。「上一个任务」类比较按**同引擎的最近正式扫描**解析。
+
+`lifecycleStatus=resolved` 以台账状态是否为 `fixed` 为准（人工或强证据自动确认）；只是本次没报出、尚未确认的记为 `absent`。
+
+`lifecycleStatus=regressed` 不依赖发现行是否还在：目标任务只剩出现记录时，按该任务的重开记录还原。
+
 ---
 
 ## 6. 质量门禁
@@ -379,6 +394,10 @@ Query 参数：`?force=true` 等价于 body.force。
 | ignoreTypes | string[] | [] | 排除漏洞类型 |
 | requireHit | boolean | false | 仅统计 hit=true |
 | baselineRevision | string | null | Phase 3 增量模式 |
+| blockUnverifiedFixed | boolean | false | 未经确认的修复（疑似已修复）是否照常计入门禁。默认保持不阻断；打开后疑似已修复按 `open` 计入统计与阻断（TODO-235） |
+
+`baselineMode=diff_added` / `diff_added_regressed` 时的基线任务按**同引擎的最近正式扫描**解析（TODO-235：
+此前不过滤引擎与任务类型，引擎不一致时 diff 失败被静默吞掉、退回只看快照 `diffStatus` 的口径）。
 
 #### 响应 200（passed）
 
@@ -549,3 +568,5 @@ Query 参数：`?force=true` 等价于 body.force。
 | 日期 | 说明 |
 |------|------|
 | 2026-05-31 | 初版：覆盖 Phase 1–2 CI 全量接口 |
+| 2026-11-26 | TODO-235：diff 响应新增 `baselineAvailable`（基线不可得时 `fixed` 不可信）、拒绝对话快照任务、基线按同引擎最近正式扫描解析；门禁策略新增 `blockUnverifiedFixed`（默认 false） |
+| 2026-11-26 | TODO-235 实机测试后修正：出现记录始终并入取数（不再因任务还剩 Agent 行 / 组件行而跳过）；只剩出现记录时回归仍判 `regressed` |

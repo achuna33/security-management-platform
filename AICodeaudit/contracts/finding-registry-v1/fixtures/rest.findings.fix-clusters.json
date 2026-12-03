@@ -1,0 +1,29 @@
+[
+  {
+    "key": "SQL_INJECTION|src/main/java/com/example/OrderDao.java",
+    "rule": "SQL_INJECTION",
+    "file": "src/main/java/com/example/OrderDao.java",
+    "count": 41,
+    "severity": "CRITICAL",
+    "findingIds": [5009, 5010, 5011],
+    "sampleFindingId": 5009
+  },
+  {
+    "key": "XPath 注入|src/main/java/com/example/XmlCatalog.java",
+    "rule": "XPath 注入",
+    "file": "src/main/java/com/example/XmlCatalog.java",
+    "count": 9,
+    "severity": "HIGH",
+    "findingIds": [5040],
+    "sampleFindingId": 5040
+  },
+  {
+    "key": "unknown|no-file",
+    "rule": "unknown",
+    "file": "",
+    "count": 1,
+    "severity": "LOW",
+    "findingIds": [5051],
+    "sampleFindingId": 5051
+  }
+]

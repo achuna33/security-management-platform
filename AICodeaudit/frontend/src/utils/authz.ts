@@ -68,7 +68,8 @@ export const hasPermission = (permissionCode?: string): boolean => {
   return getPermissions().includes(permissionCode);
 };
 
-const isSuperAdmin = (): boolean => {
+/** 是否超级管理员（按登录态里的角色判断；与后端 ROLE_SUPER_ADMIN 对应）。 */
+export const isSuperAdmin = (): boolean => {
   const role = getStoredUser().role?.toUpperCase();
   return role === 'SUPER_ADMIN' || role === 'ROLE_SUPER_ADMIN';
 };

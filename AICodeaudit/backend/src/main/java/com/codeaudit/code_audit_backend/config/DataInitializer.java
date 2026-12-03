@@ -203,9 +203,6 @@ public class DataInitializer implements ApplicationRunner {
     }
 
     private void initEnvVariableDefaults() {
-        seedEnvVariableIfAbsent("Branches_Overtime",
-                "Git 分支缓存有效期，单位秒。",
-                "3600", "STRING", true);
         seedEnvVariableIfAbsent("Print_Graph_Log",
                 "调用图解析明细日志开关：YES/NO。",
                 "NO", "STRING", true);
@@ -248,7 +245,6 @@ public class DataInitializer implements ApplicationRunner {
         seedMenu("audit_tasks", "审计任务", null, "/audit-tasks", 4);
         seedMenu("vulnerabilities", "扫描漏洞", null, "/vulnerabilities", 5);
         seedMenu("component_risk", "组件风险", null, "/components", 41);
-        seedMenu("repositories", "代码仓库", null, "/repositories", 5);
         seedMenu("relation_graph_query", "关系图查询", null, "/relation-graph-query", 6);
         seedMenu("sast_rules", "SAST规则配置", null, "/sast-rules", 7);
         seedMenu("env_variables", "环境变量", null, "/env-variables", 8);
@@ -275,6 +271,8 @@ public class DataInitializer implements ApplicationRunner {
         seedMenu("vuln_ops_systems", "应用系统", "vuln_ops", "/vuln-ops/systems", 29);
         seedMenu("vuln_ops_reports", "审计报告", "vuln_ops", "/vuln-ops/reports", 30);
         seedMenu("vuln_ops_sla", "SLA 策略", "vuln_ops", "/vuln-ops/system/sla-policies", 31);
+
+        retireMenus();
 
         seedPermission("project:create", "创建项目");
         seedPermission("project:update", "修改项目");
@@ -370,6 +368,23 @@ public class DataInitializer implements ApplicationRunner {
             entity.setSortOrder(order);
             entity.setEnabled(true);
             menuRepository.save(entity);
+        }
+    }
+
+    /**
+     * 退役菜单（见 {@link RbacDefaults#RETIRED_MENU_KEYS}）：页面与接口均已下线，不再播种；
+     * 但 seedMenu 只增不删，存量库里早先插入的菜单行在此置为禁用，使其退出角色授权树。
+     * 只改 enabled 标志，不删菜单行、不动角色授权行（读写时的兼容见 RbacServiceImpl）。幂等。
+     */
+    private void retireMenus() {
+        for (String menuKey : RbacDefaults.RETIRED_MENU_KEYS) {
+            menuRepository.findByMenuKey(menuKey).ifPresent(menu -> {
+                if (!Boolean.FALSE.equals(menu.getEnabled())) {
+                    menu.setEnabled(false);
+                    menuRepository.save(menu);
+                    log.info("[RBAC] retired menu disabled: menuKey={}", menuKey);
+                }
+            });
         }
     }
 

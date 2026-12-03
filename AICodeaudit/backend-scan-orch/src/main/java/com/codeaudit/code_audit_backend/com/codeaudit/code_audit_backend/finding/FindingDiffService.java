@@ -4,6 +4,7 @@ import com.codeaudit.code_audit_backend.analysis.AnalysisEngineCodes;
 import com.codeaudit.code_audit_backend.model.AuditTask;
 import com.codeaudit.code_audit_backend.model.ComponentVulnerability;
 import com.codeaudit.code_audit_backend.model.FindingActivityLog;
+import com.codeaudit.code_audit_backend.model.FindingTaskPresence;
 import com.codeaudit.code_audit_backend.model.ProjectFinding;
 import com.codeaudit.code_audit_backend.model.SecurityAgentFinding;
 import com.codeaudit.code_audit_backend.model.Vulnerability;
@@ -50,6 +51,7 @@ public class FindingDiffService {
     private final FindingActivityLogRepository findingActivityLogRepository;
     private final ObjectMapper objectMapper;
     private final FindingDiffResultCache diffResultCache;
+    private final FindingTaskPresenceService presenceService;
 
     public Map<String, Object> diff(Long projectId, Long baseTaskId, Long targetTaskId) {
         if (baseTaskId == null || targetTaskId == null) {
@@ -69,8 +71,9 @@ public class FindingDiffService {
             return cached;
         }
 
-        Map<String, Map<String, Object>> baseIndex = indexTask(projectId, baseTaskId);
-        Map<String, Map<String, Object>> targetIndex = indexTask(projectId, targetTaskId);
+        TaskIndex base = indexTask(projectId, baseTaskId);
+        Map<String, Map<String, Object>> baseIndex = base.index;
+        Map<String, Map<String, Object>> targetIndex = indexTask(projectId, targetTaskId).index;
 
         List<Map<String, Object>> added = new ArrayList<Map<String, Object>>();
         List<Map<String, Object>> fixed = new ArrayList<Map<String, Object>>();
@@ -78,6 +81,10 @@ public class FindingDiffService {
         List<Map<String, Object>> changes = new ArrayList<Map<String, Object>>();
         Map<Long, ProjectFinding> findingIndex = loadFindingIndex(baseIndex, targetIndex);
         LifecycleActivityIndex lifecycleActivity = loadLifecycleActivity(targetTaskId);
+        // 基线不可得：基线任务的发现行已被后续覆盖/全量扫描清理，也没有出现记录（早于记录机制上线）。
+        // 此时无法比对「已修复」，新增改按台账判定——首次出现晚于基线任务的一定不在基线里。
+        // 此前基线索引为空，目标任务的全部发现都会被算成新增。
+        boolean baselineUnavailable = !base.available;
 
         int comparisonAdded = 0;
         int comparisonFixed = 0;
@@ -92,8 +99,10 @@ public class FindingDiffService {
         for (Map.Entry<String, Map<String, Object>> entry : targetIndex.entrySet()) {
             Map<String, Object> targetRow = entry.getValue();
             Map<String, Object> baseRow = baseIndex.get(entry.getKey());
-            String comparisonStatus = baseRow == null ? COMPARISON_ADDED : COMPARISON_UNCHANGED;
             ProjectFinding finding = resolveFinding(targetRow, findingIndex);
+            String comparisonStatus = baselineUnavailable
+                    ? comparisonWithoutBaseline(targetRow, finding, baseTaskId)
+                    : (baseRow == null ? COMPARISON_ADDED : COMPARISON_UNCHANGED);
             String lifecycleStatus = resolveTargetLifecycle(targetRow, finding, targetTaskId);
             Map<String, Object> change = enrich(
                     targetRow, comparisonStatus, lifecycleStatus,
@@ -125,9 +134,10 @@ public class FindingDiffService {
         for (Map.Entry<String, Map<String, Object>> entry : baseIndex.entrySet()) {
             if (!targetIndex.containsKey(entry.getKey())) {
                 ProjectFinding finding = resolveFinding(entry.getValue(), findingIndex);
-                Long findingId = longValue(entry.getValue().get("findingId"));
-                String lifecycleStatus = findingId != null
-                        && lifecycleActivity.resolvedFindingIds.contains(findingId)
+                // 已确认修复以台账状态为准：resolved = 人工或策略确认过的 fixed。
+                // 不能依赖活动名 auto_close——主代码只写 auto_close_confirm，按活动名判定时该状态永远到不了
+                String lifecycleStatus = finding != null
+                        && FindingStatus.FIXED.getValue().equals(finding.getStatus())
                         ? LIFECYCLE_RESOLVED
                         : LIFECYCLE_ABSENT;
                 Map<String, Object> change = enrich(
@@ -150,6 +160,12 @@ public class FindingDiffService {
                 opsClosedStillAbsent++;
             }
         }
+
+        // 行信息补全（结果体验重做 §7.4）：对比接口的行只有 findingId/严重度/文件/行号/类型，
+        // 中文名和编号按行里的 findingId 从上面已批量取回的台账索引补齐，不产生额外查询
+        attachFindingIdentity(added, findingIndex);
+        attachFindingIdentity(fixed, findingIndex);
+        attachFindingIdentity(regressed, findingIndex);
 
         Map<String, Object> summary = new LinkedHashMap<String, Object>();
         summary.put("added", added.size());
@@ -174,6 +190,8 @@ public class FindingDiffService {
         response.put("projectId", projectId);
         response.put("baseTaskId", baseTaskId);
         response.put("targetTaskId", targetTaskId);
+        // false = 基线任务的发现行已不可得：fixed 列表无法计算，added 按台账首次出现任务判定
+        response.put("baselineAvailable", base.available);
         response.put("summary", summary);
         response.put("comparisonSummary", comparisonSummary);
         response.put("lifecycleSummary", lifecycleSummary);
@@ -183,6 +201,18 @@ public class FindingDiffService {
         response.put("regressed", regressed);
         diffResultCache.put(projectId, baseTaskId, targetTaskId, response);
         return response;
+    }
+
+    /** added / fixed / regressed 的每行补统一编号与中文名；行没有 findingId 或台账已不在时不补（保持缺省）。 */
+    private void attachFindingIdentity(List<Map<String, Object>> rows,
+                                       Map<Long, ProjectFinding> findingIndex) {
+        for (Map<String, Object> row : rows) {
+            ProjectFinding finding = resolveFinding(row, findingIndex);
+            if (finding != null) {
+                row.put("vulnNo", finding.getVulnNo());
+                row.put("title", finding.getTitle());
+            }
+        }
     }
 
     private String resolveTargetLifecycle(Map<String, Object> row,
@@ -266,9 +296,6 @@ public class FindingDiffService {
                 continue;
             }
             Long findingId = activity.getFinding().getId();
-            if ("auto_close".equals(activity.getAction())) {
-                indexed.resolvedFindingIds.add(findingId);
-            }
             if ("scan_merge".equals(activity.getAction())) {
                 String previousStatus = parseStatus(activity.getBeforeJson());
                 if (previousStatus != null) {
@@ -315,19 +342,43 @@ public class FindingDiffService {
     }
 
     private static class LifecycleActivityIndex {
-        private final Set<Long> resolvedFindingIds = new HashSet<Long>();
         private final Map<Long, String> previousStatusByFindingId = new HashMap<Long, String>();
+    }
+
+    /** 一个任务在差异比较里的取数结果。available=false 表示既没有发现行也没有出现记录。 */
+    private static class TaskIndex {
+        private final Map<String, Map<String, Object>> index;
+        private final boolean available;
+
+        private TaskIndex(Map<String, Map<String, Object>> index, boolean available) {
+            this.index = index;
+            this.available = available;
+        }
+    }
+
+    /**
+     * 基线不可得时的比较口径：回归行按既定语义算新增（它不在基线里，但更早出现过并关闭过）；
+     * 其余按台账首次出现任务判定——首次出现晚于基线任务、或首次出现任务未知（存量台账）的算新增。
+     */
+    private String comparisonWithoutBaseline(Map<String, Object> row, ProjectFinding finding, Long baseTaskId) {
+        if (LIFECYCLE_REGRESSED.equalsIgnoreCase(String.valueOf(row.get("diffStatus")))) {
+            return COMPARISON_ADDED;
+        }
+        Long firstSeen = finding != null ? finding.getFirstSeenTaskId() : null;
+        return firstSeen == null || firstSeen > baseTaskId ? COMPARISON_ADDED : COMPARISON_UNCHANGED;
     }
 
     public Map<String, Object> diffFromPrevious(Long projectId, Long targetTaskId) {
         AuditTask target = resolveSuccessTask(projectId, targetTaskId);
         AuditTask previous;
         try {
+            // SCAN 口径（TODO-114）：对话 SCA 快照任务只有组件数据，作基线会把目标任务的全部 SAST 行算成新增
             previous = auditTaskRepository
-                    .findTopByProjectIdAndEngineAndStatusAndIdLessThanOrderByIdDesc(
+                    .findTopByProjectIdAndEngineAndStatusAndTaskKindAndIdLessThanOrderByIdDesc(
                             projectId,
                             AnalysisEngineCodes.normalize(target.getEngine()),
                             AuditTask.TaskStatus.success,
+                            AuditTask.TaskKind.SCAN,
                             targetTaskId)
                     .orElse(null);
         } catch (Exception ex) {
@@ -367,24 +418,139 @@ public class FindingDiffService {
         empty.put("added", Collections.emptyList());
         empty.put("fixed", Collections.emptyList());
         empty.put("regressed", Collections.emptyList());
+        // 没有可比的上一个任务，也就没有基线
+        empty.put("baselineAvailable", false);
         return empty;
     }
 
-    private Map<String, Map<String, Object>> indexTask(Long projectId, Long taskId) {
+    /**
+     * 任务取数：发现行在就用发现行，并由任务-台账出现记录补齐行里已经没有的台账（TODO-235）；
+     * available=false 表示两者都没有。
+     *
+     * <p>不能因为任务还有别的行就跳过出现记录：覆盖/全量扫描只删同引擎任务的发现行，Agent 行与
+     * 组件行会留下——此时只看行，会把该任务的 SAST 发现全算成「已修复」。</p>
+     */
+    private TaskIndex indexTask(Long projectId, Long taskId) {
         Map<String, Map<String, Object>> indexed = new LinkedHashMap<String, Map<String, Object>>();
+        int snapshotRows = 0;
         for (Vulnerability v : vulnerabilityRepository.findByAuditTaskId(taskId)) {
             String key = fingerprintService.sastFingerprintV3(projectId, v);
             indexed.put(key, toSastRow(v, key));
+            snapshotRows++;
         }
         for (ComponentVulnerability cv : componentVulnerabilityRepository.findByAuditTaskId(taskId)) {
             String key = fingerprintService.scaFingerprint(projectId, cv);
             indexed.put(key, toScaRow(cv, key));
+            snapshotRows++;
         }
         for (SecurityAgentFinding finding :
                 securityAgentFindingRepository.findByAuditTaskIdOrderByIdAsc(taskId)) {
             indexed.put(finding.getFingerprint(), toAgentRow(finding));
+            snapshotRows++;
         }
-        return indexed;
+        boolean present = presenceService.hasRecords(taskId);
+        if (present) {
+            indexPresence(projectId, taskId, indexed);
+        }
+        return new TaskIndex(indexed, snapshotRows > 0 || present);
+    }
+
+    private void indexPresence(Long projectId, Long taskId, Map<String, Map<String, Object>> indexed) {
+        List<FindingTaskPresence> records = presenceService.records(taskId);
+        // 行里已有的台账以行为准（行带差异标记与落点），出现记录只补行里没有的
+        Set<Long> rowFindingIds = new HashSet<Long>();
+        for (Map<String, Object> row : indexed.values()) {
+            Long findingId = longValue(row.get("findingId"));
+            if (findingId != null) {
+                rowFindingIds.add(findingId);
+            }
+        }
+        Set<Long> findingIds = new HashSet<Long>();
+        for (FindingTaskPresence record : records) {
+            if (record.getFindingId() != null && !rowFindingIds.contains(record.getFindingId())) {
+                findingIds.add(record.getFindingId());
+            }
+        }
+        if (findingIds.isEmpty()) {
+            return;
+        }
+        Set<Long> reopenedFindingIds = reopenedFindingIds(taskId);
+        Map<Long, ProjectFinding> findings = new HashMap<Long, ProjectFinding>();
+        for (ProjectFinding finding : projectFindingRepository.findAllById(findingIds)) {
+            if (finding != null && finding.getId() != null) {
+                findings.put(finding.getId(), finding);
+            }
+        }
+        for (FindingTaskPresence record : records) {
+            ProjectFinding finding = findings.get(record.getFindingId());
+            if (finding == null) {
+                continue;
+            }
+            Map<String, Object> location = presenceService.readMap(record.getLocationJson());
+            Map<String, Object> row = new HashMap<String, Object>();
+            row.put("findingId", finding.getId());
+            row.put("diffStatus", presenceDiffStatus(finding, taskId, reopenedFindingIds.contains(finding.getId())));
+            row.put("kind", finding.getKind());
+            row.put("fingerprint", finding.getFingerprint());
+            row.put("severity", finding.getSeverity());
+            row.put("status", finding.getStatus());
+            row.put("title", finding.getTitle());
+            copyLocation(row, location, "file");
+            copyLocation(row, location, "line");
+            copyLocation(row, location, "methodName");
+            copyLocation(row, location, "type");
+            copyLocation(row, location, "vulnId");
+            copyLocation(row, location, "packageName");
+            copyLocation(row, location, "version");
+            indexed.put(finding.getFingerprint(), row);
+        }
+    }
+
+    /**
+     * 出现记录不带差异标记，按台账还原：重开=regressed、首次出现=added、其余=unchanged。
+     * 仍是误报却再次被报出的条目，行口径同样记 regressed（状态不变、不重开）。
+     */
+    private String presenceDiffStatus(ProjectFinding finding, Long taskId, boolean reopened) {
+        if (reopened) {
+            return LIFECYCLE_REGRESSED;
+        }
+        if (taskId.equals(finding.getFirstSeenTaskId())) {
+            return "added";
+        }
+        return FindingStatus.FALSE_POSITIVE.getValue().equals(finding.getStatus())
+                ? LIFECYCLE_REGRESSED : "unchanged";
+    }
+
+    /**
+     * 该任务里由关闭态重开的台账：重开时合并会记 scan_merge 活动，before.status 是重开前的状态
+     * （已修复 / 误报 / 到期的风险接受）。疑似已修复的撤回记的是 candidate_withdrawn，不算回归。
+     */
+    private Set<Long> reopenedFindingIds(Long taskId) {
+        Set<Long> findingIds = new HashSet<Long>();
+        List<FindingActivityLog> activities = findingActivityLogRepository.findByAuditTaskId(taskId);
+        if (activities == null) {
+            return findingIds;
+        }
+        for (FindingActivityLog activity : activities) {
+            if (activity == null || activity.getFinding() == null || activity.getFinding().getId() == null
+                    || !"scan_merge".equals(activity.getAction())) {
+                continue;
+            }
+            String previousStatus = parseStatus(activity.getBeforeJson());
+            if (FindingStatus.FIXED.getValue().equals(previousStatus)
+                    || FindingStatus.FALSE_POSITIVE.getValue().equals(previousStatus)
+                    || FindingStatus.RISK_ACCEPTED.getValue().equals(previousStatus)) {
+                findingIds.add(activity.getFinding().getId());
+            }
+        }
+        return findingIds;
+    }
+
+    private void copyLocation(Map<String, Object> row, Map<String, Object> location, String key) {
+        Object value = location.get(key);
+        if (value != null) {
+            row.put(key, value);
+        }
     }
 
     private Map<String, Object> toSastRow(Vulnerability v, String fingerprint) {
@@ -444,6 +610,10 @@ public class FindingDiffService {
         }
         if (task.getStatus() != AuditTask.TaskStatus.success) {
             throw new FindingDiffException(409, "任务尚未成功完成: " + taskId);
+        }
+        // 对话 SCA 快照只有组件数据，与正式扫描不可比（引擎相同，仅靠同引擎校验拦不住）
+        if (task.getTaskKind() == AuditTask.TaskKind.CHAT_SNAPSHOT) {
+            throw new FindingDiffException(400, "对话快照任务不参与差异比较: " + taskId);
         }
         return task;
     }

@@ -1,0 +1,23 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "contracts/finding-registry-v1/schema/finding-error-response.schema.json",
+  "title": "台账接口出错响应 v1(结果体验重做)",
+  "description": "GET /api/projects/{projectId}/findings/diff 等台账接口出错时的响应体:{ message, status }。此前只返回状态码、没有响应体,前端拿不到原因;状态码不变(400 / 404 / 409)。PATCH status/severity/assign、POST comments/batch-status/accept-ai-suggestion/confirm-auto-close/reject-auto-close/ai-dissent/retest-request、GET findings/{findingId}、PUT/PATCH/DELETE /api/vulnerabilities/{id} 同样带此响应体",
+  "type": "object",
+  "required": [
+    "message",
+    "status"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "message": {
+      "type": "string",
+      "description": "可直接展示的原因"
+    },
+    "status": {
+      "type": "integer",
+      "enum": [400, 404, 409],
+      "description": "与 HTTP 状态码一致"
+    }
+  }
+}

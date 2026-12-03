@@ -1,7 +1,8 @@
 /**
  * TaskMonitor「清空数据」功能测试（vitest + @testing-library）：
  * 1. 权限可见性：无权限用户不渲染按钮，SUPER_ADMIN 渲染；
- * 2. 破坏性确认：点击弹出不可恢复警告，确认后 POST /api/clear/audit-tasks 并刷新列表。
+ * 2. 破坏性确认（TODO-241 / OPS-02）：数量预览 + 输入确认短语，短语匹配前确认按钮不可用；
+ * 3. 确认后 POST /api/clear/audit-tasks 并刷新列表。
  */
 import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -45,7 +46,7 @@ function stubApis() {
       return Promise.resolve(PAGED_TASKS);
     }
     if (url.includes('/metrics')) {
-      return Promise.resolve({ runningCount: 1, pendingCount: 0, failedCount: 0, timeoutCount: 0 });
+      return Promise.resolve({ totalCount: 412, runningCount: 1, pendingCount: 0, failedCount: 0, timeoutCount: 0 });
     }
     if (url.includes('queue-metrics')) {
       return Promise.resolve({ pendingCount: 0, runningCount: 0, deepAuditActiveProjects: 0 });
@@ -86,20 +87,42 @@ describe('TaskMonitor 清空数据', () => {
     await userEvent.click(clearButton);
     // 确认弹窗出现且带不可恢复警告（标题节点 antd 会渲染多份，断言唯一文案）
     expect(await screen.findByText(/不可恢复/)).toBeInTheDocument();
+    // 数量预览：任务总数来自 /api/audit-tasks/metrics，运行中的任务单独提醒
+    expect(await screen.findByText(/当前共有/)).toHaveTextContent('412');
+    expect(screen.getByText(/1 个任务正在运行/)).toBeInTheDocument();
+    // 短语未输入时确认按钮不可用；直接点击不会发起请求
+    const okButton = screen.getByRole('button', { name: '清 除' }) as HTMLButtonElement;
+    expect(okButton.disabled).toBe(true);
+    await userEvent.click(okButton);
+    expect(postMock).not.toHaveBeenCalled();
     // 取消：不发起清空请求
     await userEvent.click(screen.getByRole('button', { name: '取 消' }));
     await waitFor(() => expect(screen.queryByText(/不可恢复/)).not.toBeInTheDocument());
     expect(postMock).not.toHaveBeenCalled();
   });
 
-  it('确认清空后 POST /api/clear/audit-tasks 并刷新列表', async () => {
+  it('输入不匹配的短语仍不可确认', async () => {
+    loginAs('SUPER_ADMIN');
+    render(<TaskMonitor embedded />);
+    await userEvent.click(await screen.findByRole('button', { name: /清空数据/ }));
+
+    await userEvent.type(await screen.findByPlaceholderText('清除审计任务'), '清空');
+
+    expect((screen.getByRole('button', { name: '清 除' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(postMock).not.toHaveBeenCalled();
+  });
+
+  it('输入确认短语后 POST /api/clear/audit-tasks 并刷新列表', async () => {
     loginAs('SUPER_ADMIN');
     render(<TaskMonitor embedded />);
     await screen.findByText('task-b');
     const listCallsBefore = getMock.mock.calls.filter(([u]) => String(u).startsWith('/api/audit-tasks?')).length;
 
     await userEvent.click(screen.getByRole('button', { name: /清空数据/ }));
-    await userEvent.click(await screen.findByRole('button', { name: '清 空' }));
+    const phraseInput = await screen.findByPlaceholderText('清除审计任务');
+    expect((phraseInput as HTMLInputElement).disabled).toBe(false);
+    await userEvent.type(phraseInput, '清除审计任务');
+    await userEvent.click(await screen.findByRole('button', { name: '清 除' }));
 
     await waitFor(() => {
       expect(postMock).toHaveBeenCalledWith('/api/clear/audit-tasks', undefined);

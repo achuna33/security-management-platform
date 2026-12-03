@@ -8,7 +8,6 @@ import com.codeaudit.code_audit_backend.model.Project;
 import com.codeaudit.code_audit_backend.repository.BusinessLineRepository;
 import com.codeaudit.code_audit_backend.repository.ProjectRepository;
 import com.codeaudit.code_audit_backend.repository.SystemRepository;
-import com.codeaudit.code_audit_backend.service.CodeRepositoryService;
 import com.codeaudit.code_audit_backend.service.ProjectService;
 import com.codeaudit.code_audit_backend.service.SystemService;
 import com.codeaudit.code_audit_backend.integration.vulnops.VulnOpsSystemSyncService;
@@ -52,8 +51,6 @@ public class SystemServiceImpl implements SystemService {
     private ProjectRepository projectRepository;
     @Autowired
     private ProjectService projectService;
-    @Autowired
-    private CodeRepositoryService codeRepositoryService;
 
     @Autowired(required = false)
     private VulnOpsSystemSyncService vulnOpsSystemSyncService;
@@ -128,9 +125,6 @@ public class SystemServiceImpl implements SystemService {
             if (projectId != null) {
                 projectService.deleteProject(projectId);
             }
-        }
-        if (existingSystem.getSystemName() != null) {
-            codeRepositoryService.purgeRepositoriesBySystemName(existingSystem.getSystemName());
         }
         systemRepository.delete(existingSystem);
     }

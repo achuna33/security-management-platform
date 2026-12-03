@@ -316,9 +316,9 @@ class MethodCallGraphGeneratorTest {
         assertNotNull(testCallees, "test() 方法节点应存在");
         String allCallees = String.join("\n", testCallees);
 
-        assertTrue(testCallees.stream().anyMatch(c -> c.contains(".getBody()Lbyte[];")),
+        assertTrue(testCallees.stream().anyMatch(c -> c.contains(".getBody()[B")),
                 "ResponseEntity<byte[]>.getBody() 应保留 byte[] 返回，实际: " + allCallees);
-        assertTrue(testCallees.stream().anyMatch(c -> c.contains(".sink(Lbyte[];)")),
+        assertTrue(testCallees.stream().anyMatch(c -> c.contains(".sink([B)")),
                 "sink(response.getBody()) 应推断为 byte[]，实际: " + allCallees);
     }
 
@@ -346,9 +346,9 @@ class MethodCallGraphGeneratorTest {
         assertNotNull(testCallees, "test() 方法节点应存在");
         String allCallees = String.join("\n", testCallees);
 
-        assertTrue(testCallees.stream().anyMatch(c -> c.contains(".getForObject(Ljava/lang/String;Ljava/lang/Class;)Lbyte[];")),
+        assertTrue(testCallees.stream().anyMatch(c -> c.contains(".getForObject(Ljava/lang/String;Ljava/lang/Class;)[B")),
                 "RestTemplate.getForObject 应从 byte[].class 推断返回值，实际: " + allCallees);
-        assertTrue(testCallees.stream().anyMatch(c -> c.contains(".sink(Lbyte[];)")),
+        assertTrue(testCallees.stream().anyMatch(c -> c.contains(".sink([B)")),
                 "sink(getForObject(...)) 应推断为 byte[]，实际: " + allCallees);
     }
 
@@ -380,9 +380,9 @@ class MethodCallGraphGeneratorTest {
 
         assertTrue(testCallees.stream().anyMatch(c -> c.contains(".bodyToMono(Lorg/springframework/core/ParameterizedTypeReference;)Lreactor/core/publisher/Mono;")),
                 "bodyToMono(ParameterizedTypeReference) 应被识别为 Mono 返回，实际: " + allCallees);
-        assertTrue(testCallees.stream().anyMatch(c -> c.contains(".block()Lbyte[];")),
+        assertTrue(testCallees.stream().anyMatch(c -> c.contains(".block()[B")),
                 "Mono<byte[]>.block() 应保留 byte[] 返回，实际: " + allCallees);
-        assertTrue(testCallees.stream().anyMatch(c -> c.contains(".sink(Lbyte[];)")),
+        assertTrue(testCallees.stream().anyMatch(c -> c.contains(".sink([B)")),
                 "sink(...block()) 应推断为 byte[]，实际: " + allCallees);
     }
 
@@ -412,9 +412,9 @@ class MethodCallGraphGeneratorTest {
 
         assertTrue(testCallees.stream().anyMatch(c -> c.contains(".bodyToMono(Ljava/lang/Class;)Lreactor/core/publisher/Mono;")),
                 "bodyToMono(byte[].class) 应被识别为 Mono 返回，实际: " + allCallees);
-        assertTrue(testCallees.stream().anyMatch(c -> c.contains(".block()Lbyte[];")),
+        assertTrue(testCallees.stream().anyMatch(c -> c.contains(".block()[B")),
                 "Mono<byte[]>.block() 应保留 byte[] 返回，实际: " + allCallees);
-        assertTrue(testCallees.stream().anyMatch(c -> c.contains(".sink(Lbyte[];)")),
+        assertTrue(testCallees.stream().anyMatch(c -> c.contains(".sink([B)")),
                 "sink(...block()) 应推断为 byte[]，实际: " + allCallees);
     }
 

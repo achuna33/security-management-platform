@@ -1,18 +1,23 @@
 /**
- * 画布式执行黑板（类 Dify/n8n 节点编排视图）——蛇形布局版。
- * 主干 3 列蛇形推进（左→右、右→左交替），工具/修复节点挂最右附件列；
+ * 画布式执行过程视图（类 Dify/n8n 节点编排视图）——蛇形布局版。
+ * 主干 3 列蛇形推进（左→右、右→左交替），工具/补齐处置节点挂最右附件列；
  * 点阵网格画布 + 卡片节点（状态色顶条 + 分类标签 + 等宽变量）+ 贝塞尔虚线连线。
  * 活跃节点脉冲光晕、出边蓝色流动虚线；画布按容器宽度自动缩放，无需滚动即可看全流程。
  */
 import React from 'react';
 import type { ExecutionStep } from '../utils/executionSteps';
 import { stepColor, formatStepMs } from '../utils/executionSteps';
+import { executionStepIcon } from '../utils/executionStepIcon';
+import { humanizeTechnicalText } from '../utils/humanizeTechnicalText';
 
 export interface FlowNode {
   id: string;
   category: string;
   title: string;
+  /** 图标 key，渲染时经 executionStepIcon 换成 antd 图标 */
   icon: string;
+  /** true = 标题是没有中文映射的内部名，降为次要颜色 */
+  unmappedTitle?: boolean;
   status: ExecutionStep['status'];
   detail?: string | null;
   description?: string | null;
@@ -37,18 +42,19 @@ const SPINE_ORDER = [
   'edge_intake', 'saving', 'plan_gate', 'publish', 'complete',
 ];
 
+/** 节点分类标签（节点左上角的小字）：用户可读中文 */
 const CATEGORY: Record<string, string> = {
-  prepare: 'CONTEXT',
-  workflow_sync: 'RUNTIME',
-  llm: 'LLM',
-  chain_contract: 'CONDITION',
-  edge_intake: 'GUARD',
-  saving: 'PERSIST',
-  plan_gate: 'GATE',
-  publish: 'PUBLISH',
-  complete: 'END',
-  repair: 'REPAIR',
-  supplement: 'TOOL',
+  prepare: '上下文',
+  workflow_sync: '运行环境',
+  llm: '模型',
+  chain_contract: '校验',
+  edge_intake: '复核',
+  saving: '存储',
+  plan_gate: '核对',
+  publish: '同步',
+  complete: '结束',
+  repair: '补齐',
+  supplement: '工具',
 };
 
 const TONE_COLOR: Record<string, string> = {
@@ -62,9 +68,10 @@ const TONE_COLOR: Record<string, string> = {
 export function pipelineToFlow(steps: ExecutionStep[]): { nodes: FlowNode[]; edges: FlowEdge[] } {
   const nodes: FlowNode[] = steps.map((s) => ({
     id: s.key,
-    category: CATEGORY[s.key] ?? (s.key.startsWith('tool:') ? 'TOOL' : 'STEP'),
+    category: CATEGORY[s.key] ?? (s.key.startsWith('tool:') ? '工具' : '步骤'),
     title: s.label,
-    icon: s.icon ?? '⚙️',
+    unmappedTitle: s.unmappedLabel,
+    icon: s.icon ?? 'step',
     status: s.status,
     detail: s.detail,
     description: s.description,
@@ -89,7 +96,7 @@ export function pipelineToFlow(steps: ExecutionStep[]): { nodes: FlowNode[]; edg
       edges.push({ from, to, route: 'v' });
     }
   }
-  // 链契约是条件节点：有修复支线时给主干边打「通过」
+  // 调用链完整性校验是条件节点：有补齐处置支线时给主干边打「通过」
   if (repairKey) {
     const idx = edges.findIndex((e) => e.from === 'chain_contract' && e.to !== repairKey);
     if (idx >= 0) edges[idx].label = '通过';
@@ -99,7 +106,7 @@ export function pipelineToFlow(steps: ExecutionStep[]): { nodes: FlowNode[]; edg
   for (const tool of sideTools) {
     edges.push({ from: 'llm', to: tool, label: '调用', route: 'side', double: true, tone: 'call' });
   }
-  // 契约失败 → 修复 → 回到 llm 重审
+  // 校验未通过 → 补齐处置 → 回到 llm 重审
   if (repairKey) {
     edges.push({ from: 'chain_contract', to: repairKey, label: '漏链', route: 'side', tone: 'fail' });
     edges.push({ from: repairKey, to: 'llm', label: '重审', route: 'loop', tone: 'redo' });
@@ -356,12 +363,21 @@ const FlowCanvas: React.FC<{
             >
               <div style={{ height: 3.5, background: `linear-gradient(90deg, ${accent}, ${accent}99)` }} />
               <div style={{ padding: '5px 11px 0 11px', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                <span style={{ fontSize: 8.5, fontWeight: 700, letterSpacing: 1.1, color: '#9aa3b2' }}>{n.category}</span>
+                <span style={{ fontSize: 8.5, fontWeight: 700, letterSpacing: 0.5, color: '#9aa3b2' }}>{n.category}</span>
                 <StatusDot status={n.status} />
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '2px 11px 0 11px' }}>
-                <span style={{ fontSize: 13 }}>{n.icon}</span>
-                <span style={{ fontSize: 12.5, fontWeight: 600, color: active ? '#1677ff' : errored ? '#ff4d4f' : '#272c35' }}>
+                <span style={{ fontSize: 13, display: 'inline-flex' }}>{executionStepIcon(n.icon)}</span>
+                <span
+                  style={{
+                    fontSize: 12.5,
+                    fontWeight: 600,
+                    // 没有中文映射的步骤名（内部名原样）降为次要颜色
+                    color: n.unmappedTitle
+                      ? '#9aa3b2'
+                      : active ? '#1677ff' : errored ? '#ff4d4f' : '#272c35',
+                  }}
+                >
                   {n.title}
                 </span>
               </div>
@@ -378,7 +394,8 @@ const FlowCanvas: React.FC<{
                       whiteSpace: 'nowrap',
                     }}
                   >
-                    {n.detail}
+                    {/* 节点明细是后端内部词原文，过一遍替换表再显示 */}
+                    {humanizeTechnicalText(n.detail)}
                   </span>
                 )}
                 {n.durationMs != null && n.durationMs > 0 && (

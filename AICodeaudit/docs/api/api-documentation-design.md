@@ -149,7 +149,6 @@ REST 概览接口在 `rest-api-overview.md` 中采用 **表格索引**（方法�
 | 规则 | `/api/sast-rules` · `/api/codeql-rules` | 规则管理 |
 | 关系图 | `/api/neo4j` · `/api/cpg` | 调用图 / CPG |
 | AI 审计 | `/api/ai-audit` | RAG、批量审计、聊天 |
-| 仓库 | `/api/repositories` | Git 仓库 |
 | 系统 | `/api/system-settings` · `/api/rbac` | 设置、权限 |
 | CI 集成 | `/api/ci-tokens` · `/api/webhooks` | Token、Webhook |
 

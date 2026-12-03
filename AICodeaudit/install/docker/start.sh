@@ -15,7 +15,7 @@ usage() {
 
   启动已安装环境（剖面见 .env COMPOSE_MODE，默认不重建镜像）。
 
-  --build      启动前重建 backend / frontend 镜像
+  --build      启动前重建 backend / frontend 镜像（仅源码仓库；镜像版发布包忽略并告警）
   --no-wait    不等待服务就绪（适合后台快速拉起）
   -h, --help   显示帮助
 
@@ -43,8 +43,14 @@ main() {
 
   check_docker
   COMPOSE="$(compose_cmd)"
+  check_compose_for_release
   if [ "$NO_WAIT" -eq 0 ]; then
     check_curl
+  fi
+
+  if [ "$DO_BUILD" -eq 1 ] && is_release_layout; then
+    warn "镜像版发布包不支持 --build（镜像随发布包预构建），已忽略；升级请执行 ./install.sh --images <新镜像包>"
+    DO_BUILD=0
   fi
 
   validate_compose_env
@@ -69,7 +75,7 @@ main() {
     compose up -d --build
   else
     info "启动容器（不重建镜像）..."
-    compose up -d
+    compose_up
   fi
 
   if [ "$NO_WAIT" -eq 0 ]; then

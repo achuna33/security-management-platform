@@ -8,6 +8,7 @@ import com.codeaudit.code_audit_backend.scan.hygiene.HygieneSweepResult;
 import com.codeaudit.code_audit_backend.scan.hygiene.Neo4jGraphHygieneService;
 import com.codeaudit.code_audit_backend.service.AuditTaskService;
 import com.codeaudit.code_audit_backend.service.ProjectService;
+import com.codeaudit.code_audit_backend.utils.LogUtils;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.ResponseEntity;
@@ -21,7 +22,10 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
- * 清空数据控制器，用于清空数据库中的数据
+ * 清空数据控制器，用于清空数据库中的数据。
+ * TODO-241（运维验收 OPS-02）：四个清除接口都是不可恢复操作，统一写审计日志
+ * （操作人取自登录态，与 SystemSettingController 的 SYSTEM_DATA_CLEAR 同一操作名，type 区分对象），
+ * 事后能在系统日志里回答「谁在什么时候清了什么」。
  */
 @RestController
 @RequestMapping("/api/clear")
@@ -55,6 +59,7 @@ public class ClearDataController {
     @PostMapping("/audit-tasks")
     public ResponseEntity<Void> clearAllAuditTasks() {
         auditTaskService.deleteAllAuditTasks();
+        LogUtils.logAudit("SYSTEM_DATA_CLEAR", "type=audit-tasks");
         return ResponseEntity.noContent().build();
     }
 
@@ -68,6 +73,7 @@ public class ClearDataController {
                      projectGraphMutationGuard.acquireProject(projectId)) {
             cpgParserEngine.clearCPG(projectId);
         }
+        LogUtils.logAudit("SYSTEM_DATA_CLEAR", "type=neo4j-project projectId=" + projectId);
         return ResponseEntity.noContent().build();
     }
 
@@ -83,6 +89,7 @@ public class ClearDataController {
                 }
             }
         }
+        LogUtils.logAudit("SYSTEM_DATA_CLEAR", "type=neo4j-all");
         return ResponseEntity.noContent().build();
     }
 
@@ -119,6 +126,7 @@ public class ClearDataController {
         try (ProjectGraphMutationGuard.Lease ignored = projectGraphMutationGuard.acquireAll()) {
             auditTaskService.deleteAllAuditTasks();
             projectService.deleteAllProjects();
+            LogUtils.logAudit("SYSTEM_DATA_CLEAR", "type=all");
             return ResponseEntity.noContent().build();
         }
     }

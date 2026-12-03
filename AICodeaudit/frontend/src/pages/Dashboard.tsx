@@ -33,6 +33,7 @@ import {
 import { usePageStyles } from '../hooks/usePageStyles';
 import { useThemeTokens } from '../hooks/useThemeTokens';
 import WorkbenchPageHeader from '../components/WorkbenchPageHeader';
+import GovernancePanel from '../components/dashboard/GovernancePanel';
 
 const { Text } = Typography;
 
@@ -124,16 +125,16 @@ const Dashboard: React.FC = () => {
         },
         {
           key: 'vulns',
-          label: '漏洞总数',
+          label: '累计命中行',
           value: stats.totalVulnerabilities,
-          sub: '点击查看全部',
+          sub: '历史累计，含已关闭与误报',
           icon: <SecurityScanOutlined />,
           danger: false,
           onClick: () => navigate('/vulnerabilities'),
         },
         {
           key: 'critical',
-          label: '严重漏洞',
+          label: '累计·严重',
           value: stats.criticalSeverityVulnerabilities ?? 0,
           sub: '点击筛选严重',
           icon: <WarningOutlined />,
@@ -142,7 +143,7 @@ const Dashboard: React.FC = () => {
         },
         {
           key: 'high',
-          label: '高危漏洞',
+          label: '累计·高危',
           value: stats.highSeverityVulnerabilities,
           sub: '点击筛选高危',
           icon: <WarningOutlined />,
@@ -166,7 +167,7 @@ const Dashboard: React.FC = () => {
       <WorkbenchPageHeader
         eyebrow="SECURITY OVERVIEW"
         title="安全审计总览"
-        description="查看项目、扫描任务与漏洞风险的实时概况。"
+        description="高危未关闭、超期与扫描完整性看治理视角；下方为平台历史累计，不等于在册漏洞。"
         actions={<Space size="small">
           <Button icon={<ReloadOutlined />} onClick={loadStats} loading={loading}>
             刷新
@@ -188,6 +189,10 @@ const Dashboard: React.FC = () => {
         />
       )}
 
+      {/* 治理视角：台账口径，回答"高危未关闭 N、超期 M、集中在哪些系统" */}
+      <GovernancePanel />
+
+      {/* 平台历史累计：按检测命中行统计（含已关闭、误报与组件镜像行），只作规模参考 */}
       <Row gutter={[16, 16]} style={{ marginBottom: 16 }}>
         {loading && !stats
           ? [0, 1, 2, 3, 4].map((i) => (
@@ -238,10 +243,10 @@ const Dashboard: React.FC = () => {
             style={ps.card}
             styles={{ body: { padding: 20 } }}
             title={
-              <span style={{ fontSize: 14, fontWeight: 600 }}>漏洞严重度分布</span>
+              <span style={{ fontSize: 14, fontWeight: 600 }}>历史累计严重程度分布（命中行）</span>
             }
             extra={
-              <AntTooltip title="按检测严重程度统计当前全部漏洞">
+              <AntTooltip title="按检测严重程度统计全部历史命中行，含已关闭与误报；在册漏洞看上方治理视角">
                 <Text style={{ fontSize: 12, color: tokens.color.text.tertiary }}>实时统计</Text>
               </AntTooltip>
             }
@@ -305,7 +310,7 @@ const Dashboard: React.FC = () => {
           <Card
             style={ps.card}
             styles={{ body: { padding: 20 } }}
-            title={<span style={{ fontSize: 14, fontWeight: 600 }}>审计任务完成度</span>}
+            title={<span style={{ fontSize: 14, fontWeight: 600 }}>扫描任务完成度</span>}
           >
             {loading && !stats ? (
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: 260 }}>

@@ -1,12 +1,17 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Alert, Button, Empty, Select, Space, Spin, Table, Tag, Tooltip, Typography, message } from 'antd';
+import { Alert, Button, Empty, Input, Modal, Select, Space, Spin, Table, Tag, Tooltip, Typography, message } from 'antd';
 import {
   BugOutlined, EyeOutlined, FunnelPlotOutlined, MinusOutlined, RadarChartOutlined,
   SafetyCertificateOutlined, WarningOutlined,
 } from '@ant-design/icons';
 import {
-  getEntryInventory, getLatestPatrolResults, getPatrolJobResults, getPatrolJobs, resumePatrolJob,
+  adoptPatrolResult, getEntryInventory, getLatestPatrolResults, getPatrolJobResults, getPatrolJobs,
+  rejectPatrolResult, resumePatrolJob,
 } from './api';
+import {
+  PATROL_DISPOSITION_PERMISSION, REJECT_REASON_MAX, describePatrolDispositionError, dispositionKey,
+  effectiveDisposition, validateRejectReason, type PatrolDisposition,
+} from './patrolDisposition';
 import ControlArgumentCard, { entryLabel } from './ControlArgumentCard';
 import AuditPlanV2Panel from './AuditPlanV2Panel';
 import PatrolCoverageNotice from './PatrolCoverageNotice';
@@ -15,19 +20,43 @@ import {
   type EntryInventoryRow, type PatrolJobBrief, type PatrolResultRow,
   type PatrolVerdict,
 } from './types';
+import { hasPermission } from '../../utils/authz';
 
 /**
  * 入口巡检覆盖视图（呈现设计 §4.3/§7.3）——master-detail：
  * 批次选择 + 覆盖漏斗（分段过滤）+ 同形态聚类横幅 + 入口表 + 控制论证卡。
- * 挂缺陷审计页「入口巡检」tab；数据 = entry_inventory × entry_patrol_results。
+ * 挂漏洞审计页「入口巡检」tab；数据 = entry_inventory × entry_patrol_results。
+ * 论证卡接入「采信 / 驳回」：采信走二次确认，驳回走理由必填弹窗；处置结果先记在本地
+ * （切换选中行后保留），重新拉取结果后以后端结论为准。
  */
 
 const VERDICT_TAG: Record<PatrolVerdict, { color: string; label: string; icon: React.ReactNode }> = {
   confirmed: { color: 'red', label: 'Agent 确认', icon: <BugOutlined /> },
-  rejected: { color: 'green', label: 'safe', icon: <SafetyCertificateOutlined /> },
+  rejected: { color: 'green', label: '控制完备', icon: <SafetyCertificateOutlined /> },
   review: { color: 'orange', label: '需人工复核', icon: <EyeOutlined /> },
   skipped: { color: 'default', label: '跳过', icon: <MinusOutlined /> },
   failed: { color: 'default', label: '失败', icon: <WarningOutlined /> },
+};
+
+/** 入口表里的处置徽标 */
+const DISPOSITION_TAG: Record<PatrolDisposition, { color: string; label: string }> = {
+  adopted: { color: 'green', label: '已采信' },
+  rejected: { color: 'default', label: '已驳回' },
+};
+
+/** 批次状态 / 发布模式 → 用户可读名称（后端内部码不直接显示） */
+const JOB_STATUS_LABEL: Record<string, string> = {
+  running: '进行中',
+  success: '已完成',
+  partial: '部分完成',
+  paused: '已暂停',
+  failed: '失败',
+  cancelled: '已取消',
+};
+const PUBLICATION_MODE_LABEL: Record<string, string> = {
+  LEGACY: '历史口径',
+  SHADOW_V2: '影子评估',
+  ENFORCE_V2: '正式发布',
 };
 
 type Props = {
@@ -49,6 +78,17 @@ const EntryPatrolCoveragePanel: React.FC<Props> = ({ projectId, initialLogicalId
   /** 续跑后刷新批次列表（TODO-228 / W4-2） */
   const [reloadKey, setReloadKey] = useState(0);
   const [resuming, setResuming] = useState(false);
+
+  // ── 采信 / 驳回（处置）──────────────────────────────────────────────
+  /** 处置权限：没有权限时按钮禁用并提示 */
+  const canDispose = hasPermission(PATROL_DISPOSITION_PERMISSION);
+  /** 本地处置记录（批次:结果行 → 处置结果）：切换选中行后保留；结果重新拉取后与后端结论取一致 */
+  const [dispositions, setDispositions] = useState<Record<string, PatrolDisposition>>({});
+  const [adopting, setAdopting] = useState(false);
+  const [rejectTarget, setRejectTarget] = useState<PatrolResultRow | null>(null);
+  const [rejectReason, setRejectReason] = useState('');
+  const [rejectError, setRejectError] = useState('');
+  const [rejecting, setRejecting] = useState(false);
 
   // 批次列表 → 默认选最新
   useEffect(() => {
@@ -149,6 +189,66 @@ const EntryPatrolCoveragePanel: React.FC<Props> = ({ projectId, initialLogicalId
   };
   const budgetLimit = selectedJob?.tokenBudget ?? selectedSummary?.budgetLimit ?? null;
 
+  /** 本条结果行的有效处置（本地记录 × 后端最新结论） */
+  const dispositionOf = (r: PatrolResultRow): PatrolDisposition | null =>
+    effectiveDisposition(dispositions[dispositionKey(selectedJobId, r.id)], r.verdict);
+
+  /** 采信：二次确认后调用 adopt；成功后本地记为已采信 */
+  const handleAdopt = (row: PatrolResultRow) => {
+    if (!canDispose) {
+      message.warning('没有处置权限');
+      return;
+    }
+    Modal.confirm({
+      title: '采信 Agent 论证',
+      content: '采信 Agent 论证：把这条入口巡检发现确认为漏洞（处理状态改为已确认），并记入处置流水。',
+      okText: '确认采信',
+      cancelText: '取消',
+      onOk: async () => {
+        setAdopting(true);
+        try {
+          await adoptPatrolResult(row.id);
+          setDispositions((prev) => ({ ...prev, [dispositionKey(selectedJobId, row.id)]: 'adopted' }));
+          message.success('已采信：这条入口巡检发现已确认为漏洞');
+        } catch (e) {
+          message.error(describePatrolDispositionError(e));
+        } finally {
+          setAdopting(false);
+        }
+      },
+    });
+  };
+
+  /** 驳回：理由必填（≤500 字），通过后调用 reject；成功后本地记为已驳回 */
+  const openReject = (row: PatrolResultRow) => {
+    if (!canDispose) {
+      message.warning('没有处置权限');
+      return;
+    }
+    setRejectReason('');
+    setRejectError('');
+    setRejectTarget(row);
+  };
+  const handleReject = async () => {
+    if (!rejectTarget) return;
+    const check = validateRejectReason(rejectReason);
+    if (!check.valid) {
+      setRejectError(check.error);
+      return;
+    }
+    setRejecting(true);
+    try {
+      await rejectPatrolResult(rejectTarget.id, rejectReason.trim());
+      setDispositions((prev) => ({ ...prev, [dispositionKey(selectedJobId, rejectTarget.id)]: 'rejected' }));
+      message.success('已驳回：这条入口巡检发现已按误报处理');
+      setRejectTarget(null);
+    } catch (e) {
+      message.error(describePatrolDispositionError(e));
+    } finally {
+      setRejecting(false);
+    }
+  };
+
   /** 入口覆盖（设计 §3.2）：已判定 X/总 Y · 跳过 Z · 熔断 W（W = 熔断跳过行，Z 的子集） */
   const coverage = useMemo(() => {
     const list = rows ?? [];
@@ -171,7 +271,7 @@ const EntryPatrolCoveragePanel: React.FC<Props> = ({ projectId, initialLogicalId
       const hit = list.find((r) => r.logicalId === selectedLogicalId);
       if (hit) return hit;
     }
-    // 默认选首条非 safe 行（确认优先，其次复核）
+    // 默认选首条非「控制完备」行（确认优先，其次需人工复核）
     return list.find((r) => r.verdict === 'confirmed')
       ?? list.find((r) => r.verdict === 'review')
       ?? list[0]
@@ -181,8 +281,8 @@ const EntryPatrolCoveragePanel: React.FC<Props> = ({ projectId, initialLogicalId
   const funnelSegments = useCallback(() => {
     const segs: Array<{ key: PatrolVerdict; label: string; n: number; color: string }> = [
       { key: 'confirmed', label: '确认', n: counts.confirmed, color: '#cf1322' },
-      { key: 'review', label: '需复核', n: counts.review, color: '#d46b08' },
-      { key: 'rejected', label: 'safe', n: counts.rejected, color: '#389e0d' },
+      { key: 'review', label: '需人工复核', n: counts.review, color: '#d46b08' },
+      { key: 'rejected', label: '控制完备', n: counts.rejected, color: '#389e0d' },
     ];
     return segs;
   }, [counts]);
@@ -218,6 +318,38 @@ const EntryPatrolCoveragePanel: React.FC<Props> = ({ projectId, initialLogicalId
     entries: Array<{ logicalId: string; methodName?: string | null; verdict: string }>;
   }>;
 
+  const rejectModal = (
+    <Modal
+      title="驳回这条入口巡检发现"
+      open={rejectTarget != null}
+      onCancel={() => { if (!rejecting) setRejectTarget(null); }}
+      onOk={() => void handleReject()}
+      okText="确认驳回"
+      okButtonProps={{ danger: true, loading: rejecting }}
+      cancelText="取消"
+      destroyOnHidden
+      width={560}
+    >
+      <Typography.Paragraph type="secondary" style={{ fontSize: 12 }}>
+        驳回后，这条入口巡检发现将按误报处理（处理状态改为误报），并记入处置流水。
+        {rejectTarget ? ` 入口：${entryLabel(rejectTarget)}` : ''}
+      </Typography.Paragraph>
+      <Input.TextArea
+        rows={4}
+        maxLength={REJECT_REASON_MAX}
+        showCount
+        autoFocus
+        value={rejectReason}
+        status={rejectError ? 'error' : undefined}
+        onChange={(e) => { setRejectReason(e.target.value); if (rejectError) setRejectError(''); }}
+        placeholder="请填写驳回理由（必填）：为什么认为这里不构成漏洞"
+      />
+      {rejectError && (
+        <Typography.Text type="danger" style={{ fontSize: 12, display: 'block', marginTop: 4 }}>{rejectError}</Typography.Text>
+      )}
+    </Modal>
+  );
+
   if (selectedJob?.contractVersion === 2 && selectedJob.publicationMode !== 'SHADOW_V2') {
     return (
       <Space orientation="vertical" style={{ width: '100%', padding: '12px 4px' }}>
@@ -226,11 +358,16 @@ const EntryPatrolCoveragePanel: React.FC<Props> = ({ projectId, initialLogicalId
           value={selectedJobId ?? undefined}
           style={{ minWidth: 280 }}
           onChange={(value) => setSelectedJobId(Number(value))}
-          options={jobs.map((job) => ({ value: job.jobId, label: `#${job.jobId} · ${job.publicationMode ?? 'LEGACY'} · ${job.status ?? ''}` }))}
+          options={jobs.map((job) => ({
+            value: job.jobId,
+            label: `#${job.jobId} · ${PUBLICATION_MODE_LABEL[job.publicationMode ?? ''] ?? job.publicationMode ?? '历史口径'}`
+              + (job.status ? ` · ${JOB_STATUS_LABEL[job.status] ?? job.status}` : ''),
+          }))}
         />
         {selectedJob.contractState !== 'READY' || selectedJob.planId == null
           ? <Alert type="warning" showIcon title="运行契约未完成或损坏；不能回退为无问题结果" />
           : <AuditPlanV2Panel key={selectedJob.planId} planId={selectedJob.planId} />}
+        {rejectModal}
       </Space>
     );
   }
@@ -254,7 +391,7 @@ const EntryPatrolCoveragePanel: React.FC<Props> = ({ projectId, initialLogicalId
           onChange={(v) => { setSelectedJobId(Number(v)); setFilter('all'); }}
           options={jobs.map((j) => ({
             value: j.jobId,
-            label: `#${j.jobId} · ${j.status ?? ''} · 确认 ${j.confirmedCount ?? 0} / 复核 ${j.reviewCount ?? 0} / 共 ${j.totalCount ?? 0}`
+            label: `#${j.jobId} · ${j.status ? (JOB_STATUS_LABEL[j.status] ?? j.status) : ''} · 确认 ${j.confirmedCount ?? 0} / 需人工复核 ${j.reviewCount ?? 0} / 共 ${j.totalCount ?? 0}`
               + (j.createdAt ? ` · ${String(j.createdAt).slice(5, 16)}` : ''),
           }))}
         />
@@ -378,7 +515,7 @@ const EntryPatrolCoveragePanel: React.FC<Props> = ({ projectId, initialLogicalId
           rowKey="id"
           dataSource={filtered}
           tableLayout="fixed"
-          scroll={{ x: 460 }}
+          scroll={{ x: 500 }}
           pagination={{ pageSize: 20, size: 'small', showSizeChanger: false, hideOnSinglePage: true }}
           onRow={(r) => ({
             onClick: () => setSelectedLogicalId(r.logicalId),
@@ -452,24 +589,32 @@ const EntryPatrolCoveragePanel: React.FC<Props> = ({ projectId, initialLogicalId
             },
             {
               title: '结论',
-              width: 120,
+              width: 156,
               dataIndex: 'verdict',
               filters: [
                 { text: '确认', value: 'confirmed' },
-                { text: '需复核', value: 'review' },
-                { text: 'safe', value: 'rejected' },
+                { text: '需人工复核', value: 'review' },
+                { text: '控制完备', value: 'rejected' },
               ],
               onFilter: (v, r) => r.verdict === v,
-              render: (v: PatrolVerdict) => {
+              render: (v: PatrolVerdict, r) => {
                 const meta = VERDICT_TAG[v] ?? { color: 'default', label: v, icon: null };
+                const disposition = dispositionOf(r);
                 return (
-                  <Tag
-                    color={meta.color}
-                    icon={meta.icon}
-                    style={{ marginInlineEnd: 0, whiteSpace: 'nowrap' }}
-                  >
-                    {meta.label}
-                  </Tag>
+                  <Space size={4} wrap>
+                    <Tag
+                      color={meta.color}
+                      icon={meta.icon}
+                      style={{ marginInlineEnd: 0, whiteSpace: 'nowrap' }}
+                    >
+                      {meta.label}
+                    </Tag>
+                    {disposition && (
+                      <Tag color={DISPOSITION_TAG[disposition].color} style={{ marginInlineEnd: 0 }}>
+                        {DISPOSITION_TAG[disposition].label}
+                      </Tag>
+                    )}
+                  </Space>
                 );
               },
             },
@@ -489,12 +634,20 @@ const EntryPatrolCoveragePanel: React.FC<Props> = ({ projectId, initialLogicalId
           }}
         >
           {selectedRow ? (
-            <ControlArgumentCard row={selectedRow} />
+            <ControlArgumentCard
+              row={selectedRow}
+              onAdopt={handleAdopt}
+              onReject={openReject}
+              disposition={dispositionOf(selectedRow)}
+              dispositionDisabled={!canDispose}
+              dispositionBusy={adopting}
+            />
           ) : (
             <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="选择左侧入口查看控制论证" style={{ marginTop: 40 }} />
           )}
         </div>
       </div>
+      {rejectModal}
     </div>
   );
 };

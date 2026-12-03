@@ -45,6 +45,7 @@ public class OpsMetricsService {
     private final AuditTaskRepository auditTaskRepository;
     private final FindingActivityLogRepository findingActivityLogRepository;
     private final FindingDiffService findingDiffService;
+    private final FindingRegistryProperties findingRegistryProperties;
 
     public OpsMetricsResponse getProjectMetrics(Long projectId, Long taskId) {
         return getProjectMetrics(projectId, taskId, null);
@@ -69,7 +70,18 @@ public class OpsMetricsService {
         response.setAi(buildAi(projectId, sastRows, scaRows));
         response.setSla(buildSla(projectId));
         response.setScan(buildScan(projectId, task));
+        response.setPolicy(buildPolicy());
         return response;
+    }
+
+    /** 处置策略（结果体验重做）：只读下发台账配置，前端据此做默认值与入口显隐，不回写。 */
+    private OpsMetricsResponse.Policy buildPolicy() {
+        OpsMetricsResponse.Policy policy = new OpsMetricsResponse.Policy();
+        if (findingRegistryProperties != null) {
+            policy.setRiskAcceptanceDefaultDays(findingRegistryProperties.getRiskAcceptanceDefaultDays());
+            policy.setAiAutoApplySuggestion(findingRegistryProperties.isAiAutoApplySuggestion());
+        }
+        return policy;
     }
 
     public DefectAuditResponse getDefectAuditData(Long projectId, Long taskId, String engine) {

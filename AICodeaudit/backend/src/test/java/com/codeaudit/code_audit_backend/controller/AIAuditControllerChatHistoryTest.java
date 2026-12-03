@@ -478,6 +478,57 @@ class AIAuditControllerChatHistoryTest {
     }
 
     @Test
+    void batchSummaryRowCarriesStructuredSummaryInBothViews() {
+        AiChatSession mine = session(40L, "batch_audit:159", "conv", 5000L);
+        when(sessionRepository.findById(40L)).thenReturn(java.util.Optional.of(mine));
+        AiChatMessage summary = message(9L, 40L, "assistant",
+                com.codeaudit.code_audit_backend.audit.ai.BatchAuditSessionRecorder.CATEGORY_BATCH_SUMMARY,
+                "🏁 批次结束：完成 2 / 跳过 0 / 失败 0 / 总数 2", 5000L);
+        summary.setContextMetadataJson("{\"summary\":{\"schema\":\"batch_summary/1\",\"counts\":{\"defectTotal\":2,"
+                + "\"confirmed\":1,\"review\":0,\"falsePositive\":1,\"skipped\":0,\"failed\":0,\"unprocessed\":0},"
+                + "\"confirmed\":[{\"defectId\":42,\"name\":\"SQL 注入\"}]}}");
+        when(messageRepository.findBySessionIdOrderByMessageTimeAscIdAsc(40L))
+                .thenReturn(new ArrayList<>(Arrays.asList(
+                        message(1L, 40L, "assistant", "batch_event", "🚀 批量审计已开始", 1000L),
+                        summary)));
+
+        for (String view : new String[] {"summary", "full"}) {
+            ResponseEntity<Map<String, Object>> resp =
+                    controller.getChatHistory(null, null, 7L, null, null, null, 40L, null, null, view, null);
+            List<?> messages = (List<?>) resp.getBody().get("messages");
+            Map<?, ?> summaryRow = (Map<?, ?>) messages.get(1);
+            assertEquals(com.codeaudit.code_audit_backend.audit.ai.BatchAuditSessionRecorder.CATEGORY_BATCH_SUMMARY,
+                    summaryRow.get("category"));
+            assertEquals("🏁 批次结束：完成 2 / 跳过 0 / 失败 0 / 总数 2", summaryRow.get("content"), "正文照常下发");
+            Map<?, ?> structured = (Map<?, ?>) summaryRow.get("summary");
+            assertEquals("batch_summary/1", structured.get("schema"), view + " 视图带结构化总结");
+            Map<?, ?> counts = (Map<?, ?>) structured.get("counts");
+            assertEquals(1, ((Number) counts.get("confirmed")).intValue());
+            assertEquals(1, ((List<?>) structured.get("confirmed")).size());
+            // 普通事件行不带 summary
+            assertFalse(((Map<?, ?>) messages.get(0)).containsKey("summary"));
+        }
+    }
+
+    @Test
+    void batchSummaryRowWithoutMetadataStaysPlainText() {
+        AiChatSession mine = session(40L, "batch_audit:159", "conv", 5000L);
+        when(sessionRepository.findById(40L)).thenReturn(java.util.Optional.of(mine));
+        when(messageRepository.findBySessionIdOrderByMessageTimeAscIdAsc(40L))
+                .thenReturn(new ArrayList<>(Collections.singletonList(
+                        message(9L, 40L, "assistant",
+                                com.codeaudit.code_audit_backend.audit.ai.BatchAuditSessionRecorder.CATEGORY_BATCH_SUMMARY,
+                                "🏁 批次结束：完成 1 / 跳过 0 / 失败 0 / 总数 1", 5000L))));
+
+        ResponseEntity<Map<String, Object>> resp =
+                controller.getChatHistory(null, null, 7L, null, null, null, 40L, null, null, "summary", null);
+
+        Map<?, ?> row = (Map<?, ?>) ((List<?>) resp.getBody().get("messages")).get(0);
+        assertFalse(row.containsKey("summary"), "元数据缺失/损坏时不伪造 summary，前端退回纯文本行");
+        assertEquals("🏁 批次结束：完成 1 / 跳过 0 / 失败 0 / 总数 1", row.get("content"));
+    }
+
+    @Test
     void defectIdFilterReturnsOnlyMatchingMessages() {
         AiChatSession mine = session(40L, "batch_audit:159", "conv", 5000L);
         when(sessionRepository.findById(40L)).thenReturn(java.util.Optional.of(mine));

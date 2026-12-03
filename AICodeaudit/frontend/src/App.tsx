@@ -11,8 +11,6 @@ const AuditTasks = lazy(() => import('./pages/AuditTasks'));
 const AgentRecords = lazy(() => import('./pages/AgentRecords'));
 const Vulnerabilities = lazy(() => import('./pages/Vulnerabilities'));
 const ComponentRisk = lazy(() => import('./pages/ComponentRisk'));
-const Repositories = lazy(() => import('./pages/Repositories'));
-const RepositoryDetail = lazy(() => import('./pages/RepositoryDetail'));
 const Settings = lazy(() => import('./pages/Settings'));
 const SystemManagement = lazy(() => import('./pages/SystemManagement'));
 const SystemScanHealth = lazy(() => import('./pages/SystemScanHealth'));
@@ -42,6 +40,7 @@ import LicenseActivation from './pages/LicenseActivation';
 import { canViewAgentRecords, hasAnyMenu, hasMenu } from './utils/authz';
 import Layout from './components/Layout';
 import PageLoader from './components/PageLoader';
+import RenderTimeRouteGuard from './components/RenderTimeRouteGuard';
 import { VulnOpsIntegrationProvider } from './contexts/VulnOpsIntegrationContext';
 
 // 受保护路由组件（需要token认证）
@@ -163,7 +162,11 @@ const App: React.FC = () => {
           path="/agent-records"
           element={
             <ProtectedRoute requiredMenu="agent_records">
-              {canViewAgentRecords() ? <Layout><AgentRecords /></Layout> : <Navigate to="/403" replace />}
+              {/* 准入判断放进渲染期守卫：这里写三元只会在 App 渲染时算一次，登录后（不整页刷新）
+                  仍停留在未登录的结果，侧栏有入口、点进去却是 403（TODO-241 部署复测发现） */}
+              <RenderTimeRouteGuard allowed={canViewAgentRecords}>
+                <Layout><AgentRecords /></Layout>
+              </RenderTimeRouteGuard>
             </ProtectedRoute>
           }
         />
@@ -207,26 +210,6 @@ const App: React.FC = () => {
             <ProtectedRoute requiredMenu="component_risk">
               <Layout>
                 <ComponentRisk />
-              </Layout>
-            </ProtectedRoute>
-          }
-        />
-        <Route
-          path="/repositories"
-          element={
-            <ProtectedRoute requiredMenu="repositories">
-              <Layout>
-                <Repositories />
-              </Layout>
-            </ProtectedRoute>
-          }
-        />
-        <Route
-          path="/repositories/:id"
-          element={
-            <ProtectedRoute requiredMenu="repositories">
-              <Layout>
-                <RepositoryDetail />
               </Layout>
             </ProtectedRoute>
           }

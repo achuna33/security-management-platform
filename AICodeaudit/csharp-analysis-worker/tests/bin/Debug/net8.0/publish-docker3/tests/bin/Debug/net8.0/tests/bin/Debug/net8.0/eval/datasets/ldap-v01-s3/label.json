@@ -1,9 +1,0 @@
-{
-  "sampleId": "ldap-v01-s3",
-  "countsTowardMetrics": true,
-  "category": "ldap",
-  "vulnerable": true,
-  "expectedRule": "csharp-ldap-injection",
-  "expectedFinding": "csharp-ldap-injection",
-  "generatedBy": "csharp-generate-datasets@v1"
-}

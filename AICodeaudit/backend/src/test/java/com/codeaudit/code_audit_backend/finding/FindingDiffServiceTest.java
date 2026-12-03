@@ -2,6 +2,7 @@ package com.codeaudit.code_audit_backend.finding;
 
 import com.codeaudit.code_audit_backend.model.AuditTask;
 import com.codeaudit.code_audit_backend.model.FindingActivityLog;
+import com.codeaudit.code_audit_backend.model.FindingTaskPresence;
 import com.codeaudit.code_audit_backend.model.Project;
 import com.codeaudit.code_audit_backend.model.ProjectFinding;
 import com.codeaudit.code_audit_backend.model.SecurityAgentFinding;
@@ -47,6 +48,8 @@ class FindingDiffServiceTest {
     private AuditTaskRepository auditTaskRepository;
     @Mock
     private FindingActivityLogRepository findingActivityLogRepository;
+    @Mock
+    private FindingTaskPresenceService presenceService;
 
     private FindingFingerprintService fingerprintService;
     private FindingDiffService findingDiffService;
@@ -65,7 +68,8 @@ class FindingDiffServiceTest {
                 auditTaskRepository,
                 findingActivityLogRepository,
                 new ObjectMapper(),
-                diffResultCache);
+                diffResultCache,
+                presenceService);
         org.mockito.Mockito.lenient()
                 .when(securityAgentFindingRepository.findByAuditTaskIdOrderByIdAsc(any()))
                 .thenReturn(Collections.emptyList());
@@ -200,6 +204,197 @@ class FindingDiffServiceTest {
     }
 
     @Test
+    void diff_usesPresenceRecordsWhenBaselineRowsWerePurged() {
+        // 默认的覆盖/全量扫描会删掉旧任务的发现行：基线只剩任务-台账出现记录（TODO-235）
+        AuditTask base = successTask(10L);
+        AuditTask target = successTask(30L);
+        Vulnerability fixedRow = vulnerability(303L);
+        fixedRow.setMethodName("remove");
+        Vulnerability unchangedRow = vulnerability(301L);
+        Vulnerability addedRow = vulnerability(302L);
+        addedRow.setFile("src/Admin.java");
+        addedRow.setMethodName("save");
+        when(auditTaskRepository.findById(10L)).thenReturn(Optional.of(base));
+        when(auditTaskRepository.findById(30L)).thenReturn(Optional.of(target));
+        when(vulnerabilityRepository.findByAuditTaskId(10L)).thenReturn(Collections.emptyList());
+        when(vulnerabilityRepository.findByAuditTaskId(30L))
+                .thenReturn(java.util.Arrays.asList(unchangedRow, addedRow));
+        when(componentVulnerabilityRepository.findByAuditTaskId(any()))
+                .thenReturn(Collections.emptyList());
+        when(presenceService.hasRecords(10L)).thenReturn(true);
+        when(presenceService.records(10L)).thenReturn(java.util.Arrays.asList(
+                presence(301L), presence(303L)));
+        ProjectFinding fixedFinding = ledger(303L, FindingStatus.FIXED.getValue(),
+                fingerprintService.sastFingerprintV3(PROJECT_ID, fixedRow));
+        ProjectFinding unchangedFinding = ledger(301L, FindingStatus.OPEN.getValue(),
+                fingerprintService.sastFingerprintV3(PROJECT_ID, unchangedRow));
+        when(projectFindingRepository.findAllById(any()))
+                .thenReturn(java.util.Arrays.asList(fixedFinding, unchangedFinding));
+
+        Map<String, Object> result = findingDiffService.diff(PROJECT_ID, 10L, 30L);
+
+        assertEquals(true, result.get("baselineAvailable"));
+        Map<String, Object> summary = castMap(result.get("summary"));
+        assertEquals(1, summary.get("added"));
+        assertEquals(1, summary.get("fixed"), "此前基线索引为空，已修复的漏洞完全看不出来");
+        assertEquals(1, summary.get("unchanged"));
+        assertEquals(1, castMap(result.get("lifecycleSummary")).get("resolved"));
+        Map<String, Object> fixed = castMap(((List<?>) result.get("fixed")).get(0));
+        assertEquals(303L, fixed.get("findingId"));
+    }
+
+    @Test
+    void diff_withoutAnyBaselineDataFallsBackToLedgerFirstSeen() {
+        // 基线任务的发现行已清理，且早于出现记录机制上线：按台账首次出现任务判定新增
+        AuditTask base = successTask(10L);
+        AuditTask target = successTask(30L);
+        Vulnerability old = vulnerability(301L);
+        old.setFindingId(301L);
+        Vulnerability recent = vulnerability(302L);
+        recent.setFile("src/New.java");
+        recent.setMethodName("save");
+        recent.setFindingId(302L);
+        when(auditTaskRepository.findById(10L)).thenReturn(Optional.of(base));
+        when(auditTaskRepository.findById(30L)).thenReturn(Optional.of(target));
+        when(vulnerabilityRepository.findByAuditTaskId(10L)).thenReturn(Collections.emptyList());
+        when(vulnerabilityRepository.findByAuditTaskId(30L)).thenReturn(java.util.Arrays.asList(old, recent));
+        when(componentVulnerabilityRepository.findByAuditTaskId(any()))
+                .thenReturn(Collections.emptyList());
+        ProjectFinding oldFinding = ledger(301L, FindingStatus.OPEN.getValue(),
+                fingerprintService.sastFingerprintV3(PROJECT_ID, old));
+        oldFinding.setFirstSeenTaskId(5L);
+        ProjectFinding recentFinding = ledger(302L, FindingStatus.OPEN.getValue(),
+                fingerprintService.sastFingerprintV3(PROJECT_ID, recent));
+        recentFinding.setFirstSeenTaskId(20L);
+        when(projectFindingRepository.findAllById(any()))
+                .thenReturn(java.util.Arrays.asList(oldFinding, recentFinding));
+
+        Map<String, Object> result = findingDiffService.diff(PROJECT_ID, 10L, 30L);
+
+        assertEquals(false, result.get("baselineAvailable"), "已修复列表无法计算");
+        Map<String, Object> comparisonSummary = castMap(result.get("comparisonSummary"));
+        assertEquals(1, comparisonSummary.get("added"), "此前目标任务的全部发现都会被算成新增");
+        assertEquals(1, comparisonSummary.get("unchanged"));
+        assertEquals(0, comparisonSummary.get("fixed"));
+    }
+
+    @Test
+    void diff_mergesPresenceRecordsWhenOnlyAgentRowsRemain() {
+        // 覆盖扫描只删同引擎任务的发现行，Agent 行会留下：任务「还有行」不等于 SAST 基线还在
+        AuditTask base = successTask(10L);
+        AuditTask target = successTask(30L);
+        when(auditTaskRepository.findById(10L)).thenReturn(Optional.of(base));
+        when(auditTaskRepository.findById(30L)).thenReturn(Optional.of(target));
+        when(vulnerabilityRepository.findByAuditTaskId(any())).thenReturn(Collections.emptyList());
+        when(componentVulnerabilityRepository.findByAuditTaskId(any()))
+                .thenReturn(Collections.emptyList());
+        when(securityAgentFindingRepository.findByAuditTaskIdOrderByIdAsc(30L))
+                .thenReturn(Collections.singletonList(agentFinding(1L, "agent|demo|1")));
+        when(presenceService.hasRecords(10L)).thenReturn(true);
+        when(presenceService.hasRecords(30L)).thenReturn(true);
+        when(presenceService.records(10L))
+                .thenReturn(java.util.Arrays.asList(presence(301L), presence(302L)));
+        FindingTaskPresence addedPresence = presence(303L);
+        addedPresence.setTaskId(30L);
+        when(presenceService.records(30L))
+                .thenReturn(java.util.Arrays.asList(presence(301L), presence(302L), addedPresence));
+        when(projectFindingRepository.findAllById(any())).thenReturn(java.util.Arrays.asList(
+                ledger(301L, FindingStatus.OPEN.getValue(), "sast|v3|7|A.java|m1|INJECTION|r"),
+                ledger(302L, FindingStatus.OPEN.getValue(), "sast|v3|7|A.java|m2|INJECTION|r"),
+                ledger(303L, FindingStatus.OPEN.getValue(), "sast|v3|7|B.java|m3|INJECTION|r")));
+
+        Map<String, Object> result = findingDiffService.diff(PROJECT_ID, 10L, 30L);
+
+        assertEquals(true, result.get("baselineAvailable"));
+        Map<String, Object> comparisonSummary = castMap(result.get("comparisonSummary"));
+        assertEquals(2, comparisonSummary.get("unchanged"), "两条 SAST 发现仍在报出");
+        assertEquals(2, comparisonSummary.get("added"), "一条新 SAST + 一条 Agent");
+        assertEquals(0, comparisonSummary.get("fixed"), "此前两条 SAST 被算成已修复");
+    }
+
+    @Test
+    void diff_keepsRegressionWhenTargetRowsWerePurged() {
+        // 回归标记原本只写在发现行上；行被后续全量扫描清掉后，只能靠出现记录 + 重开活动还原
+        AuditTask base = successTask(10L);
+        AuditTask target = successTask(30L);
+        when(auditTaskRepository.findById(10L)).thenReturn(Optional.of(base));
+        when(auditTaskRepository.findById(30L)).thenReturn(Optional.of(target));
+        when(vulnerabilityRepository.findByAuditTaskId(any())).thenReturn(Collections.emptyList());
+        when(componentVulnerabilityRepository.findByAuditTaskId(any()))
+                .thenReturn(Collections.emptyList());
+        when(presenceService.hasRecords(10L)).thenReturn(true);
+        when(presenceService.hasRecords(30L)).thenReturn(true);
+        when(presenceService.records(10L)).thenReturn(Collections.singletonList(presence(301L)));
+        when(presenceService.records(30L))
+                .thenReturn(java.util.Arrays.asList(presence(301L), presence(302L), presence(303L)));
+        ProjectFinding constant = ledger(301L, FindingStatus.OPEN.getValue(), "sast|v3|7|C.java|md5C|WEAK|r");
+        constant.setFirstSeenTaskId(5L);
+        ProjectFinding regressed = ledger(302L, FindingStatus.OPEN.getValue(), "sast|v3|7|E.java|md5E|WEAK|r");
+        regressed.setFirstSeenTaskId(5L);
+        regressed.setRegressionCount(1);
+        ProjectFinding withdrawn = ledger(303L, FindingStatus.OPEN.getValue(), "sast|v3|7|F.java|md5F|WEAK|r");
+        withdrawn.setFirstSeenTaskId(5L);
+        when(projectFindingRepository.findAllById(any()))
+                .thenReturn(java.util.Arrays.asList(constant, regressed, withdrawn));
+        FindingActivityLog reopen = activity(regressed, "scan_merge");
+        reopen.setBeforeJson("{\"status\":\"fixed\"}");
+        FindingActivityLog withdraw = activity(withdrawn, "candidate_withdrawn");
+        withdraw.setBeforeJson("{\"status\":\"fixed_candidate\"}");
+        when(findingActivityLogRepository.findByAuditTaskId(10L)).thenReturn(Collections.emptyList());
+        when(findingActivityLogRepository.findByAuditTaskId(30L))
+                .thenReturn(java.util.Arrays.asList(reopen, withdraw));
+
+        Map<String, Object> result = findingDiffService.diff(PROJECT_ID, 10L, 30L);
+
+        Map<String, Object> rowByFingerprint = new java.util.HashMap<String, Object>();
+        for (Object change : (List<?>) result.get("changes")) {
+            rowByFingerprint.put(String.valueOf(castMap(change).get("fingerprint")), change);
+        }
+        Map<String, Object> regressedRow = castMap(rowByFingerprint.get(regressed.getFingerprint()));
+        assertEquals("added", regressedRow.get("comparisonStatus"));
+        assertEquals("regressed", regressedRow.get("lifecycleStatus"));
+        assertEquals(FindingStatus.FIXED.getValue(), regressedRow.get("previousStatus"));
+        Map<String, Object> withdrawnRow = castMap(rowByFingerprint.get(withdrawn.getFingerprint()));
+        assertEquals("added", withdrawnRow.get("comparisonStatus"));
+        assertEquals("active", withdrawnRow.get("lifecycleStatus"), "撤回候选不是回归");
+        assertEquals("unchanged", castMap(rowByFingerprint.get(constant.getFingerprint())).get("comparisonStatus"));
+        assertEquals(1, castMap(result.get("summary")).get("regressed"));
+        assertEquals(1, ((List<?>) result.get("regressed")).size());
+        assertEquals(1, ((List<?>) result.get("added")).size());
+        assertEquals(1, castMap(result.get("lifecycleSummary")).get("regressed"));
+    }
+
+    @Test
+    void diff_withoutBaselineCountsReopenedFindingAsAdded() {
+        // 基线不可得时新增按台账首次出现任务判定：更早出现、关闭后又重开的，同样算新增而不是未变
+        AuditTask base = successTask(10L);
+        AuditTask target = successTask(30L);
+        when(auditTaskRepository.findById(10L)).thenReturn(Optional.of(base));
+        when(auditTaskRepository.findById(30L)).thenReturn(Optional.of(target));
+        when(vulnerabilityRepository.findByAuditTaskId(any())).thenReturn(Collections.emptyList());
+        when(componentVulnerabilityRepository.findByAuditTaskId(any()))
+                .thenReturn(Collections.emptyList());
+        when(presenceService.hasRecords(10L)).thenReturn(false);
+        when(presenceService.hasRecords(30L)).thenReturn(true);
+        when(presenceService.records(30L)).thenReturn(Collections.singletonList(presence(302L)));
+        ProjectFinding regressed = ledger(302L, FindingStatus.OPEN.getValue(), "sast|v3|7|E.java|md5E|WEAK|r");
+        regressed.setFirstSeenTaskId(5L);
+        when(projectFindingRepository.findAllById(any()))
+                .thenReturn(Collections.singletonList(regressed));
+        FindingActivityLog reopen = activity(regressed, "scan_merge");
+        reopen.setBeforeJson("{\"status\":\"fixed\"}");
+        when(findingActivityLogRepository.findByAuditTaskId(30L))
+                .thenReturn(Collections.singletonList(reopen));
+
+        Map<String, Object> result = findingDiffService.diff(PROJECT_ID, 10L, 30L);
+
+        assertEquals(false, result.get("baselineAvailable"));
+        assertEquals(1, castMap(result.get("comparisonSummary")).get("added"));
+        assertEquals(0, castMap(result.get("comparisonSummary")).get("unchanged"));
+        assertEquals("regressed", castMap(((List<?>) result.get("changes")).get(0)).get("lifecycleStatus"));
+    }
+
+    @Test
     void diff_reusesCachedResultUntilProjectIsInvalidated() {
         AuditTask base = successTask(10L);
         AuditTask target = successTask(30L);
@@ -264,8 +459,8 @@ class FindingDiffServiceTest {
         AuditTask target = successTask(30L);
         target.setEngine("JAVA_DEEP");
         when(auditTaskRepository.findById(30L)).thenReturn(Optional.of(target));
-        when(auditTaskRepository.findTopByProjectIdAndEngineAndStatusAndIdLessThanOrderByIdDesc(
-                PROJECT_ID, "JAVA_DEEP", AuditTask.TaskStatus.success, 30L))
+        when(auditTaskRepository.findTopByProjectIdAndEngineAndStatusAndTaskKindAndIdLessThanOrderByIdDesc(
+                PROJECT_ID, "JAVA_DEEP", AuditTask.TaskStatus.success, AuditTask.TaskKind.SCAN, 30L))
                 .thenThrow(new RuntimeException("missing forced index"));
 
         Map<String, Object> result = findingDiffService.diffFromPrevious(PROJECT_ID, 30L);
@@ -274,6 +469,70 @@ class FindingDiffServiceTest {
         assertEquals(0, summary.get("added"));
         assertEquals(0, summary.get("fixed"));
         assertTrue(String.valueOf(result.get("warning")).contains("上一同引擎扫描任务查询失败"));
+    }
+
+    @Test
+    void diffFromPreviousSkipsChatSnapshotTasksWhenResolvingBaseline() {
+        AuditTask target = successTask(30L);
+        target.setEngine("JAVA_DEEP");
+        when(auditTaskRepository.findById(30L)).thenReturn(Optional.of(target));
+        // 对话 SCA 快照的 engine 就是项目引擎，同引擎校验拦不住——必须按正式扫描口径取基线
+        when(auditTaskRepository.findTopByProjectIdAndEngineAndStatusAndTaskKindAndIdLessThanOrderByIdDesc(
+                PROJECT_ID, "JAVA_DEEP", AuditTask.TaskStatus.success, AuditTask.TaskKind.SCAN, 30L))
+                .thenReturn(Optional.empty());
+
+        Map<String, Object> result = findingDiffService.diffFromPrevious(PROJECT_ID, 30L);
+
+        // 没有可比的正式扫描基线 → 空结果，而不是把目标任务的全部 SAST 行算成新增
+        assertEquals(0, castMap(result.get("summary")).get("added"));
+        org.mockito.Mockito.verify(vulnerabilityRepository, org.mockito.Mockito.never())
+                .findByAuditTaskId(any());
+        org.mockito.Mockito.verify(auditTaskRepository, org.mockito.Mockito.never())
+                .findTopByProjectIdAndEngineAndStatusAndIdLessThanOrderByIdDesc(
+                        any(), any(), any(), any());
+    }
+
+    @Test
+    void diff_rejectsChatSnapshotTask() {
+        AuditTask snapshot = successTask(30L);
+        snapshot.setTaskKind(AuditTask.TaskKind.CHAT_SNAPSHOT);
+        when(auditTaskRepository.findById(10L)).thenReturn(Optional.of(successTask(10L)));
+        when(auditTaskRepository.findById(30L)).thenReturn(Optional.of(snapshot));
+
+        FindingDiffService.FindingDiffException error = assertThrows(
+                FindingDiffService.FindingDiffException.class,
+                () -> findingDiffService.diff(PROJECT_ID, 10L, 30L));
+
+        assertEquals(400, error.getStatus());
+    }
+
+    @Test
+    void diff_marksMissingUnverifiedFixAsAbsentUntilLedgerSaysFixed() {
+        AuditTask base = successTask(10L);
+        AuditTask target = successTask(30L);
+        Vulnerability missing = vulnerability(305L);
+        missing.setFindingId(903L);
+
+        when(auditTaskRepository.findById(10L)).thenReturn(Optional.of(base));
+        when(auditTaskRepository.findById(30L)).thenReturn(Optional.of(target));
+        when(vulnerabilityRepository.findByAuditTaskId(10L))
+                .thenReturn(Collections.singletonList(missing));
+        when(vulnerabilityRepository.findByAuditTaskId(30L)).thenReturn(Collections.emptyList());
+        when(componentVulnerabilityRepository.findByAuditTaskId(any()))
+                .thenReturn(Collections.emptyList());
+
+        // 疑似已修复：尚未确认，不能当作已解决
+        ProjectFinding candidate = new ProjectFinding();
+        candidate.setId(903L);
+        candidate.setStatus(FindingStatus.FIXED_CANDIDATE.getValue());
+        when(projectFindingRepository.findAllById(any()))
+                .thenReturn(Collections.singletonList(candidate));
+
+        Map<String, Object> result = findingDiffService.diff(PROJECT_ID, 10L, 30L);
+
+        assertEquals(1, castMap(result.get("comparisonSummary")).get("fixed"));
+        assertEquals(1, castMap(result.get("lifecycleSummary")).get("absent"));
+        assertEquals(0, castMap(result.get("lifecycleSummary")).get("resolved"));
     }
 
     private AuditTask successTask(Long id) {
@@ -314,6 +573,24 @@ class FindingDiffServiceTest {
         finding.setLineNumber(3);
         finding.setConfidence(0.95D);
         finding.setVerificationStatus("STATIC_EVIDENCE");
+        return finding;
+    }
+
+    private FindingTaskPresence presence(Long findingId) {
+        FindingTaskPresence presence = new FindingTaskPresence();
+        presence.setId(findingId * 10);
+        presence.setFindingId(findingId);
+        presence.setTaskId(10L);
+        presence.setLocationJson("{\"kind\":\"sast\",\"file\":\"src/Main.java\"}");
+        return presence;
+    }
+
+    private ProjectFinding ledger(Long id, String status, String fingerprint) {
+        ProjectFinding finding = new ProjectFinding();
+        finding.setId(id);
+        finding.setStatus(status);
+        finding.setKind("sast");
+        finding.setFingerprint(fingerprint);
         return finding;
     }
 

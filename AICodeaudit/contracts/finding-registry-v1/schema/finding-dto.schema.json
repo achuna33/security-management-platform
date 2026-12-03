@@ -145,6 +145,27 @@
         "null"
       ]
     },
+    "lastSeenFile": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "最近一次出现的落点文件(取自台账位置快照 lastSeenLocation);SCA 行与巡检行为 null(TODO-237)"
+    },
+    "lastSeenLine": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "落点行号,统一为字符串(位置快照里可能是数字)"
+    },
+    "lastSeenMethod": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "落点方法名"
+    },
     "lastAbsentTaskId": {
       "type": [
         "integer",
@@ -170,6 +191,33 @@
       ]
     },
     "verifiedFixedAt": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "absenceEvidenceCode": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "最近一次缺席的证据等级 code:FILE_DELETED / FILE_MODIFIED / FILE_UNCHANGED / PACKAGE_REMOVED / PACKAGE_CHANGED / PACKAGE_UNCHANGED / UNKNOWN(TODO-235)"
+    },
+    "absenceEvidenceLabel": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "证据等级的展示文案"
+    },
+    "absenceDismissedAt": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "人工驳回「疑似已修复」的时间;之后只有证据升级才会再次提醒"
+    },
+    "absenceDismissedBy": {
       "type": [
         "string",
         "null"
@@ -223,6 +271,153 @@
         "string",
         "null"
       ]
+    },
+    "requiresLlmScreening": {
+      "type": [
+        "boolean",
+        "null"
+      ],
+      "description": "是否「需 LLM 鉴别的 SAST 候选」:任一条链路行命中即 true;列表接口逐行补记(未补记时为 null,前端按否处理)"
+    },
+    "reviewReasonCode": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "复核分桶码(实体列 review_reason_code),如 MODEL_UNCERTAIN_NOT_TERMINAL;SUPPLEMENT_UNRESOLVED[x];终局结论为 null"
+    },
+    "lastStatusChangedAt": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "最近一次人工处置状态变更的时间(实体列)"
+    },
+    "lastStatusChangedBy": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "最近一次人工处置状态变更的操作人(实体列)"
+    },
+    "statusExpiresAt": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "处置到期时间(ISO local date-time):仅 risk_accepted / ignored 下有值,到期后由定时任务重开为 open;其余状态恒为 null"
+    },
+    "aiAuditedTaskId": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "description": "AI 结论所基于的扫描任务 = aiAuditResult.pathResults[].auditTaskId 的最大值;解析不出为 null(结果体验重做,列表/详情均带)"
+    },
+    "vulnType": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "漏洞类型码(代表快照行 type;代表行 = auditTask.id 最大的一行,同任务取 id 最小);无快照行为 null"
+    },
+    "engineVerdict": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "引擎判定原值(代表快照行 proof_status):PROVEN / CANDIDATE / SANITIZED / NOT_REACHABLE / INCONCLUSIVE;无快照行或无证据为 null,不伪造默认值"
+    },
+    "confidenceScore": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "description": "引擎置信度(代表快照行 confidence_score);无证据为 null"
+    },
+    "pathTotal": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "description": "污点路径总数(代表快照行最新 finding_evidence.scoreBreakdown;与 /api/defects 行同算法);无证据为 null,前端按单路径展示"
+    },
+    "pathCompleted": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "description": "完全传播路径数(scoreBreakdown.completedChains);无证据为 null"
+    },
+    "inputSourceMark": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "enum": [
+        "WEB",
+        "OTHER_SOURCE",
+        "UNKNOWN",
+        "NOT_APPLICABLE",
+        null
+      ],
+      "description": "Web 输入源标记(与 /api/defects 行同算法):WEB=外部可达 / OTHER_SOURCE=有输入源非 Web / UNKNOWN=未发现输入源(未发现≠不存在) / NOT_APPLICABLE=非污点型规则;无证据为 null"
+    },
+    "assigneeName": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "负责人用户名(按 assigneeUserId 批量解析;只回用户名,不回其它用户信息);未指派或用户不存在为 null"
+    },
+    "chainCount": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "description": "该台账下的快照行数;没有快照行(历史发现行已清理的待复核条目、巡检行)为 null"
+    },
+    "retestRequestedAt": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "最近一次「发起复测」的时间（处置流水 action=retest_request 的最大 createdAt；没发起过为 null）。TODO-240 复测闭环"
+    },
+    "retestPending": {
+      "type": [
+        "boolean",
+        "null"
+      ],
+      "description": "已确认、发起过复测，且之后还没有完成的正式扫描（后端算好，前端不自己推断；status 非 confirmed 时恒 false）。TODO-240"
+    },
+    "notifyApplicable": {
+      "type": [
+        "boolean",
+        "null"
+      ],
+      "description": "本项目能否通报到漏洞运营。跨项目台账逐行下发（各项目不同）；单项目接口放响应层，行级为 null"
+    },
+    "aiAuditEnabled": {
+      "type": [
+        "boolean",
+        "null"
+      ],
+      "description": "项目 AI 审计总开关。跨项目台账逐行下发；单项目接口放响应层，行级为 null"
+    },
+    "projectName": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "跨项目范围才有：所属项目名称"
+    },
+    "systemName": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "跨项目范围才有：所属系统名称"
     }
   }
 }

@@ -1,3 +1,10 @@
+import type {
+  EngineCapabilitiesResponse,
+  EngineCapability,
+  EngineCapabilityState,
+  LanguageCapability,
+} from '../services/engineCapability';
+
 export const ENGINE_INTERNAL = '内置引擎';
 export const ENGINE_CODEQL = 'CodeQL';
 // 以下两个常量值是历史存量引擎名（旧任务行/设置里原样存储），仅作归一键使用；
@@ -325,3 +332,59 @@ export const normalizeEngineForLanguage = (engine: string, language?: string | n
   }
   return getDefaultEngineForLanguage(language);
 };
+
+// ---------------- 引擎注册状态门控（能力展示与引擎注册对齐）----------------
+// 可用性判据来自后端 EngineCapabilityService，这里只做查表与文案映射。
+// capabilities 为 null（未加载 / 加载失败）一律视为状态未知：不禁用任何选项。
+
+const UNAVAILABLE_ENGINE_REASON: Partial<Record<EngineCapabilityState, string>> = {
+  UNREGISTERED: '引擎未注册',
+  OFFLINE: '引擎离线',
+  NOT_CONFIGURED: '引擎未启用',
+};
+
+/** 能力键归一：新建项目弹窗存裸 `java`，项目配置存 `java源码`/`java字节码`，三者同属 Java 族（内置引擎）。 */
+const languageCapabilityKey = (language?: string | null): string => {
+  const raw = String(language ?? '').trim();
+  return !raw || raw === 'java' ? LANGUAGE_JAVA_SOURCE : normalizeLanguage(raw);
+};
+
+export const findLanguageCapability = (
+  language: string | null | undefined,
+  capabilities: EngineCapabilitiesResponse | null,
+): LanguageCapability | null =>
+  capabilities?.languages.find((item) => item.language === languageCapabilityKey(language)) ?? null;
+
+export const findEngineCapability = (
+  engine: string | null | undefined,
+  capabilities: EngineCapabilitiesResponse | null,
+): EngineCapability | null =>
+  capabilities?.engines.find((item) => item.engineCode === normalizeAnalysisEngine(engine ?? '')) ?? null;
+
+const unavailableReason = (capability: { available: boolean; state: string } | null): string | null => {
+  if (!capability || capability.available) {
+    return null;
+  }
+  return UNAVAILABLE_ENGINE_REASON[capability.state as EngineCapabilityState] ?? '引擎不可用';
+};
+
+/** 语言当前不可用的原因（引擎未注册/离线/未启用）；可用或状态未知返回 null。 */
+export const languageUnavailableReason = (
+  language: string | null | undefined,
+  capabilities: EngineCapabilitiesResponse | null,
+): string | null => unavailableReason(findLanguageCapability(language, capabilities));
+
+/** 引擎当前不可用的原因；可用、不受注册表管辖（内置 / CodeQL / AI 巡检）或状态未知返回 null。 */
+export const engineUnavailableReason = (
+  engine: string | null | undefined,
+  capabilities: EngineCapabilitiesResponse | null,
+): string | null => unavailableReason(findEngineCapability(engine, capabilities));
+
+/** 按不可用原因装饰下拉选项：追加原因后缀并禁用（存量已选值仍可见，不丢配置）。 */
+export const gateOptionsByCapability = <T extends { label: string; disabled?: boolean }>(
+  options: T[],
+  reasonOf: (option: T) => string | null,
+): T[] => options.map((option) => {
+  const reason = reasonOf(option);
+  return reason ? { ...option, label: `${option.label}（${reason}）`, disabled: true } : option;
+});

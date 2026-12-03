@@ -1158,6 +1158,8 @@ class AuditFlowExecutionDatabaseTest {
         EntryPatrolV2Coordinator coordinator = new EntryPatrolV2Coordinator(configurations, snapshots, evidence,
                 plans, units, planService, execution, publisher, invoker, governor, mapper);
         ReflectionTestUtils.setField(coordinator, "uploadFilePath", directory.toString());
+        // 手工构造时 @Value 不生效：墙钟按生产默认值补上，否则执行策略校验会拒绝（INVALID_EXECUTION_POLICY）
+        ReflectionTestUtils.setField(coordinator, "unitWallSeconds", 120);
         EntryPatrolV2Coordinator.FrozenJob frozen = coordinator.prepare(7L, 11L, null, cap);
         assertEquals(snapshot.getId(), frozen.getContext().getSnapshotId());
         List<AuditPlanUnitEntity> population = units.findByPlanIdOrderByIdAsc(frozen.getContext().getPlanId());

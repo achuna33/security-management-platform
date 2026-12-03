@@ -1,0 +1,73 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "contracts/finding-registry-v1/schema/next-step-vectors.schema.json",
+  "title": "「下一步」判定规则的共享测试向量(数组内嵌)",
+  "description": "前端 utils/nextStep.ts 与后端 NextStepResolver 共用的测试向量(文件自述 schema = finding-registry-v1/next-step-vectors)。改规则时先改向量,两端测试一起红再一起绿:前端 nextStep.vectors.test.ts、后端 NextStepResolverVectorsTest。input.aiAuditEnabled 缺省按 true;proofStatus 缺省表示引擎没有给出判定;notifyApplicable 与 retestPending 缺省按 false;vulnOpsSyncStatus 缺省表示没有通报记录",
+  "type": "object",
+  "required": [
+    "schema",
+    "vectors"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "schema": {
+      "type": "string",
+      "const": "finding-registry-v1/next-step-vectors"
+    },
+    "description": {
+      "type": "string"
+    },
+    "vectors": {
+      "type": "array",
+      "minItems": 33,
+      "items": {
+        "type": "object",
+        "required": ["name", "input", "expect"],
+        "properties": {
+          "name": { "type": "string" },
+          "input": {
+            "type": "object",
+            "properties": {
+              "status": { "type": ["string", "null"] },
+              "resolutionType": { "type": ["string", "null"] },
+              "aiAuditConclusion": { "type": ["string", "null"] },
+              "reviewReasonCode": { "type": ["string", "null"] },
+              "proofStatus": { "type": ["string", "null"] },
+              "hit": { "type": ["boolean", "number", "string", "null"] },
+              "requiresLlmScreening": { "type": "boolean" },
+              "aiAuditEnabled": { "type": "boolean" },
+              "vulnOpsSyncStatus": { "type": ["string", "null"] },
+              "notifyApplicable": { "type": "boolean" },
+              "retestPending": { "type": "boolean" }
+            }
+          },
+          "expect": {
+            "type": "object",
+            "required": ["step", "engine", "ai", "reasonBucket", "divergent", "unverifiedFix"],
+            "properties": {
+              "step": {
+                "type": "string",
+                "enum": ["priority_confirm", "suspected_fp", "divergent", "needs_human", "pending_ai", "pending_reverify", "pending_notify", "pending_retest", "follow_up", "disposed"]
+              },
+              "engine": {
+                "type": "string",
+                "enum": ["PROVEN", "CANDIDATE", "SANITIZED", "NOT_REACHABLE", "INCONCLUSIVE", "NONE"]
+              },
+              "ai": {
+                "type": "string",
+                "enum": ["vulnerable", "not_vulnerable", "uncertain", "pending", "unaudited", "failed", "exempt"]
+              },
+              "reasonBucket": {
+                "type": "string",
+                "enum": ["supply", "evidence", "uncertain", "parse", "infra", "none"]
+              },
+              "divergent": { "type": "boolean" },
+              "unverifiedFix": { "type": "boolean" },
+              "note": { "type": "string" }
+            }
+          }
+        }
+      }
+    }
+  }
+}

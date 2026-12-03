@@ -18,6 +18,16 @@ public class AlertProperties {
     private int retentionDays = 90;
     /** 过期告警记录清理 cron（默认每日 03:40，错开既有 03:30 清理任务）。 */
     private String cleanupCron = "0 40 3 * * *";
+    /**
+     * 持续触发时的重复通知退避上限（倍数）：第 n 次重发的间隔 = cooldown × 2^(n-1)，封顶本倍数；
+     * 1 = 不退避（恒按 cooldown 重发）。TODO-241（OPS-06）：长期不恢复的告警不再每 30 分钟刷一次。
+     */
+    private int repeatBackoffMaxMultiplier = 16;
+    /**
+     * 一次性信号（如补码对账缺口 supply_gap_file_present，直接写成触发中、没有规则负责恢复）
+     * 超过该时长自动转为已恢复，避免「触发中」数量只增不减。TODO-241（OPS-03）；0 = 不自动恢复。
+     */
+    private int oneShotTtlMinutes = 120;
 
     private final FallbackRate fallbackRate = new FallbackRate();
     private final EngineLoad engineLoad = new EngineLoad();
@@ -152,6 +162,10 @@ public class AlertProperties {
         private long evaluateIntervalMs = 15000L;
         /** 心跳超时离线为 critical；GRACEFUL_SHUTDOWN 只记表不外发。 */
         private int debounceRounds = 2;
+        /** 心跳超时离线需持续超过该时长才告警（抖动抑制，TODO-241 / OPS-04）；0 = 不抑制。 */
+        private int minOfflineSeconds = 180;
+        /** 优雅下线后超过该时长仍未恢复，按离线告警（TODO-241 / OPS-07：停了忘记拉起）；0 = 不告警。 */
+        private int shutdownGraceMinutes = 10;
 
         public boolean isEnabled() {
             return enabled;
@@ -175,6 +189,22 @@ public class AlertProperties {
 
         public void setDebounceRounds(int debounceRounds) {
             this.debounceRounds = debounceRounds;
+        }
+
+        public int getMinOfflineSeconds() {
+            return minOfflineSeconds;
+        }
+
+        public void setMinOfflineSeconds(int minOfflineSeconds) {
+            this.minOfflineSeconds = Math.max(0, minOfflineSeconds);
+        }
+
+        public int getShutdownGraceMinutes() {
+            return shutdownGraceMinutes;
+        }
+
+        public void setShutdownGraceMinutes(int shutdownGraceMinutes) {
+            this.shutdownGraceMinutes = Math.max(0, shutdownGraceMinutes);
         }
     }
 
@@ -200,6 +230,22 @@ public class AlertProperties {
 
     public void setRetentionDays(int retentionDays) {
         this.retentionDays = retentionDays;
+    }
+
+    public int getRepeatBackoffMaxMultiplier() {
+        return repeatBackoffMaxMultiplier;
+    }
+
+    public void setRepeatBackoffMaxMultiplier(int repeatBackoffMaxMultiplier) {
+        this.repeatBackoffMaxMultiplier = Math.max(1, repeatBackoffMaxMultiplier);
+    }
+
+    public int getOneShotTtlMinutes() {
+        return oneShotTtlMinutes;
+    }
+
+    public void setOneShotTtlMinutes(int oneShotTtlMinutes) {
+        this.oneShotTtlMinutes = Math.max(0, oneShotTtlMinutes);
     }
 
     public String getCleanupCron() {

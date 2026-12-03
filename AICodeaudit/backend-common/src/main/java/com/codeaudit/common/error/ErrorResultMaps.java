@@ -31,4 +31,17 @@ public final class ErrorResultMaps {
         target.put("requestId", standard.get("requestId"));
         return target;
     }
+
+    /**
+     * 同 {@link #markFailed}，但消息里的地址保留（仅掩码查询串与内嵌凭证）。
+     * 供「测试连接」这类诊断结果使用：失败时必须告诉人连到了哪里，否则只剩一句错误码默认文案。
+     */
+    public static Map<String, Object> markFailedPreservingUrls(Map<String, Object> target, ErrorCode code, String message) {
+        if (code == null) {
+            code = ErrorCode.INTERNAL_ERROR;
+        }
+        Map<String, Object> marked = markFailed(target, code, message);
+        marked.put("message", ErrorResponses.toHttpBodyPreservingUrls(code, message, null).get("message"));
+        return marked;
+    }
 }

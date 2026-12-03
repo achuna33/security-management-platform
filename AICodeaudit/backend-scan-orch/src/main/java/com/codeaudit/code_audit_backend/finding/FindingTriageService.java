@@ -4,6 +4,7 @@ import com.codeaudit.code_audit_backend.dto.AddFindingCommentRequest;
 import com.codeaudit.code_audit_backend.dto.AssignFindingRequest;
 import com.codeaudit.code_audit_backend.dto.BatchUpdateFindingResult;
 import com.codeaudit.code_audit_backend.dto.BatchUpdateFindingStatusRequest;
+import com.codeaudit.code_audit_backend.dto.FindingActivityLogDTO;
 import com.codeaudit.code_audit_backend.dto.FindingCommentDTO;
 import com.codeaudit.code_audit_backend.dto.ProjectFindingDTO;
 import com.codeaudit.code_audit_backend.dto.UpdateFindingSeverityRequest;
@@ -12,6 +13,7 @@ import com.codeaudit.code_audit_backend.dto.VulnerabilityDTO;
 import com.codeaudit.code_audit_backend.integration.vulnops.VulnOpsFindingSyncStatus;
 import com.codeaudit.code_audit_backend.integration.vulnops.VulnOpsFindingSyncService;
 import com.codeaudit.code_audit_backend.model.ComponentVulnerability;
+import com.codeaudit.code_audit_backend.model.FindingActivityLog;
 import com.codeaudit.code_audit_backend.model.FindingComment;
 import com.codeaudit.code_audit_backend.model.Project;
 import com.codeaudit.code_audit_backend.model.ProjectFinding;
@@ -31,6 +33,7 @@ import org.springframework.util.StringUtils;
 
 import java.time.LocalDateTime;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -52,12 +55,26 @@ public class FindingTriageService {
     private final FindingEventPublisher findingEventPublisher;
     private final FindingQueryService findingQueryService;
     private final FindingDiffResultCache findingDiffResultCache;
+    private final FindingTaskPresenceService presenceService;
     private final VulnNumberAssignService vulnNumberAssignService;
     private final ObjectProvider<VulnOpsFindingSyncService> vulnOpsFindingSyncServiceProvider;
     private final FindingConfirmedDualPublisher findingConfirmedDualPublisher;
 
     @Transactional
     public VulnerabilityDTO updateSastStatus(Long vulnerabilityId, String status, String operator) {
+        return updateSastStatus(vulnerabilityId, status, operator, null, null);
+    }
+
+    /**
+     * 快照行状态流转的完整形态（结果体验重做）：备注与处置归因透传到台账流转——未关联台账的行退回快照接口时，
+     * 用户填的理由不再丢。旧三参签名保持原行为（无备注、无归因），其它调用方与测试不受影响。
+     */
+    @Transactional
+    public VulnerabilityDTO updateSastStatus(Long vulnerabilityId,
+                                             String status,
+                                             String operator,
+                                             String remark,
+                                             String resolutionType) {
         Vulnerability vulnerability = vulnerabilityRepository.findById(vulnerabilityId)
                 .orElseThrow(() -> new FindingTriageException(404, "漏洞不存在: " + vulnerabilityId));
         String normalized = FindingStatus.normalize(status);
@@ -68,7 +85,7 @@ public class FindingTriageService {
             return dto;
         }
 
-        ProjectFinding finding = resolveOrCreateSastFinding(vulnerability, normalized, operator);
+        ProjectFinding finding = resolveOrCreateSastFinding(vulnerability, normalized, operator, remark, resolutionType);
         vulnerability.setFindingId(finding.getId());
         vulnerability.setStatus(finding.getStatus());
         VulnerabilityDTO dto = toDto(vulnerabilityRepository.save(vulnerability));
@@ -106,10 +123,72 @@ public class FindingTriageService {
                                                  String operator) {
         ProjectFinding finding = findingQueryService.loadFinding(projectId, findingId);
         String normalized = FindingStatus.normalize(request.getStatus());
-        applyStatusChange(finding, normalized, operator, request.getRemark(), request.getResolutionType());
+        LocalDateTime statusExpiresAt = resolveRequestedStatusExpiresAt(
+                finding, normalized, request.getStatusExpiresAt());
+        applyStatusChange(finding, normalized, operator, request.getRemark(), request.getResolutionType(),
+                statusExpiresAt);
         syncSnapshots(finding);
         scheduleVulnOpsSyncAfterCommit(finding.getId(), true);
         return findingQueryService.toDto(finding);
+    }
+
+    /** 允许带到期时间的处置状态：风险接受、已忽略。其余状态一律清空到期时间。 */
+    static boolean statusSupportsExpiry(String status) {
+        return FindingStatus.RISK_ACCEPTED.getValue().equals(status)
+                || FindingStatus.IGNORED.getValue().equals(status);
+    }
+
+    /**
+     * 解析请求里的到期时间（结果体验重做 §8.1 Q4）。只有 risk_accepted / ignored 才读取该字段，其它状态忽略；
+     * 未填返回 null（= 不改动现有到期时间，与备注「没填就不改」同款局部更新语义）。
+     * 接受 ISO 日期时间（2026-12-31T00:00:00）与纯日期（2026-12-31，按当天 23:59:59 到期——
+     * 「到期日」当天仍有效）；新填的到期时间早于当前时间时拒绝（否则下一次到期扫描会立刻把它重开）。
+     */
+    private LocalDateTime resolveRequestedStatusExpiresAt(ProjectFinding finding,
+                                                          String status,
+                                                          String rawStatusExpiresAt) {
+        if (!statusSupportsExpiry(status) || !StringUtils.hasText(rawStatusExpiresAt)) {
+            return null;
+        }
+        LocalDateTime parsed = parseStatusExpiresAt(rawStatusExpiresAt.trim());
+        if (parsed == null) {
+            throw new FindingTriageException(400, "statusExpiresAt 格式不正确，应为 ISO 日期时间（yyyy-MM-ddTHH:mm:ss）或日期（yyyy-MM-dd）");
+        }
+        if (!parsed.equals(finding.getStatusExpiresAt()) && !parsed.isAfter(LocalDateTime.now())) {
+            throw new FindingTriageException(400, "statusExpiresAt 不能早于当前时间");
+        }
+        return parsed;
+    }
+
+    static LocalDateTime parseStatusExpiresAt(String text) {
+        if (text == null || text.trim().isEmpty()) {
+            return null;
+        }
+        String value = text.trim();
+        // 末尾带时区偏移的 ISO 串（前端 Date.toISOString() 会给 Z）：先按带偏移解析，再换算到系统时区
+        if (value.endsWith("Z") || value.matches(".*[+-]\\d{2}:?\\d{2}$")) {
+            try {
+                java.time.OffsetDateTime offset = java.time.OffsetDateTime.parse(value);
+                return offset.atZoneSameInstant(java.time.ZoneId.systemDefault()).toLocalDateTime();
+            } catch (java.time.format.DateTimeParseException ignored) {
+                // 落到下面的本地格式再试
+            }
+        }
+        try {
+            return java.time.LocalDateTime.parse(value);
+        } catch (java.time.format.DateTimeParseException ignored) {
+            // 继续尝试其它写法
+        }
+        try {
+            return java.time.LocalDateTime.parse(value.replace(' ', 'T'));
+        } catch (java.time.format.DateTimeParseException ignored) {
+            // 继续尝试纯日期
+        }
+        try {
+            return java.time.LocalDate.parse(value).atTime(23, 59, 59);
+        } catch (java.time.format.DateTimeParseException ignored) {
+            return null;
+        }
     }
 
     @Transactional
@@ -219,6 +298,8 @@ public class FindingTriageService {
         String normalized = FindingStatus.normalize(request.getStatus());
         int updated = 0;
         int failed = 0;
+        // 失败明细（结果体验重做）：前端据此提示「已更新 N 条，M 条失败」并保留失败行待重试
+        List<Long> failedIds = new java.util.ArrayList<Long>();
         for (Long findingId : request.getFindingIds()) {
             try {
                 UpdateFindingStatusRequest one = new UpdateFindingStatusRequest();
@@ -228,11 +309,94 @@ public class FindingTriageService {
                 updated++;
             } catch (Exception ex) {
                 failed++;
+                if (findingId != null) {
+                    failedIds.add(findingId);
+                }
             }
         }
         BatchUpdateFindingResult result = new BatchUpdateFindingResult();
         result.setUpdated(updated);
         result.setFailed(failed);
+        result.setFailedIds(failedIds);
+        return result;
+    }
+
+    /* ───────────────────────── 只记流水的处置动作（不改状态） ───────────────────────── */
+
+    /** 「不认同 AI」理由的长度上限（字）。 */
+    static final int AI_DISSENT_REASON_MAX_LENGTH = 500;
+
+    /**
+     * 不认同 AI 结论：只记一条流水（action=ai_dissent），不改状态、不改 AI 结论——
+     * 「AI 是证词，不是判决」，人工的异议同样只是并排的一条证词。理由必填（≤500 字）。
+     */
+    @Transactional
+    public FindingActivityLogDTO dissentAi(Long projectId, Long findingId, String reason, String operator) {
+        if (!StringUtils.hasText(reason)) {
+            throw new FindingTriageException(400, "不认同 AI 的理由不能为空");
+        }
+        String trimmedReason = reason.trim();
+        if (trimmedReason.length() > AI_DISSENT_REASON_MAX_LENGTH) {
+            throw new FindingTriageException(400, "不认同 AI 的理由不能超过 " + AI_DISSENT_REASON_MAX_LENGTH + " 字");
+        }
+        ProjectFinding finding = findingQueryService.loadFinding(projectId, findingId);
+        Map<String, Object> after = new LinkedHashMap<String, Object>();
+        after.put("reason", trimmedReason);
+        after.put("aiAuditConclusion", finding.getAiAuditConclusion());
+        return toActivityDto(findingActivityService.logAndReturn(finding, "ai_dissent", null, after,
+                operator, finding.getLastSeenTaskId()));
+    }
+
+    /** 提交复测：只记一条流水（action=retest_request），不改状态；备注可选。 */
+    @Transactional
+    public FindingActivityLogDTO requestRetest(Long projectId, Long findingId, String remark, String operator) {
+        ProjectFinding finding = findingQueryService.loadFinding(projectId, findingId);
+        Map<String, Object> after = new LinkedHashMap<String, Object>();
+        after.put("remark", StringUtils.hasText(remark) ? remark.trim() : null);
+        return toActivityDto(findingActivityService.logAndReturn(finding, "retest_request", null, after,
+                operator, finding.getLastSeenTaskId()));
+    }
+
+    /** 批量提交复测的单批上限（TODO-240）：复测以「修好的一批」为单位，200 已经远超一次整改批次。 */
+    public static final int BATCH_RETEST_MAX = 200;
+
+    /**
+     * 批量提交复测（TODO-240）：对每条调用既有 {@link #requestRetest} 语义——只记流水、不改状态；
+     * 非已确认（confirmed）的计失败（复测是对「已确认待整改」的动作，误报 / 已修复再发起没有意义）。
+     * 返回与 batch-status 同形的 {@link BatchUpdateFindingResult}（updated / failed / failedIds）。
+     */
+    @Transactional
+    public BatchUpdateFindingResult batchRequestRetest(Long projectId, List<Long> findingIds,
+                                                       String remark, String operator) {
+        if (findingIds == null || findingIds.isEmpty()) {
+            throw new FindingTriageException(400, "findingIds 不能为空");
+        }
+        if (findingIds.size() > BATCH_RETEST_MAX) {
+            throw new FindingTriageException(400, "一次最多提交 " + BATCH_RETEST_MAX + " 条复测");
+        }
+        int updated = 0;
+        int failed = 0;
+        List<Long> failedIds = new java.util.ArrayList<Long>();
+        for (Long findingId : findingIds) {
+            try {
+                ProjectFinding finding = findingQueryService.loadFinding(projectId, findingId);
+                if (!FindingStatus.CONFIRMED.getValue()
+                        .equals(finding.getStatus() == null ? null : finding.getStatus().trim().toLowerCase(java.util.Locale.ROOT))) {
+                    throw new FindingTriageException(409, "只有已确认的台账能提交复测");
+                }
+                requestRetest(projectId, findingId, remark, operator);
+                updated++;
+            } catch (Exception ex) {
+                failed++;
+                if (findingId != null) {
+                    failedIds.add(findingId);
+                }
+            }
+        }
+        BatchUpdateFindingResult result = new BatchUpdateFindingResult();
+        result.setUpdated(updated);
+        result.setFailed(failed);
+        result.setFailedIds(failedIds);
         return result;
     }
 
@@ -260,18 +424,42 @@ public class FindingTriageService {
 
     @Transactional
     public ProjectFindingDTO rejectAutoClose(Long projectId, Long findingId, String operator) {
+        return rejectAutoClose(projectId, findingId, operator, null);
+    }
+
+    /**
+     * 驳回「疑似已修复」。驳回会留下记忆（TODO-235）：记下当时的证据等级，之后的扫描里证据没有升级
+     * 就不再重提——此前每次扫描都会原样再进一次待复核。
+     */
+    @Transactional
+    public ProjectFindingDTO rejectAutoClose(Long projectId, Long findingId, String operator, String reason) {
         ProjectFinding finding = findingQueryService.loadFinding(projectId, findingId);
         if (!FindingResolutionTypes.PENDING_CODE_FIXED.equals(finding.getResolutionType())) {
             throw new FindingTriageException(400, "该台账不在自动关闭复核队列中");
         }
-        applyStatusChange(finding, FindingStatus.OPEN.getValue(), operator, "驳回自动关闭", null);
+        Map<String, Object> before = findingActivityService.snapshotFinding(finding);
+        Long rejectedAbsentTaskId = finding.getLastAbsentTaskId();
+        String dismissedEvidence = FindingTaskPresenceService.text(
+                presenceService.readMap(finding.getAbsenceEvidence()), "code");
+        LocalDateTime now = LocalDateTime.now();
+        String remark = StringUtils.hasText(reason) ? reason.trim() : "驳回自动关闭";
+        applyStatusChange(finding, FindingStatus.OPEN.getValue(), operator, remark, null);
         finding.setResolutionType(null);
         finding.setFixedCandidateAt(null);
         finding.setLastAbsentTaskId(null);
         finding.setLastAbsentAt(null);
         finding.setAbsentCount(0);
-        finding.setUpdatedAt(LocalDateTime.now());
+        finding.setAbsenceDismissedAt(now);
+        finding.setAbsenceDismissedBy(operator);
+        finding.setAbsenceDismissedEvidence(dismissedEvidence);
+        finding.setUpdatedAt(now);
         projectFindingRepository.save(finding);
+        Map<String, Object> after = findingActivityService.snapshotFinding(finding);
+        if (after != null) {
+            after.put("dismissedEvidence", dismissedEvidence);
+            after.put("reason", StringUtils.hasText(reason) ? reason.trim() : null);
+        }
+        findingActivityService.log(finding, "auto_close_reject", before, after, operator, rejectedAbsentTaskId);
         syncSnapshots(finding);
         scheduleVulnOpsSyncAfterCommit(finding.getId(), true);
         return findingQueryService.toDto(finding);
@@ -296,8 +484,14 @@ public class FindingTriageService {
     }
 
     private ProjectFinding resolveOrCreateSastFinding(Vulnerability vulnerability, String status, String operator) {
+        return resolveOrCreateSastFinding(vulnerability, status, operator, null, null);
+    }
+
+    /** 带备注与处置归因的变体：已关联/命中的台账走同一条带归因的流转；新建的台账只在有备注时落备注。 */
+    private ProjectFinding resolveOrCreateSastFinding(Vulnerability vulnerability, String status, String operator,
+                                                      String remark, String resolutionType) {
         if (vulnerability.getFindingId() != null) {
-            return changeFindingStatus(vulnerability.getFindingId(), status, operator, null);
+            return changeFindingStatus(vulnerability.getFindingId(), status, operator, remark, resolutionType);
         }
         Long projectId = vulnerability.getProject() != null ? vulnerability.getProject().getId() : null;
         if (projectId == null) {
@@ -306,10 +500,13 @@ public class FindingTriageService {
         String fp = fingerprintService.sastFingerprintV3(projectId, vulnerability);
         ProjectFinding existing = resolveExistingSastFinding(projectId, vulnerability);
         if (existing != null) {
-            return changeFindingStatus(existing.getId(), status, operator, null);
+            return changeFindingStatus(existing.getId(), status, operator, remark, resolutionType);
         }
         ProjectFinding finding = createFinding(vulnerability.getProject(), "sast", fp,
                 vulnerability.getSeverity(), vulnerability.getName(), status, operator);
+        if (StringUtils.hasText(remark)) {
+            finding.setRemark(remark.trim());
+        }
         return vulnNumberAssignService.ensureAssigned(finding);
     }
 
@@ -361,9 +558,14 @@ public class FindingTriageService {
     }
 
     private ProjectFinding changeFindingStatus(Long findingId, String status, String operator, String remark) {
+        return changeFindingStatus(findingId, status, operator, remark, null);
+    }
+
+    private ProjectFinding changeFindingStatus(Long findingId, String status, String operator,
+                                               String remark, String resolutionType) {
         ProjectFinding finding = projectFindingRepository.findById(findingId)
                 .orElseThrow(() -> new FindingTriageException(404, "台账不存在: " + findingId));
-        applyStatusChange(finding, status, operator, remark);
+        applyStatusChange(finding, status, operator, remark, resolutionType);
         syncSnapshots(finding);
         return finding;
     }
@@ -380,15 +582,31 @@ public class FindingTriageService {
      */
     private void applyStatusChange(ProjectFinding finding, String status, String operator,
                                    String remark, String resolutionType) {
+        applyStatusChange(finding, status, operator, remark, resolutionType, null);
+    }
+
+    /**
+     * 状态变更的完整形态：另带处置到期时间（结果体验重做 §8.1 Q4）。
+     * 到期时间只在 risk_accepted / ignored 下保留——这两个状态下传入即覆盖、未传保持原值；
+     * 其余任何状态都清空（含 open/confirmed/fixed），不留过期的处置痕迹。
+     */
+    private void applyStatusChange(ProjectFinding finding, String status, String operator,
+                                   String remark, String resolutionType, LocalDateTime statusExpiresAt) {
         String oldStatus = finding.getStatus();
-        if (status.equals(oldStatus) && !StringUtils.hasText(remark)) {
+        LocalDateTime nextExpiresAt = statusSupportsExpiry(status)
+                ? (statusExpiresAt != null ? statusExpiresAt : finding.getStatusExpiresAt())
+                : null;
+        boolean expiryChanged = !java.util.Objects.equals(nextExpiresAt, finding.getStatusExpiresAt());
+        if (status.equals(oldStatus) && !StringUtils.hasText(remark) && !expiryChanged) {
             return;
         }
         Map<String, Object> before = findingActivityService.snapshotFinding(finding);
+        before.put("statusExpiresAt", toText(finding.getStatusExpiresAt()));
         finding.setStatus(status);
         finding.setLastStatusChangedAt(LocalDateTime.now());
         finding.setLastStatusChangedBy(operator);
         finding.setUpdatedAt(LocalDateTime.now());
+        finding.setStatusExpiresAt(nextExpiresAt);
         if (FindingStatus.FIXED.getValue().equals(status)) {
             finding.setResolutionType(FindingResolutionTypes.MANUAL_CLOSED);
             finding.setVerifiedFixedAt(LocalDateTime.now());
@@ -410,22 +628,55 @@ public class FindingTriageService {
         }
         markVulnOpsSyncPending(finding);
         projectFindingRepository.save(finding);
-        findingActivityService.log(finding, "status_change", before,
-                findingActivityService.snapshotFinding(finding), operator, finding.getLastSeenTaskId());
+        Map<String, Object> after = findingActivityService.snapshotFinding(finding);
+        after.put("statusExpiresAt", toText(finding.getStatusExpiresAt()));
+        findingActivityService.log(finding, "status_change", before, after, operator, finding.getLastSeenTaskId());
         if (!status.equals(oldStatus)) {
             findingEventPublisher.statusChanged(finding, oldStatus, status, operator);
             scheduleFindingConfirmedEventAfterCommit(finding.getId(), oldStatus, status);
         }
     }
 
-    /** 处置三选归因覆盖（§4.4）：仅接受与 status 联动的白名单值，其余走默认归因不报错。 */
+    private static String toText(LocalDateTime value) {
+        return value != null ? value.toString() : null;
+    }
+
+    private FindingActivityLogDTO toActivityDto(FindingActivityLog log) {
+        FindingActivityLogDTO dto = new FindingActivityLogDTO();
+        if (log == null) {
+            return dto;
+        }
+        dto.setId(log.getId());
+        dto.setFindingId(log.getFinding() != null ? log.getFinding().getId() : null);
+        dto.setAction(log.getAction());
+        dto.setBeforeJson(log.getBeforeJson());
+        dto.setAfterJson(log.getAfterJson());
+        dto.setOperatorUsername(log.getOperatorUsername());
+        dto.setAuditTaskId(log.getAuditTaskId());
+        dto.setCreatedAt(log.getCreatedAt());
+        return dto;
+    }
+
+    /** fixed 状态下允许显式指定的归因：代码修复（扫描已验证）与人工关闭（未经复测）。 */
+    private static final java.util.Set<String> FIXED_EXPLICIT_RESOLUTIONS = java.util.Collections.unmodifiableSet(
+            new java.util.HashSet<String>(java.util.Arrays.asList(
+                    FindingResolutionTypes.CODE_FIXED, FindingResolutionTypes.MANUAL_CLOSED)));
+
+    /**
+     * 处置归因覆盖（§4.4 处置三选 + 结果体验重做）：仅接受与 status 联动的白名单值，其余走默认归因不报错。
+     *
+     * <p>fixed 下另允许显式传 code_fixed / manual_closed：「确认已修复」是扫描已验证的修复，必须落 code_fixed——
+     * 此前它被忽略、一律落默认的 manual_closed，界面会把已验证的修复错标成「未经复测」
+     * （下一步判定以 resolutionType === manual_closed 作为「未经复测」徽标）。不传仍是默认的 manual_closed。</p>
+     */
     private void applyResolutionType(ProjectFinding finding, String status, String resolutionType) {
         if (!StringUtils.hasText(resolutionType)) {
             return;
         }
         String normalized = resolutionType.trim().toLowerCase(java.util.Locale.ROOT);
         if (FindingResolutionTypes.CONTROL_ADDED.equals(normalized)
-                || FindingResolutionTypes.UPSTREAM_COVERED.equals(normalized)) {
+                || FindingResolutionTypes.UPSTREAM_COVERED.equals(normalized)
+                || FIXED_EXPLICIT_RESOLUTIONS.contains(normalized)) {
             if (!FindingStatus.FIXED.getValue().equals(status)) {
                 return;
             }

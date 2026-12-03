@@ -13,6 +13,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class BytecodeInterfaceImplementationCallGraphTest {
 
+    // 期望值里的方法 id 与索引登记、源码侧节点同形：不带 ASM desc 的返回类型尾巴（JvmMethodIds.normalizeIndexId）。
+    // 下面 ASM 字节构造用的描述符（如 "(Ljava/lang/Object;)V"）仍需带返回类型，那是另一回事。
+
     private static final String BASE_INTERFACE = "com/framework/IService";
     private static final String CHILD_INTERFACE = "com/crm/ICrmBusinessService";
     private static final String BASE_IMPLEMENTATION = "com/framework/ServiceImpl";
@@ -48,15 +51,15 @@ class BytecodeInterfaceImplementationCallGraphTest {
                 baseImplementation, BASE_IMPLEMENTATION.replace('/', '.'));
 
         String caller = "com.crm.CrmBusinessController.create"
-                + "(Lcom/crm/ICrmBusinessService;Ljava/lang/Object;)V";
-        String inheritedTarget = "com.framework.ServiceImpl.save(Ljava/lang/Object;)V";
+                + "(Lcom/crm/ICrmBusinessService;Ljava/lang/Object;)";
+        String inheritedTarget = "com.framework.ServiceImpl.save(Ljava/lang/Object;)";
         assertTrue(graph.containsKey(caller), "graph keys=" + graph.keySet());
         assertTrue(graph.get(caller).contains(
-                        "com.crm.ICrmBusinessService.save(Ljava/lang/Object;)V"),
+                        "com.crm.ICrmBusinessService.save(Ljava/lang/Object;)"),
                 "应保留 invokeinterface 原始边: " + graph.get(caller));
         assertTrue(graph.get(caller).contains(inheritedTarget),
                 "应穿过子接口和实现类找到父类字节码方法: " + graph.get(caller));
-        String interfaceMethod = "com.crm.ICrmBusinessService.save(Ljava/lang/Object;)V";
+        String interfaceMethod = "com.crm.ICrmBusinessService.save(Ljava/lang/Object;)";
         assertTrue(graph.containsKey(interfaceMethod), "接口方法节点应保留: " + graph.keySet());
         assertTrue(graph.get(interfaceMethod).contains(inheritedTarget),
                 "接口方法应继续连接实现方法，避免 Neo4j 图遍历在接口节点断链: "
@@ -86,10 +89,10 @@ class BytecodeInterfaceImplementationCallGraphTest {
                 controllerBytes, controller.replace('/', '.'));
 
         String caller = "com.defaults.Controller.call"
-                + "(Lcom/defaults/ChildService;Ljava/lang/String;)V";
-        String defaultTarget = "com.defaults.ParentService.ping(Ljava/lang/String;)V";
+                + "(Lcom/defaults/ChildService;Ljava/lang/String;)";
+        String defaultTarget = "com.defaults.ParentService.ping(Ljava/lang/String;)";
         assertTrue(graph.containsKey(caller), "graph keys=" + graph.keySet());
-        assertTrue(graph.get(caller).contains("com.defaults.ChildService.ping(Ljava/lang/String;)V"),
+        assertTrue(graph.get(caller).contains("com.defaults.ChildService.ping(Ljava/lang/String;)"),
                 "应保留 invokeinterface 原始边: " + graph.get(caller));
         assertTrue(graph.get(caller).contains(defaultTarget),
                 "没有具体实现类时仍应补父接口 default 方法: " + graph.get(caller));
@@ -120,9 +123,9 @@ class BytecodeInterfaceImplementationCallGraphTest {
                 implementationBytes, implementation.replace('/', '.'));
 
         String caller = "com.bridge.Controller.call"
-                + "(Lcom/bridge/Processor;Ljava/lang/Object;)V";
-        String bridge = "com.bridge.ProcessorImpl.save(Ljava/lang/Object;)V";
-        String implementationBody = "com.bridge.ProcessorImpl.save(Ljava/lang/String;)V";
+                + "(Lcom/bridge/Processor;Ljava/lang/Object;)";
+        String bridge = "com.bridge.ProcessorImpl.save(Ljava/lang/Object;)";
+        String implementationBody = "com.bridge.ProcessorImpl.save(Ljava/lang/String;)";
         assertTrue(controllerGraph.get(caller).contains(bridge),
                 "invokeinterface 擦除签名应先连接 bridge 方法: " + controllerGraph.get(caller));
         assertTrue(implementationGraph.get(bridge).contains(implementationBody),

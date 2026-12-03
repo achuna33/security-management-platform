@@ -236,6 +236,8 @@ const AIAudit: React.FC = () => {
     if (resolvedSystemId) params.set('systemId', String(resolvedSystemId));
     if (resolvedSystemName) params.set('systemName', resolvedSystemName);
     if (resolvedProjectName) params.set('projectName', resolvedProjectName);
+    // 结果页默认落「扫描概览」；这里要回的是漏洞审计工作台（AI 结论列在那里）
+    params.set('tab', 'defect');
     return `/defect-audit?${params.toString()}`;
   }, [resolvedProjectId, resolvedSystemId, resolvedSystemName, resolvedProjectName]);
   // /defect-audit 路由受 defect_audit 菜单权限保护，无权限不渲染入口
@@ -1513,6 +1515,8 @@ const AIAudit: React.FC = () => {
                   onViewAuditResult={
                     defectAuditPath && canViewDefectAudit ? () => defectAuditPath && navigate(defectAuditPath) : undefined
                   }
+                  // 批次跑完：刷新左侧会话列表（此前转圈/百分比/消息数会一直停在跑完前的旧值）
+                  onTerminal={() => { void fetchChatSessions(); }}
                 />
               ) : (
                 <>

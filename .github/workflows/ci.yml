@@ -70,11 +70,53 @@ jobs:
           echo "migration scripts OK (max=V$prev)"
 
       # 部署面校验:compose 语法 + docker.sock 不再挂载
+      # 另校验镜像版 release 叠加层（docker-compose.release*.yml）：全部剖面可用且不含任何 build: 段
+      # ——这是 GitHub Release Docker 安装包实际使用的 compose 组合，源码 compose 一改就可能把它改坏。
       - name: Compose config validation
         run: |
+          set -eu
           docker compose -f AICodeaudit/docker-compose.yml -f AICodeaudit/docker-compose.codeql.yml config --quiet
           docker compose -f AICodeaudit/docker-compose.standalone.yml config --quiet
           ! grep -n "var/run/docker.sock" AICodeaudit/docker-compose.yml AICodeaudit/docker-compose.standalone.yml
+
+          export AICODEAUDIT_VERSION=ci-check MINIO_IMAGE=minio/minio:latest
+          cd AICodeaudit
+          cfg="$(mktemp)"
+          check() {
+            # check <说明> <compose 文件...>：配置可解析、且渲染结果不含 build:
+            desc="$1"; shift
+            echo "== ${desc}"
+            # shellcheck disable=SC2124
+            docker compose "$@" config >"${cfg}"
+            if grep -qE '^\s+build:' "${cfg}"; then
+              echo "release 组合仍含 build: 段 -> ${desc}" >&2
+              grep -nE '^\s+build:' "${cfg}" >&2
+              exit 1
+            fi
+          }
+          check "core（后端单独安装）" -f docker-compose.yml -f docker-compose.release.yml
+          check "core + 全部常驻引擎 profile" --profile engine-go --profile engine-java --profile engine-ai -f docker-compose.yml -f docker-compose.release.yml
+          # 单个常驻引擎可独立开启：只开 engine-go 时不得带出 java / ai 两个 worker
+          check "core + engine-go only" --profile engine-go -f docker-compose.yml -f docker-compose.release.yml
+          docker compose --profile engine-go -f docker-compose.yml -f docker-compose.release.yml config --services >"${cfg}"
+          if grep -qE '^(java-analysis-worker|ai-audit-worker)$' "${cfg}"; then
+            echo "engine-go profile 不应带出 java / ai worker" >&2; exit 1
+          fi
+          check "full-stack" -f docker-compose.yml -f docker-compose.vuln-ops.yml -f docker-compose.release.yml -f docker-compose.release.vuln-ops.yml
+          check "standalone" -f docker-compose.standalone.yml -f docker-compose.release.yml -f docker-compose.release.vuln-ops.yml
+          for o in php node csharp python cpp; do
+            check "core + ${o}-deep" -f docker-compose.yml -f docker-compose.release.yml \
+              -f "docker-compose.${o}-deep.yml" -f "docker-compose.release.${o}-deep.yml"
+          done
+          # 后端单独安装：engines profile 未开启时不得包含三个常驻 worker，也不得残留对它的依赖
+          docker compose -f docker-compose.yml -f docker-compose.release.yml config --services >"${cfg}"
+          if grep -qE '^(java-analysis-worker|ai-audit-worker|go-analysis-worker|php-analysis-worker)$' "${cfg}"; then
+            echo "后端单独安装不应包含引擎 worker 服务" >&2; exit 1
+          fi
+          docker compose -f docker-compose.yml -f docker-compose.release.yml config --format json \
+            | python3 -c 'import json,sys; d=json.load(sys.stdin)["services"]; assert "ai-audit-worker" not in d["backend"]["depends_on"], d["backend"]["depends_on"]'
+          rm -f "${cfg}"
+          echo "release overlays OK"
 
   # TODO-162/A4 · PR-C benchmark 回归门禁:分层抽样 198 例(已入 test resources)
   # 上的双口径 golden 基线——regex Sink 基线(能力上限锚点)+ 图引擎(单方法污点核)
@@ -104,6 +146,7 @@ jobs:
         run: >
           mvn -B -pl backend-scan-orch test -DfailIfNoTests=false
           -Dtest='BenchmarkExpectedResultsTest,RegexSinkBenchmarkRunnerTest,BenchmarkGraphBaselineGateTest,InternalFastBenchmarkGateTest,FrameworkStatBaselineGateTest,AuthzLogicStatBaselineGateTest'
+        working-directory: AICodeaudit
       - name: LLM benchmark replay (offline fixtures, M0 + realworld + java-frameworks + authz wiring)
         run: >
           mvn -B -pl backend test -DfailIfNoTests=false

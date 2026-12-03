@@ -215,8 +215,13 @@ const VulnOpsEmbed: React.FC = () => {
         <HoverExpandAlert
           type="warning"
           style={{ marginBottom: 12 }}
-          message="漏洞运营子系统未就绪"
-          description="请确认漏洞管理平台前端 (3000) 与后端 (8881) 已启动，且主系统 dev 代理已配置 /vuln-ops-app → 3000。若 iframe 内出现嵌套的「代码审计系统」，说明代理未生效或集成地址配置错误。"
+          message="漏洞运营平台暂时无法访问"
+          description={(
+            // 开发端口与代理说明只留给管理员（悬停可见），正文用用户语言
+            <span title="管理员排查：需漏洞管理平台前端 (3000) 与后端 (8881) 已启动，且主系统 dev 代理已配置 /vuln-ops-app → 3000。若 iframe 内出现嵌套的「代码审计系统」，说明代理未生效或集成地址配置错误。">
+              漏洞运营平台暂时无法访问，请联系管理员检查集成配置。
+            </span>
+          )}
           action={(
             <Button size="small" onClick={() => {
               setLoadError(false);

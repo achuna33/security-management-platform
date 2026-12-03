@@ -7,6 +7,8 @@ import React, { useState } from 'react';
 import { Alert, Button, Collapse, Modal, Spin, Tag, Tooltip, Typography } from 'antd';
 import { RadarChartOutlined } from '@ant-design/icons';
 import { post } from '../utils/api';
+// 严重度统一词表：此前这里自写了一套 高/中/低，且没有 CRITICAL 档
+import { severityLabel } from '../utils/severityDisplay';
 
 const { Text, Paragraph } = Typography;
 
@@ -35,17 +37,10 @@ interface DebriefResponse {
 }
 
 const SEVERITY_COLOR: Record<string, string> = {
+  critical: 'purple',
   high: 'red',
   medium: 'orange',
   low: 'blue',
-};
-
-const severityLabel = (s?: string | null) => {
-  const key = (s ?? '').toLowerCase();
-  if (key === 'high') return '高';
-  if (key === 'medium') return '中';
-  if (key === 'low') return '低';
-  return s || '—';
 };
 
 export interface DebriefModalProps {
@@ -89,14 +84,14 @@ const DebriefModal: React.FC<DebriefModalProps> = ({ projectId, size = 'small' }
           disabled={!projectId}
           onClick={runDebrief}
         >
-          跨缺陷复盘
+          跨漏洞复盘
         </Button>
       </Tooltip>
 
       <Modal
         title={
           <span>
-            📡 跨缺陷复盘
+            跨漏洞复盘
             {report?.defectCount != null && (
               <span style={{ marginLeft: 12, fontSize: 13, color: '#8c8c8c' }}>
                 {report.defectCount} 条已审判定 {report.model ? ` · ${report.model}` : ''}

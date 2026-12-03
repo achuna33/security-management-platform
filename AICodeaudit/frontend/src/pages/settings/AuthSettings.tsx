@@ -116,7 +116,7 @@ const AuthSettingsPanel: React.FC = () => {
       title={
         <Text strong>
           <LockOutlined style={{ marginRight: 8 }} />
-          认证与会话
+          认证与安全
         </Text>
       }
     >

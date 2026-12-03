@@ -16,6 +16,11 @@ public interface AlertRecordRepository extends JpaRepository<AlertRecord, Long> 
 
     List<AlertRecord> findTop200ByOrderByFirstTriggeredAtDesc();
 
+    long countByStatus(String status);
+
+    /** 某规则下、指定状态、首次触发早于 cutoff 的记录（一次性信号过期用）。 */
+    List<AlertRecord> findByRuleKeyAndStatusAndFirstTriggeredAtBefore(String ruleKey, String status, Instant cutoff);
+
     /**
      * 条件置 RESOLVED：仅当仍为 FIRING 时生效（影响行数 0 表示已被并发方解决），
      * 与 EngineInstanceRepository.markOfflineIfStillOnlineAndStale 同款幂等模式。

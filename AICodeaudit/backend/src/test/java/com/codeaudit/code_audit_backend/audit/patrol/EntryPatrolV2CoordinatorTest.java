@@ -74,6 +74,8 @@ class EntryPatrolV2CoordinatorTest {
         coordinator = new EntryPatrolV2Coordinator(configurations, snapshots, evidence, planRepository, units,
                 plans, execution, publisher, invoker, governor, mapper);
         ReflectionTestUtils.setField(coordinator, "uploadFilePath", directory.toString());
+        // 手工构造时 @Value 不生效：墙钟为 0 会被执行策略校验拒绝（INVALID_EXECUTION_POLICY），按生产默认值补上
+        ReflectionTestUtils.setField(coordinator, "unitWallSeconds", 120);
         Files.write(directory.resolve("source.zip"), new byte[]{1, 2, 3});
         config = new ProjectConfig();
         config.setAiAuditContractMode("SHADOW_V2");

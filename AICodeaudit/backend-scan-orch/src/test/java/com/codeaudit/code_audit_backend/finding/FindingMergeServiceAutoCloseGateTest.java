@@ -69,7 +69,10 @@ class FindingMergeServiceAutoCloseGateTest {
                 mock(FindingSnapshotSyncService.class),
                 mock(VulnNumberAssignService.class),
                 mock(FindingDiffResultCache.class),
-                mock(CrossStreamMergeService.class));
+                mock(CrossStreamMergeService.class),
+                mock(FindingTaskPresenceService.class),
+                new FindingLifecycleGuard(properties, auditTaskRepository),
+                mock(FindingAbsenceEvidenceService.class));
 
         AuditTask current = new AuditTask();
         current.setId(2L);

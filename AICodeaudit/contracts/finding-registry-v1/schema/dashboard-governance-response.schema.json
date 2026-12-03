@@ -1,0 +1,319 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "contracts/finding-registry-v1/schema/dashboard-governance-response.schema.json",
+  "title": "GET /api/dashboard/governance 响应 v1",
+  "description": "管理视角聚合（台账口径）：所辖范围的高危未关闭、逾期、7 日内到期、较上次新增、扫描不完整的系统数。来源:GovernanceDashboardDTO。口径见 api.md §7。",
+  "type": "object",
+  "required": [
+    "totals",
+    "systems",
+    "businessLines"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "totals": {
+      "type": "object",
+      "description": "范围内合计。open = 处理状态属于 open / confirmed / fixed_candidate；criticalOpen / highOpen = 未关闭且严重程度为 CRITICAL / HIGH；overdue = 截止日期早于今天且状态属于 open / confirmed；dueWithin7Days 同理（今天起 7 天内，含两端）；newSincePrevious = 各项目最近一次成功正式扫描较上次新增之和，取不到按 0 并置 diffAvailable=false；incompleteScans = 最近一次成功扫描不完整的系统数（从未扫描的不计）。",
+      "required": [
+        "systems",
+        "projects",
+        "open",
+        "criticalOpen",
+        "highOpen",
+        "overdue",
+        "dueWithin7Days",
+        "newSincePrevious",
+        "diffAvailable",
+        "incompleteScans",
+        "pendingReverify",
+        "riskAccepted"
+      ],
+      "properties": {
+        "systems": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "projects": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "open": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "criticalOpen": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "highOpen": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "overdue": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "dueWithin7Days": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "newSincePrevious": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "diffAvailable": {
+          "type": "boolean"
+        },
+        "incompleteScans": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "pendingReverify": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "riskAccepted": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "firstConclusionMedianHours": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "首次人工结论时延中位数（小时）：范围内各台账首次出现 → 第一条人工结论（流水第一条 status_change/auto_close_confirm）；无样本为 null。TODO-240"
+        },
+        "pendingNotify": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "description": "待通报：已确认且本项目能通报到漏洞运营（系统映射 CONFIRMED 且集成已配置）、通报状态不是 synced 的条数。TODO-240"
+        },
+        "pendingRetest": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "description": "待复测：已确认、发起过复测（retest_request 流水），之后还没有完成的正式扫描的条数。TODO-240"
+        },
+        "aiAgreement": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "description": "AI 结论与人工结论的一致率（TODO-240）：范围内各项目的 samples / agree 相加后再判阈值；样本 < 30 时 rate 为 null（不叫准确率）",
+          "required": [
+            "samples",
+            "agree",
+            "rate"
+          ],
+          "properties": {
+            "samples": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "agree": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "rate": {
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          }
+        }
+      }
+    },
+    "systems": {
+      "type": "array",
+      "description": "逐系统，按 严重未关闭 → 高危未关闭 → 逾期 → 7 日内到期 → systemId 排序。",
+      "items": {
+        "type": "object",
+        "required": [
+          "systemId",
+          "systemName",
+          "businessLineId",
+          "businessLineName",
+          "projectCount",
+          "open",
+          "confirmed",
+          "criticalOpen",
+          "highOpen",
+          "overdue",
+          "dueWithin7Days",
+          "pendingReverify",
+          "riskAccepted",
+          "lastScanAt",
+          "lastScanTaskId",
+          "lastScanComplete",
+          "incompleteReasons",
+          "diffFromPrevious"
+        ],
+        "properties": {
+          "systemId": {
+            "type": "integer"
+          },
+          "systemName": {
+            "type": "string"
+          },
+          "businessLineId": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "businessLineName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "projectCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "open": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "confirmed": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "criticalOpen": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "highOpen": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "overdue": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "dueWithin7Days": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "pendingReverify": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "riskAccepted": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "lastScanAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "系统内各项目最近一次成功扫描中最晚的一次，yyyy-MM-dd'T'HH:mm:ss；从未扫描为 null。",
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}$"
+          },
+          "lastScanTaskId": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "lastScanComplete": {
+            "type": "boolean",
+            "description": "系统内每个项目的最近一次成功扫描都完整才为 true；从未扫描为 false（用 lastScanAt == null 区分）。"
+          },
+          "incompleteReasons": {
+            "type": "array",
+            "description": "最近一次成功扫描未完成的类别（中文，系统内去重）；完整或从未扫描为空数组。",
+            "items": {
+              "type": "string"
+            }
+          },
+          "diffFromPrevious": {
+            "type": "object",
+            "required": [
+              "added",
+              "fixed",
+              "regressed",
+              "diffAvailable",
+              "baselineAvailable"
+            ],
+            "properties": {
+              "added": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "fixed": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "regressed": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "diffAvailable": {
+                "type": "boolean"
+              },
+              "baselineAvailable": {
+                "type": "boolean"
+              }
+            }
+          }
+        }
+      }
+    },
+    "businessLines": {
+      "type": "array",
+      "description": "逐业务线汇总，排序同 systems[]。",
+      "items": {
+        "type": "object",
+        "required": [
+          "businessLineId",
+          "businessLineName",
+          "systemCount",
+          "criticalOpen",
+          "highOpen",
+          "overdue",
+          "dueWithin7Days"
+        ],
+        "properties": {
+          "businessLineId": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "businessLineName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "systemCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "criticalOpen": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "highOpen": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "overdue": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "dueWithin7Days": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      }
+    }
+  }
+}

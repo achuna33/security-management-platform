@@ -54,6 +54,22 @@ public class ProjectFindingLifecycleMigration implements ApplicationRunner {
             addColumnIfMissing(conn, schema, "verified_fixed_at",
                     "ALTER TABLE project_findings ADD COLUMN verified_fixed_at TIMESTAMP NULL "
                             + "COMMENT '人工或策略确认修复时间'");
+            // TODO-235：修复证据分级——位置快照、缺席证据、驳回记忆
+            addColumnIfMissing(conn, schema, "last_seen_location",
+                    "ALTER TABLE project_findings ADD COLUMN last_seen_location TEXT NULL "
+                            + "COMMENT '最近一次被报出时的位置快照(JSON)'");
+            addColumnIfMissing(conn, schema, "absence_evidence",
+                    "ALTER TABLE project_findings ADD COLUMN absence_evidence TEXT NULL "
+                            + "COMMENT '最近一次缺席的证据(JSON)'");
+            addColumnIfMissing(conn, schema, "absence_dismissed_at",
+                    "ALTER TABLE project_findings ADD COLUMN absence_dismissed_at TIMESTAMP NULL "
+                            + "COMMENT '人工驳回疑似已修复的时间'");
+            addColumnIfMissing(conn, schema, "absence_dismissed_by",
+                    "ALTER TABLE project_findings ADD COLUMN absence_dismissed_by VARCHAR(64) NULL "
+                            + "COMMENT '人工驳回疑似已修复的操作人'");
+            addColumnIfMissing(conn, schema, "absence_dismissed_evidence",
+                    "ALTER TABLE project_findings ADD COLUMN absence_dismissed_evidence VARCHAR(32) NULL "
+                            + "COMMENT '驳回时的证据等级(code)'");
         } catch (Exception ex) {
             log.debug("project_findings lifecycle migration skipped or failed: {}", ex.getMessage());
         }

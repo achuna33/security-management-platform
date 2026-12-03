@@ -2,6 +2,7 @@
   "projectId": 3,
   "baseTaskId": 1006,
   "targetTaskId": 1007,
+  "baselineAvailable": true,
   "summary": {
     "added": 2,
     "fixed": 1,

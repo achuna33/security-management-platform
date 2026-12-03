@@ -46,3 +46,29 @@ export function findPatrolResult(
 export function getEntryInventory(projectId: number | string): Promise<EntryInventoryRow[]> {
   return get<EntryInventoryRow[]>(`/api/ai-audit/entry-patrol/entries?projectId=${projectId}`);
 }
+
+/** 采信 / 驳回的处置回执：findingId 与 snapshotId 为后端落台账后的标识。 */
+export interface PatrolDispositionReceipt {
+  findingId?: number | string | null;
+  snapshotId?: number | string | null;
+  /** 采信 → confirmed；驳回 → false_positive */
+  status?: 'confirmed' | 'false_positive' | string | null;
+}
+
+/**
+ * 采信 Agent 论证：把一条入口巡检发现确认为漏洞（处理状态改为已确认），并记入处置流水。
+ * 404 = 结果不存在；409 = 该行结论不是「Agent 确认 / 需人工复核」；403 = 没有权限。
+ */
+export function adoptPatrolResult(resultId: number | string): Promise<PatrolDispositionReceipt> {
+  return post<PatrolDispositionReceipt>(`/api/ai-audit/entry-patrol/results/${resultId}/adopt`, {});
+}
+
+/**
+ * 驳回一条入口巡检发现（处理状态改为误报），理由必填（≤ REJECT_REASON_MAX 字）。
+ * 404 / 409 / 403 语义同 adoptPatrolResult。
+ */
+export function rejectPatrolResult(
+  resultId: number | string, reason: string,
+): Promise<PatrolDispositionReceipt> {
+  return post<PatrolDispositionReceipt>(`/api/ai-audit/entry-patrol/results/${resultId}/reject`, { reason });
+}

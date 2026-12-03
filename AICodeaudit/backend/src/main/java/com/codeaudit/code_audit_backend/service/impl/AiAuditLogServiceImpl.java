@@ -126,10 +126,30 @@ public class AiAuditLogServiceImpl implements AiAuditLogService {
                                       LocalDateTime startTime,
                                       LocalDateTime endTime,
                                       Pageable pageable) {
+        return search(eventType, status, projectId, defectId, jobId, operatorUsername, scene,
+                startTime, endTime, null, pageable);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Page<AiAuditLogDTO> search(String eventType,
+                                      String status,
+                                      Long projectId,
+                                      Long defectId,
+                                      Long jobId,
+                                      String operatorUsername,
+                                      String scene,
+                                      LocalDateTime startTime,
+                                      LocalDateTime endTime,
+                                      String excludeEventType,
+                                      Pageable pageable) {
         Specification<AiAuditLogEntity> spec = (root, query, cb) -> {
             List<Predicate> predicates = new ArrayList<Predicate>();
             if (StringUtils.hasText(eventType)) {
                 predicates.add(cb.equal(root.get("eventType"), eventType.trim()));
+            } else if (StringUtils.hasText(excludeEventType)) {
+                // 指定了事件类型时以指定为准；未指定时才应用默认排除
+                predicates.add(cb.not(cb.equal(root.get("eventType"), excludeEventType.trim())));
             }
             if (StringUtils.hasText(status)) {
                 predicates.add(cb.equal(root.get("status"), status.trim()));

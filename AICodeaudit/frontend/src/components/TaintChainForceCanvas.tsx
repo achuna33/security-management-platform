@@ -50,7 +50,7 @@ const FLOW_COLOR = '#e8622d';
 const FATE_TEXT: Record<string, string> = {
   FLOWING: '贯通（用户可控内容可到达 SINK）',
   CUT: '截断（净化点阻断，不可达 SINK）',
-  PENDING: '待定（未处置/存疑）',
+  PENDING: '待定（待处理/存疑）',
 };
 
 /** 白描边图标（ARTEX lucide 内嵌风格，24 视窗手写 path）。 */

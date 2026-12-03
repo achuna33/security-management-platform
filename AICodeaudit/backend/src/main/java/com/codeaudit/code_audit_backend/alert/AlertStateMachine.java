@@ -172,7 +172,7 @@ public class AlertStateMachine {
         if (!signal.isNotify()) {
             return;
         }
-        Duration cooldown = Duration.ofMinutes(Math.max(1, properties.getCooldownMinutes()));
+        Duration cooldown = repeatCooldownFor(state);
         Instant lastNotified = state.lastNotifiedAt;
         if (lastNotified == null || !Duration.between(lastNotified, now).minus(cooldown).isNegative()) {
             AlertRecord snapshot = repository.findById(state.recordId).orElse(null);
@@ -183,7 +183,23 @@ public class AlertStateMachine {
             repository.updateLastNotifiedAt(state.recordId, now);
             state.lastNotifiedAt = now;
             notifier.notifyTriggered(snapshot, signal, lastNotified != null);
+            state.repeatCount++;
         }
+    }
+
+    /**
+     * 持续触发时的重复通知间隔（TODO-241 / OPS-06）：第 n 次重发 = cooldown × 2^(n-1)，
+     * 封顶 {@code repeatBackoffMaxMultiplier} 倍；倍数为 1 即不退避。长期不恢复的告警
+     *（如早已下线未清理的旧实例）不再每 30 分钟刷一次。
+     */
+    private Duration repeatCooldownFor(RuleState state) {
+        Duration base = Duration.ofMinutes(Math.max(1, properties.getCooldownMinutes()));
+        int cap = Math.max(1, properties.getRepeatBackoffMaxMultiplier());
+        long multiplier = 1L;
+        for (int i = 0; i < state.repeatCount && multiplier < cap; i++) {
+            multiplier = Math.min(cap, multiplier * 2);
+        }
+        return base.multipliedBy(multiplier);
     }
 
     private void resolve(String dedupKey, RuleState state) {
@@ -236,5 +252,7 @@ public class AlertStateMachine {
         Long recordId;
         Instant lastNotifiedAt;
         AlertSignal lastSignal;
+        /** 已发出的重发次数（仅内存态；重启后从 0 重新退避）：0 时下次重发间隔 = cooldown，之后逐次翻倍。 */
+        int repeatCount;
     }
 }

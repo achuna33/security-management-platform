@@ -26,6 +26,20 @@ public class FindingActivityService {
                     Map<String, Object> after,
                     String operator,
                     Long auditTaskId) {
+        logAndReturn(finding, action, before, after, operator, auditTaskId);
+    }
+
+    /**
+     * 同 {@link #log}，但把落库的流水行返回给调用方——「不认同 AI」「提交复测」这类只记流水的动作
+     * 需要把这条流水回给前端就地渲染（结果体验重做）。
+     */
+    @Transactional
+    public FindingActivityLog logAndReturn(ProjectFinding finding,
+                                           String action,
+                                           Map<String, Object> before,
+                                           Map<String, Object> after,
+                                           String operator,
+                                           Long auditTaskId) {
         FindingActivityLog row = new FindingActivityLog();
         row.setFinding(finding);
         row.setAction(action);
@@ -34,7 +48,7 @@ public class FindingActivityService {
         row.setOperatorUsername(operator != null ? operator : "system");
         row.setAuditTaskId(auditTaskId);
         row.setCreatedAt(LocalDateTime.now());
-        findingActivityLogRepository.save(row);
+        return findingActivityLogRepository.save(row);
     }
 
     public Map<String, Object> snapshotFinding(ProjectFinding finding) {

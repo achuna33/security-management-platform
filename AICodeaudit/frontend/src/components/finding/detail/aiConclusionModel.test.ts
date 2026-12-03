@@ -1,0 +1,218 @@
+import { describe, expect, it } from 'vitest';
+import type { DefectAuditRecord } from '../../../types/defectAudit';
+import { resolveNextStep } from '../../../utils/nextStep';
+import type { AiCalibration } from '../../../types/finding';
+import {
+  AI_DISCLAIMER,
+  aiPathDispositionOf,
+  buildAiCardModel,
+  calibrationLine,
+  chainEvidenceRefs,
+  describePathSplit,
+  reviewActionOf,
+} from './aiConclusionModel';
+
+const build = (
+  record: Partial<DefectAuditRecord>,
+  extra: Partial<Parameters<typeof buildAiCardModel>[0]> = {}
+) => buildAiCardModel({ record: record as DefectAuditRecord, step: resolveNextStep(record), ...extra });
+
+const pathResult = (pathId: number, conclusion: string, extra: Record<string, unknown> = {}) => ({
+  pathId,
+  status: 'success',
+  auditTaskId: 488,
+  updatedAt: '2026-11-11T00:41:00',
+  aiAuditResult: JSON.stringify({ is_vulnerable: conclusion, reason: `路径 ${pathId} 的判断` }),
+  ...extra,
+});
+
+describe('AI 结论卡的 9 种状态', () => {
+  it('未审计：phase=unaudited', () => {
+    expect(build({ status: 'open', proofStatus: 'PROVEN' }).phase).toBe('unaudited');
+  });
+
+  it('审计中：有路径仍在跑时 phase=in_progress，并给出进度', () => {
+    const model = build(
+      {
+        status: 'open',
+        proofStatus: 'PROVEN',
+        aiAuditResult: JSON.stringify({
+          decision: 'WAITING_FOR_PATHS',
+          pathResults: [pathResult(1, '存在漏洞'), pathResult(2, '', { status: 'running' })],
+        }),
+      },
+      { currentTaskId: 488 }
+    );
+    expect(model.phase).toBe('in_progress');
+    expect(model.progress).toEqual({ done: 1, total: 2 });
+  });
+
+  it('有结论：三段（判断 / 证据 / 不确定）、置信、审计时间与任务', () => {
+    const model = build(
+      {
+        status: 'open',
+        proofStatus: 'PROVEN',
+        aiAuditResult: JSON.stringify({
+          is_vulnerable: '存在漏洞',
+          confidence: 0.86,
+          reason: '文件名未校验即进入摘要',
+          evidence: ['MD5Util.java L16 使用 MD5', 'digest 被上传接口调用'],
+          uncertainties: ['未找到上游全局白名单'],
+          fix_suggestions: '改用 SHA-256',
+          call_stack_details: [
+            { file_path: 'com/x/MD5Util.java', function_name: 'digest', code_snippet: 'MessageDigest.getInstance("MD5")' },
+          ],
+          audit_time: '2026-11-11 00:41',
+        }),
+      },
+      { currentTaskId: 500 }
+    );
+    expect(model.phase).toBe('concluded');
+    expect(model.confidenceText).toBe('置信 86%');
+    expect(model.reason).toBe('文件名未校验即进入摘要');
+    expect(model.evidence.map((item) => item.text)).toEqual(['MD5Util.java L16 使用 MD5', 'digest 被上传接口调用']);
+    expect(model.uncertainties).toEqual(['未找到上游全局白名单']);
+    expect(model.auditedAt).toBe('2026-11-11 00:41');
+    expect(model.evidenceRefs[0]).toMatchObject({ file: 'com/x/MD5Util.java', functionName: 'digest' });
+  });
+
+  it('模型没有报告置信度时不编造', () => {
+    expect(build({ status: 'open', aiAuditResult: JSON.stringify({ is_vulnerable: '存在漏洞' }) }).confidenceText).toBeNull();
+    expect(build({ status: 'open', aiAuditResult: JSON.stringify({ is_vulnerable: '存在漏洞', confidence: '高' }) }).confidenceText).toBe('置信高');
+    expect(build({ status: 'open', aiAuditResult: JSON.stringify({ is_vulnerable: '存在漏洞', confidence: '92%' }) }).confidenceText).toBe('置信 92%');
+  });
+
+  it('需人工复核：复核原因取中文五桶并给出可执行动作', () => {
+    const base = { status: 'open', proofStatus: 'PROVEN', aiAuditResult: JSON.stringify({ is_vulnerable: '需要人工复核' }) };
+    expect(build({ ...base, reviewReasonCode: 'SUPPLEMENT_UNRESOLVED[validateFile]' }).reviewAction).toEqual({ key: 'reaudit', label: '补码重审' });
+    expect(build({ ...base, reviewReasonCode: 'EVIDENCE_INCOMPLETE' }).reviewAction).toEqual({ key: 'reaudit', label: '补码重审' });
+    expect(build({ ...base, reviewReasonCode: 'MODEL_UNCERTAIN_NOT_TERMINAL' }).reviewAction).toEqual({ key: 'human', label: '人工判断' });
+    expect(build({ ...base, reviewReasonCode: 'PATH_AUDIT_FAILED[STREAM_ERROR]' }).reviewAction).toEqual({ key: 'reaudit', label: '重审' });
+    expect(build({ ...base, reviewReasonCode: 'CONCLUSION_UNPARSEABLE' }).reviewAction).toEqual({ key: 'reaudit', label: '重审' });
+    expect(build({ ...base, reviewReasonCode: 'PATH_AUDIT_FAILED[STREAM_ERROR]' }).reviewBucket).toBe('infra');
+  });
+
+  it('与引擎相反：AI 存在漏洞 × 引擎已净化 / 不可达；AI 不是漏洞 × 引擎已证明 / 候选', () => {
+    const vulnerable = { status: 'open', aiAuditResult: JSON.stringify({ is_vulnerable: '存在漏洞' }) };
+    expect(build({ ...vulnerable, proofStatus: 'SANITIZED' }).engineOpposite).toBe(true);
+    expect(build({ ...vulnerable, proofStatus: 'NOT_REACHABLE' }).engineOpposite).toBe(true);
+    expect(build({ ...vulnerable, proofStatus: 'PROVEN' }).engineOpposite).toBe(false);
+    const notVulnerable = { status: 'open', aiAuditResult: JSON.stringify({ is_vulnerable: '不是漏洞' }) };
+    expect(build({ ...notVulnerable, proofStatus: 'PROVEN' }).engineOpposite).toBe(true);
+    expect(build({ ...notVulnerable, proofStatus: 'CANDIDATE' }).engineOpposite).toBe(true);
+    expect(build({ ...notVulnerable, proofStatus: 'SANITIZED' }).engineOpposite).toBe(false);
+  });
+
+  it('与人工相反：人工已确认而 AI 不是漏洞 / 人工误报而 AI 存在漏洞', () => {
+    expect(build({ status: 'confirmed', aiAuditResult: JSON.stringify({ is_vulnerable: '不是漏洞' }) }).humanOpposite).toBe(true);
+    expect(build({ status: 'false_positive', aiAuditResult: JSON.stringify({ is_vulnerable: '存在漏洞' }) }).humanOpposite).toBe(true);
+    expect(build({ status: 'confirmed', aiAuditResult: JSON.stringify({ is_vulnerable: '存在漏洞' }) }).humanOpposite).toBe(false);
+  });
+
+  it('路径间不一致：「3 条路径中 2 条确认、1 条已否决」；一致时不给这句话', () => {
+    const model = build({
+      status: 'open',
+      proofStatus: 'PROVEN',
+      aiAuditResult: JSON.stringify({
+        decision: 'ANY_PATH_VULNERABLE',
+        pathResults: [pathResult(1, '存在漏洞'), pathResult(2, '不是漏洞'), pathResult(3, '存在漏洞')],
+      }),
+    });
+    expect(model.pathNote).toBe('3 条路径中 2 条确认、1 条已否决');
+    expect(model.paths.map((path) => path.disposition)).toEqual(['confirmed', 'refuted', 'confirmed']);
+    const consistent = build({
+      status: 'open',
+      aiAuditResult: JSON.stringify({ pathResults: [pathResult(1, '存在漏洞'), pathResult(2, '存在漏洞')] }),
+    });
+    expect(consistent.pathNote).toBeNull();
+    expect(describePathSplit([])).toBeNull();
+  });
+
+  it('AI 已否决是 AI 的结论，不会被归成净化切断；豁免、失败、跳过、未处置各有归类', () => {
+    expect(aiPathDispositionOf('不是漏洞', 'success')).toBe('refuted');
+    expect(aiPathDispositionOf('不适用（第三方代码豁免）', 'skipped', 'EXEMPT')).toBe('exempt');
+    expect(aiPathDispositionOf(null, 'failed')).toBe('failed');
+    expect(aiPathDispositionOf(null, 'skipped')).toBe('skipped');
+    expect(aiPathDispositionOf('还不确定', 'success')).toBe('uncertain');
+    expect(aiPathDispositionOf(null, 'success')).toBe('unknown');
+  });
+
+  it('第三方代码豁免：exempt 标记', () => {
+    expect(build({ status: 'open', aiAuditConclusion: '不适用（第三方代码豁免）' }).exempt).toBe(true);
+  });
+
+  it('结论可能过期：结论基于任务 #488，漏洞在任务 #500 再次报出；任务相同或未知都不判', () => {
+    const aggregated = {
+      status: 'open',
+      proofStatus: 'PROVEN',
+      aiAuditResult: JSON.stringify({ pathResults: [pathResult(1, '存在漏洞')] }),
+    };
+    expect(build(aggregated, { currentTaskId: 500 }).stale).toEqual({ auditedTaskId: 488, currentTaskId: 500 });
+    expect(build(aggregated, { currentTaskId: 488 }).stale).toBeNull();
+    expect(build(aggregated).stale).toBeNull();
+    // 行上没有 pathResults 时用台账轻字段兜底
+    const light = { status: 'open', proofStatus: 'PROVEN', aiAuditConclusion: '存在漏洞' };
+    expect(build(light, { currentTaskId: 500, ledgerAuditedTaskId: 488 }).stale).toEqual({ auditedTaskId: 488, currentTaskId: 500 });
+  });
+
+  it('只有结论短字段、没有审计全文时如实标记', () => {
+    const model = build({ status: 'open', aiAuditConclusion: '存在漏洞' });
+    expect(model.fullTextMissing).toBe(true);
+    expect(model.phase).toBe('concluded');
+  });
+
+  it('复核动作在非「需人工判断」时不给；链级处置证据引用自带行号', () => {
+    expect(reviewActionOf(null)).toBeNull();
+    expect(build({ status: 'confirmed', aiAuditResult: JSON.stringify({ is_vulnerable: '需要人工复核' }) }).reviewAction).toBeNull();
+    expect(
+      chainEvidenceRefs([{ chainId: 'c1', evidenceRefs: [{ file: 'A.java', lineStart: 16, lineEnd: 18 }] }, { chainId: 'c2' }])
+    ).toEqual([
+      { key: 'chain-c1-0', file: 'A.java', functionName: null, snippet: null, description: null, line: 16, lineEnd: 18 },
+    ]);
+  });
+
+  it('固定文案不折叠', () => {
+    expect(AI_DISCLAIMER).toBe('AI 结论辅助判断，高危需人工终审。');
+  });
+});
+
+describe('一致率一行（calibrationLine）', () => {
+  const calibration: AiCalibration = {
+    projectId: 7,
+    windowDays: 30,
+    minSamples: 30,
+    overall: { samples: 120, agree: 66, rate: 0.55 },
+    byVerdict: { vulnerable: { samples: 58, agree: 36, rate: 0.62 } },
+    byType: [{ type: 'SQL_INJECTION', label: 'SQL注入漏洞', samples: 40, agree: 28, rate: null }],
+  };
+
+  it('没有终局结论的方向不谈一致率', () => {
+    expect(calibrationLine(calibration, { vulnType: 'SQL_INJECTION', ai: 'uncertain' })).toBeNull();
+    expect(calibrationLine(calibration, { vulnType: 'SQL_INJECTION', ai: 'unaudited' })).toBeNull();
+    expect(calibrationLine(calibration, { vulnType: 'SQL_INJECTION', ai: 'exempt' })).toBeNull();
+    expect(calibrationLine(null, { vulnType: 'SQL_INJECTION', ai: 'vulnerable' })).toBeNull();
+  });
+
+  it('后端没给 rate 但样本够时按 agree/samples 算；窗口缺省按 30 天', () => {
+    // 同方向没有样本 → 同类型（40 条，rate 为 null）→ 用 28/40 算出 70%
+    const line = calibrationLine(calibration, { vulnType: 'SQL_INJECTION', ai: 'not_vulnerable' });
+    expect(line).toEqual({ kind: 'rate', text: '一致率 · 近 30 天 · SQL注入漏洞（不分结论方向）：AI 与人工一致 70%（n=40）' });
+    expect(calibrationLine({ ...calibration, windowDays: 0 }, { ai: 'vulnerable' })?.text).toContain('近 30 天');
+  });
+
+  it('类型没有中文名时写「本类型」；全部样本为 0 不显示', () => {
+    const unknownType = calibrationLine(
+      { ...calibration, byType: [{ type: 'X_Y_Z_UNKNOWN', samples: 40, agree: 20, rate: 0.5 }] },
+      { vulnType: 'X_Y_Z_UNKNOWN', ai: 'not_vulnerable' }
+    );
+    expect(unknownType?.text).toContain('本类型（不分结论方向）：AI 与人工一致 50%（n=40）');
+    // 后端在没有规则名映射时把类型码原样放进 label：仍按前端词表换成中文名
+    const codeAsLabel = calibrationLine(
+      { ...calibration, byType: [{ type: 'SQL_INJECTION', label: 'SQL_INJECTION', samples: 40, agree: 28, rate: null }] },
+      { vulnType: 'SQL_INJECTION', ai: 'not_vulnerable' }
+    );
+    expect(codeAsLabel?.text).toContain('SQL注入漏洞（不分结论方向）');
+    const empty = { ...calibration, overall: { samples: 0, agree: 0, rate: null }, byVerdict: {}, byType: [] };
+    expect(calibrationLine(empty, { vulnType: 'SQL_INJECTION', ai: 'vulnerable' })).toBeNull();
+  });
+});

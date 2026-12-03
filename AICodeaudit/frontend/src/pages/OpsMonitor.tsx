@@ -1,5 +1,6 @@
 import React, { useMemo } from 'react';
 import { useSearchParams } from 'react-router-dom';
+import { Tooltip } from 'antd';
 import {
   ApiOutlined,
   AuditOutlined,
@@ -96,10 +97,12 @@ const OpsMonitor: React.FC = () => {
         <div className="ops-monitor__title-row">
           <span className="ops-monitor__eyebrow">TELEMETRY</span>
           <h1 className="ops-monitor__title">运维监控</h1>
-          <span className="ops-live">
-            <span className="ops-live-dot" aria-hidden />
-            LIVE
-          </span>
+          <Tooltip title="本页数据由各面板按固定周期自动刷新（任务 / 服务 / 主机 5 秒，引擎与告警 10 秒，Token 用量 60 秒），不是实时推送；每个面板右上角标有最近一次成功更新的时间。">
+            <span className="ops-live">
+              <span className="ops-live-dot" aria-hidden />
+              LIVE
+            </span>
+          </Tooltip>
         </div>
         <p className="ops-monitor__lede">扫描队列、服务并发、主机负载、依赖探活、扫描引擎存活与 AI 用量</p>
       </header>

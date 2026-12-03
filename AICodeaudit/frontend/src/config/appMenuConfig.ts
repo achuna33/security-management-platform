@@ -75,7 +75,6 @@ export const APP_MENU_SECTIONS: AppMenuSection[] = [
   {
     title: '研发资产',
     items: [
-      { path: '/repositories', menuKey: 'repositories', label: '代码仓库', icon: 'CodeOutlined' },
       { path: '/relation-graph-query', menuKey: 'relation_graph_query', label: '关系图查询', icon: 'DatabaseOutlined' },
       { path: '/sast-rules', menuKey: 'sast_rules', label: 'SAST 规则中心', icon: 'SecurityScanOutlined' },
     ],

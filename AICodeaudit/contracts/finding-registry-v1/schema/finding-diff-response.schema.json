@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "contracts/finding-registry-v1/schema/finding-diff-response.schema.json",
   "title": "GET /api/projects/{projectId}/findings/diff 响应 v1",
-  "description": "两任务台账差异。来源:FindingDiffService#diff",
+  "description": "两任务台账差异。来源:FindingDiffService#diff。基线任务取数优先用发现行,行已被后续覆盖/全量扫描清理时退回任务-台账出现记录;两者都没有时 baselineAvailable=false——fixed 列表无法计算,added 按台账首次出现任务判定(TODO-235)",
   "type": "object",
   "required": [
     "projectId",
@@ -26,6 +26,10 @@
     },
     "targetTaskId": {
       "type": "integer"
+    },
+    "baselineAvailable": {
+      "type": "boolean",
+      "description": "基线任务是否可得上报口径的发现行或出现记录;false 时 fixed 恒为空,added 按台账首次出现任务判定"
     },
     "summary": {
       "type": "object",

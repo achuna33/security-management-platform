@@ -16,15 +16,61 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.HashMap;
+import java.util.regex.Pattern;
 
+/**
+ * 通用系统设置接口。2026-12-03 TODO-241（运维验收 OPS-01）：此前读写方法都没有授权声明，
+ * 落到 anyRequest().authenticated()——普通用户可读、可写全量系统设置（含对象存储 SecretKey）。
+ * 现按角色收口：
+ * <ul>
+ *   <li>读取（列表 / 按键 / 按类型 / 默认值 / 图盘点）：超级管理员、管理员；密钥类设置值不回显。</li>
+ *   <li>{@code PUT /batch}（平台设置页在用）：超级管理员、管理员；密钥类设置回传占位符或留空 = 保持原值。</li>
+ *   <li>无界面入口的写操作（新建 / 按 ID 更新 / 删除 / 重置 / 初始化）：仅超级管理员。</li>
+ * </ul>
+ * 脱敏口径与环境变量页一致：键名含 API_KEY / PASSWORD / SECRET / TOKEN 的值以占位符返回。
+ */
 @RestController
 @RequestMapping("/api/system-settings")
+@PreAuthorize("hasAnyAuthority('ROLE_SUPER_ADMIN','ROLE_ADMIN')")
 public class SystemSettingController {
 
     private static final Logger log = LoggerFactory.getLogger(SystemSettingController.class);
+
+    /** 密钥类设置值的读取占位符；前端原样回传即表示「保持原值」。 */
+    static final String MASKED_VALUE = "【系统密钥，不予显示】";
+
+    private static final Pattern SENSITIVE_KEY_PATTERN =
+            Pattern.compile("(?i).*(API_KEY|PASSWORD|SECRET|TOKEN).*");
+
+    static boolean isSensitiveKey(String settingKey) {
+        return settingKey != null && SENSITIVE_KEY_PATTERN.matcher(settingKey).matches();
+    }
+
+    /** 密钥不回显，编辑页拿不到明文：回传占位符或留空都表示「保持原值」，不能当成清空。 */
+    static boolean keepsExistingValue(String value) {
+        return value == null || value.trim().isEmpty() || MASKED_VALUE.equals(value.trim());
+    }
+
+    /** 返回脱敏副本，避免 OSIV 会话内改写受管实体导致脏写回库（同 EnvVariableController）。 */
+    static SystemSetting masked(SystemSetting source) {
+        if (source == null) {
+            return null;
+        }
+        SystemSetting copy = new SystemSetting();
+        copy.setId(source.getId());
+        copy.setSettingKey(source.getSettingKey());
+        copy.setSettingValue(isSensitiveKey(source.getSettingKey()) ? MASKED_VALUE : source.getSettingValue());
+        copy.setDescription(source.getDescription());
+        copy.setSettingType(source.getSettingType());
+        copy.setEnabled(source.isEnabled());
+        copy.setCreateTime(source.getCreateTime());
+        copy.setUpdateTime(source.getUpdateTime());
+        return copy;
+    }
 
     @Autowired
     private SystemSettingService systemSettingService;
@@ -51,7 +97,11 @@ public class SystemSettingController {
     @GetMapping
     public ResponseEntity<List<SystemSetting>> getAllSettings() {
         List<SystemSetting> settings = systemSettingService.getAllSettings();
-        return ResponseEntity.ok(settings);
+        List<SystemSetting> safe = new ArrayList<>();
+        for (SystemSetting setting : settings) {
+            safe.add(masked(setting));
+        }
+        return ResponseEntity.ok(safe);
     }
 
     /**
@@ -63,7 +113,7 @@ public class SystemSettingController {
     public ResponseEntity<SystemSetting> getSettingById(@PathVariable Long id) {
         SystemSetting setting = systemSettingService.getSettingById(id);
         if (setting != null) {
-            return ResponseEntity.ok(setting);
+            return ResponseEntity.ok(masked(setting));
         } else {
             return ResponseEntity.status(HttpStatus.NOT_FOUND).body(null);
         }
@@ -76,8 +126,7 @@ public class SystemSettingController {
      */
     @GetMapping("/key/{key}")
     public ResponseEntity<SystemSetting> getSettingByKey(@PathVariable("key") String key) {
-        SystemSetting setting = systemSettingService.getSettingByKey(key);
-        return ResponseEntity.ok(setting);
+        return ResponseEntity.ok(masked(systemSettingService.getSettingByKey(key)));
     }
 
     /**
@@ -88,7 +137,11 @@ public class SystemSettingController {
     @GetMapping("/type/{type}")
     public ResponseEntity<List<SystemSetting>> getSettingsByType(@PathVariable("type") String type) {
         List<SystemSetting> settings = systemSettingService.getSettingsByType(type);
-        return ResponseEntity.ok(settings);
+        List<SystemSetting> safe = new ArrayList<>();
+        for (SystemSetting setting : settings) {
+            safe.add(masked(setting));
+        }
+        return ResponseEntity.ok(safe);
     }
 
     /**
@@ -97,10 +150,11 @@ public class SystemSettingController {
      * @return 创建的系统设置对象
      */
     @PostMapping
+    @PreAuthorize("hasAuthority('ROLE_SUPER_ADMIN')")
     public ResponseEntity<SystemSetting> createSetting(@RequestBody SystemSetting setting) {
         try {
             SystemSetting createdSetting = systemSettingService.createSetting(setting);
-            return ResponseEntity.status(HttpStatus.CREATED).body(createdSetting);
+            return ResponseEntity.status(HttpStatus.CREATED).body(masked(createdSetting));
         } catch (IllegalArgumentException e) {
             return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(null);
         }
@@ -113,10 +167,15 @@ public class SystemSettingController {
      * @return 更新后的系统设置对象
      */
     @PutMapping("/{id}")
+    @PreAuthorize("hasAuthority('ROLE_SUPER_ADMIN')")
     public ResponseEntity<SystemSetting> updateSetting(@PathVariable Long id, @RequestBody SystemSetting setting) {
+        SystemSetting existing = systemSettingService.getSettingById(id);
+        if (existing != null && isSensitiveKey(existing.getSettingKey()) && keepsExistingValue(setting.getSettingValue())) {
+            setting.setSettingValue(existing.getSettingValue());
+        }
         SystemSetting updatedSetting = systemSettingService.updateSetting(id, setting);
         if (updatedSetting != null) {
-            return ResponseEntity.ok(updatedSetting);
+            return ResponseEntity.ok(masked(updatedSetting));
         } else {
             return ResponseEntity.status(HttpStatus.NOT_FOUND).body(null);
         }
@@ -128,6 +187,7 @@ public class SystemSettingController {
      * @return 响应状态
      */
     @DeleteMapping("/{id}")
+    @PreAuthorize("hasAuthority('ROLE_SUPER_ADMIN')")
     public ResponseEntity<Void> deleteSetting(@PathVariable Long id) {
         systemSettingService.deleteSetting(id);
         return ResponseEntity.status(HttpStatus.NO_CONTENT).build();
@@ -140,7 +200,18 @@ public class SystemSettingController {
      */
     @PutMapping("/batch")
     public ResponseEntity<Map<String, Boolean>> batchUpdateSettings(@RequestBody Map<String, String> settingsMap) {
-        Map<String, Boolean> result = systemSettingService.batchUpdateSettings(settingsMap);
+        Map<String, String> toWrite = new HashMap<>();
+        Map<String, Boolean> result = new HashMap<>();
+        for (Map.Entry<String, String> entry : settingsMap.entrySet()) {
+            String key = entry.getKey();
+            boolean keep = isSensitiveKey(key) && keepsExistingValue(entry.getValue());
+            if (keep) {
+                result.put(key, true);
+            } else {
+                toWrite.put(key, entry.getValue());
+            }
+        }
+        result.putAll(systemSettingService.batchUpdateSettings(toWrite));
         return ResponseEntity.ok(result);
     }
 
@@ -150,6 +221,7 @@ public class SystemSettingController {
      * @return 重置结果
      */
     @PutMapping("/reset")
+    @PreAuthorize("hasAuthority('ROLE_SUPER_ADMIN')")
     public ResponseEntity<Map<String, Boolean>> resetSettingsToDefault(@RequestParam(value = "type", required = false) String type) {
         boolean result = systemSettingService.resetSettingsToDefault(type);
         Map<String, Boolean> response = new HashMap<>();
@@ -180,6 +252,7 @@ public class SystemSettingController {
      * @return 初始化结果
      */
     @PostMapping("/initialize")
+    @PreAuthorize("hasAuthority('ROLE_SUPER_ADMIN')")
     public ResponseEntity<Map<String, Object>> initializeDefaultSettings() {
         try {
             // 初始化所有默认设置

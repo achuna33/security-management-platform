@@ -94,22 +94,29 @@ const BatchExecutionPanel: React.FC<BatchExecutionPanelProps> = ({
 
   const startBatchJob = useCallback(async () => {
     if (projectId == null) return null;
-    // 不传模式与并发：模式由后端按项目配置「默认扫描模式」解析，并发取系统配置（默认 4）
-    const res = await post<{ jobId?: number; sessionId?: number | null; mode?: string }>(
-      `/api/ai-audit/hit-defects/jobs?projectId=${projectId}`,
+    // 不传模式与并发：模式由后端按项目配置「默认扫描模式」解析，并发取系统配置（默认 4）。
+    // attachIfActive：项目已有进行中批次时不新建（attached=true），返回该批次——双击、或扫描后
+    // 自动派发与本弹窗并发时不再出现重复批次/重复会话
+    const res = await post<{
+      jobId?: number; sessionId?: number | null; mode?: string; attached?: boolean;
+    }>(
+      `/api/ai-audit/hit-defects/jobs?projectId=${projectId}&attachIfActive=true`,
       {}
     );
     if (res?.jobId) {
       if (alsoPatrol) {
         // TODO-191：入口巡检轨道并行发起——后端未开巡检开关/无入口清单时 400，toast 提示不阻断
-        post<{ jobId?: number }>(`/api/ai-audit/entry-patrol/jobs?projectId=${projectId}`, {})
+        post<{ jobId?: number; attached?: boolean }>(
+          `/api/ai-audit/entry-patrol/jobs?projectId=${projectId}&attachIfActive=true`, {})
           .then((patrol) => {
             if (patrol?.jobId) {
               setPatrolJobId(patrol.jobId);
               message.info({
                 content: (
                   <span>
-                    入口巡检批次 #{patrol.jobId} 已并行发起
+                    {patrol.attached
+                      ? `入口巡检批次 #${patrol.jobId} 已在进行中，未重复发起`
+                      : `入口巡检批次 #${patrol.jobId} 已并行发起`}
                     <Button
                       size="small"
                       type="link"
@@ -128,9 +135,16 @@ const BatchExecutionPanel: React.FC<BatchExecutionPanelProps> = ({
             message.warning(`入口巡检未发起：${err instanceof Error ? err.message : '后端未开启或无入口清单'}`);
           });
       }
+      if (res.attached) {
+        message.info(
+          res.sessionId != null
+            ? `项目已有进行中的审计批次 #${res.jobId}，已切换到该批次会话`
+            : `项目已有进行中的审计批次 #${res.jobId}，未重复发起`,
+        );
+      }
       if (onStarted) {
         onStarted(res.jobId, res.sessionId ?? null);
-      } else {
+      } else if (!res.attached) {
         message.success('批量审计已开始，进度见左侧会话列表的批次会话');
       }
       return res.jobId;
@@ -247,7 +261,7 @@ const BatchExecutionPanel: React.FC<BatchExecutionPanelProps> = ({
     >
       <div>
         <Text style={{ fontSize: 14, display: 'block' }}>
-          将对该项目的全部 SAST 命中缺陷执行 AI 批量审计。
+          将对该项目的全部 SAST 命中漏洞执行 AI 批量审计。
         </Text>
         <Space size={8} wrap style={{ marginTop: 12 }}>
           <Tag style={{ margin: 0 }}>
@@ -284,7 +298,7 @@ const BatchExecutionPanel: React.FC<BatchExecutionPanelProps> = ({
           </Text>
         </div>
         <Text type="secondary" style={{ fontSize: 12, display: 'block', marginTop: 8 }}>
-          发起后将自动创建「批量审计会话」：实时展示百分比进度、每条缺陷的 AI 思考过程与工具调用，
+          发起后将自动创建「批量审计会话」：实时展示百分比进度、每条漏洞的 AI 思考过程与工具调用，
           全程可切换会话或离开页面，任务后台持久化。
         </Text>
         {preScan?.error ? (
@@ -318,7 +332,7 @@ const BatchExecutionPanel: React.FC<BatchExecutionPanelProps> = ({
             type="info"
             showIcon
             style={{ marginTop: 12 }}
-            message="正在执行前置 SAST 扫描（AI 审计以 SAST 命中缺陷为输入）"
+            message="正在执行前置 SAST 扫描（AI 审计以 SAST 命中漏洞为输入）"
             description={preScan.label || '正在创建扫描任务…'}
           />
         ) : null}
@@ -326,8 +340,8 @@ const BatchExecutionPanel: React.FC<BatchExecutionPanelProps> = ({
           <HoverExpandAlert
             type="info"
             style={{ marginTop: 12, marginBottom: 0 }}
-            message="AI 审计只处理「命中且含调用链」的缺陷"
-            description="若本批次没有待审计缺陷：项目可能尚无 SAST 命中缺陷，或增量模式下均已有审计结论。可将项目配置的「默认扫描模式」改为全量后重新发起。"
+            message="AI 审计只处理「命中且含调用链」的漏洞"
+            description="若本批次没有待审计漏洞：项目可能尚无 SAST 命中漏洞，或增量模式下均已有审计结论。可将项目配置的「默认扫描模式」改为全量后重新发起。"
           />
         )}
       </div>

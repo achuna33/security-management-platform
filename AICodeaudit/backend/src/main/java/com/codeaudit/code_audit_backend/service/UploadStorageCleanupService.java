@@ -21,7 +21,7 @@ import java.util.List;
 import java.util.Set;
 
 /**
- * 删除项目 / 代码仓库时，清理 uploadFilePath 下对应的落地文件。
+ * 删除项目时，清理 uploadFilePath 下对应的落地文件。
  */
 @Service
 public class UploadStorageCleanupService {

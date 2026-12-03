@@ -29,8 +29,8 @@ describe('PatrolSummaryStrip', () => {
     const strip = await screen.findByRole('button', { name: /入口巡检（最近批次 #42）/ });
     expect(strip).toHaveTextContent('入口 209');
     expect(strip).toHaveTextContent('确认 41');
-    expect(strip).toHaveTextContent('需复核 12');
-    expect(strip).toHaveTextContent('safe 150');
+    expect(strip).toHaveTextContent('需人工复核 12');
+    expect(strip).toHaveTextContent('控制完备 150');
     expect(strip).toHaveTextContent('未纳入 6');
     expect(getPatrolJobs).toHaveBeenCalledWith(226, 3);
 
@@ -50,8 +50,8 @@ describe('PatrolSummaryStrip', () => {
 
     const strip = await screen.findByRole('button', { name: /最近批次 #7/ });
     expect(strip).toHaveTextContent('确认 3');
-    expect(strip).toHaveTextContent('需复核 2');
-    expect(strip).toHaveTextContent('safe 20');
+    expect(strip).toHaveTextContent('需人工复核 2');
+    expect(strip).toHaveTextContent('控制完备 20');
     expect(strip).not.toHaveTextContent('未纳入');
   });
 

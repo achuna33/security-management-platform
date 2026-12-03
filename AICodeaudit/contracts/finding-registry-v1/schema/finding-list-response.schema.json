@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "contracts/finding-registry-v1/schema/finding-list-response.schema.json",
   "title": "GET /api/projects/{projectId}/findings 响应 v1",
-  "description": "分页台账列表。来源:FindingQueryService#listFindings。items 元素结构见 finding-dto.schema.json",
+  "description": "分页台账列表。来源:FindingLedgerQueryService#listFindings。items 元素结构见 finding-dto.schema.json（TODO-240 起行带 retestRequestedAt / retestPending）",
   "type": "object",
   "required": [
     "projectId",
@@ -36,6 +36,14 @@
         ]
       },
       "description": "元素 = ProjectFindingDTO(finding-dto.schema.json)"
+    },
+    "aiAuditEnabled": {
+      "type": "boolean",
+      "description": "项目 AI 审计总开关(项目配置为 NULL 时按 true)"
+    },
+    "notifyApplicable": {
+      "type": "boolean",
+      "description": "本项目能否通报到漏洞运营（系统映射 CONFIRMED 且集成已配置；TODO-240）。只有为 true 时「已确认且未通报」才归入「待通报」；缺省按 false，不冒充"
     }
   }
 }

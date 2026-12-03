@@ -159,7 +159,7 @@ class ReflectionCallGraphEnhancerTest {
                         + "            .invoke(null, userInput);\n"
                         + "    }\n");
 
-        MethodCallGraphGenerator prescan = new MethodCallGraphGenerator();
+        MethodCallGraphGenerator prescan = new ThreePassPreScan();
         prescan.preScanDeclarations(TARGET_SOURCE.getBytes(StandardCharsets.UTF_8), TARGET_CLASS);
         MethodCallGraphGenerator gen = new MethodCallGraphGenerator(prescan.getGlobalDeclarationIndex());
         Map<String, Set<String>> graph = gen.analyzeJavaSource(callerSource, CALLER_CLASS);
@@ -172,7 +172,7 @@ class ReflectionCallGraphEnhancerTest {
 
     @Test
     void bytecodeEnhancer_linksFromLdcStrings() {
-        MethodCallGraphGenerator prescan = new MethodCallGraphGenerator();
+        MethodCallGraphGenerator prescan = new ThreePassPreScan();
         prescan.preScanDeclarations(TARGET_SOURCE.getBytes(StandardCharsets.UTF_8), TARGET_CLASS);
 
         MethodNode method = new MethodNode();
@@ -195,7 +195,7 @@ class ReflectionCallGraphEnhancerTest {
 
     @Test
     void bytecodeEnhancer_linksFromLdcClassType() {
-        MethodCallGraphGenerator prescan = new MethodCallGraphGenerator();
+        MethodCallGraphGenerator prescan = new ThreePassPreScan();
         prescan.preScanDeclarations(TARGET_SOURCE.getBytes(StandardCharsets.UTF_8), TARGET_CLASS);
 
         MethodNode method = new MethodNode();
@@ -341,7 +341,7 @@ class ReflectionCallGraphEnhancerTest {
     }
 
     private static Set<String> parseCallerCallees(String methodBody, String targetSource) {
-        MethodCallGraphGenerator prescan = new MethodCallGraphGenerator();
+        MethodCallGraphGenerator prescan = new ThreePassPreScan();
         prescan.preScanDeclarations(targetSource.getBytes(StandardCharsets.UTF_8), TARGET_CLASS);
 
         AstInstructionMethodCallGraphGenerator gen =

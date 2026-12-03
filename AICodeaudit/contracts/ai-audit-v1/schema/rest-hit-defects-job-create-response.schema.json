@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "contracts/ai-audit-v1/schema/rest-hit-defects-job-create-response.schema.json",
   "title": "POST /api/ai-audit/hit-defects/jobs 响应 v1",
-  "description": "创建异步批量审计任务。来源:AIAuditController#createHitDefectsJob",
+  "description": "创建异步批量审计任务。来源:AIAuditController#createHitDefectsJob。可选查询参数 attachIfActive=true(2026-11-27):项目已有进行中批次时不新建,返回该批次并置 attached=true",
   "type": "object",
   "required": [
     "jobId",
@@ -12,12 +12,16 @@
   "properties": {
     "jobId": {
       "type": "integer",
-      "description": "ai_audit_batch_job 主键"
+      "description": "ai_audit_batch_job 主键(attached=true 时为被复用的进行中批次)"
     },
     "status": {
       "type": "string",
       "const": "running",
-      "description": "创建即启动,固定为 running"
+      "description": "创建即启动,固定为 running(attached=true 时表示被复用的批次进行中)"
+    },
+    "attached": {
+      "type": "boolean",
+      "description": "true=未新建批次:请求带 attachIfActive=true 且项目已有 pending/running 批次,jobId/sessionId 指向该批次,mode 如实回报其口径;false或缺省=本次新建"
     }
   }
 }

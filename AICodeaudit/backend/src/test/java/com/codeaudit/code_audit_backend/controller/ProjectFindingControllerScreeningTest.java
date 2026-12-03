@@ -1,31 +1,34 @@
 package com.codeaudit.code_audit_backend.controller;
 
-import com.codeaudit.code_audit_backend.dto.ProjectConfigDTO;
 import com.codeaudit.code_audit_backend.dto.ProjectFindingDTO;
 import com.codeaudit.code_audit_backend.finding.FindingBackfillService;
 import com.codeaudit.code_audit_backend.finding.FindingDiffService;
+import com.codeaudit.code_audit_backend.finding.FindingLedgerQueryService;
+import com.codeaudit.code_audit_backend.finding.FindingListQuery;
 import com.codeaudit.code_audit_backend.finding.FindingMergeService;
 import com.codeaudit.code_audit_backend.finding.FindingQueryService;
+import com.codeaudit.code_audit_backend.finding.FindingRowEnhancer;
 import com.codeaudit.code_audit_backend.finding.FindingTriageService;
 import com.codeaudit.code_audit_backend.finding.OpsMetricsService;
-import com.codeaudit.code_audit_backend.repository.VulnerabilityRepository;
 import com.codeaudit.code_audit_backend.service.ProjectConfigService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
+import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Collections;
-import java.util.HashMap;
-import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
-import static org.mockito.ArgumentMatchers.anyCollection;
-import static org.mockito.Mockito.never;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -33,8 +36,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * 发现看板台账列表的甄别标记：当页台账行是否「需 LLM 鉴别的 SAST 候选」按 findingId 回查漏洞类型补记，
- * 并随响应下发项目 AI 审计开关——前端据此决定候选与未鉴别条目是否展示。
+ * 发现看板台账列表的甄别标记与 AI 审计开关：结果体验重做后，甄别标记由查询服务在行增强里按当页 findingId
+ * 批量补记（口径见 FindingRowEnhancerTest），控制器只负责把参数交给查询服务并原样透出响应。
  */
 @ExtendWith(MockitoExtension.class)
 class ProjectFindingControllerScreeningTest {
@@ -56,7 +59,17 @@ class ProjectFindingControllerScreeningTest {
     @Mock
     private ProjectConfigService projectConfigService;
     @Mock
-    private VulnerabilityRepository vulnerabilityRepository;
+    private FindingLedgerQueryService ledgerQueryService;
+    @Mock
+    private FindingRowEnhancer rowEnhancer;
+    @Mock
+    private com.codeaudit.code_audit_backend.finding.FindingProgressService progressService;
+    @Mock
+    private com.codeaudit.code_audit_backend.finding.RetestSummaryService retestSummaryService;
+    @Mock
+    private com.codeaudit.code_audit_backend.finding.AiCalibrationService aiCalibrationService;
+    @Mock
+    private com.codeaudit.code_audit_backend.finding.FindingFollowUpFacts followUpFacts;
 
     private MockMvc mockMvc;
 
@@ -65,22 +78,15 @@ class ProjectFindingControllerScreeningTest {
         mockMvc = MockMvcBuilders.standaloneSetup(new ProjectFindingController(
                 opsMetricsService, findingDiffService, findingQueryService, findingTriageService,
                 findingBackfillService, findingMergeService, projectConfigService,
-                vulnerabilityRepository)).build();
+                ledgerQueryService, rowEnhancer, progressService, retestSummaryService, aiCalibrationService,
+                followUpFacts)).build();
     }
 
     @Test
     void listFindingsCarriesScreeningFlagAndAiAuditSwitch() throws Exception {
-        when(findingQueryService.listFindings(PROJECT_ID, null, null, null, 0, 20))
-                .thenReturn(page(finding(1L), finding(2L), finding(3L)));
-        // SAST 来源（存量行来源为空）的控制范式行命中；巡检来源的同类行与污点型不命中
-        when(vulnerabilityRepository.findScreeningRowsByFindingIds(new HashSet<>(Arrays.asList(1L, 2L, 3L))))
-                .thenReturn(Arrays.asList(
-                        new Object[]{1L, "IDOR — 越权访问漏洞", null},
-                        new Object[]{2L, "IDOR", "LLM"},
-                        new Object[]{3L, "SQL_INJECTION", "SAST"}));
-        ProjectConfigDTO config = new ProjectConfigDTO();
-        config.setAiAuditEnabled(Boolean.FALSE);
-        when(projectConfigService.getProjectConfigByProjectId(PROJECT_ID)).thenReturn(config);
+        when(ledgerQueryService.listFindings(any(FindingListQuery.class)))
+                .thenReturn(page(Boolean.FALSE, finding(1L, Boolean.TRUE), finding(2L, Boolean.FALSE),
+                        finding(3L, Boolean.FALSE)));
 
         mockMvc.perform(get("/api/projects/7/findings").param("page", "0").param("size", "20"))
                 .andExpect(status().isOk())
@@ -91,50 +97,40 @@ class ProjectFindingControllerScreeningTest {
     }
 
     @Test
-    void anyChainRowOfAFindingMarksTheFinding() throws Exception {
-        // 同一台账下多条链路行：任一链路行属控制范式 SAST 候选，整条台账即标记
-        when(findingQueryService.listFindings(PROJECT_ID, null, null, null, 0, 20))
-                .thenReturn(page(finding(4L)));
-        when(vulnerabilityRepository.findScreeningRowsByFindingIds(
-                new HashSet<>(Collections.singletonList(4L))))
-                .thenReturn(Arrays.asList(
-                        new Object[]{4L, "XSS", "SAST"},
-                        new Object[]{4L, "AUTH_BYPASS", "SAST"}));
+    void listFindingsKeepsTheLegacyParameterShapeForExistingCallers() throws Exception {
+        when(ledgerQueryService.listFindings(any(FindingListQuery.class))).thenReturn(page(Boolean.TRUE));
 
-        mockMvc.perform(get("/api/projects/7/findings").param("page", "0").param("size", "20"))
+        mockMvc.perform(get("/api/projects/7/findings").param("page", "0").param("size", "500"))
                 .andExpect(status().isOk())
                 // 项目配置缺省（null）按开启
                 .andExpect(jsonPath("$.aiAuditEnabled").value(true))
-                .andExpect(jsonPath("$.items[0].requiresLlmScreening").value(true));
-    }
-
-    @Test
-    void emptyPageSkipsTheVulnerabilityLookup() throws Exception {
-        when(findingQueryService.listFindings(PROJECT_ID, null, null, null, 0, 20))
-                .thenReturn(page());
-
-        mockMvc.perform(get("/api/projects/7/findings").param("page", "0").param("size", "20"))
-                .andExpect(status().isOk())
                 .andExpect(jsonPath("$.items").isEmpty());
 
-        verify(vulnerabilityRepository, never()).findScreeningRowsByFindingIds(anyCollection());
+        // 看板既有的调用形态（kind/status/severity/page/size）原样到达查询服务
+        ArgumentCaptor<FindingListQuery> query = ArgumentCaptor.forClass(FindingListQuery.class);
+        verify(ledgerQueryService).listFindings(query.capture());
+        assertEquals(0, query.getValue().getPage());
+        assertEquals(500, query.getValue().getSize());
+        assertNull(query.getValue().getView());
     }
 
-    private static Map<String, Object> page(ProjectFindingDTO... items) {
-        Map<String, Object> body = new HashMap<String, Object>();
+    private static Map<String, Object> page(Boolean aiAuditEnabled, ProjectFindingDTO... items) {
+        Map<String, Object> body = new LinkedHashMap<String, Object>();
         body.put("projectId", PROJECT_ID);
         body.put("page", 0);
-        body.put("size", 20);
+        body.put("size", items.length == 0 ? 500 : 20);
         body.put("total", items.length);
-        body.put("items", new java.util.ArrayList<>(Arrays.asList(items)));
+        body.put("items", new ArrayList<>(Arrays.asList(items)));
+        body.put("aiAuditEnabled", aiAuditEnabled);
         return body;
     }
 
-    private static ProjectFindingDTO finding(Long id) {
+    private static ProjectFindingDTO finding(Long id, Boolean requiresLlmScreening) {
         ProjectFindingDTO dto = new ProjectFindingDTO();
         dto.setId(id);
         dto.setProjectId(PROJECT_ID);
         dto.setStatus("open");
+        dto.setRequiresLlmScreening(requiresLlmScreening);
         return dto;
     }
 }

@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { canClearSystemData } from '../utils/authz';
 import { useSearchParams } from 'react-router-dom';
 import {
   Button,
@@ -105,6 +106,9 @@ interface CodeQlStatus {
   dockerVersionSnippet?: string | null;
 }
 
+/** 后端是否已提供 CodeQL CLI 的状态 / 安装接口（/api/system/codeql/status、/install）；接口落地后改为 true。 */
+const CODEQL_CLI_MANAGED = false;
+
 type DangerOperationKey = 'neo4j-project' | 'neo4j-all' | 'audit-tasks' | 'all-project-data';
 
 interface DangerOperation {
@@ -174,7 +178,7 @@ const SETTINGS_NAV_GROUPS: {
   {
     label: '扫描引擎',
     children: [
-      { key: 'codeql', label: 'CodeQL 引擎', icon: <CodeOutlined /> },
+      { key: 'codeql', label: 'CodeQL 引擎（暂不可用）', icon: <CodeOutlined /> },
       { key: 'sast', label: 'SAST 设置', icon: <ScanOutlined /> },
       { key: 'sca', label: 'SCA 设置', icon: <AppstoreOutlined /> },
       { key: 'component-ignore', label: '组件忽略名单', icon: <StopOutlined /> },
@@ -220,16 +224,6 @@ const SETTINGS_NAV_GROUPS: {
   },
 ];
 
-const SETTINGS_NAV_MENU_ITEMS = SETTINGS_NAV_GROUPS.map((group) => ({
-  type: 'group' as const,
-  label: group.label,
-  children: group.children.map((item) => ({
-    key: item.key,
-    label: item.label,
-    icon: item.icon,
-  })),
-}));
-
 const Settings: React.FC = () => {
   const tokens = useThemeTokens();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -246,6 +240,18 @@ const Settings: React.FC = () => {
   const [form] = Form.useForm();
 
   const [activeTab, setActiveTab] = useState<SettingsTabKey>(initialTab);
+  // TODO-241（运维验收 OPS-30）：「数据清理」的四个清除接口仅超级管理员可用（后端 /api/clear/**），
+  // 没有权限就不展示入口，避免按钮可见、点击后才被服务端拒绝。
+  const canClearData = canClearSystemData();
+  const navGroups = useMemo(() => (canClearData ? SETTINGS_NAV_GROUPS
+    : SETTINGS_NAV_GROUPS
+      .map((group) => ({ ...group, children: group.children.filter((item) => item.key !== 'neo4j') }))
+      .filter((group) => group.children.length > 0)), [canClearData]);
+  const navMenuItems = navGroups.map((group) => ({
+    type: 'group' as const,
+    label: group.label,
+    children: group.children.map((item) => ({ key: item.key, label: item.label, icon: item.icon })),
+  }));
   // 面板首次访问时才挂载，切换后保留（避免重新进入时丢失已填写的表单状态）
   const [mountedTabs, setMountedTabs] = useState<ReadonlySet<SettingsTabKey>>(() => new Set([initialTab]));
   const [logType, setLogType] = useState<LogType>('error');
@@ -380,7 +386,8 @@ const Settings: React.FC = () => {
   }, [activeTab]);
 
   useEffect(() => {
-    if (activeTab === 'codeql') {
+    // 后端尚无 /api/system/codeql/status，进入页签不再自动请求（避免必现的失败提示）
+    if (activeTab === 'codeql' && CODEQL_CLI_MANAGED) {
       void loadCodeQlStatus();
     }
   }, [activeTab, loadCodeQlStatus]);
@@ -571,9 +578,17 @@ const Settings: React.FC = () => {
     }
   };
 
+  /** 清除审计任务的影响面预览（TODO-241 / OPS-02）：打开确认时现取任务总数与运行中数量。 */
+  const [dangerImpact, setDangerImpact] = useState<{ taskCount?: number; runningCount?: number } | null>(null);
   const openDangerConfirm = (operation: DangerOperation) => {
     setDangerOperation(operation);
     setDangerConfirmText('');
+    setDangerImpact(null);
+    if (operation.key === 'audit-tasks') {
+      get<{ totalCount?: number; runningCount?: number }>('/api/audit-tasks/metrics')
+        .then((metrics) => setDangerImpact({ taskCount: metrics?.totalCount, runningCount: metrics?.runningCount }))
+        .catch(() => setDangerImpact({}));
+    }
   };
 
   const handleDangerConfirm = async () => {
@@ -641,14 +656,16 @@ const Settings: React.FC = () => {
   return (
     <div className="workbench-page settings-workbench">
       {messageHolder}
-      <WorkbenchPageHeader eyebrow="WORKSPACE SETTINGS" title="扫描设置" description="管理扫描引擎、模型连接与工作台偏好。" />
+      {/* TODO-241（运维验收 OPS-23）：页头与侧栏 / 面包屑统一叫「平台设置」，描述覆盖页内全部分组 */}
+      <WorkbenchPageHeader eyebrow="WORKSPACE SETTINGS" title="平台设置"
+        description="管理扫描与检测引擎、模型连接、补码内容库存储、集成与通知、日志与数据清理，以及认证和工作台偏好。" />
 
       <div className="workbench-settings-mobile-nav">
         <Select
           aria-label="选择设置分类"
           value={activeTab}
           style={{ width: '100%' }}
-          options={SETTINGS_NAV_GROUPS.map((group) => ({ label: group.label, options: group.children.map((item) => ({ value: item.key, label: item.label })) }))}
+          options={navGroups.map((group) => ({ label: group.label, options: group.children.map((item) => ({ value: item.key, label: item.label })) }))}
           onChange={(nextTab: SettingsTabKey) => {
             setActiveTab(nextTab);
             setSearchParams(nextTab === DEFAULT_SETTINGS_TAB ? {} : { tab: nextTab }, { replace: true });
@@ -667,15 +684,18 @@ const Settings: React.FC = () => {
               setSearchParams(nextTab === DEFAULT_SETTINGS_TAB ? {} : { tab: nextTab }, { replace: true });
             }}
             style={{ borderInlineEnd: 'none', background: 'transparent' }}
-            items={SETTINGS_NAV_MENU_ITEMS}
+            items={navMenuItems}
           />
         </Card>
         <div className="workbench-settings-content">
           {([
             {
               key: 'neo4j',
-              content: (
-              <Card hoverable style={{ borderRadius: '8px' }} title={<Text strong>数据库管理</Text>}>
+              // 深链 ?tab=neo4j 且无权限时不渲染任何清除按钮
+              content: !canClearData ? (
+                <Alert type="warning" showIcon title="数据清理仅超级管理员可用" style={{ marginTop: 8 }} />
+              ) : (
+              <Card hoverable style={{ borderRadius: '8px' }} title={<Text strong>数据清理</Text>}>
                 <Paragraph type="secondary" style={{ marginBottom: '24px' }}>
                   以下操作将清除数据库中的数据，请谨慎使用。
                 </Paragraph>
@@ -724,7 +744,18 @@ const Settings: React.FC = () => {
           },
           {
             key: 'codeql',
-            content: (
+            content: !CODEQL_CLI_MANAGED ? (
+              // TODO-241（运维验收 OPS-16）：状态与安装接口在后端都不存在，页面无法工作；
+              // 与其显示一堆「-」和必然失败的按钮，不如如实说明，并把能用的入口指出来。
+              <Alert
+                type="warning"
+                showIcon
+                title="CodeQL CLI 状态与安装功能在当前版本暂不可用"
+                // 部署复测核对：规则页的正式名称是「SAST 规则中心」；CodeQL 规则是否在扫描中生效未经本页验证，不作断言。
+                description="后端尚未提供状态查询与安装接口，本页不再发起请求。隐藏本页不影响已配置的 CodeQL 规则数据，规则维护请前往「SAST 规则中心」；CLI 请按部署文档在服务器上手工安装。"
+                style={{ marginTop: 8 }}
+              />
+            ) : (
               <Card hoverable style={{ borderRadius: '8px' }} title={<Text strong>CodeQL CLI（本机安装）</Text>}>
                 <Spin spinning={codeqlLoading}>
                   <Paragraph type="secondary" style={{ marginBottom: 16 }}>
@@ -781,7 +812,7 @@ const Settings: React.FC = () => {
             key: 'credentials',
             content: (
               <Space direction="vertical" size={16} style={{ width: '100%' }}>
-                <Card hoverable style={{ borderRadius: '8px' }} title={<Text strong>凭证管理</Text>}>
+                <Card hoverable style={{ borderRadius: '8px' }} title={<Text strong>凭证设置</Text>}>
                   {credentialFormVisible ? (
                     <Form
                       form={form}
@@ -982,7 +1013,7 @@ const Settings: React.FC = () => {
           {
             key: 'logs',
             content: (
-              <Card hoverable style={{ borderRadius: '8px' }} title={<Text strong>日志查看</Text>}>
+              <Card hoverable style={{ borderRadius: '8px' }} title={<Text strong>系统日志</Text>}>
                 <Paragraph type="secondary" style={{ marginBottom: 16 }}>
                   按类型与日期查看日志尾部。「info.log」对应实际文件 <Text code>system.log</Text>。
                   error / info / audit / ai 来自平台核心；scan / codeql / vulnintel 在配置了扫描编排地址时从编排服务读取，否则仍读本机。
@@ -1085,15 +1116,32 @@ const Settings: React.FC = () => {
         okButtonProps={{
           disabled: !dangerOperation || dangerConfirmText.trim() !== dangerOperation.confirmText,
         }}
+        // 与任务监控页的清空弹窗保持一致：焦点先落在「取消」上，点遮罩不关闭
+        cancelButtonProps={{ autoFocus: true }}
+        maskClosable={false}
+        destroyOnHidden
       >
         {dangerOperation && (
           <Space direction="vertical" size={12} style={{ width: '100%' }}>
             <Alert
               type="error"
               showIcon
-              message="该操作不可恢复"
+              title="该操作不可恢复"
               description={dangerOperation.description}
             />
+            {dangerOperation.key === 'audit-tasks' && dangerImpact?.taskCount != null && (
+              <Paragraph style={{ marginBottom: 0 }}>
+                当前共有 <Text strong>{dangerImpact.taskCount}</Text> 条扫描任务，将连同阶段事件与关联漏洞数据一起清除。
+              </Paragraph>
+            )}
+            {dangerOperation.key === 'audit-tasks' && (dangerImpact?.runningCount ?? 0) > 0 && (
+              <Alert
+                type="warning"
+                showIcon
+                title={`其中 ${dangerImpact?.runningCount} 个任务正在运行`}
+                description="清除会直接中断这些任务；如非紧急，建议等待运行结束后再清除。"
+              />
+            )}
             <div>
               <Paragraph style={{ marginBottom: 8 }}>
                 请输入 <Text code>{dangerOperation.confirmText}</Text> 以确认执行。

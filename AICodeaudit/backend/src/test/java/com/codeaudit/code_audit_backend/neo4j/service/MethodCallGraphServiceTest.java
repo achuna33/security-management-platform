@@ -5,6 +5,7 @@ import com.codeaudit.code_audit_backend.config.ReflectionCallGraphSettings;
 import com.codeaudit.code_audit_backend.utils.MethodCallGraphGenerator;
 import com.codeaudit.code_audit_backend.utils.callgraph.AstInstructionMethodCallGraphGenerator;
 import com.codeaudit.code_audit_backend.utils.callgraph.ReflectionCallGraphEnhancer;
+import com.codeaudit.code_audit_backend.utils.callgraph.ThreePassPreScan;
 import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
@@ -84,7 +85,7 @@ class MethodCallGraphServiceTest {
                     + "public class CommandExecutor {\n"
                     + "    public void run(String cmd) { Runtime.getRuntime().exec(cmd); }\n"
                     + "}\n";
-            MethodCallGraphGenerator prescan = new MethodCallGraphGenerator();
+            MethodCallGraphGenerator prescan = new ThreePassPreScan();
             prescan.preScanDeclarations(targetSource.getBytes(StandardCharsets.UTF_8), targetClass);
             AstInstructionMethodCallGraphGenerator generator =
                     new AstInstructionMethodCallGraphGenerator(prescan.getGlobalDeclarationIndex());

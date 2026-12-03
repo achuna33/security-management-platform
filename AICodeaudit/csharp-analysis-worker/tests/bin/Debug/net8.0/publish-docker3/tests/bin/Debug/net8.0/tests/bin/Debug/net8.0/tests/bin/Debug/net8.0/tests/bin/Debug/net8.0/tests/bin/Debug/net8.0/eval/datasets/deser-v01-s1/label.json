@@ -1,9 +1,0 @@
-{
-  "sampleId": "deser-v01-s1",
-  "countsTowardMetrics": true,
-  "category": "deser",
-  "vulnerable": true,
-  "expectedRule": "csharp-insecure-deserialization",
-  "expectedFinding": "csharp-insecure-deserialization",
-  "generatedBy": "csharp-generate-datasets@v1"
-}

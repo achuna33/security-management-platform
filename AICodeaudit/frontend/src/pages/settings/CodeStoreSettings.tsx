@@ -12,6 +12,7 @@ import {
 } from 'antd';
 import { DatabaseOutlined, ReloadOutlined, SaveOutlined } from '@ant-design/icons';
 import HoverExpandAlert from '../../components/HoverExpandAlert';
+import { isMaskedValue } from '../../constants/sensitiveValue';
 import { get, put } from '../../utils/api';
 import { useThemeTokens } from '../../hooks/useThemeTokens';
 import { toastSettingsError, toastSettingsSuccess } from '../../utils/settingsUsage';
@@ -73,16 +74,25 @@ const CodeStoreSettingsPanel: React.FC = () => {
   const [saving, setSaving] = useState(false);
   const [probe, setProbe] = useState<BlobProbe | null>(null);
   const [effectiveEndpoint, setEffectiveEndpoint] = useState<string>('');
+  // SecretKey 不回显（TODO-241 / OPS-28）：读到占位符即视为已配置，表单留空 = 保持原值
+  const [secretConfigured, setSecretConfigured] = useState(false);
   const tokens = useThemeTokens();
 
   const loadSettings = useCallback(async () => {
     setLoading(true);
+    setSecretConfigured(false);
     try {
       const values: CodeStoreFormValues = { ...DEFAULTS };
       await Promise.all(
         (Object.keys(SETTING_KEYS) as Array<keyof typeof SETTING_KEYS>).map(async (field) => {
           const row = await get<SettingRow>(`/api/system-settings/key/${SETTING_KEYS[field]}`);
           const value = row?.settingValue?.trim();
+          if (isMaskedValue(value)) {
+            if (field === 'secretKey') {
+              setSecretConfigured(true);
+            }
+            return;
+          }
           if (value) {
             (values as unknown as Record<string, string>)[field] = value;
           }
@@ -137,13 +147,15 @@ const CodeStoreSettingsPanel: React.FC = () => {
           toastSettingsSuccess('code-store', 'save', '已保存');
         }
         void loadProbe();
+        // 重新读取：新保存的 SecretKey 回到「已配置、不回显」状态
+        void loadSettings();
       } catch (error) {
         toastSettingsError('code-store', 'save', '保存失败,请检查后端服务状态');
       } finally {
         setSaving(false);
       }
     },
-    [loadProbe],
+    [loadProbe, loadSettings],
   );
 
   return (
@@ -248,9 +260,13 @@ const CodeStoreSettingsPanel: React.FC = () => {
                 <Form.Item
                   name="secretKey"
                   label="SecretKey(SigV4 签名)"
-                  rules={[{ required: true, message: '私有桶需要 SecretKey' }]}
+                  extra={secretConfigured ? '已配置。出于安全考虑不回显，留空保持不变；输入新值即替换' : undefined}
+                  rules={[{ required: !secretConfigured, message: '私有桶需要 SecretKey' }]}
                 >
-                  <Input.Password placeholder="••••••" autoComplete="new-password" />
+                  <Input.Password
+                    placeholder={secretConfigured ? '已配置，留空保持不变' : '••••••'}
+                    autoComplete="new-password"
+                  />
                 </Form.Item>
               </>
             ) : (

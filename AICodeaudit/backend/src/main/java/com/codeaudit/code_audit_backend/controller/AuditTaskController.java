@@ -9,6 +9,7 @@ import com.codeaudit.code_audit_backend.dto.WorkerLogViewDTO;
 import com.codeaudit.code_audit_backend.scan.ScanArtifactIngestService;
 import com.codeaudit.code_audit_backend.scan.incremental.IncrementalScanRuntimeMetrics;
 import com.codeaudit.code_audit_backend.service.AuditTaskService;
+import com.codeaudit.code_audit_backend.model.AuditTask;
 import com.codeaudit.code_audit_backend.utils.LogUtils;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
@@ -76,6 +77,26 @@ public class AuditTaskController {
     }
 
     /**
+     * 没有 worker 日志时的解释（TODO-241 / OPS-05）：按任务最近活动时间区分「已过保留期被清理」与
+     * 「本来就没产生日志」，并说明哪些引擎会回传日志、保留期怎么调——此前统一一句「可能未接入，或已清理」，
+     * 运维人员无从判断该查哪一头。
+     */
+    static String missingLogReason(AuditTask task, WorkerLogStore store) {
+        if (task == null || store == null) {
+            return "该任务无 worker 日志：引擎可能未接入日志回传，或日志已按保留期清理";
+        }
+        if (store.isBeyondRetention(task.getEndTime() != null ? task.getEndTime() : task.getLastHeartbeatAt())) {
+            return "该任务的 worker 日志已超过保留期（" + store.getRetentionDays()
+                    + " 天）并被清理。需要留存更久，请调大配置 app.worker-log.retention-days。";
+        }
+        // 部署复测时核对写日志的调用点：内置引擎不经过 worker；AI 巡检、各语言深度分析 worker、漏洞情报
+        // 都会写（HTTP 拉取结果或通道失败原因）。早先写成「只有 AI 巡检 / JAVA_DEEP / NODE 会写」以偏概全，已更正。
+        return "该任务没有留下 worker 日志（引擎：" + (task.getEngine() == null ? "未知" : task.getEngine())
+                + "）。内置引擎（如 INTERNAL）不经过 worker，不产生 worker 日志；"
+                + "经 worker 执行的引擎（AI 巡检、各语言深度分析 worker 等）才会写入。";
+    }
+
+    /**
      * 任务维度 worker 日志（通道契约读取端）。权限与任务查看一致（/api/audit-tasks/**
      * 认证即达），敏感内容读取写一行操作审计（安全设计 B1/读审计）。
      */
@@ -83,13 +104,12 @@ public class AuditTaskController {
     public ResponseEntity<WorkerLogViewDTO> getWorkerLogs(
             @PathVariable Long id,
             @RequestParam(defaultValue = "500") Integer tail) {
-        auditTaskService.getAuditTaskEntityById(id);
+        AuditTask task = auditTaskService.getAuditTaskEntityById(id);
         Optional<WorkerLogStore.WorkerLogView> view =
                 workerLogStore.read(WorkerLogStore.OWNER_TASK, String.valueOf(id), tail);
         WorkerLogViewDTO dto = view
                 .map(v -> WorkerLogViewDTO.ok(id, v.getContent(), v.isTruncated(), v.getLineCount()))
-                .orElseGet(() -> WorkerLogViewDTO.unavailable(id,
-                        "该任务无 worker 日志：引擎可能未接入日志通道，或已按保留期清理"));
+                .orElseGet(() -> WorkerLogViewDTO.unavailable(id, missingLogReason(task, workerLogStore)));
         LogUtils.logAudit("AUDIT_TASK_WORKER_LOG_VIEW",
                 "taskId=" + id + " available=" + dto.isAvailable() + " truncated=" + dto.isTruncated());
         return ResponseEntity.ok(dto);
@@ -142,7 +162,8 @@ public class AuditTaskController {
         // 外部完成回调路径与 AuditTaskProcessor 的成功收尾对齐：补发扫描成功事件，
         // 否则经此路径完成的任务无法触发扫描后自动 AI 审计等监听逻辑。
         // 发布器自身吞异常，不影响完成主流程；进程内处理路径不会重复走这里。
-        scanTaskEventPublisher.taskSucceeded(id, completedTask != null ? completedTask.getProjectId() : null);
+        scanTaskEventPublisher.taskSucceeded(id, completedTask != null ? completedTask.getProjectId() : null,
+                completedTask != null ? completedTask.getTriggerSource() : null);
         return ResponseEntity.ok(completedTask);
     }
 

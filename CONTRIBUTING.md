@@ -35,7 +35,7 @@
 2. **版本载体**：**月度集成分支 `monthly/YYYY.MM`** 滚动承载当月全部工作
    （TODO-104 起），月末在其顶端打 tag `vYYYY.MM` 并创建下月分支接续；
    GitHub Release 基于 tag 创建。短命任务分支照旧按任务开合。
-3. **工程版本基线**：Maven `YYYY.MM-SNAPSHOT`（当前 `2026.10-SNAPSHOT`，
+3. **工程版本基线**：Maven `YYYY.MM-SNAPSHOT`（当前 `2026.11-SNAPSHOT`，
    涉及全部模块 pom、`AICodeaudit/Dockerfile.local-test`、
    `AICodeaudit/scripts/remote-redeploy.sh` 中的 jar 名）；前端
    `package.json` 为 `YYYY.MM.0`。随月度切换统一升位，禁止散点手改。
@@ -46,6 +46,11 @@
    scripts/release-monthly.sh --bump-only # 仅开启下月基线（月初补开新版用）
    ```
    脚本要求工作区干净；网络走备用通道时可 `PUSH_REMOTE=<完整 ssh URL>` 覆盖。
+   打 tag 前校验 HEAD 已推送且 CI 已通过（`--skip-ci-check` 可跳过）。推送 tag 会触发
+   `release.yml`：构建「后端程序」与「引擎程序」两组安装包并创建 GitHub Release，两组
+   **同版本号配套**。首次验证或重大变更后先用预发布标签干跑（如 `v2026.11-rc.1`），
+   工作流只生成草稿 Release，核对无误后再打正式标签。
+   设计与流水线详见 `AICodeaudit/docs/github-releases-design.md`。
 5. **CHANGELOG**：根目录 `CHANGELOG.md` 按版本倒序维护，条目写「用户可感知
    的变化」，开发细节留在 `TODO.md` 台账；当月小节平时随手补充，发布时由
    脚本把「（进行中）」定稿为发布日期。

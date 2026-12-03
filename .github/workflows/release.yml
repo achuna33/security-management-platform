@@ -1,4 +1,17 @@
-# 推送 tag v* 时构建 native / docker 安装包并上传到 GitHub Release
+# 推送 tag v* 时构建「后端程序 + 引擎程序」安装包与镜像，上传到 GitHub Release。
+#
+# 结构（TODO-236）：
+#   build-engines  用宿主机工具链（JDK 17 / Go / Node / PHP / .NET）产出引擎分发包与引擎 Docker 安装包
+#   release        构建后端与前端 → 后端安装包 → 全部镜像 → 上传 Release
+#
+# 为什么只有两个 job、镜像放在 release job 内构建：
+#   私有仓库（GitHub Free）Actions 存储额度仅 500MB，约 2GB 的镜像 tar.gz 不能经
+#   upload-artifact 在 job 间中转；只有约 100MB 的引擎包走 artifact（保留 1 天）。
+#
+# 发布规则：
+#   - 资产从同一目录 dist/release/ 取出，fail_on_unmatched_files 防止「Release 建了但没有附件」
+#   - 标签含 -rc 时落为草稿（draft），人工核对附件后再发布；正式标签直接发布
+#   - 发布说明由 scripts/render-release-notes.sh 从 CHANGELOG.md 对应小节生成
 name: Release
 
 on:
@@ -9,13 +22,99 @@ on:
 permissions:
   contents: write
 
+# 同一标签只跑一次发布
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
-  build-and-release:
+  build-engines:
+    name: Build engine bundles
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
+      # 引擎分发包用宿主机工具链构建（与 docker save 出的引擎镜像来自同一提交）：
+      # java-analysis-worker / ai-audit-worker 需 JDK 17，C# 需 .NET 8 SDK
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.22.x'
+
+      - name: Set up .NET SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      # ubuntu runner 自带 PHP CLI，但不含 composer
+      - name: Install composer
+        run: |
+          php --version | head -n 1
+          curl -fsSL https://getcomposer.org/installer | php -- --install-dir=/usr/local/bin --filename=composer
+          composer --version
+
+      - name: Resolve version
+        id: ver
+        run: |
+          TAG="${GITHUB_REF_NAME#v}"
+          echo "version=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "Release version: ${TAG}"
+
+      # STRICT=1：八个引擎任一产物缺失即失败（不允许静默跳过）
+      - name: Build and pack engine-dist (all engines, strict)
+        working-directory: AICodeaudit
+        env:
+          RELEASE_VERSION: ${{ steps.ver.outputs.version }}
+          ENGINE_DIST_VERSION: ${{ steps.ver.outputs.version }}
+          STRICT: '1'
+        run: sh scripts/pack-engine-dist.sh
+
+      - name: Pack engine bundles
+        working-directory: AICodeaudit
+        env:
+          RELEASE_VERSION: ${{ steps.ver.outputs.version }}
+        run: sh scripts/pack-engines-release.sh
+
+      - name: Upload engine bundles
+        uses: actions/upload-artifact@v4
+        with:
+          name: engine-bundles
+          retention-days: 1
+          if-no-files-found: error
+          path: |
+            AICodeaudit/Releases/dist/aicodeaudit-engines-docker-*.tar.gz
+            AICodeaudit/Releases/dist/aicodeaudit-engines-docker-*.tar.gz.sha256
+            AICodeaudit/Releases/dist/aicodeaudit-engines-dist-*.tar.gz
+            AICodeaudit/Releases/dist/aicodeaudit-engines-dist-*.tar.gz.sha256
+
+  release:
+    name: Build backend, images and publish
+    needs: build-engines
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      RELEASE_VERSION: ${{ needs.build-engines.outputs.version }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # 平台后端与漏洞运营后端都是 JDK 8 + Spring Boot 2.7
       - name: Set up JDK 8
         uses: actions/setup-java@v4
         with:
@@ -28,66 +127,77 @@ jobs:
         with:
           node-version: '20'
           cache: npm
-          cache-dependency-path: AICodeaudit/frontend/package-lock.json
+          cache-dependency-path: |
+            AICodeaudit/frontend/package-lock.json
+            code-audit-report-system/frontend/package-lock.json
 
-      - name: Resolve version
-        id: ver
-        run: |
-          TAG="${GITHUB_REF_NAME#v}"
-          echo "version=${TAG}" >> "$GITHUB_OUTPUT"
-          echo "Release version: ${TAG}"
+      - name: Download engine bundles
+        uses: actions/download-artifact@v4
+        with:
+          name: engine-bundles
+          path: dist/engine-bundles
 
-      - name: Pack native edition
-        env:
-          RELEASE_VERSION: ${{ steps.ver.outputs.version }}
-        run: sh scripts/pack-native-release.sh
+      - name: Resolve pinned MinIO image
+        id: minio
         working-directory: AICodeaudit
+        run: |
+          echo "image=$(sh scripts/resolve-minio-image.sh)" >> "$GITHUB_OUTPUT"
+
+      # 1) 后端程序：native 包（同时完成 后端 + 前端 + 漏洞运营 的构建）与 Docker 安装包
+      - name: Pack native edition (builds backend, frontend and vuln-ops)
+        working-directory: AICodeaudit
+        env:
+          MINIO_IMAGE: ${{ steps.minio.outputs.image }}
+        run: sh scripts/pack-native-release.sh
 
       - name: Pack docker edition
-        env:
-          RELEASE_VERSION: ${{ steps.ver.outputs.version }}
-          SKIP_BUILD: '1'
-        run: sh scripts/pack-docker-release.sh
         working-directory: AICodeaudit
-
-      - name: Generate release notes
         env:
-          VER: ${{ steps.ver.outputs.version }}
-          REPO: ${{ github.repository }}
-          SHA: ${{ github.sha }}
+          SKIP_BUILD: '1'
+          MINIO_IMAGE: ${{ steps.minio.outputs.image }}
+        run: sh scripts/pack-docker-release.sh
+
+      # 2) 镜像：后端镜像包 + 引擎镜像包（docker save | gzip，在本 job 内直接上传，不经 artifact）
+      - name: Build and export images
+        working-directory: AICodeaudit
+        env:
+          MINIO_IMAGE: ${{ steps.minio.outputs.image }}
+        run: bash scripts/pack-images-release.sh
+
+      # 3) 汇总到同一目录：上传步骤只认 dist/release/，杜绝路径错配
+      - name: Collect release files
         run: |
-          {
-            echo "## AICodeaudit v${VER}"
-            echo ""
-            echo "### 安装包"
-            echo ""
-            echo "| 类型 | 文件 | 说明 |"
-            echo "|------|------|------|"
-            echo "| **非 Docker** | \`aicodeaudit-native-${VER}.tar.gz\` | JAR + 前端静态资源 |"
-            echo "| **Docker** | \`aicodeaudit-docker-${VER}.tar.gz\` | 预构建 JAR + 前端静态 + install.sh |"
-            echo "| 仅后端 | \`aicodeaudit-backend-${VER}.jar\` | 可选 |"
-            echo ""
-            echo "**Docker**：解压 → \`cp .env.example .env\` → \`./install.sh\`"
-            echo ""
-            echo "**非 Docker**：解压 → 见 \`INSTALL.md\`"
-            echo ""
-            echo "文档: https://github.com/${REPO}/blob/v${VER}/docs/installation.md"
-            echo ""
-            echo "Commit: \`${SHA}\`"
-          } > release-notes.md
+          set -eu
+          mkdir -p dist/release
+          cp AICodeaudit/Releases/dist/aicodeaudit-*.tar.gz \
+             AICodeaudit/Releases/dist/aicodeaudit-*.tar.gz.sha256 \
+             AICodeaudit/Releases/dist/aicodeaudit-backend-*.jar \
+             AICodeaudit/Releases/dist/aicodeaudit-backend-*.jar.sha256 \
+             dist/release/
+          cp dist/engine-bundles/* dist/release/
+          cd dist/release
+          sha256sum aicodeaudit-*.tar.gz aicodeaudit-backend-*.jar > SHA256SUMS
+          ls -lh
+
+      - name: Render release notes
+        working-directory: AICodeaudit
+        run: |
+          sh scripts/render-release-notes.sh "${RELEASE_VERSION}" > ../dist/release-notes.md
+          cat ../dist/release-notes.md | head -n 40
 
       - name: Upload to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.ref_name }}
-          name: AICodeaudit v${{ steps.ver.outputs.version }}
-          body_path: release-notes.md
+          name: AICodeaudit v${{ env.RELEASE_VERSION }}
+          body_path: dist/release-notes.md
           files: |
-            Releases/dist/aicodeaudit-native-${{ steps.ver.outputs.version }}.tar.gz
-            Releases/dist/aicodeaudit-native-${{ steps.ver.outputs.version }}.tar.gz.sha256
-            Releases/dist/aicodeaudit-docker-${{ steps.ver.outputs.version }}.tar.gz
-            Releases/dist/aicodeaudit-docker-${{ steps.ver.outputs.version }}.tar.gz.sha256
-            Releases/dist/aicodeaudit-backend-${{ steps.ver.outputs.version }}.jar
-            Releases/dist/aicodeaudit-backend-${{ steps.ver.outputs.version }}.jar.sha256
-          draft: false
+            dist/release/aicodeaudit-*.tar.gz
+            dist/release/aicodeaudit-*.tar.gz.sha256
+            dist/release/aicodeaudit-backend-*.jar
+            dist/release/aicodeaudit-backend-*.jar.sha256
+            dist/release/SHA256SUMS
+          fail_on_unmatched_files: true
+          # 预发布标签先落草稿，人工核对附件后再发布
+          draft: ${{ contains(github.ref_name, '-rc') }}
           prerelease: ${{ contains(github.ref_name, '-rc') || contains(github.ref_name, '-beta') }}

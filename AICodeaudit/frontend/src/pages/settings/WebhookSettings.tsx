@@ -29,12 +29,13 @@ import {
 import HoverExpandAlert from '../../components/HoverExpandAlert';
 import { del, get, post, put } from '../../utils/api';
 import {
-  WEBHOOK_EVENT_OPTIONS,
+  WEBHOOK_SYSTEM_EVENT_OPTIONS,
   type WebhookDeliveryRow,
   type WebhookEndpointRow,
-  type WebhookEventType,
+  type WebhookSystemEventType,
 } from '../../constants/webhookEvents';
 import { useThemeTokens } from '../../hooks/useThemeTokens';
+import { webhookUrlValidator } from '../../utils/webhookUrl';
 
 const { Text, Paragraph } = Typography;
 
@@ -115,14 +116,26 @@ const WebhookSettings: React.FC = () => {
     }
   };
 
-  const handleDelete = async (id: number) => {
-    try {
-      await del(`/api/webhooks/endpoints/${id}`);
-      message.success('已删除');
-      loadData();
-    } catch (err) {
-      message.error(err instanceof Error ? err.message : '删除失败');
-    }
+  /** TODO-241（运维验收 OPS-27）：删除端点先确认，并说明删的是哪一个、有什么影响；取消按钮持焦点，回车不会误删。 */
+  const handleDelete = (row: WebhookEndpointRow) => {
+    Modal.confirm({
+      title: '删除 Webhook 端点',
+      content: `将删除端点「${row.name}」（${row.url}）及其 ${row.events?.length ?? 0} 个订阅事件。删除后这些事件不再推送到该地址，且无法恢复。`,
+      okText: '删除',
+      okButtonProps: { danger: true, autoFocus: false },
+      cancelText: '取消',
+      cancelButtonProps: { autoFocus: true },
+      maskClosable: false,
+      onOk: async () => {
+        try {
+          await del(`/api/webhooks/endpoints/${row.id}`);
+          message.success('已删除');
+          loadData();
+        } catch (err) {
+          message.error(err instanceof Error ? err.message : '删除失败');
+        }
+      },
+    });
   };
 
   const handleTest = async (id: number) => {
@@ -166,10 +179,10 @@ const WebhookSettings: React.FC = () => {
       title: '订阅事件',
       dataIndex: 'events',
       key: 'events',
-      render: (events: WebhookEventType[]) => (
+      render: (events: WebhookSystemEventType[]) => (
         <Space size={[4, 4]} wrap>
           {events.map((ev) => {
-            const opt = WEBHOOK_EVENT_OPTIONS.find((o) => o.value === ev);
+            const opt = WEBHOOK_SYSTEM_EVENT_OPTIONS.find((o) => o.value === ev);
             return (
               <Tag key={ev} color={opt?.color}>
                 {opt?.label ?? ev}
@@ -205,7 +218,7 @@ const WebhookSettings: React.FC = () => {
           <Button type="link" size="small" icon={<EditOutlined />} onClick={() => openEdit(row)}>
             编辑
           </Button>
-          <Button type="link" size="small" danger icon={<DeleteOutlined />} onClick={() => handleDelete(row.id)}>
+          <Button type="link" size="small" danger icon={<DeleteOutlined />} onClick={() => handleDelete(row)}>
             删除
           </Button>
         </Space>
@@ -268,7 +281,7 @@ const WebhookSettings: React.FC = () => {
 
       <Card hoverable style={{ borderRadius: 8 }} title={<Text strong>支持的事件类型</Text>}>
         <Descriptions bordered size="small" column={1}>
-          {WEBHOOK_EVENT_OPTIONS.map((ev) => (
+          {WEBHOOK_SYSTEM_EVENT_OPTIONS.map((ev) => (
             <Descriptions.Item key={ev.value} label={<Tag color={ev.color}>{ev.label}</Tag>}>
               <Space direction="vertical" size={0}>
                 <Text code style={{ fontSize: 12 }}>{ev.value}</Text>
@@ -307,8 +320,9 @@ const WebhookSettings: React.FC = () => {
           <Form.Item label="显示名称" name="name" rules={[{ required: true, message: '请输入名称' }]}>
             <Input placeholder="例如：生产环境-企业微信" />
           </Form.Item>
-          <Form.Item label="回调 URL" name="url" rules={[{ required: true, message: '请输入 URL' }, { type: 'url', message: '请输入有效的 HTTP(S) 地址' }]}>
-            <Input placeholder="https://your-service.com/webhook" prefix={<ApiOutlined />} />
+          <Form.Item label="回调 URL" name="url" rules={[{ required: true, message: '请输入 URL' }, { validator: webhookUrlValidator }]}
+            extra="须为完整的 http(s):// 地址；支持内网 IP 与任意端口，公网地址建议使用 https。">
+            <Input placeholder="https://your-service.com/webhook 或 http://10.0.0.8:9000/hook" prefix={<ApiOutlined />} />
           </Form.Item>
           <Form.Item label="签名密钥（可选）" name="secret" extra="用于校验请求来源，留空则自动生成">
             <Input.Password placeholder="whsec_..." />
@@ -319,7 +333,7 @@ const WebhookSettings: React.FC = () => {
           <Form.Item label="订阅事件" name="events" rules={[{ required: true, message: '请至少选择一项事件' }]}>
             <Checkbox.Group style={{ width: '100%' }}>
               <Row>
-                {WEBHOOK_EVENT_OPTIONS.map((ev) => (
+                {WEBHOOK_SYSTEM_EVENT_OPTIONS.map((ev) => (
                   <Col span={24} key={ev.value} style={{ marginBottom: 8 }}>
                     <Checkbox value={ev.value}>
                       <Text>{ev.label}</Text>

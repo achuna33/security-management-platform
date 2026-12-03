@@ -1,0 +1,6 @@
+{
+  "status": "risk_accepted",
+  "remark": "内部接口，网关侧已限制来源",
+  "resolutionType": "risk_accepted",
+  "statusExpiresAt": "2027-03-31"
+}

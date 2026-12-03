@@ -2,7 +2,7 @@
 
 ## 项目概述
 
-本项目是一个代码审计后端系统，提供代码仓库管理、项目管理、代码审计、漏洞检测等功能。系统支持Git仓库拉取、源码和字节码分析、漏洞扫描等核心功能。
+本项目是一个代码审计后端系统，提供项目管理、代码审计、漏洞检测等功能。系统支持Git仓库拉取、源码和字节码分析、漏洞扫描等核心功能。
 
 ## 技术栈
 
@@ -41,27 +41,22 @@ backend/
 
 ## 核心功能
 
-1. **代码仓库管理**
-   - Git仓库拉取和管理
-   - 分支管理和切换
-   - 仓库文件浏览
-
-2. **项目管理**
+1. **项目管理**
    - 项目创建和配置
    - 项目状态管理
    - 项目版本控制
 
-3. **代码审计**
+2. **代码审计**
    - 源码分析
    - 字节码分析
    - 漏洞检测
 
-4. **安全扫描**
+3. **安全扫描**
    - CodeQL扫描
    - 自定义规则扫描
    - 扫描结果管理
 
-5. **用户管理**
+4. **用户管理**
    - 用户认证和授权
    - 角色管理
 
@@ -118,10 +113,7 @@ spring.neo4j.authentication.password=your_neo4j_password
 
 ### 环境变量配置
 
-系统支持通过 `env_variables` 表配置环境变量，主要包括：
-
-- `Branches_Overtime`：Git分支缓存过期时间（秒）
-- 其他系统配置参数
+系统支持通过 `env_variables` 表配置环境变量，内置默认值由 `DataInitializer` 启动时播种（如 `Audit_prompt`、`JavaSource_graph`、`Print_Graph_Log`）。
 
 ## API文档
 
@@ -129,12 +121,7 @@ spring.neo4j.authentication.password=your_neo4j_password
 
 | 端点 | 方法 | 描述 |
 |------|------|------|
-| `/api/repositories` | GET | 获取所有代码仓库 |
-| `/api/repositories` | POST | 创建新代码仓库 |
-| `/api/repositories/{id}` | GET | 获取单个代码仓库详情 |
-| `/api/repositories/{id}` | PUT | 更新代码仓库信息 |
-| `/api/repositories/{id}` | DELETE | 删除代码仓库 |
-| `/api/git/branches` | GET | 获取Git分支列表 |
+| `/api/git/branches` | GET | 获取Git远程分支列表（项目配置代码来源用） |
 | `/api/projects` | GET | 获取所有项目 |
 | `/api/projects` | POST | 创建新项目 |
 | `/api/projects/{id}` | GET | 获取单个项目详情 |
@@ -151,7 +138,6 @@ spring.neo4j.authentication.password=your_neo4j_password
 2. **ProjectService**：管理项目的创建、配置和状态
 3. **AuditTaskService**：管理审计任务的执行和结果
 4. **VulnerabilityService**：管理漏洞的检测和处理
-5. **GitBranchCacheService**：缓存Git分支信息，提高性能
 
 ## 安全注意事项
 

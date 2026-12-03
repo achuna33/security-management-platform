@@ -6,7 +6,7 @@ import type { PatrolJobBrief } from './types';
 
 /**
  * 双轨摘要带（呈现设计 §8.2c）——AI 审计工作台顶部：
- * 轨道① 命中缺陷审计（SAST 候选 → 三态）｜ 轨道② 入口巡检（入口 → 三态）。
+ * 轨道① 命中漏洞审计（SAST 候选 → 三态）｜ 轨道② 入口巡检（入口 → 三态）。
  * 轨道①三态来自批次 resultSummary（PR-H1 起随批落库；旧批次降级显示 处理/总数）。
  */
 
@@ -76,14 +76,14 @@ const DualTrackSummaryStrip: React.FC<Props> = ({ projectId }) => {
     >
       <div style={{ flex: '1 1 320px', display: 'flex', gap: 10, alignItems: 'center', padding: '7px 13px', minWidth: 0 }}>
         <Tag style={{ marginInlineEnd: 0, borderRadius: 6 }}>①</Tag>
-        <span style={{ fontSize: 13, fontWeight: 500 }}>命中缺陷审计</span>
+        <span style={{ fontSize: 13, fontWeight: 500 }}>命中漏洞审计</span>
         <Typography.Text type="secondary" style={{ fontSize: 12 }}>
           {hasT1
             ? [
-              t1.total != null ? `候选 ${t1.total}` : null,
+              t1.total != null ? `引擎报出 ${t1.total}` : null,
               t1.processed != null ? `处理 ${t1.processed}` : null,
               t1.confirmed != null ? `确认 ${t1.confirmed}` : null,
-              t1.review != null ? `复核 ${t1.review}` : null,
+              t1.review != null ? `需人工复核 ${t1.review}` : null,
               t1.falsePositive != null ? `误报 ${t1.falsePositive}` : null,
             ].filter(Boolean).join(' · ')
             : '尚未发起'}
@@ -97,8 +97,8 @@ const DualTrackSummaryStrip: React.FC<Props> = ({ projectId }) => {
             ? [
               t2.totalCount != null ? `入口 ${t2.totalCount}` : null,
               t2.confirmedCount != null ? `确认 ${t2.confirmedCount}` : null,
-              t2.reviewCount != null ? `复核 ${t2.reviewCount}` : null,
-              t2.rejectedCount != null ? `safe ${t2.rejectedCount}` : null,
+              t2.reviewCount != null ? `需人工复核 ${t2.reviewCount}` : null,
+              t2.rejectedCount != null ? `控制完备 ${t2.rejectedCount}` : null,
               `批次 #${t2.jobId}${t2.status ? ` · ${t2.status}` : ''}`,
             ].filter(Boolean).join(' · ')
             : '尚未发起'}

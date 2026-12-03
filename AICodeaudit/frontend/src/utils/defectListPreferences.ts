@@ -74,7 +74,7 @@ export const DEFECT_QUICK_FILTER_OPTIONS: Array<{
   label: string;
 }> = [
   { key: 'high-pending', label: '高危待处理' },
-  { key: 'unaudited', label: '未 AI 审查' },
+  { key: 'unaudited', label: '未审计' },
   { key: 'taint-hit', label: '污点命中' },
   { key: 'ai-pending', label: 'AI 确认漏洞待处理' },
   { key: 'suggestion-mismatch', label: '建议状态待确认' },
@@ -96,7 +96,7 @@ const PREFERENCE_STORAGE_VERSION = 2;
 
 type HiddenPreferencePayload = {
   version: number;
-  hidden: unknown;
+  hidden: unknown[];
 };
 
 const isHiddenPreferencePayload = (value: unknown): value is HiddenPreferencePayload =>

@@ -262,7 +262,7 @@ public class IncrementalScanResultMerger {
         copy.setAiAuditModelRag(baseline.getAiAuditModelRag());
         copy.setAiAuditModelRagProvider(baseline.getAiAuditModelRagProvider());
         copy.setFindingId(baseline.getFindingId());
-        copy.setDiffStatus("unchanged");
+        // diffStatus 留空：结转行尚未针对本任务做过台账关联，由关联步骤首次处理时写入
         return copy;
     }
 
@@ -293,7 +293,6 @@ public class IncrementalScanResultMerger {
         copy.setAiAuditConclusion(baseline.getAiAuditConclusion());
         copy.setDetectedTime(detectedAt);
         copy.setFindingId(baseline.getFindingId());
-        copy.setDiffStatus("unchanged");
         return copy;
     }
 

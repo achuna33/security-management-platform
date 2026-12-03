@@ -42,7 +42,14 @@ import { useNavigate } from 'react-router-dom';
 import { get, post, put, del, patch, postForm, getToken } from '../utils/api';
 import { usePageStyles } from '../hooks/usePageStyles';
 import { useThemeTokens } from '../hooks/useThemeTokens';
-import { ENGINE_AI_MEM, normalizeEngineLabel } from '../utils/analysisEngine';
+import {
+  ENGINE_AI_MEM,
+  engineUnavailableReason,
+  gateOptionsByCapability,
+  languageUnavailableReason,
+  normalizeEngineLabel,
+} from '../utils/analysisEngine';
+import { useEngineCapabilities } from '../hooks/useEngineCapabilities';
 import AiMemScanStrategyPanel from '../components/AiMemScanStrategyPanel';
 
 const { Title, Text } = Typography;
@@ -290,6 +297,9 @@ const SystemManagement: React.FC = () => {
   const [credentials, setCredentials] = useState<CredentialOption[]>([]);
   const [selectedTemplateId, setSelectedTemplateId] = useState<number | undefined>(undefined);
   const [batchTemplate, setBatchTemplate] = useState<ScanConfigTemplate>(defaultBatchTemplate());
+  // 引擎注册状态门控：批量模板的语言/引擎可选项与引擎注册对齐
+  // （未注册/离线引擎不可新选；可用性查询失败时按状态未知放行，不禁用任何选项）
+  const { capabilities: engineCapabilities } = useEngineCapabilities();
   const [batchSaveTemplate, setBatchSaveTemplate] = useState(false);
   const [batchProjectVersion, setBatchProjectVersion] = useState('batch-git');
   const [batchRevision, setBatchRevision] = useState('latest');
@@ -1077,7 +1087,7 @@ const SystemManagement: React.FC = () => {
     return filteredSystems.slice(start, start + systemPageSize);
   }, [filteredSystems, systemPage, systemPageSize]);
 
-  const batchEngineOptions = batchTemplate.language === 'go'
+  const batchEngineOptionsByLanguage = batchTemplate.language === 'go'
     ? [
         { label: 'Go AST 引擎', value: 'Go高精度引擎' },
         { label: 'AI 巡检引擎', value: 'AI技能引擎' },
@@ -1115,6 +1125,12 @@ const SystemManagement: React.FC = () => {
           { label: 'CodeQL（实验性）', value: 'CodeQL' },
           { label: 'Java 深度引擎', value: 'Java高精度引擎' },
         ];
+  // 引擎下拉按注册状态门控：内置 / CodeQL / AI 巡检引擎不受注册表管辖，保持可选
+  const batchEngineUnavailableReason = engineUnavailableReason(batchTemplate.engine, engineCapabilities);
+  const batchEngineOptions = gateOptionsByCapability(
+    batchEngineOptionsByLanguage,
+    (option) => engineUnavailableReason(option.value, engineCapabilities),
+  );
 
   const toggleSystemSelection = (systemId: number, checked: boolean) => {
     setSelectedSystemIds((prev) => {
@@ -2408,16 +2424,19 @@ const SystemManagement: React.FC = () => {
                               ? 'C/C++内置引擎'
                               : (batchTemplate.engine || '内置引擎'),
                 })}
-                options={[
-                  { label: 'Java 源码', value: 'java源码' },
-                  { label: 'Java 字节码', value: 'java字节码' },
-                  { label: 'Go', value: 'go' },
-                  { label: 'PHP', value: 'php' },
-                  { label: 'JavaScript', value: 'javascript' },
-                  { label: 'C#', value: 'csharp' },
-                  { label: 'Python', value: 'python' },
-                  { label: 'C/C++', value: 'cpp' },
-                ]}
+                options={gateOptionsByCapability(
+                  [
+                    { label: 'Java 源码', value: 'java源码' },
+                    { label: 'Java 字节码', value: 'java字节码' },
+                    { label: 'Go', value: 'go' },
+                    { label: 'PHP', value: 'php' },
+                    { label: 'JavaScript', value: 'javascript' },
+                    { label: 'C#', value: 'csharp' },
+                    { label: 'Python', value: 'python' },
+                    { label: 'C/C++', value: 'cpp' },
+                  ],
+                  (option) => languageUnavailableReason(option.value, engineCapabilities),
+                )}
               />
             </Form.Item>
             <Form.Item label="扫描引擎" required style={{ marginBottom: 12 }}>
@@ -2427,6 +2446,14 @@ const SystemManagement: React.FC = () => {
                 options={batchEngineOptions}
               />
             </Form.Item>
+            {batchEngineUnavailableReason && (
+              <Alert
+                type="warning"
+                showIcon
+                style={{ gridColumn: '1 / -1', marginBottom: 12 }}
+                message={`${batchEngineUnavailableReason}：该引擎当前不可用，批量扫描将降级执行或失败。请在「系统监控 → 扫描引擎」确认引擎已注册并在线。`}
+              />
+            )}
             {normalizeEngineLabel(batchTemplate.engine) === ENGINE_AI_MEM ? (
               <div style={{ gridColumn: '1 / -1' }}>
                 <AiMemScanStrategyPanel compact />

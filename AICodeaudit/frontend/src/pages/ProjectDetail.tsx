@@ -323,7 +323,7 @@ const ProjectDetail: React.FC = () => {
                     <div style={{ marginTop: 4, display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
                       <Tag color="red" style={{ margin: 0 }}>确认 {reportSummary?.header?.confirmed ?? 0}</Tag>
                       <Tag color="green" style={{ margin: 0 }}>误报 {reportSummary?.header?.falsePositive ?? 0}</Tag>
-                      <Tag color="orange" style={{ margin: 0 }}>待人工复核 {reportSummary?.header?.needsReview ?? 0}</Tag>
+                      <Tag color="orange" style={{ margin: 0 }}>需人工复核 {reportSummary?.header?.needsReview ?? 0}</Tag>
                       {reportSummary?.header?.batch?.model && (
                         <Text type="secondary" style={{ fontSize: 12 }}>{reportSummary.header.batch.model}</Text>
                       )}

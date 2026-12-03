@@ -261,7 +261,7 @@ const Profile: React.FC = () => {
               type="info"
               showIcon
               icon={<SafetyOutlined />}
-              message="建议使用含大小写字母、数字和符号的强密码，长度不少于 8 位。"
+              message="密码至少 6 位；建议 8 位以上，并包含大小写字母、数字和符号。"
               style={{ marginBottom: 20 }}
             />
 

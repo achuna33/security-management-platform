@@ -4,6 +4,7 @@
  */
 import { message } from 'antd';
 import type { RuleLanguageCode, UnifiedRuleRow } from '../../types/sastRule';
+import { severityLabel } from '../../utils/severityDisplay';
 
 /** 页面级 message.useMessage 实例类型（子组件经 props 复用同一实例） */
 export type RuleMessageApi = ReturnType<typeof message.useMessage>[0];
@@ -412,12 +413,12 @@ export const seedEngineSourceLabel = (language: string): string => {
   return 'PHP_SAST 引擎种子';
 };
 
-/** 严重级别选项（存储可能大小写不一，比较前先归一化） */
+/** 严重级别选项（存储可能大小写不一，比较前先归一化；label 统一由 severityLabel 产出） */
 export const SEVERITY_LEVELS = [
-  { value: 'CRITICAL', label: '严重', color: 'red' },
-  { value: 'HIGH', label: '高危', color: 'orange' },
-  { value: 'MEDIUM', label: '中危', color: 'yellow' },
-  { value: 'LOW', label: '低危', color: 'blue' },
+  { value: 'CRITICAL', label: severityLabel('CRITICAL'), color: 'red' },
+  { value: 'HIGH', label: severityLabel('HIGH'), color: 'orange' },
+  { value: 'MEDIUM', label: severityLabel('MEDIUM'), color: 'yellow' },
+  { value: 'LOW', label: severityLabel('LOW'), color: 'blue' },
 ] as const;
 
 export const normalizeSeverity = (severity?: string): string => String(severity || '').toUpperCase();

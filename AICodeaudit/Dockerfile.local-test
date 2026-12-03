@@ -13,7 +13,7 @@ RUN env -u http_proxy -u https_proxy -u HTTP_PROXY -u HTTPS_PROXY -u no_proxy -u
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends git python3 \
     && rm -rf /var/lib/apt/lists/*'
 
-COPY backend/target/code-audit-backend-2026.10-SNAPSHOT.jar /app/app.jar
+COPY backend/target/code-audit-backend-2026.11-SNAPSHOT.jar /app/app.jar
 
 # 基础镜像固化了指向本机 127.0.0.1:7891 的 HTTP(S)_PROXY；代理未开时容器内
 # git 的 HTTP(S) 出网全部 Connection refused（拉分支/克隆必挂）。覆盖为空串

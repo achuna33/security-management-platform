@@ -1,6 +1,6 @@
 #!/bin/sh
 set -eu
-cp -f /root/code-audit-backend-2026.10-SNAPSHOT.jar /opt/aicodeaudit/artifacts/backend/code-audit-backend.jar
+cp -f /root/code-audit-backend-2026.11-SNAPSHOT.jar /opt/aicodeaudit/artifacts/backend/code-audit-backend.jar
 rm -rf /opt/aicodeaudit/artifacts/frontend/*
 tar xzf /root/frontend-dist.tar.gz -C /opt/aicodeaudit/artifacts/frontend
 cd /opt/aicodeaudit

@@ -166,6 +166,21 @@
 全局。kill switch 为单点强制层，位于 IncrementalScanPlanner 所有增量逻辑之前，
 回退原因落 plan.reason（含 "kill switch" 标识，供基线对拍区分显式 full 请求）。
 
+## 6b. 漏洞台账生命周期（TODO-235，`finding.*`，FindingRegistryProperties）与结果体验重做（TODO-238）
+
+| 开关 | 类型 | 默认值 | 灰度范围 | 配置入口 | 引入 | 负责人 | 退役条件 | 最晚收敛 |
+|---|---|---|---|---|---|---|---|---|
+| `finding.lifecycle-guards-enabled` | kill switch（缺席推断前的可比性守卫：本次须为分支/引擎族内最新的正式扫描、扫描范围指纹与上一可比任务一致、制品不同；关闭=回到只看引擎/分支/完整性的口径。再现重开不受影响） | `true` | 全局 | properties | TODO-235 台账生命周期闭环 | ZCode | 守卫在真实流量上验证一个版本周期、无误伤后视为终态；异常时可单键回到旧口径 | 不退役（常驻回退保险） |
+| `finding.auto-verify-strong-evidence` | 增强（缺席且证据强——落点文件已删除/依赖包已移除——直接确认为 fixed，不进人工复核；其余证据仍走 auto-close-review-required / auto-verify-fixed-after-absent-scans） | `true` | 全局 | properties | TODO-235 台账生命周期闭环 | ZCode | 强证据自动确认经人工抽检核对无偏差后视为终态 | 待定 |
+| `finding.risk-acceptance-default-days` | 参数（结果体验重做 §8.1 Q4：风险接受默认到期天数。只随 `GET …/ops-metrics` 的 `policy.riskAcceptanceDefaultDays` 下发给前端做到期日默认值，后端不据此代填到期时间——到期时间只存用户提交的值，未填的风险接受永不到期） | `90` | 全局 | properties（`FINDING_RISKACCEPTANCEDEFAULTDAYS`） | 漏洞结果体验重做（TODO-238） | ZCode | 不适用（参数非灰度） | — |
+| `finding.risk-acceptance-expire-cron` | 定时任务 cron（风险接受到期重开 `FindingRiskAcceptanceExpiryScheduler`：每天把 `status=risk_accepted` 且 `statusExpiresAt < now` 的台账经标准状态流转重开为 open——流水 `status_change`、备注「风险接受已到期」、清空 resolutionType、发布 finding.status_changed。默认 03:30，早于 08:00 的 SLA 逾期扫描。只重开风险接受；`ignored` 的到期只存储不重开。**置 `-` 即停用**（Spring CRON_DISABLED）） | `0 30 3 * * ?` | 全局 | properties（`FINDING_RISKACCEPTANCEEXPIRECRON`） | 漏洞结果体验重做（TODO-238） | ZCode | 不适用（定时任务非灰度；回填过一次存量到期条目后可评估收敛到 SLA 扫描同一任务） | — |
+| `finding.server-authorization-enabled` | kill switch（台账处置写接口的服务端权限校验 `FindingAuthorization`：状态/严重度/指派/评论/批量/采纳建议/复核/不认同 AI/提交复测与 `PUT\|PATCH /api/vulnerabilities/{id}/status` 要求 `ROLE_SUPER_ADMIN` 或 `perm:vulnerability:update_status`；`DELETE /api/vulnerabilities/{id}` 要求 `ROLE_SUPER_ADMIN` 或 `perm:vulnerability:delete` 且拒绝已关联台账的行（409）。读接口不受影响。**关闭 = 回到只要求登录的旧行为**，仅作应急回退；关闭后处置写接口对任何登录用户开放，等同 2026-12 之前的状态） | `true` | 全局 | properties（`FINDING_SERVERAUTHORIZATIONENABLED`） | 漏洞结果体验重做（TODO-238，设计文档 §8.2 登记的 P1 缺口） | ZCode | 默认角色权限经一个版本周期核对无「该处置却 403」后视为终态 | 不退役（常驻回退保险） |
+
+存量说明：`FindingRegistryProperties` 的其余布尔项（registry-enabled、merge-on-persist、regression-reopen-on-fixed、
+regression-reopen-false-positive、auto-close-enabled、backfill-on-startup、auto-close-review-required、
+ai-auto-apply-suggestion）早于本台账且未登记，`FeatureFlagsRegistryTest` 也未把该类纳入校验；TODO-235 只登记新增的两项，不扩大范围。
+2026-12 结果体验重做（TODO-238）另行登记 `finding.risk-acceptance-default-days`、`finding.risk-acceptance-expire-cron`、`finding.server-authorization-enabled` 三项。
+
 ## 7. 边界说明（不属于本台账）
 
 - **项目级业务配置**（存数据库项目设置，由 platform-core 管理）：`ai_audit_confidence_threshold`（TODO-008）、

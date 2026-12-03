@@ -1,10 +1,12 @@
 package com.codeaudit.code_audit_backend.service.impl;
 
+import com.codeaudit.code_audit_backend.config.RbacDefaults;
 import com.codeaudit.code_audit_backend.model.MenuEntity;
 import com.codeaudit.code_audit_backend.model.PermissionEntity;
 import com.codeaudit.code_audit_backend.model.RoleEntity;
 import com.codeaudit.code_audit_backend.model.RoleMenuEntity;
 import com.codeaudit.code_audit_backend.model.RolePermissionEntity;
+import com.codeaudit.code_audit_backend.dto.rbac.RbacAuthorizationDTO;
 import com.codeaudit.code_audit_backend.dto.rbac.RoleDTO;
 import com.codeaudit.code_audit_backend.dto.rbac.RoleSaveRequest;
 import com.codeaudit.code_audit_backend.repository.MenuRepository;
@@ -158,6 +160,73 @@ class RbacServiceImplTest {
 
         assertEquals("该角色仍被 2 个用户使用，请先调整用户角色", error.getMessage());
         verify(roleRepository, never()).delete(org.mockito.Mockito.any(RoleEntity.class));
+    }
+
+    @Test
+    void getRoleAuthorization_shouldHideRetiredMenuGrantedBeforeRetirement() {
+        // 「代码仓库」下线前，内置角色默认持有其菜单授权；退役后该键不得再下发给前端
+        String retired = RbacDefaults.RETIRED_MENU_KEYS.get(0);
+        when(roleRepository.findByRoleCode("ADMIN")).thenReturn(Optional.of(role("ADMIN")));
+        when(roleMenuRepository.findByRoleCode("ADMIN")).thenReturn(Arrays.asList(
+                roleMenu("ADMIN", "dashboard"),
+                roleMenu("ADMIN", retired)
+        ));
+        when(rolePermissionRepository.findByRoleCode("ADMIN")).thenReturn(Collections.emptyList());
+
+        RbacAuthorizationDTO auth = service.getRoleAuthorization("ADMIN");
+
+        assertEquals(Collections.singletonList("dashboard"), auth.getMenus());
+    }
+
+    @Test
+    void updateRoleMenus_shouldDropRetiredMenuKeyInsteadOfRejecting() {
+        // 授权页可能回传退役前残留的勾选；退役键应被丢弃，而不是让整次保存以「菜单不存在或已禁用」失败
+        String retired = RbacDefaults.RETIRED_MENU_KEYS.get(0);
+        when(roleRepository.findByRoleCode("ADMIN")).thenReturn(Optional.of(role("ADMIN")));
+        when(menuRepository.findByEnabledTrueOrderBySortOrderAscIdAsc()).thenReturn(Collections.singletonList(
+                menu("dashboard", null)
+        ));
+        when(roleMenuRepository.findByRoleCode("ADMIN"))
+                .thenReturn(Collections.<RoleMenuEntity>emptyList());
+        when(rolePermissionRepository.findByRoleCode("ADMIN")).thenReturn(Collections.emptyList());
+
+        service.updateRoleMenus("ADMIN", Arrays.asList("dashboard", retired), "operator");
+
+        ArgumentCaptor<RoleMenuEntity> captor = ArgumentCaptor.forClass(RoleMenuEntity.class);
+        verify(roleMenuRepository).save(captor.capture());
+        assertEquals(Collections.singletonList("dashboard"),
+                captor.getAllValues().stream().map(RoleMenuEntity::getMenuKey).collect(Collectors.toList()));
+    }
+
+    @Test
+    void createRole_shouldNotCopyRetiredMenuKeyFromTemplateRole() {
+        // 新建角色默认以当前选中角色为模板；模板角色若残留退役前的旧授权，复制不得失败
+        String retired = RbacDefaults.RETIRED_MENU_KEYS.get(0);
+        RoleSaveRequest request = new RoleSaveRequest();
+        request.setRoleCode("auditor");
+        request.setRoleName("审计员");
+        request.setCopyFromRoleCode("USER");
+
+        when(roleRepository.findByRoleCode("AUDITOR"))
+                .thenReturn(Optional.empty(), Optional.of(role("AUDITOR")), Optional.of(role("AUDITOR")));
+        when(roleRepository.findByRoleCode("USER")).thenReturn(Optional.of(role("USER")));
+        when(roleMenuRepository.findByRoleCode("USER")).thenReturn(Arrays.asList(
+                roleMenu("USER", "dashboard"),
+                roleMenu("USER", retired)
+        ));
+        when(rolePermissionRepository.findByRoleCode("USER")).thenReturn(Collections.emptyList());
+        when(roleMenuRepository.findByRoleCode("AUDITOR")).thenReturn(Collections.<RoleMenuEntity>emptyList());
+        when(rolePermissionRepository.findByRoleCode("AUDITOR")).thenReturn(Collections.<RolePermissionEntity>emptyList());
+        when(menuRepository.findByEnabledTrueOrderBySortOrderAscIdAsc())
+                .thenReturn(Collections.singletonList(menu("dashboard", null)));
+
+        RoleDTO created = service.createRole(request, "operator");
+
+        assertEquals("AUDITOR", created.getRoleCode());
+        ArgumentCaptor<RoleMenuEntity> captor = ArgumentCaptor.forClass(RoleMenuEntity.class);
+        verify(roleMenuRepository).save(captor.capture());
+        assertEquals(Collections.singletonList("dashboard"),
+                captor.getAllValues().stream().map(RoleMenuEntity::getMenuKey).collect(Collectors.toList()));
     }
 
     private RoleEntity role(String code) {

@@ -28,6 +28,7 @@ import {
 } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
 import { get } from '../utils/api';
+import { hasMenu } from '../utils/authz';
 import { usePageStyles } from '../hooks/usePageStyles';
 import { useThemeTokens } from '../hooks/useThemeTokens';
 
@@ -205,6 +206,12 @@ const SystemScanHealth: React.FC = () => {
 
   const openFindings = (record: ScanHealthItem) => {
     if (record.latestProjectId) {
+      // 入口同名同落点（v2 设计速赢 2）：有漏洞审计权限去工作队列；
+      // 没有权限的人保留行列表入口，不因跳转改道而失去入口
+      if (hasMenu('defect_audit')) {
+        navigate(`/defect-audit?projectId=${record.latestProjectId}&tab=queue`);
+        return;
+      }
       navigate(`/projects/${record.latestProjectId}/vulnerabilities`);
       return;
     }
@@ -335,8 +342,9 @@ const SystemScanHealth: React.FC = () => {
               共 {record.openFindings}
             </Button>
             <Tag color="error" style={{ margin: 0 }}>严重 {record.severityCounts.critical}</Tag>
-            <Tag color="warning" style={{ margin: 0 }}>高 {record.severityCounts.high}</Tag>
-            <Tag color="processing" style={{ margin: 0 }}>中 {record.severityCounts.medium}</Tag>
+            <Tag color="warning" style={{ margin: 0 }}>高危 {record.severityCounts.high}</Tag>
+            <Tag color="processing" style={{ margin: 0 }}>中危 {record.severityCounts.medium}</Tag>
+            <Tag style={{ margin: 0 }}>低危 {record.severityCounts.low}</Tag>
           </Space>
           <Text type="secondary" style={{ fontSize: 12 }}>
             最老 {record.oldestOpenFindingAgeDays || 0} 天，新发现 {record.newOpenFindingsInLastScan}
@@ -374,7 +382,8 @@ const SystemScanHealth: React.FC = () => {
           <Tooltip title="项目版本">
             <Button size="small" icon={<CheckCircleOutlined />} onClick={() => navigate(`/system/${record.systemId}/projects`)} />
           </Tooltip>
-          <Tooltip title="未修复漏洞">
+          {/* 入口名称与项目列表的「查看扫描结果」同名（v2 设计速赢 2）；落点见 openFindings */}
+          <Tooltip title="查看扫描结果">
             <Button size="small" icon={<AlertOutlined />} onClick={() => openFindings(record)} />
           </Tooltip>
         </Space>

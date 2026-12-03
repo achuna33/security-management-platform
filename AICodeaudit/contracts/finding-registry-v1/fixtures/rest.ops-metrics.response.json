@@ -42,5 +42,18 @@
   "sla": {
     "overdue": 2,
     "dueWithin7Days": 5
+  },
+  "policy": {
+    "riskAcceptanceDefaultDays": 90,
+    "aiAutoApplySuggestion": false
+  },
+  "progress": {
+    "pending": 214,
+    "handledToday": 36,
+    "dailyAverage7d": 41.0,
+    "daysRemaining": 5.2,
+    "overdue": 2,
+    "firstConclusionMedianHours": 52.3,
+    "firstConclusionSamples": 18
   }
 }

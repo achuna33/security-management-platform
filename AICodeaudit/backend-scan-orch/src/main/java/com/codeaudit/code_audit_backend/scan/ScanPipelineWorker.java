@@ -510,10 +510,12 @@ public class ScanPipelineWorker {
             reporter.update(96, ScanStage.PERSIST, "合并漏洞台账...");
             boolean scaResultComplete = isScaResultComplete(
                     executionCtx, incrementalPlan, componentScanResult);
+            // 范围指纹传运行时实际生效的：缺席推断只在它与上一个可比任务一致时进行（TODO-235）
             mergeResult = findingMergeService.mergeTask(
                     executionCtx.getProjectId(),
                     executionCtx.getTaskId(),
-                    new FindingMergeCompleteness(sastResultComplete, scaResultComplete));
+                    new FindingMergeCompleteness(sastResultComplete, scaResultComplete),
+                    scanScopeSnapshot != null ? scanScopeSnapshot.getFingerprint() : null);
             reporter.update(98, ScanStage.PERSIST, "漏洞台账合并完成...");
             vulnOpsFindingSyncService.syncProjectIfEnabled(executionCtx.getProjectId(), executionCtx.getTaskId());
         }

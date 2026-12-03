@@ -122,10 +122,11 @@ const VulnOpsSettingsPanel: React.FC = () => {
       if (result.success) {
         message.success(result.message || '连接成功');
       } else {
-        message.error(result.message || '连接失败');
+        // 失败原因通常较长（连到了哪里、哪一步失败），停留久一些让人看完
+        message.open({ type: 'error', content: result.message || '连接失败', duration: 10 });
       }
     } catch (err) {
-      message.error(err instanceof Error ? err.message : '测试连接失败');
+      message.open({ type: 'error', content: err instanceof Error ? err.message : '测试连接失败', duration: 10 });
     } finally {
       setTesting(false);
     }
@@ -268,6 +269,9 @@ const VulnOpsSettingsPanel: React.FC = () => {
             重新加载
           </Button>
         </Space>
+        <Paragraph type="secondary" style={{ marginTop: 8, marginBottom: 0 }}>
+          「测试连接」使用<b>已保存</b>的 API 地址与同步令牌，不是表单当前填写的值；修改后请先保存再测试。
+        </Paragraph>
       </Form>
     </Card>
   );

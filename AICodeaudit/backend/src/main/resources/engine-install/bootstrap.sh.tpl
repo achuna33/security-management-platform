@@ -143,6 +143,8 @@ ENV_FILE="$INSTALL_DIR/env.sh"
       echo "export CSHARP_WORKER_TOKEN='$WORKER_TOKEN'" ;;
     PYTHON_SAST)
       echo "export PYTHON_WORKER_TOKEN='$WORKER_TOKEN'" ;;
+    CPP_SAST)
+      echo "export CPP_WORKER_TOKEN='$WORKER_TOKEN'" ;;
   esac
 } > "$ENV_FILE"
 chmod 600 "$ENV_FILE"

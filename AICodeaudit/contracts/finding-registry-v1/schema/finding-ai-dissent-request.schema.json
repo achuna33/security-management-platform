@@ -1,0 +1,19 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "contracts/finding-registry-v1/schema/finding-ai-dissent-request.schema.json",
+  "title": "POST /api/projects/{projectId}/findings/{findingId}/ai-dissent 请求 v1",
+  "description": "不认同 AI 结论(结果体验重做 §9.4):只记一条流水(action=ai_dissent),不改状态、不改 AI 结论。响应 = finding-activity-log。写权限:ROLE_SUPER_ADMIN 或 perm:vulnerability:update_status",
+  "type": "object",
+  "required": [
+    "reason"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "reason": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 500,
+      "description": "不认同的理由,必填(去首尾空白后非空),≤500 字;不满足返回 400 + {message, status}"
+    }
+  }
+}

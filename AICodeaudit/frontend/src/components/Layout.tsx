@@ -75,6 +75,20 @@ const readSidebarNoteExpanded = (): boolean => {
   }
 };
 
+/**
+ * 不在侧栏里的页面（仅作路由权限，见 appMenuConfig 头注）：面包屑显示页面自己的标题。
+ * 标题取各页面现行名称；这里只影响显示，不改 menuKey 与路由。
+ */
+const ROUTE_ONLY_PAGE_TITLES: Array<{ match: RegExp; title: string }> = [
+  { match: /^\/defect-audit(\/|$)/, title: '漏洞审计' },
+  { match: /^\/audit-tasks(\/|$)/, title: '扫描任务' },
+  { match: /^\/projects\/[^/]+\/vulnerabilities(\/|$)/, title: '扫描结果' },
+  { match: /^\/projects(\/|$)/, title: '项目' },
+  { match: /^\/file-upload(\/|$)/, title: '代码上传扫描' },
+  { match: /^\/blackboard-chain(\/|$)/, title: '调用链视角' },
+  { match: /^\/blackboard(\/|$)/, title: '项目调用图' },
+];
+
 const MENU_ICON_MAP: Record<AppMenuIconKey, React.ReactNode> = {
   DashboardOutlined: <DashboardOutlined />,
   ThunderboltOutlined: <ThunderboltOutlined />,
@@ -536,7 +550,14 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
     }
     return location.pathname === item.path || location.pathname.startsWith(`${item.path}/`);
   });
-  const menuSelectedKey = matchedMenu?.menuKey || 'dashboard';
+  const routeOnlyPageTitle = ROUTE_ONLY_PAGE_TITLES.find((item) => item.match.test(location.pathname))?.title;
+  // 没有匹配到侧栏菜单时不高亮任何菜单项（空 key）。此前回退成 'dashboard'：
+  // 人在漏洞审计页，侧栏亮的却是仪表盘
+  const menuSelectedKey = matchedMenu?.menuKey ?? '';
+  const breadcrumbTitle =
+    APP_MENU_CONFIG.find((item) => item.menuKey === menuSelectedKey)?.label
+    ?? routeOnlyPageTitle
+    ?? '工作台';
   const displayedMenuOpenKeys =
     matchedMenu?.parentKey && !menuOpenKeys.includes(matchedMenu.parentKey)
       ? [...menuOpenKeys, matchedMenu.parentKey]
@@ -693,7 +714,7 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
                 <div className="workbench-breadcrumb">
                   <span>安全审计</span>
                   <RightOutlined style={{ fontSize: 9 }} />
-                  <strong>{APP_MENU_CONFIG.find((item) => item.menuKey === menuSelectedKey)?.label || '工作台'}</strong>
+                  <strong>{breadcrumbTitle}</strong>
                 </div>
               )}
             </div>

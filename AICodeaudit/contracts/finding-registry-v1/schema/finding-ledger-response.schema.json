@@ -1,0 +1,95 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "contracts/finding-registry-v1/schema/finding-ledger-response.schema.json",
+  "title": "GET /api/finding-ledger 响应 v1",
+  "description": "跨项目台账（TODO-240 结果体验 v2 §6.1）：全局「扫描漏洞」页的数据源。行 = 单项目列表同形的 ProjectFindingDTO（经 FindingRowEnhancer.enrich + 复测派生），逐行另带 projectName / systemName / notifyApplicable / aiAuditEnabled——各项目不同，不能放响应层。默认排序同单项目 light 视图（severity 升序 + 最近出现降序）。参数：page(0 起)/size(默认 20、上限 500)/view=light/kind/severity|severities(逗号多值)/status|statuses(逗号多值，非法枚举 400)/aiConclusion/assigneeUserId/overdue/keyword/nextStep(全部 10 组)/orderBy(severity|firstSeen|lastSeen|dueDate)/projectIds(逗号，项目不存在 400)/businessLineId/systemId。权限与 GET /api/vulnerabilities 一致（登录可读）。来源:FindingLedgerController。",
+  "type": "object",
+  "required": [
+    "page",
+    "size",
+    "total",
+    "items"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "page": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "size": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "total": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "projectId",
+          "status"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "projectId": {
+            "type": "integer"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "open",
+              "confirmed",
+              "fixed_candidate",
+              "false_positive",
+              "ignored",
+              "risk_accepted",
+              "fixed"
+            ]
+          },
+          "retestRequestedAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "retestPending": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "notifyApplicable": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "aiAuditEnabled": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "projectName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "systemName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      }
+    }
+  }
+}

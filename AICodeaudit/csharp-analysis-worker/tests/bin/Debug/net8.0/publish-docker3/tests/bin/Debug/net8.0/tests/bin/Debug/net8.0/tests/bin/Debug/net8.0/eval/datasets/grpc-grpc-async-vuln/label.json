@@ -1,8 +1,0 @@
-{
-  "sampleId": "grpc-grpc-async-vuln",
-  "countsTowardMetrics": false,
-  "category": "grpc",
-  "vulnerable": true,
-  "expectedFinding": "gRPC servicer 请求源 → sink（暂缓形态靶点：grpc ASP.NET Core）",
-  "generatedBy": "csharp-generate-datasets@v1"
-}

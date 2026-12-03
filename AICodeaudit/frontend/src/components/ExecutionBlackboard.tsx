@@ -1,14 +1,26 @@
 /**
- * 执行过程黑板——Agent 执行管线的画布式流程图（类 Dify/n8n 节点编排，蛇形布局）。
- * 主干 3 列 S 型推进、工具挂附件列、契约修复走右侧回环；
+ * 执行过程——Agent 执行管线的画布式流程图（类 Dify/n8n 节点编排，蛇形布局）。
+ * 主干 3 列 S 型推进、工具挂附件列、补齐处置走右侧回环；
  * 画布按容器宽度自动缩放，一屏看全流程无需滚动。
  * horizontal=true 时退回紧凑横条（表格展开行等窄容器用）。
+ * 面向用户的文案与图标：步骤名走中文映射，图标用 antd 图标（不用 emoji）。
  */
 import React from 'react';
-import { Tooltip, Typography } from 'antd';
-import { CheckCircleFilled, CloseCircleFilled, LoadingOutlined, MinusCircleOutlined } from '@ant-design/icons';
+import { Space, Tooltip, Typography } from 'antd';
+import {
+  BarChartOutlined,
+  CheckCircleFilled,
+  ClockCircleOutlined,
+  CloseCircleFilled,
+  LoadingOutlined,
+  MessageOutlined,
+  MinusCircleOutlined,
+  ToolOutlined,
+} from '@ant-design/icons';
 import type { ExecutionStep } from '../utils/executionSteps';
 import { formatStepMs, stepColor } from '../utils/executionSteps';
+import { executionStepIcon } from '../utils/executionStepIcon';
+import { humanizeTechnicalText } from '../utils/humanizeTechnicalText';
 import FlowCanvas, { pipelineToFlow } from './FlowBlackboard';
 
 const { Text } = Typography;
@@ -58,7 +70,9 @@ const CompactStrip: React.FC<{
           key={step.key}
           title={
             <div style={{ maxWidth: 280 }}>
-              <div style={{ fontWeight: 600, marginBottom: 4 }}>{step.icon} {step.label}</div>
+              <div style={{ fontWeight: 600, marginBottom: 4 }}>
+                {executionStepIcon(step.icon ?? step.key)} {step.label}
+              </div>
               {step.description && (
                 <div style={{ fontSize: 12, color: 'rgba(255,255,255,0.85)', lineHeight: 1.5 }}>{step.description}</div>
               )}
@@ -86,14 +100,21 @@ const CompactStrip: React.FC<{
             onClick={() => onStepClick?.(step)}
           >
             <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-              <Text style={{ fontSize: 14 }}>{step.icon}</Text>
+              <Text style={{ fontSize: 14 }}>{executionStepIcon(step.icon ?? step.key)}</Text>
               <StatusIcon status={step.status} />
             </div>
             <Text
               strong={isActive}
               style={{
                 fontSize: 11,
-                color: isActive ? '#1677ff' : step.status === 'error' ? '#ff4d4f' : undefined,
+                // 没有中文映射的步骤名（内部名原样）降为次要颜色
+                color: isActive
+                  ? '#1677ff'
+                  : step.status === 'error'
+                    ? '#ff4d4f'
+                    : step.unmappedLabel
+                      ? '#8c8c8c'
+                      : undefined,
                 whiteSpace: 'nowrap',
               }}
             >
@@ -104,7 +125,8 @@ const CompactStrip: React.FC<{
             )}
             {step.detail && !isActive && (
               <Text type="secondary" style={{ fontSize: 10, maxWidth: 120, overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                {step.detail}
+                {/* 后端步骤明细是内部词原文（INV-1 / pass x/8 等），过一遍替换表 */}
+                {humanizeTechnicalText(step.detail)}
               </Text>
             )}
           </div>
@@ -137,26 +159,29 @@ const ExecutionBlackboard: React.FC<ExecutionBlackboardProps> = ({
   const statsBar = stats && (
     <div
       style={{
-        display: 'flex',
-        gap: 12,
         padding: '6px 12px',
         background: '#fafafa',
         borderRadius: 6,
         marginBottom: 8,
         fontSize: 12,
-        flexWrap: 'wrap',
       }}
     >
-      {stats.llmCalls != null && <Text type="secondary">🧠 {stats.llmCalls} 轮</Text>}
-      {stats.toolCalls != null && stats.toolCalls > 0 && <Text type="secondary">🔧 {stats.toolCalls} 次工具</Text>}
-      {(stats.tokensIn != null || stats.tokensOut != null) && (stats.tokensIn ?? 0) + (stats.tokensOut ?? 0) > 0 && (
-        <Text type="secondary">
-          📊 {(stats.tokensIn ?? 0).toLocaleString()} in / {(stats.tokensOut ?? 0).toLocaleString()} out
-        </Text>
-      )}
-      {stats.durationMs != null && stats.durationMs > 0 && (
-        <Text type="secondary">⏱ {formatStepMs(stats.durationMs)}</Text>
-      )}
+      <Space size={12} wrap>
+        {stats.llmCalls != null && (
+          <Text type="secondary"><MessageOutlined /> {stats.llmCalls} 轮</Text>
+        )}
+        {stats.toolCalls != null && stats.toolCalls > 0 && (
+          <Text type="secondary"><ToolOutlined /> {stats.toolCalls} 次工具调用</Text>
+        )}
+        {(stats.tokensIn != null || stats.tokensOut != null) && (stats.tokensIn ?? 0) + (stats.tokensOut ?? 0) > 0 && (
+          <Text type="secondary">
+            <BarChartOutlined /> 输入 {(stats.tokensIn ?? 0).toLocaleString()} / 输出 {(stats.tokensOut ?? 0).toLocaleString()} token
+          </Text>
+        )}
+        {stats.durationMs != null && stats.durationMs > 0 && (
+          <Text type="secondary"><ClockCircleOutlined /> 耗时 {formatStepMs(stats.durationMs)}</Text>
+        )}
+      </Space>
     </div>
   );
 

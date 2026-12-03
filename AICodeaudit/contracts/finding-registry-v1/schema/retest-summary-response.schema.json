@@ -1,0 +1,197 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "contracts/finding-registry-v1/schema/retest-summary-response.schema.json",
+  "title": "GET /api/projects/{projectId}/retests/summary 响应 v1",
+  "description": "复测结论单（TODO-240 结果体验 v2 §6.2）：把一次成功正式扫描当成「复测」，回答名单里每一条「这次有没有再检出」。三态固定「未再检出 / 再次检出 / 无法判定」，三态之和恒等于 total。只读聚合：不写状态、不发事件、不动 diff 缓存。task 缺省取项目最近一次成功的正式扫描；基线 = 上一次成功正式扫描（同引擎族）。不可比（守卫阻断或没有基线）时除再次检出外一律 undetermined。来源:RetestSummaryService。",
+  "type": "object",
+  "required": [
+    "projectId",
+    "taskId",
+    "baselineTaskId",
+    "comparable",
+    "comparability",
+    "total",
+    "notDetected",
+    "detected",
+    "undetermined",
+    "items"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "projectId": {
+      "type": "integer"
+    },
+    "taskId": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "description": "被当作复测的那次扫描"
+    },
+    "baselineTaskId": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "description": "对比基线；没有为 null"
+    },
+    "comparable": {
+      "type": "boolean",
+      "description": "false 时「未再检出」一律降级为「无法判定」并写原因"
+    },
+    "comparability": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "key",
+          "label",
+          "tone"
+        ],
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "tone": {
+            "type": "string",
+            "enum": [
+              "same",
+              "diff",
+              "warn",
+              "neutral"
+            ]
+          }
+        }
+      }
+    },
+    "total": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "名单条数；三态之和恒等于它"
+    },
+    "notDetected": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "未再检出"
+    },
+    "detected": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "再次检出"
+    },
+    "undetermined": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "无法判定"
+    },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "findingId",
+          "conclusion"
+        ],
+        "properties": {
+          "findingId": {
+            "type": "integer"
+          },
+          "vulnNo": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "vulnType": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "severity": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "snapshotId": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "assigneeName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "dueDate": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "retestRequestedAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "conclusion": {
+            "type": "string",
+            "enum": [
+              "not_detected",
+              "detected",
+              "undetermined"
+            ]
+          },
+          "reasonCode": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "evidenceLevel": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "strong",
+              "medium",
+              "weak",
+              "unknown",
+              null
+            ]
+          }
+        }
+      }
+    },
+    "truncated": {
+      "type": "boolean",
+      "description": "名单超过 2000 时 items 截断"
+    }
+  }
+}

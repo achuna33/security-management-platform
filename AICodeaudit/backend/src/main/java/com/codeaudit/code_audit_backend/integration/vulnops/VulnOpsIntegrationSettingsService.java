@@ -142,14 +142,29 @@ public class VulnOpsIntegrationSettingsService {
             result.put("message", "连接成功，漏洞运营系统返回 " + count + " 个应用系统");
             return result;
         } catch (HttpStatusCodeException ex) {
-            ErrorResultMaps.markFailed(result, ErrorCode.BAD_GATEWAY,
+            ErrorResultMaps.markFailedPreservingUrls(result, ErrorCode.BAD_GATEWAY,
                     "连接失败（HTTP " + ex.getRawStatusCode() + "）："
                     + apiClient.extractErrorMessage(ex));
             return result;
+        } catch (org.springframework.web.client.ResourceAccessException ex) {
+            // TODO-241（运维验收 OPS-17）：连接层失败（拒绝连接 / 超时 / 域名解析不了）。
+            // 统一脱敏会把含地址的消息整条换成「请求无效」，这里保留地址并说明建议查什么。
+            ErrorResultMaps.markFailedPreservingUrls(result, ErrorCode.BAD_GATEWAY,
+                    "连不上漏洞运营平台 " + properties.getApiBaseUrl() + "：" + rootCauseMessage(ex)
+                            + "。请确认地址与端口正确，且后端所在环境能访问该地址（容器部署时指容器内）。");
+            return result;
         } catch (Exception ex) {
-            ErrorResultMaps.markFailed(result, ErrorCode.BAD_REQUEST, "连接失败：" + ex.getMessage());
+            ErrorResultMaps.markFailedPreservingUrls(result, ErrorCode.BAD_REQUEST, "连接失败：" + ex.getMessage());
             return result;
         }
+    }
+
+    private static String rootCauseMessage(Throwable ex) {
+        Throwable cause = ex;
+        while (cause.getCause() != null && cause.getCause() != cause) {
+            cause = cause.getCause();
+        }
+        return cause.getMessage() == null ? ex.getClass().getSimpleName() : cause.getMessage();
     }
 
     private void persistCurrent() {

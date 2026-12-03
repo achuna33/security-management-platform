@@ -1,5 +1,6 @@
 package com.codeaudit.code_audit_backend.gate;
 
+import com.codeaudit.code_audit_backend.analysis.AnalysisEngineCodes;
 import com.codeaudit.code_audit_backend.dto.VulnerabilityDTO;
 import com.codeaudit.code_audit_backend.finding.FindingDiffService;
 import com.codeaudit.code_audit_backend.finding.FindingStatus;
@@ -44,23 +45,46 @@ public class NewCodeAuditService {
         if (request != null && request.getBaseTaskId() != null) {
             return request.getBaseTaskId();
         }
+        AuditTask target = targetTaskId != null ? auditTaskRepository.findById(targetTaskId).orElse(null) : null;
+        String engine = target != null && StringUtils.hasText(target.getEngine())
+                ? AnalysisEngineCodes.normalize(target.getEngine())
+                : null;
         if (policy != null && StringUtils.hasText(policy.getBaselineRevision())) {
-            return auditTaskRepository
-                    .findTopByProjectIdAndRevisionAndStatusOrderByIdDesc(
-                            projectId,
-                            policy.getBaselineRevision().trim(),
-                            AuditTask.TaskStatus.success)
+            // 同一 revision 的最新成功任务，限同引擎；对话 SCA 快照只有组件数据，不能作基线
+            java.util.Optional<AuditTask> baseline = StringUtils.hasText(engine)
+                    ? auditTaskRepository.findTopByProjectIdAndRevisionAndEngineAndStatusOrderByIdDesc(
+                            projectId, policy.getBaselineRevision().trim(), engine, AuditTask.TaskStatus.success)
+                    : auditTaskRepository.findTopByProjectIdAndRevisionAndStatusOrderByIdDesc(
+                            projectId, policy.getBaselineRevision().trim(), AuditTask.TaskStatus.success);
+            return baseline
+                    .filter(task -> task.getTaskKind() != AuditTask.TaskKind.CHAT_SNAPSHOT)
                     .map(AuditTask::getId)
                     .orElse(null);
         }
         if (isNewCodeMode(policy)) {
-            return auditTaskRepository
-                    .findTopByProjectIdAndStatusAndIdLessThanOrderByIdDesc(
-                            projectId, AuditTask.TaskStatus.success, targetTaskId)
+            // 上一个可比任务 = 同引擎的正式扫描。此前这里既不过滤引擎也不过滤任务类型：
+            // 引擎不一致时 FindingDiffService.diff 抛 400 被静默吞掉，门禁悄悄退回只看快照
+            // diffStatus 的口径；对话快照作基线则把全部 SAST 发现算成新增
+            return previousFormalScan(projectId, engine, targetTaskId)
                     .map(AuditTask::getId)
                     .orElse(null);
         }
         return null;
+    }
+
+    private java.util.Optional<AuditTask> previousFormalScan(Long projectId, String engine, Long targetTaskId) {
+        if (StringUtils.hasText(engine)) {
+            try {
+                return auditTaskRepository.findTopByProjectIdAndEngineAndStatusAndTaskKindAndIdLessThanOrderByIdDesc(
+                        projectId, engine, AuditTask.TaskStatus.success, AuditTask.TaskKind.SCAN, targetTaskId);
+            } catch (Exception ex) {
+                // 该查询 FORCE INDEX：索引缺失的环境回退到不限引擎的正式扫描口径
+                return auditTaskRepository.findTopByProjectIdAndStatusAndTaskKindAndIdLessThanOrderByIdDesc(
+                        projectId, AuditTask.TaskStatus.success, AuditTask.TaskKind.SCAN, targetTaskId);
+            }
+        }
+        return auditTaskRepository.findTopByProjectIdAndStatusAndTaskKindAndIdLessThanOrderByIdDesc(
+                projectId, AuditTask.TaskStatus.success, AuditTask.TaskKind.SCAN, targetTaskId);
     }
 
     public List<VulnerabilityDTO> filterSastCandidates(Long projectId,

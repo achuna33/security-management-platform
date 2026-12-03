@@ -19,8 +19,17 @@ import 'reactflow/dist/style.css';
 import { get } from '../utils/api';
 import { useThemeTokens } from '../hooks/useThemeTokens';
 import { withReactFlowProvider } from '../components/ReactFlowShell';
+import { severityLabel, severityTokenKey, type SeverityTokenKey } from '../utils/severityDisplay';
 
 const MONO = "ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace";
+
+/** 严重程度 → antd 预设色（四档，与漏洞列表的色阶一致） */
+const SEVERITY_TAG_COLOR: Record<SeverityTokenKey, string> = {
+  critical: 'red',
+  high: 'volcano',
+  medium: 'orange',
+  low: 'gold',
+};
 
 interface GraphVulnRef { id: number; severity?: string | null; name?: string | null; verdict?: string | null }
 interface GraphNode { key: string; label: string; isEntry: boolean; isSink: boolean; vulns: GraphVulnRef[] }
@@ -191,7 +200,8 @@ const BlackboardProjectPage: React.FC = () => {
     return () => { cancelled = true; };
   }, [projectId]);
 
-  const backUrl = projectId ? `/defect-audit?projectId=${projectId}` : '/defect-audit';
+  // 集成方把 /defect-audit 的默认落点改成了「扫描概览」页签：这里指向漏洞审计工作台，需显式带 tab=defect
+  const backUrl = projectId ? `/defect-audit?projectId=${projectId}&tab=defect` : '/defect-audit';
 
   const sortedVulns = React.useMemo(() => [...(data?.vulns ?? [])].sort((a, b) => {
     const sv = (SEVERITY_ORDER[a.severity ?? ''] ?? 9) - (SEVERITY_ORDER[b.severity ?? ''] ?? 9);
@@ -374,18 +384,18 @@ const BlackboardProjectPage: React.FC = () => {
 
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
         <Breadcrumb items={[
-          { icon: <HomeOutlined />, title: <a onClick={() => navigate(backUrl)}>缺陷复核</a> },
-          { title: '项目黑板' },
+          { icon: <HomeOutlined />, title: <a onClick={() => navigate(backUrl)}>漏洞复核</a> },
+          { title: '项目调用图' },
         ]} />
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, color: T.text.tertiary }}>
           <ApartmentOutlined style={{ color: T.primary }} />
           项目 #{projectId}
-          {data && <span style={{ fontFamily: MONO }}>· {data.totalChains} 链 → {data.nodes.length} 节点{data.truncated ? '（超限截断）' : ''}</span>}
+          {data && <span style={{ fontFamily: MONO }}>· {data.totalChains} 条调用链 → {data.nodes.length} 个节点{data.truncated ? '（超限截断）' : ''}</span>}
         </span>
       </div>
 
       {loading ? (
-        <Card styles={{ body: { textAlign: 'center', padding: 80 } }}><Spin tip="组装项目黑板…" /></Card>
+        <Card styles={{ body: { textAlign: 'center', padding: 80 } }}><Spin tip="正在加载项目调用图…" /></Card>
       ) : !data || data.nodes.length === 0 ? (
         <Card><Empty description="该项目暂无链数据（先完成一次扫描并开启链级输出）" style={{ padding: 40 }} /></Card>
       ) : (
@@ -462,9 +472,10 @@ const BlackboardProjectPage: React.FC = () => {
                           …{v.vulnNo.slice(-5)}
                         </span>
                       )}
-                      {v.severity && (v.severity === 'CRITICAL' || v.severity === 'HIGH') && (
-                        <Tag color={v.severity === 'CRITICAL' ? 'red' : 'volcano'} style={{ margin: 0, fontSize: 10, lineHeight: '16px', paddingInline: 4 }}>
-                          {v.severity === 'CRITICAL' ? '严重' : '高危'}
+                      {/* 严重程度走统一词表（严重/高危/中危/低危）：大小写归一，四档都显示 */}
+                      {v.severity && (
+                        <Tag color={SEVERITY_TAG_COLOR[severityTokenKey(v.severity)]} style={{ margin: 0, fontSize: 10, lineHeight: '16px', paddingInline: 4 }}>
+                          {severityLabel(v.severity)}
                         </Tag>
                       )}
                     </div>
@@ -485,7 +496,7 @@ const BlackboardProjectPage: React.FC = () => {
               <Tag style={{ margin: 0, fontSize: 10 }}>◈ 入口</Tag>
               <Tag color="red" style={{ margin: 0, fontSize: 10 }}>确认</Tag>
               <Tag color="orange" style={{ margin: 0, fontSize: 10 }}>存疑</Tag>
-              <Tag color="blue" style={{ margin: 0, fontSize: 10 }}>未处置</Tag>
+              <Tag color="blue" style={{ margin: 0, fontSize: 10 }}>待处理</Tag>
               <Tag color="green" style={{ margin: 0, fontSize: 10 }}>已否决</Tag>
             </div>
             {selectedVuln && (

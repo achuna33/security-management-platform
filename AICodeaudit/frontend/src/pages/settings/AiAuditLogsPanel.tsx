@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   Button,
+  Checkbox,
   Card,
   DatePicker,
   Drawer,
@@ -16,6 +17,7 @@ import {
 import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
 import type { Dayjs } from 'dayjs';
+import { aiLogRangeParams } from '../../utils/aiLogRange';
 import { useSearchParams } from 'react-router-dom';
 import { get } from '../../utils/api';
 import {
@@ -27,6 +29,7 @@ import {
 
 const { Text, Paragraph } = Typography;
 const { RangePicker } = DatePicker;
+
 
 type AiAuditLogRow = {
   id: number;
@@ -84,6 +87,8 @@ const AiAuditLogsPanel: React.FC<AiAuditLogsPanelProps> = ({ fixedProjectId = nu
   const [page, setPage] = useState(0);
   const [pageSize, setPageSize] = useState(20);
   const [eventType, setEventType] = useState(searchParams.get('eventType') || '');
+  // TODO-241（运维验收 OPS-26）：设置面板访问埋点量大且排障价值低，默认隐藏；需要时取消勾选或直接选该事件类型
+  const [hideUsageEvents, setHideUsageEvents] = useState(true);
   const [status, setStatus] = useState(searchParams.get('status') || '');
   const [projectId, setProjectId] = useState(
     fixedProjectId != null ? String(fixedProjectId) : searchParams.get('projectId') || '',
@@ -103,6 +108,7 @@ const AiAuditLogsPanel: React.FC<AiAuditLogsPanelProps> = ({ fixedProjectId = nu
         sortDir: 'desc',
       });
       if (eventType) params.set('eventType', eventType);
+      if (hideUsageEvents && !eventType) params.set('excludeEventType', 'SETTINGS_PANEL_VIEW');
       if (status) params.set('status', status);
       if (fixedProjectId != null) {
         params.set('projectId', String(fixedProjectId));
@@ -111,8 +117,12 @@ const AiAuditLogsPanel: React.FC<AiAuditLogsPanelProps> = ({ fixedProjectId = nu
       }
       if (defectId.trim()) params.set('defectId', defectId.trim());
       if (operator.trim()) params.set('operatorUsername', operator.trim());
-      if (range?.[0]) params.set('startTime', range[0].startOf('day').toISOString());
-      if (range?.[1]) params.set('endTime', range[1].endOf('day').toISOString());
+      // TODO-241（运维验收 OPS-08）：按本地日期的墙上时间传参，不做时区换算——
+      // 后端按 LocalDateTime 解释该参数、日志时间也按服务器本地时间保存；此前用 toISOString()
+      // 会把本地零点换成 UTC（减 8 小时），晚间调用的记录被算到前一天。
+      const rangeParams = aiLogRangeParams(range);
+      if (rangeParams.startTime) params.set('startTime', rangeParams.startTime);
+      if (rangeParams.endTime) params.set('endTime', rangeParams.endTime);
 
       const endpoint = fixedProjectId != null
         ? `/api/ai-audit/projects/${fixedProjectId}/logs`
@@ -125,7 +135,7 @@ const AiAuditLogsPanel: React.FC<AiAuditLogsPanelProps> = ({ fixedProjectId = nu
     } finally {
       setLoading(false);
     }
-  }, [page, pageSize, eventType, status, projectId, defectId, operator, range, fixedProjectId]);
+  }, [page, pageSize, eventType, status, projectId, defectId, operator, range, fixedProjectId, hideUsageEvents]);
 
   useEffect(() => {
     void load();
@@ -213,7 +223,7 @@ const AiAuditLogsPanel: React.FC<AiAuditLogsPanelProps> = ({ fixedProjectId = nu
   ];
 
   return (
-    <Card hoverable style={{ borderRadius: 8 }} title={<Text strong>AI 审计日志</Text>}>
+    <Card hoverable style={{ borderRadius: 8 }} title={<Text strong>AI 日志</Text>}>
       <Paragraph type="secondary" style={{ marginBottom: 16 }}>
         记录单漏洞/批量 AI 审计、技能（SKILL）调用全链路——命中解析、pre_audit 钩子执行、脚本试运行、导入/放行/卸载/开关变更、技能引擎模型解析——以及聊天、RAG、链级契约等结构化事件；同时写入服务器{' '}
         <Text code>ai.log</Text>。AI 审计的 GLM 余额/协议错误会出现在{' '}
@@ -230,6 +240,15 @@ const AiAuditLogsPanel: React.FC<AiAuditLogsPanelProps> = ({ fixedProjectId = nu
             setEventType(v);
           }}
         />
+        <Checkbox
+          checked={hideUsageEvents}
+          onChange={(event) => {
+            setPage(0);
+            setHideUsageEvents(event.target.checked);
+          }}
+        >
+          隐藏「设置面板访问」埋点
+        </Checkbox>
         <Select
           style={{ width: 140 }}
           value={status}

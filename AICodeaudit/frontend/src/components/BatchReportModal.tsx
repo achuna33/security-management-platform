@@ -18,6 +18,7 @@ import { get } from '../utils/api';
 import { getVulnerabilityTypeLabel } from '../utils/vulnerabilityTypeDisplay';
 import { aiAuditEventLabel } from '../constants/aiAuditEvents';
 import { confidencePercent, confidenceGrade } from '../utils/verdictDisplay';
+import { severityLabel } from '../utils/severityDisplay';
 import TaintChainCanvas from './TaintChainCanvas';
 import { toTaintChainModel } from '../utils/taintChain';
 import type { ChainDispositionView } from '../utils/chainDispositions';
@@ -35,7 +36,7 @@ interface PathEvidence {
   coreRiskFile?: string | null;
   /** 利用方式（PoC 复现）：仅确认路径有值（exploitation_steps，模型产出的实证步骤） */
   exploitationSteps?: string | null;
-  /** 可利用数据包：可直接重放的原始 HTTP/1.1 请求报文（{{host}} 占位）；仅 HTTP 入口确认漏洞有值 */
+  /** 请求模板：AI 审计产出的 HTTP/1.1 请求报文（{{host}} 占位），平台未发送、未经验证；仅 HTTP 入口确认漏洞有值 */
   pocHttpRequest?: string | null;
 }
 
@@ -108,25 +109,12 @@ interface ReportModel {
   markdown?: string | null;
 }
 
-// 严重度中文化：引擎侧存英文（high/critical/...，大小写不一），展示中文；
-// 中文值直传。口径与 sastRules SEVERITY_LEVELS 一致（严重/高危/中危/低危）。
+// 严重度中文化：统一走 severityLabel（严重/高危/中危/低危，含大小写与别名归一）；
+// 这里只保留「空值返回 null」的报告口径，不在此手写映射。
 function severityZh(v?: string | null): string | null {
-  if (!v) return null;
-  const s = v.trim();
+  const s = (v ?? '').trim();
   if (!s) return null;
-  if (/[\u4e00-\u9fff]/.test(s)) return s;
-  switch (s.toUpperCase()) {
-    case 'CRITICAL':
-      return '严重';
-    case 'HIGH':
-      return '高危';
-    case 'MEDIUM':
-      return '中危';
-    case 'LOW':
-      return '低危';
-    default:
-      return s;
-  }
+  return severityLabel(s);
 }
 
 function severityColor(v?: string | null): string {
@@ -183,7 +171,7 @@ function EvidencePanel({ record }: { record: DefectRow }) {
   const confidenceGrd = confidenceGrade(record.confidence);
   const pocRequests = record.poc?.requests ?? [];
   if (paths.length === 0 && !recommendation && !record.entryType && !record.cwe && !confidencePct && pocRequests.length === 0) {
-    return <Text type="secondary" style={{ fontSize: 12 }}>该缺陷暂无链级数据与路径证据（可能为规则直报，未经路径级审计）</Text>;
+    return <Text type="secondary" style={{ fontSize: 12 }}>该漏洞暂无链级数据与路径证据（可能为规则直报，未经路径级审计）</Text>;
   }
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
@@ -244,7 +232,7 @@ function EvidencePanel({ record }: { record: DefectRow }) {
               }}
             >
               <Text strong style={{ display: 'block', marginBottom: 4 }}>
-                📡 可利用数据包（{'{{host}}'} 为目标占位，可直接重放）
+                📡 请求模板（未验证；{'{{host}}'} 为目标占位，平台未发送请求）
               </Text>
               <pre
                 style={{
@@ -537,7 +525,7 @@ const BatchReportModal: React.FC<BatchReportModalProps> = ({
         s ? (
           <Text style={{ fontSize: 11 }}>
             确认 {s.CONFIRMED ?? 0} / 否决 {s.REFUTED ?? 0} / 存疑 {s.INCONCLUSIVE ?? 0}
-            {(s.undisposed ?? 0) > 0 && <Text type="secondary"> / 未处置 {s.undisposed}</Text>}
+            {(s.undisposed ?? 0) > 0 && <Text type="secondary"> / 待处理 {s.undisposed}</Text>}
           </Text>
         ) : (
           '—'
@@ -651,7 +639,7 @@ const BatchReportModal: React.FC<BatchReportModalProps> = ({
                         || !!record.cwe || record.confidence != null
                         || (record.poc?.requests?.length ?? 0) > 0;
                       if (!hasChains && !hasEvidence) {
-                        return <Text type="secondary" style={{ fontSize: 12 }}>该缺陷暂无链级数据与路径证据</Text>;
+                        return <Text type="secondary" style={{ fontSize: 12 }}>该漏洞暂无链级数据与路径证据</Text>;
                       }
                       return (
                         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
@@ -673,7 +661,7 @@ const BatchReportModal: React.FC<BatchReportModalProps> = ({
                 />
               </>
             ) : (
-              <Alert type="info" showIcon message="暂无已审缺陷" style={{ marginBottom: 12 }} />
+              <Alert type="info" showIcon message="暂无已审计的漏洞" style={{ marginBottom: 12 }} />
             )}
 
             {/* 二.五、入口巡检段（PR-H4）：漏斗 + 同形态聚类 + 逐入口结果（复杂漏洞载体） */}

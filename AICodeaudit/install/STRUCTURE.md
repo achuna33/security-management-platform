@@ -50,11 +50,12 @@
 
 | 文件 | 职责 |
 |------|------|
-| `install.sh` / `install.bat` | 首次安装、生成 `.env` |
+| `install.sh` / `install.bat` | 首次安装、生成 `.env`；镜像版加 `--images <镜像包>` 导入镜像，升级加 `--upgrade-from <旧目录>` |
+| `install-engines.sh` | 镜像版引擎安装：校验与后端同版本 → 导入引擎镜像 → 写 `.env` → 拉起 worker（随引擎安装包分发） |
 | `start.sh` / `start.bat` | 启动 Compose |
 | `stop.sh` / `stop.bat` | 停止 |
 | `status.sh` / `status.bat` | 健康检查 |
-| `compose-common.sh` | 共享函数 |
+| `compose-common.sh` | 共享函数；含 release 模式判断（存在 `docker-compose.release.yml` 即镜像版） |
 
 根目录 `install.sh` 等为 **4 行转发**，便于在仓库根执行；逻辑以本目录为准。
 
@@ -80,9 +81,12 @@
 | 脚本 | 用途 |
 |------|------|
 | `pack-native-release.sh` | 编译产物 + **复制** `install/native/` → 发布包 |
-| `pack-docker-release.sh` | Compose + **复制** `install/docker/` + 根转发脚本 |
-| `pack-all-releases.sh` | 同时打 native + docker |
-| `build-release.sh` | 编译 JAR / 前端 → `Releases/<version>/` |
+| `pack-docker-release.sh` | Compose（含 release 叠加层）+ **复制** `install/docker/` + 根转发脚本 → Docker 安装包（不含镜像） |
+| `pack-images-release.sh` | 构建并 `docker save` 后端镜像包与引擎镜像包 |
+| `pack-engine-dist.sh` | 按引擎产出 `engine-dist/<ENGINE>-<版本>.tar.gz` + `index.json`（供「引擎安装命令」） |
+| `pack-engines-release.sh` | Docker 引擎安装包 + engine-dist 分发包 |
+| `pack-all-releases.sh` | 一次打完全部（`PACK_ENGINES=1` / `PACK_IMAGES=1` 追加引擎与镜像） |
+| `build-release.sh` | 编译 JAR / 前端 / 漏洞运营 → `Releases/<version>/` |
 | `deploy-native-centos-test.sh` | 同步到 Docker 测试容器（centos-test2） |
 | `verify-native-rhel-install.sh` | 裸机安装结果验收 |
 

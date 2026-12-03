@@ -9,6 +9,46 @@ COMPOSE=""
 COMPOSE_EXTRA_FILES=""
 COMPOSE_MODE="full"
 
+# ── Release 模式（镜像版发布包）────────────────────────────────
+# 镜像版发布包含 docker-compose.release.yml：全部服务使用预构建镜像（随
+# aicodeaudit-*-images-*.tar.gz 经 docker load 导入），不再从源码构建。
+# 源码仓库没有该文件，开发流程行为不变。
+is_release_layout() {
+  [ -f "${ROOT_DIR}/docker-compose.release.yml" ]
+}
+
+release_manifest_value() {
+  key="$1"
+  grep -E "^${key}=" "${ROOT_DIR}/MANIFEST.txt" 2>/dev/null | tail -n1 | sed "s/^${key}=//" | tr -d '\r'
+}
+
+# compose 命名卷是否已存在；存在则输出卷名（按名称片段匹配，任何项目的同名卷都会命中）
+docker_named_volume_exists() {
+  docker volume ls --quiet --filter "name=$1" 2>/dev/null | head -n1
+}
+
+# 镜像版的 compose 项目名：固定写在发布包的 .env.example（COMPOSE_PROJECT_NAME）。
+# 发布包目录名带版本号，若用 compose 默认的目录名作项目名，每个版本都会得到一套全新的数据卷，
+# 升级后等同于空库；固定项目名后跨版本升级沿用同一套数据卷。取不到时输出空。
+release_project_name() {
+  name="$(read_env_var COMPOSE_PROJECT_NAME || true)"
+  if [ -z "$name" ] && [ -f "${ROOT_DIR}/.env.example" ]; then
+    name="$(grep -E '^[[:space:]]*COMPOSE_PROJECT_NAME=' "${ROOT_DIR}/.env.example" 2>/dev/null | tail -n1 \
+      | sed -E 's/^[[:space:]]*COMPOSE_PROJECT_NAME=//' | tr -d '\r' | sed -E 's/^["'\'']|["'\'']$//g')"
+  fi
+  printf '%s\n' "$name"
+}
+
+# 本项目下的指定数据卷是否已存在（项目名已知时精确匹配，否则按名称片段匹配）
+release_volume_exists() {
+  project="$(release_project_name)"
+  if [ -n "$project" ]; then
+    docker volume inspect "${project}_$1" >/dev/null 2>&1
+  else
+    [ -n "$(docker_named_volume_exists "$1")" ]
+  fi
+}
+
 compose_cmd() {
   if docker compose version >/dev/null 2>&1; then
     echo "docker compose"
@@ -290,6 +330,12 @@ append_compose_overlays() {
       exit 1
     fi
     COMPOSE_EXTRA_FILES="${COMPOSE_EXTRA_FILES} -f ${file}"
+    # 镜像版：带 build: 的 overlay 紧跟其 release 片段（docker-compose.release.<x>-deep.yml），
+    # 把该 overlay 的 build: 换成预构建镜像
+    release_frag="$(printf '%s' "$file" | sed 's/^docker-compose\./docker-compose.release./')"
+    if is_release_layout && [ -f "${ROOT_DIR}/${release_frag}" ]; then
+      COMPOSE_EXTRA_FILES="${COMPOSE_EXTRA_FILES} -f ${release_frag}"
+    fi
   done
 }
 
@@ -304,7 +350,7 @@ detect_compose_mode() {
   case "$COMPOSE_MODE" in
     core|full|standalone|full-stack) ;;
     *)
-      error "未知 COMPOSE_MODE=${COMPOSE_MODE}（允许 core, full, standalone, full-stack）"
+      error "未知 COMPOSE_MODE=${COMPOSE_MODE}（允许 core, standalone, full-stack）"
       exit 1
       ;;
   esac
@@ -314,6 +360,26 @@ detect_compose_mode() {
     standalone) COMPOSE_EXTRA_FILES="-f docker-compose.standalone.yml" ;;
     full-stack) COMPOSE_EXTRA_FILES="-f docker-compose.yml -f docker-compose.vuln-ops.yml" ;;
   esac
+  if is_release_layout; then
+    # 镜像版：base 之后追加 release 叠加层（build: → 预构建镜像），再接各 overlay。
+    # 文件顺序：base → [vuln-ops] → release → [release.vuln-ops] → overlays(+release 片段)
+    COMPOSE_EXTRA_FILES="${COMPOSE_EXTRA_FILES} -f docker-compose.release.yml"
+    if has_vuln_ops; then
+      COMPOSE_EXTRA_FILES="${COMPOSE_EXTRA_FILES} -f docker-compose.release.vuln-ops.yml"
+    fi
+    AICODEAUDIT_VERSION="$(release_manifest_value version)"
+    if [ -z "$AICODEAUDIT_VERSION" ]; then
+      error "镜像版发布包的 MANIFEST.txt 缺少 version 字段，无法确定镜像 tag"
+      exit 1
+    fi
+    export AICODEAUDIT_VERSION
+    # minio 在源码 compose 中跟随 latest；镜像版用打包时解析并写入 MANIFEST 的固定版本
+    minio_image="$(release_manifest_value minio_image)"
+    if [ -n "$minio_image" ]; then
+      MINIO_IMAGE="$minio_image"
+      export MINIO_IMAGE
+    fi
+  fi
   append_compose_overlays
 }
 
@@ -321,6 +387,49 @@ compose() {
   # shellcheck disable=SC2086
   $COMPOSE $COMPOSE_EXTRA_FILES "$@"
 }
+
+# 按安装形态启动：源码仓库 up -d（install 可另加 --build）；镜像版固定 --no-build --pull never，
+# 镜像只能来自 docker load 导入的发布包，绝不触发构建或拉取。
+compose_up() {
+  if is_release_layout; then
+    # shellcheck disable=SC2086
+    $COMPOSE $COMPOSE_EXTRA_FILES up -d --no-build --pull never "$@"
+  else
+    compose up -d "$@"
+  fi
+}
+
+# 镜像版前置校验：必须是 docker compose v2 插件且 >= 2.24.0（release 叠加层使用 !reset / !override）
+check_compose_for_release() {
+  is_release_layout || return 0
+  if [ "$COMPOSE" != "docker compose" ]; then
+    error "镜像版发布包需要 Docker Compose v2 插件（docker compose），当前为: ${COMPOSE}"
+    exit 1
+  fi
+  ver="$($COMPOSE version --short 2>/dev/null | sed -E 's/^v//' | cut -d. -f1,2)"
+  case "$ver" in
+    [0-9]*.[0-9]*) ;;
+    *) error "无法识别 Docker Compose 版本: ${ver:-未知}"; exit 1 ;;
+  esac
+  major="${ver%%.*}"
+  minor="${ver#*.}"
+  if [ "$major" -lt 2 ] || { [ "$major" -eq 2 ] && [ "$minor" -lt 24 ]; }; then
+    error "镜像版发布包需要 Docker Compose >= 2.24.0（release 叠加层使用 !reset / !override），当前: ${ver}"
+    exit 1
+  fi
+}
+
+# 导入镜像包（docker save 产出的 tar / tar.gz；docker load 自动识别压缩）
+load_images_tarball() {
+  file="$1"
+  if [ ! -f "$file" ]; then
+    error "镜像包不存在: ${file}"
+    exit 1
+  fi
+  info "导入镜像包: ${file}（$(du -h "$file" | awk '{print $1}')，首次需要数分钟）..."
+  docker load -i "$file"
+}
+
 
 init_compose() {
   check_docker
@@ -368,6 +477,7 @@ ensure_worker_tokens() {
   ensure_named_secret NODE_ANALYSIS_WORKER_TOKEN "Node worker HTTP"
   ensure_named_secret PYTHON_ANALYSIS_WORKER_TOKEN "Python worker HTTP"
   ensure_named_secret CPP_ANALYSIS_WORKER_TOKEN "C/C++ worker HTTP"
+  ensure_named_secret CSHARP_WORKER_TOKEN "C# worker HTTP（csharp-deep overlay 读取的键名）"
   ensure_named_secret AI_MEM_WORKER_TOKEN "ai-audit-worker"
   ensure_named_secret SECURITY_AGENT_VERIFIER_TOKEN "security-agent-verifier"
 }
@@ -439,7 +549,34 @@ service_image_built() {
   return 1
 }
 
+# 镜像版：启动前校验当前剖面的全部镜像已导入本机。缺失即明确报错——镜像版不会从源码构建，
+# 也不会去仓库拉取（compose_up 固定 --no-build --pull never）。
+ensure_release_images_loaded() {
+  is_release_layout || return 0
+  if ! imgs="$(compose config --images 2>/dev/null)"; then
+    error "docker compose config 失败，无法确定所需镜像："
+    compose config --images 2>&1 >/dev/null | tail -n 5 >&2 || true
+    exit 1
+  fi
+  missing=""
+  for img in $imgs; do
+    [ -n "$img" ] || continue
+    docker image inspect "$img" >/dev/null 2>&1 || missing="${missing}${missing:+ }${img}"
+  done
+  if [ -n "$missing" ]; then
+    error "以下镜像尚未导入本机："
+    for img in $missing; do printf '          - %s\n' "$img" >&2; done
+    error "后端镜像：./install.sh --images <aicodeaudit-backend-images-*.tar.gz>"
+    error "引擎镜像：./install-engines.sh --images <aicodeaudit-engines-images-*.tar.gz>"
+    exit 1
+  fi
+}
+
 ensure_images_when_no_build() {
+  if is_release_layout; then
+    ensure_release_images_loaded
+    return 0
+  fi
   if [ "${DO_BUILD:-0}" -eq 1 ]; then
     return 0
   fi
@@ -592,6 +729,9 @@ print_service_status() {
   fi
 
   echo "  剖面        : ${COMPOSE_MODE}"
+  if is_release_layout; then
+    echo "  形态        : 镜像版（预构建镜像，不从源码构建）"
+  fi
   echo "  自建 Agent  : 设置 → AI 模型配置（直连上游，不部署外部 AI 应用栈）"
 
   echo ""
@@ -624,4 +764,9 @@ print_access_summary() {
   fi
   echo ""
   echo "  常用: ./status.sh | ./stop.sh | docker compose logs -f backend"
+  if is_release_layout; then
+    echo ""
+    echo "  扫描引擎    : 属于「引擎程序」，需另行下载并执行"
+    echo "                ./install-engines.sh --images <aicodeaudit-engines-images-*.tar.gz>"
+  fi
 }

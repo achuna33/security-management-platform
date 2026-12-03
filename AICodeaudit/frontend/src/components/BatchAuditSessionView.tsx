@@ -3,7 +3,10 @@
  * 实时链：GET /hit-defects/jobs/{id} 轮询兜底（进度百分比/终态收口）；
  *        GET /hit-defects?jobId=&projectId= SSE（processing/message 思考流/tool 工具帧/终态事件）。
  * 回放链：终态冷进入（刷新/切回历史会话）经 /chat/history?sessionId= 读取
- *        BatchAuditSessionRecorder 落库的消息（batch_event / batch_defect + thinking + toolTrace）。
+ *        BatchAuditSessionRecorder 落库的消息（batch_event / batch_defect + thinking + toolTrace，
+ *        以及收尾总结 batch_summary → 总结卡片）。
+ * 收尾：批次结束时后端把本批结论装订成一条 batch_summary 消息（不进 LLM）落库；实时路径在
+ *        audit_done 后取这条消息追加到流末尾，冷回放直接按回放行渲染——两条路径同一份数据。
  * 视觉语言沿用工作台：thinking 折叠 + 打字光标语义、工具卡片（running→done/error）、antd Progress。
  *
  * 内存护栏（P0，见《开发设计方案-前端大内容内存崩溃整改.md》§3.2）：
@@ -23,7 +26,9 @@ import { useThemeTokens } from '../hooks/useThemeTokens';
 import { createKeyedStreamBuffer } from '../hooks/useStreamFlush';
 import { formatMs, toolIcon, toolLabel } from '../utils/toolTimeline';
 import BatchReportModal from './BatchReportModal';
+import BatchSummaryCard from './BatchSummaryCard';
 import LazyDetails from './LazyDetails';
+import { pickBatchSummary, readBatchSummary, type BatchSummary } from './batchAudit/batchSummary';
 
 const { Text } = Typography;
 
@@ -97,7 +102,14 @@ interface ReplayRow {
   defectId?: number;
 }
 
-type FeedItem = DefectBlock | EventRow | ReplayRow | CollapsedRow;
+/** 收尾总结卡片：会话最后一条消息（category=batch_summary）；实时收尾与冷回放同一条数据 */
+interface SummaryItem {
+  kind: 'summary';
+  key: string;
+  summary: BatchSummary;
+}
+
+type FeedItem = DefectBlock | EventRow | ReplayRow | CollapsedRow | SummaryItem;
 
 const JOB_STATUS_META: Record<string, { color: string; label: string }> = {
   pending: { color: 'default', label: '排队中' },
@@ -154,10 +166,12 @@ export interface BatchAuditSessionViewProps {
   projectId: number;
   /** 终态「在漏洞审计页查看结果」入口（由宿主页面构建，含权限判断） */
   onViewAuditResult?: () => void;
+  /** 实时路径首次观察到批次终态时触发一次（宿主据此刷新会话列表：转圈/百分比/消息数）；冷进入不触发 */
+  onTerminal?: () => void;
 }
 
 const BatchAuditSessionView: React.FC<BatchAuditSessionViewProps> = ({
-  sessionId, jobId, projectId, onViewAuditResult,
+  sessionId, jobId, projectId, onViewAuditResult, onTerminal,
 }) => {
   const themeTokens = useThemeTokens();
   const T = useMemo(() => buildAiAuditTokens(themeTokens), [themeTokens]);
@@ -170,6 +184,14 @@ const BatchAuditSessionView: React.FC<BatchAuditSessionViewProps> = ({
   const esRef = useRef<EventSource | null>(null);
   const feedRef = useRef<HTMLDivElement | null>(null);
   const nearBottomRef = useRef(true);
+  /** 收尾总结已入流（实时路径只追加一次）与取总结在途标记；重试定时器卸载时清掉 */
+  const summaryLoadedRef = useRef(false);
+  const summaryLoadingRef = useRef(false);
+  const summaryRetryTimerRef = useRef<number | null>(null);
+  /** 终态回调只触发一次；回调经 ref 转发——宿主传内联函数不会引起 SSE 重订阅 */
+  const terminalFiredRef = useRef(false);
+  const onTerminalRef = useRef(onTerminal);
+  useEffect(() => { onTerminalRef.current = onTerminal; }, [onTerminal]);
   /** SSE 思考流合帧缓冲（惰性初始化：flush 回调引用 upsertDefect，定义见下） */
   const streamBufRef = useRef<ReturnType<typeof createKeyedStreamBuffer<number, { thinking: string; answer: string }>> | null>(null);
 
@@ -188,6 +210,7 @@ const BatchAuditSessionView: React.FC<BatchAuditSessionViewProps> = ({
   useEffect(() => () => {
     stopPolling();
     closeSse();
+    if (summaryRetryTimerRef.current != null) window.clearTimeout(summaryRetryTimerRef.current);
     streamBufRef.current?.dispose();
   }, [stopPolling, closeSse]);
 
@@ -249,7 +272,7 @@ const BatchAuditSessionView: React.FC<BatchAuditSessionViewProps> = ({
         kind: 'defect',
         key: `def-${defectId}-${Date.now()}`,
         defectId,
-        title: seedTitle ?? `缺陷 #${defectId}`,
+        title: seedTitle ?? `漏洞 #${defectId}`,
         status: 'auditing',
         thinking: '',
         thinkingLive: false,
@@ -297,23 +320,31 @@ const BatchAuditSessionView: React.FC<BatchAuditSessionViewProps> = ({
   // 单缺陷思考过程由「查看思考过程」按 defectId&view=full 按需拉取
   const loadHistory = useCallback(async () => {
     setLoadingHistory(true);
-    streamBufRef.current?.reset();
+    // 回放前清掉实时合帧缓冲的残帧（KeyedStreamBuffer 的清空入口是 dispose：停表并丢弃全部缓冲）
+    streamBufRef.current?.dispose();
     try {
       const data = await get<{ messages?: Array<Record<string, unknown>> }>(
         `/api/ai-audit/chat/history?projectId=${projectId}&sessionId=${sessionId}&page=0&size=100&view=summary`
       );
       const rows: FeedItem[] = (data?.messages ?? [])
         .filter((m) => typeof m.content === 'string' && String(m.content).trim().length > 0)
-        .map((m, i) => ({
-          kind: 'replay' as const,
-          key: `rp-${i}`,
-          text: String(m.content),
-          thinking: typeof m.thinking === 'string' && m.thinking.trim() ? m.thinking : undefined,
-          toolTrace: Array.isArray(m.toolTrace)
-            ? (m.toolTrace as ToolTraceEntry[]).map((t, j) => ({ ...t, seq: t.seq ?? j + 1 }))
-            : [],
-          defectId: typeof m.defectId === 'number' ? m.defectId : undefined,
-        }));
+        .map((m, i) => {
+          // 收尾总结行 → 总结卡片；summary 不可用（旧消息 / 元数据损坏）时退回普通文本行
+          const summary = readBatchSummary(m);
+          if (summary != null) {
+            return { kind: 'summary' as const, key: `sum-${typeof m.id === 'number' ? m.id : i}`, summary };
+          }
+          return {
+            kind: 'replay' as const,
+            key: `rp-${i}`,
+            text: String(m.content),
+            thinking: typeof m.thinking === 'string' && m.thinking.trim() ? m.thinking : undefined,
+            toolTrace: Array.isArray(m.toolTrace)
+              ? (m.toolTrace as ToolTraceEntry[]).map((t, j) => ({ ...t, seq: t.seq ?? j + 1 }))
+              : [],
+            defectId: typeof m.defectId === 'number' ? m.defectId : undefined,
+          };
+        });
       setItems(rows);
     } catch {
       // 回放失败不阻断：job 状态与统计仍可从轮询接口看到
@@ -321,6 +352,52 @@ const BatchAuditSessionView: React.FC<BatchAuditSessionViewProps> = ({
       setLoadingHistory(false);
     }
   }, [projectId, sessionId]);
+
+  const fetchSummary = useCallback(async (): Promise<BatchSummary | null> => {
+    try {
+      const data = await get<{ messages?: Array<Record<string, unknown>> }>(
+        `/api/ai-audit/chat/history?projectId=${projectId}&sessionId=${sessionId}&page=0&size=5&view=summary`
+      );
+      return pickBatchSummary(data?.messages ?? []);
+    } catch {
+      return null;
+    }
+  }, [projectId, sessionId]);
+
+  // 实时收尾：取落库的收尾总结（category=batch_summary，会话最后一条消息）追加到流末尾。
+  // 总结消息与 SSE audit_done 几乎同时落库，首次取不到时稍后重试一次；再取不到保持静默——
+  // SSE 的「批次结束」计数行仍在，批次失败（没有 onDone）本来就没有总结
+  const loadSummary = useCallback(async () => {
+    // SSE audit_done 与轮询终态可能前后脚都触发：在途去重，成功后再由 summaryLoadedRef 挡住
+    if (summaryLoadedRef.current || summaryLoadingRef.current) return;
+    summaryLoadingRef.current = true;
+    try {
+      const apply = (summary: BatchSummary) => {
+        summaryLoadedRef.current = true;
+        setItems((prev) => (prev.some((x) => x.kind === 'summary')
+          ? prev
+          : [...prev, { kind: 'summary' as const, key: `sum-${Date.now()}`, summary }]));
+      };
+      const first = await fetchSummary();
+      if (first != null) {
+        apply(first);
+        return;
+      }
+      await new Promise<void>((resolve) => {
+        summaryRetryTimerRef.current = window.setTimeout(resolve, 1200);
+      });
+      const second = await fetchSummary();
+      if (second != null) apply(second);
+    } finally {
+      summaryLoadingRef.current = false;
+    }
+  }, [fetchSummary]);
+
+  const fireTerminal = useCallback(() => {
+    if (terminalFiredRef.current) return;
+    terminalFiredRef.current = true;
+    onTerminalRef.current?.();
+  }, []);
 
   // SSE 实时事件 → 过程流
   const subscribeJob = useCallback(() => {
@@ -334,9 +411,11 @@ const BatchAuditSessionView: React.FC<BatchAuditSessionViewProps> = ({
       const n = typeof v === 'number' ? v : Number(v);
       return Number.isFinite(n) ? n : null;
     };
+    // 占位标题：新会话写「漏洞 #id」；历史会话与后端会话记录器写的仍是「缺陷 #id」，两种都要认
+    const PLACEHOLDER_TITLE = /^(漏洞|缺陷) #/;
     const defectTitle = (d: Record<string, unknown>, fallbackId: number): string => {
       const defect = d.defect && typeof d.defect === 'object' ? d.defect as Record<string, unknown> : undefined;
-      return String(defect?.name || defect?.type || `缺陷 #${fallbackId}`);
+      return String(defect?.name || defect?.type || `漏洞 #${fallbackId}`);
     };
 
     es.addEventListener('start', () => pushEvent('开始获取漏洞数据…', 'info'));
@@ -354,7 +433,7 @@ const BatchAuditSessionView: React.FC<BatchAuditSessionViewProps> = ({
       const defect = d.defect && typeof d.defect === 'object' ? d.defect as Record<string, unknown> : undefined;
       upsertDefect(defectId, (b) => ({
         ...b,
-        title: b.title.startsWith('缺陷 #') ? defectTitle(d, defectId) : b.title,
+        title: PLACEHOLDER_TITLE.test(b.title) ? defectTitle(d, defectId) : b.title,
         meta: [defect?.file, defect?.severity].filter(Boolean).map(String).join(' · ') || b.meta,
         status: b.status === 'auditing' ? 'auditing' : b.status,
       }), defectTitle(d, defectId));
@@ -408,7 +487,7 @@ const BatchAuditSessionView: React.FC<BatchAuditSessionViewProps> = ({
       streamBuf.drop(defectId);
       upsertDefect(defectId, (b) => ({
         ...b,
-        title: b.title.startsWith('缺陷 #') ? defectTitle(d, defectId) : b.title,
+        title: PLACEHOLDER_TITLE.test(b.title) ? defectTitle(d, defectId) : b.title,
         status,
         conclusion: conclusion ?? b.conclusion,
         thinkingLive: false,
@@ -429,13 +508,25 @@ const BatchAuditSessionView: React.FC<BatchAuditSessionViewProps> = ({
       pushEvent(`批次结束：${parts.join(' / ')}`, String(d?.status) === 'cancelled' ? 'muted' : 'success');
       streamBuf.flush();
       closeSse();
+      fireTerminal();
+      void loadSummary();
     });
     es.addEventListener('job_snapshot', (e) => {
       const d = parse(e);
-      if (d?.status != null) setJobStatus({ ...(d as unknown as JobStatusInfo), jobId });
+      if (d?.status == null) return;
+      setJobStatus({ ...(d as unknown as JobStatusInfo), jobId });
+      // 订阅时批次已终态（挂载查询与订阅之间跑完）：SSE 不会再有过程帧，直接切冷回放。
+      // 这等价于冷进入：不算「刚跑完」，随后的 audit_done 不再触发终态回调
+      if (isTerminal(String(d.status))) {
+        terminalFiredRef.current = true;
+        closeSse();
+        stopPolling();
+        void loadHistory();
+      }
     });
     es.addEventListener('error', () => { /* SSE 断开：轮询兜底 */ });
-  }, [appendToolTrace, closeSse, jobId, projectId, pushEvent, streamBuf, upsertDefect]);
+  }, [appendToolTrace, closeSse, fireTerminal, jobId, loadHistory, loadSummary, projectId, pushEvent,
+    stopPolling, streamBuf, upsertDefect]);
 
   // 轮询兜底：进度百分比 + 终态收口
   const pollJob = useCallback(() => {
@@ -448,11 +539,13 @@ const BatchAuditSessionView: React.FC<BatchAuditSessionViewProps> = ({
           if (isTerminal(st.status)) {
             stopPolling();
             closeSse();
+            fireTerminal();
+            void loadSummary();
           }
         })
         .catch(() => { /* 单次失败忽略 */ });
     }, 2000);
-  }, [closeSse, jobId, stopPolling]);
+  }, [closeSse, fireTerminal, jobId, loadSummary, stopPolling]);
 
   // 挂载：查 job 状态分流——运行中订阅+轮询；终态回放历史
   useEffect(() => {
@@ -770,7 +863,7 @@ const BatchAuditSessionView: React.FC<BatchAuditSessionViewProps> = ({
         </Descriptions>
         {running && auditingCount > 0 && (
           <Text type="secondary" style={{ fontSize: 12 }}>
-            正在审计 {auditingCount} 条缺陷 · 任务后台持久化，可切换会话或离开页面
+            正在审计 {auditingCount} 条漏洞 · 任务后台持久化，可切换会话或离开页面
           </Text>
         )}
         {jobStatus?.errorMessage && (
@@ -818,6 +911,9 @@ const BatchAuditSessionView: React.FC<BatchAuditSessionViewProps> = ({
                 …前 {item.count} 条事件已折叠（护栏上限 {MAX_EVENT_ROWS}）
               </Text>
             );
+          }
+          if (item.kind === 'summary') {
+            return <BatchSummaryCard key={item.key} summary={item.summary} />;
           }
           return renderReplayRow(item);
         })}

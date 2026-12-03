@@ -2,8 +2,11 @@ import { describe, expect, it } from 'vitest';
 import {
   EMPTY_DEFECT_FILTERS,
   HUMAN_SCREENING_LABELS,
+  SEVERITY_FILTER_OPTIONS,
   STAGED_AI_CONCLUSION_FILTERS,
+  countHiddenByScreening,
   describeDefectScope,
+  describeScreeningHidden,
   filterDefects,
   passesScreening,
   screeningOf,
@@ -54,6 +57,46 @@ describe('LLM 开启：结果视图只显示已鉴别（是/不是漏洞）', ()
   it('已鉴别的 SAST 候选在结果视图照常显示', () => {
     const adjudicatedCandidate = row({ requiresLlmScreening: true, aiAuditConclusion: '存在漏洞！' });
     expect(passesScreening(adjudicatedCandidate, LLM_ON_RESULTS)).toBe(true);
+  });
+});
+
+describe('结果视图隐藏的条目必须报数（未展示 ≠ 不存在）', () => {
+  it('LLM 开启：数出被口径隐藏且本应满足用户筛选的条目，用户筛选排除的不算', () => {
+    const rows = [
+      row({ id: 1 }), // 未审查 → 隐藏
+      row({ id: 2, aiAuditConclusion: '需要人工复核' }), // 待复核 → 隐藏
+      row({ id: 3, aiAuditConclusion: '存在漏洞！' }), // 已鉴别 → 显示
+      row({ id: 4 }), // 未审查，但被用户筛选排除 → 不计
+    ];
+    const passesUserFilters = (item: Row) => item.id !== 4;
+    expect(countHiddenByScreening(rows, passesUserFilters, LLM_ON_RESULTS)).toBe(2);
+  });
+
+  it('LLM 未开启：数出需 AI 鉴别的候选', () => {
+    const rows = [
+      row({ id: 1, requiresLlmScreening: true }),
+      row({ id: 2, requiresLlmScreening: false }),
+    ];
+    expect(countHiddenByScreening(rows, () => true, LLM_OFF)).toBe(1);
+  });
+
+  it('工作区不隐藏任何条目，计数为 0', () => {
+    const rows = [row({}), row({ requiresLlmScreening: true })];
+    expect(countHiddenByScreening(rows, () => true, LLM_ON_WORKBENCH)).toBe(0);
+  });
+
+  it('提示文案点明数量与原因；没有隐藏条目时不出现提示', () => {
+    expect(describeScreeningHidden(0, true)).toBeNull();
+    expect(describeScreeningHidden(12, true)).toContain('另有 12 条');
+    expect(describeScreeningHidden(12, true)).toContain('不代表不存在');
+    expect(describeScreeningHidden(3, false)).toContain('项目未开启 AI 审计');
+  });
+});
+
+describe('严重度筛选项用统一词表', () => {
+  it('四个档位的标签是 严重/高危/中危/低危，不再是 严重/高/中/低', () => {
+    expect(SEVERITY_FILTER_OPTIONS.map((option) => option.label)).toEqual(['严重', '高危', '中危', '低危']);
+    expect(SEVERITY_FILTER_OPTIONS.map((option) => option.value)).toEqual(['CRITICAL', 'HIGH', 'MEDIUM', 'LOW']);
   });
 });
 

@@ -19,6 +19,10 @@ public interface EntryPatrolJobRepository extends JpaRepository<EntryPatrolJob, 
 
     java.util.Optional<EntryPatrolJob> findFirstByProjectIdOrderByCreatedAtDescIdDesc(Long projectId);
 
+    /** 发起防重消费：项目进行中批次（给定状态，如 pending/running）里最新的一条；无则空。 */
+    java.util.Optional<EntryPatrolJob> findTopByProjectIdAndStatusInOrderByIdDesc(
+            Long projectId, Collection<EntryPatrolJob.JobStatus> statuses);
+
     /** 启动恢复器消费：重启前未终态（pending/running）批次，按提交顺序重放。 */
     List<EntryPatrolJob> findByStatusInOrderByIdAsc(Collection<EntryPatrolJob.JobStatus> statuses);
 

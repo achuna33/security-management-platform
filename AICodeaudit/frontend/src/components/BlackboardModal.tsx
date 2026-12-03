@@ -1,21 +1,23 @@
 /**
- * 自包含执行黑板弹窗——按钮 + 居中 Modal + 轮询 + 画布黑板一体化。
+ * 自包含执行过程弹窗——按钮 + 居中 Modal + 轮询 + 画布流程一体化。
  * 使用方式：在任意页面放 <BlackboardModal projectId={projectId} />。
  * 按钮自动出现在其所在位置，点击弹出居中悬浮窗（不覆盖整个页面）。
+ * 面向用户的文案用「执行过程」，不出现「黑板」等内部叫法；工具步骤名走中文映射。
  */
 import React, { useEffect, useState } from 'react';
 import { Button, Modal, Tooltip } from 'antd';
-import { FundViewOutlined } from '@ant-design/icons';
+import { FundViewOutlined, LinkOutlined } from '@ant-design/icons';
 import { get } from '../utils/api';
 import ExecutionBlackboard from './ExecutionBlackboard';
 import BlackboardSummaryBadge from './BlackboardSummaryBadge';
-import { PHASE_META, type ExecutionStep } from '../utils/executionSteps';
+import { PHASE_LABELS, PHASE_META, type ExecutionStep } from '../utils/executionSteps';
+import { stepKeyLabel } from '../utils/toolNameLabels';
 
 export interface BlackboardModalProps {
   projectId: string | null;
   /** 按钮尺寸 */
   size?: 'small' | 'middle' | 'large';
-  /** 按钮文字（默认「执行黑板」） */
+  /** 按钮文字（默认「执行过程」） */
   buttonText?: string;
 }
 
@@ -45,7 +47,7 @@ interface ExecApiResponse {
 const BlackboardModal: React.FC<BlackboardModalProps> = ({
   projectId,
   size = 'small',
-  buttonText = '执行黑板',
+  buttonText = '执行过程',
 }) => {
   const [open, setOpen] = useState(false);
   const [steps, setSteps] = useState<ExecutionStep[]>([]);
@@ -63,17 +65,20 @@ const BlackboardModal: React.FC<BlackboardModalProps> = ({
         .then((data) => {
           if (cancelled || !data?.steps) return;
           setSteps(
-            data.steps.map((s) => ({
-              key: s.key,
-              label: s.key.startsWith('tool:')
-                ? s.key.replace('tool:', '')
-                : PHASE_META[s.key]?.label ?? s.key,
-              status: s.status as ExecutionStep['status'],
-              durationMs: s.durationMs,
-              detail: s.detail,
-              icon: s.key.startsWith('tool:') ? '🔧' : PHASE_META[s.key]?.icon ?? '⚙️',
-              description: PHASE_META[s.key]?.description,
-            })),
+            data.steps.map((s) => {
+              // 工具步骤名翻成中文；没映射的原样显示并标记，渲染时降为次要颜色
+              const display = stepKeyLabel(s.key, PHASE_LABELS);
+              return {
+                key: s.key,
+                label: display.label,
+                unmappedLabel: !display.mapped,
+                status: s.status as ExecutionStep['status'],
+                durationMs: s.durationMs,
+                detail: s.detail,
+                icon: PHASE_META[s.key]?.icon ?? 'tool',
+                description: PHASE_META[s.key]?.description,
+              };
+            }),
           );
           setStats(data.stats ?? null);
         })
@@ -89,7 +94,7 @@ const BlackboardModal: React.FC<BlackboardModalProps> = ({
 
   return (
     <>
-      <Tooltip title="弹窗查看 Agent 执行过程的实时黑板（步骤/工具/时延/token）">
+      <Tooltip title="弹窗查看 Agent 执行过程（步骤、工具调用、耗时与 token）">
         <Button
           size={size}
           icon={<FundViewOutlined />}
@@ -104,15 +109,15 @@ const BlackboardModal: React.FC<BlackboardModalProps> = ({
       <Modal
         title={
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
-            <span>📋 项目执行黑板</span>
+            <span>项目执行过程</span>
             {stats && stats.totalDefects != null && stats.totalDefects > 0 && (
               <span style={{ fontSize: 13, color: '#8c8c8c' }}>
-                {stats.completedDefects ?? 0}/{stats.totalDefects} 缺陷
+                {stats.completedDefects ?? 0}/{stats.totalDefects} 条漏洞
                 {(stats.failedDefects ?? 0) > 0 && ` · 失败 ${stats.failedDefects}`}
                 {(stats.skippedDefects ?? 0) > 0 && ` · 跳过 ${stats.skippedDefects}`}
               </span>
             )}
-            {/* TODO-095：黑板世界模型摘要（悬停展开分布） */}
+            {/* TODO-095：调用图摘要（悬停展开构成分布） */}
             <BlackboardSummaryBadge compact />
           </span>
         }
@@ -150,11 +155,11 @@ const BlackboardModal: React.FC<BlackboardModalProps> = ({
                 }}
               >
                 <div>
-                  🔗 链契约：通过 {stats.chainContractPassed}
+                  <LinkOutlined /> 调用链完整性校验：通过 {stats.chainContractPassed}
                   {(stats.chainContractViolations ?? 0) > 0 &&
                     ` · 漏链 ${stats.chainContractViolations}`}
                   {(stats.chainContractRepaired ?? 0) > 0 &&
-                    ` · 修复 ${stats.chainContractRepaired}`}
+                    ` · 已补齐 ${stats.chainContractRepaired}`}
                 </div>
               </div>
             )}

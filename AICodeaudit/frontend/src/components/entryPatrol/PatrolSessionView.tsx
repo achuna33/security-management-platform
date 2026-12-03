@@ -69,7 +69,7 @@ const PatrolSessionView: React.FC<Props> = ({ jobId, projectId, onViewCoverage }
         </Tag>
         {onViewCoverage && (
           <Button size="small" type="link" onClick={onViewCoverage} style={{ padding: 0 }}>
-            在缺陷审计页查看覆盖视图 <ArrowRightOutlined />
+            在漏洞审计页查看覆盖视图 <ArrowRightOutlined />
           </Button>
         )}
       </Space>
@@ -86,10 +86,10 @@ const PatrolSessionView: React.FC<Props> = ({ jobId, projectId, onViewCoverage }
             <Descriptions.Item label={<span style={{ color: '#cf1322' }}>确认</span>}>
               {job.confirmedCount ?? 0}
             </Descriptions.Item>
-            <Descriptions.Item label={<span style={{ color: '#d46b08' }}>需复核</span>}>
+            <Descriptions.Item label={<span style={{ color: '#d46b08' }}>需人工复核</span>}>
               {job.reviewCount ?? 0}
             </Descriptions.Item>
-            <Descriptions.Item label="safe">{job.rejectedCount ?? 0}</Descriptions.Item>
+            <Descriptions.Item label="控制完备">{job.rejectedCount ?? 0}</Descriptions.Item>
             <Descriptions.Item label="跳过">{job.skippedCount ?? 0}</Descriptions.Item>
             <Descriptions.Item label="失败">{job.failedCount ?? 0}</Descriptions.Item>
           </Descriptions>
@@ -99,16 +99,16 @@ const PatrolSessionView: React.FC<Props> = ({ jobId, projectId, onViewCoverage }
       {rows.length > 0 ? (
         <div>
           <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-            逐入口结论（确认 {finishedRows.filter((r) => r.verdict === 'confirmed').length} · 复核 {finishedRows.filter((r) => r.verdict === 'review').length} · safe {finishedRows.filter((r) => r.verdict === 'rejected').length}）
+            逐入口结论（确认 {finishedRows.filter((r) => r.verdict === 'confirmed').length} · 需人工复核 {finishedRows.filter((r) => r.verdict === 'review').length} · 控制完备 {finishedRows.filter((r) => r.verdict === 'rejected').length}）
           </Typography.Text>
           <div style={{ marginTop: 6, display: 'flex', flexDirection: 'column', gap: 4 }}>
             {finishedRows.map((r) => (
               <div key={r.logicalId} style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 12 }}>
                 <Tag
                   color={r.verdict === 'confirmed' ? 'red' : (r.verdict === 'review' ? 'orange' : 'green')}
-                  style={{ marginInlineEnd: 0, width: 64, textAlign: 'center', flexShrink: 0 }}
+                  style={{ marginInlineEnd: 0, width: 76, textAlign: 'center', flexShrink: 0 }}
                 >
-                  {r.verdict === 'confirmed' ? '确认' : (r.verdict === 'review' ? '复核' : 'safe')}
+                  {r.verdict === 'confirmed' ? '确认' : (r.verdict === 'review' ? '需人工复核' : '控制完备')}
                 </Tag>
                 <Typography.Text code style={{ fontSize: 12 }}>{entryLabel(r)}</Typography.Text>
                 <Typography.Text type="secondary" style={{ fontSize: 11, flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>

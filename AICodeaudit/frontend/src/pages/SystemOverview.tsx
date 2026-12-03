@@ -44,6 +44,7 @@ import {
 import { get } from '../utils/api';
 import { useThemeTokens } from '../hooks/useThemeTokens';
 import { usePageStyles } from '../hooks/usePageStyles';
+import { severityLabel } from '../utils/severityDisplay';
 
 const { Title, Text, Link } = Typography;
 
@@ -137,6 +138,8 @@ interface SystemOverviewData {
 const STATUS_COLORS: Record<string, string> = {
   open: '#fa8c16',
   confirmed: '#ff4d4f',
+  // 疑似已修复（等待复核）此前缺色，图表会回退成主题蓝
+  fixed_candidate: '#faad14',
   fixed: '#52c41a',
   false_positive: '#8c8c8c',
   risk_accepted: '#722ed1',
@@ -159,18 +162,12 @@ const SEVERITY_COLORS: Record<string, string> = {
 const STATUS_LABEL: Record<string, string> = {
   open: '待处理',
   confirmed: '已确认',
+  // 疑似已修复（等待复核）此前缺这一档，行上会显示英文原值
+  fixed_candidate: '疑似已修复',
   fixed: '已修复',
   false_positive: '误报',
   risk_accepted: '风险接受',
   ignored: '已忽略',
-};
-
-const SEVERITY_LABEL: Record<string, string> = {
-  critical: '严重',
-  high: '高危',
-  medium: '中危',
-  low: '低危',
-  info: '提示',
 };
 
 const SCAN_STATUS_COLOR: Record<string, string> = {
@@ -459,7 +456,7 @@ const SystemOverview: React.FC = () => {
                             </Card>
                           </Col>
                           <Col xs={24} lg={8}>
-                            <Card title="活跃漏洞等级" size="small" style={chartCardStyle}>
+                            <Card title="活跃漏洞（按严重程度）" size="small" style={chartCardStyle}>
                               <ResponsiveContainer width="100%" height={240}>
                                 <BarChart data={severityChartData}>
                                   <CartesianGrid strokeDasharray="3 3" stroke={tokens.color.border.subtle} />
@@ -591,18 +588,19 @@ const SystemOverview: React.FC = () => {
                                 render: (v: string) => (v ? v.toUpperCase() : '-'),
                               },
                               {
-                                title: '状态',
+                                title: '处理状态',
                                 dataIndex: 'status',
                                 width: 90,
                                 render: (v: string) => STATUS_LABEL[v] || v || '-',
                               },
                               {
-                                title: '等级',
+                                // 严重程度走统一词表（严重/高危/中危/低危），大小写归一后再取色
+                                title: '严重程度',
                                 dataIndex: 'severity',
-                                width: 80,
+                                width: 90,
                                 render: (v: string) => (
-                                  <Tag color={SEVERITY_COLORS[v] || 'default'}>
-                                    {SEVERITY_LABEL[v] || v || '-'}
+                                  <Tag color={SEVERITY_COLORS[(v || '').toLowerCase()] || SEVERITY_COLORS[v] || 'default'}>
+                                    {v ? severityLabel(v) : '-'}
                                   </Tag>
                                 ),
                               },
@@ -611,10 +609,10 @@ const SystemOverview: React.FC = () => {
                                 dataIndex: 'aiAudited',
                                 width: 70,
                                 render: (v: boolean) =>
-                                  v ? <Tag color="blue">已审</Tag> : <Tag>未审</Tag>,
+                                  v ? <Tag color="blue">已审计</Tag> : <Tag>未审计</Tag>,
                               },
                               {
-                                title: '首次发现',
+                                title: '首次出现',
                                 dataIndex: 'firstSeenAt',
                                 width: 140,
                                 render: (v: string) => v || '-',
