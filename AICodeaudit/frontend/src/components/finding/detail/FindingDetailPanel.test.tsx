@@ -123,6 +123,39 @@ describe('AI 结论卡', () => {
     );
   });
 
+  it('需人工复核但全文未加载：「查看模型原答案」禁用并说明原因，不再是无反馈死按钮', async () => {
+    renderPanel(record({
+      findingId: 9,
+      status: 'open',
+      proofStatus: 'PROVEN',
+      aiAuditConclusion: '还不确定',
+      reviewReasonCode: 'MODEL_UNCERTAIN',
+    }));
+    // jsdom 窄屏先折叠，展开成完整 AI 卡后才有复核动作区
+    fireEvent.click(screen.getByTitle('点击展开 AI 结论卡'));
+    const rawButton = (await screen.findByRole('button', { name: '查看模型原答案' })) as HTMLButtonElement;
+    expect(rawButton.disabled).toBe(true);
+    // 卡片下方如实写明全文缺失与恢复途径
+    expect(screen.getByText('行上只有 AI 结论短字段，审计全文尚未加载；重新选中该漏洞或刷新页面可重试拉取全文。')).toBeTruthy();
+  });
+
+  it('需人工复核且有全文：点击「查看模型原答案」展开原文', async () => {
+    renderPanel(record({
+      findingId: 9,
+      status: 'open',
+      proofStatus: 'PROVEN',
+      aiAuditConclusion: '还不确定',
+      reviewReasonCode: 'MODEL_UNCERTAIN',
+      aiAuditResult: JSON.stringify({ is_vulnerable: '还不确定', reason: '缺少上游调用上下文，无法判定' }),
+    }));
+    fireEvent.click(screen.getByTitle('点击展开 AI 结论卡'));
+    const rawButton = (await screen.findByRole('button', { name: '查看模型原答案' })) as HTMLButtonElement;
+    expect(rawButton.disabled).toBe(false);
+    fireEvent.click(rawButton);
+    const pre = document.querySelector('pre');
+    expect(pre?.textContent).toContain('缺少上游调用上下文，无法判定');
+  });
+
   it('与引擎相反 / 与人工相反 / 结论可能过期 各有卡头标记', async () => {
     const { unmount } = renderPanel(record({ findingId: 9, status: 'open', proofStatus: 'SANITIZED', aiAuditResult: aggregateResult }));
     expect(await screen.findByText('与引擎判定不一致')).toBeTruthy();

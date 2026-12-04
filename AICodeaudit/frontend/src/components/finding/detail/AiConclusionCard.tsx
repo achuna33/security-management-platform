@@ -341,9 +341,17 @@ const AiConclusionCard: React.FC<AiConclusionCardProps> = ({
                 {model.reviewAction.label}
               </Button>
             )}
-            <Button size="small" type="link" style={{ padding: 0 }} onClick={() => setRawOpen(true)}>
-              查看模型原答案
-            </Button>
+            <Tooltip
+              title={
+                !model.rawText
+                  ? '该行未加载到模型原答案全文（列表行只带结论短字段），重新选中该漏洞或刷新页面可重试拉取'
+                  : undefined
+              }
+            >
+              <Button size="small" type="link" style={{ padding: 0 }} disabled={!model.rawText} onClick={() => setRawOpen(true)}>
+                查看模型原答案
+              </Button>
+            </Tooltip>
           </div>
         </div>
       )}
@@ -491,7 +499,7 @@ const AiConclusionCard: React.FC<AiConclusionCardProps> = ({
 
       {model.fullTextMissing && (
         <div style={{ ...divider, color: tokens.color.text.tertiary }}>
-          行上只有 AI 结论短字段，审计全文尚未加载；展开完整证据或重新进入详情后可查看判断依据。
+          行上只有 AI 结论短字段，审计全文尚未加载；重新选中该漏洞或刷新页面可重试拉取全文。
         </div>
       )}
 
