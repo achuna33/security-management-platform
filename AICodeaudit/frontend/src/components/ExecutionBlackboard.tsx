@@ -179,7 +179,9 @@ const ExecutionBlackboard: React.FC<ExecutionBlackboardProps> = ({
           </Text>
         )}
         {stats.durationMs != null && stats.durationMs > 0 && (
-          <Text type="secondary"><ClockCircleOutlined /> 耗时 {formatStepMs(stats.durationMs)}</Text>
+          <Tooltip title="各执行事件记录的耗时之和（事件级 duration_ms 累计），不是批次整体墙钟耗时">
+            <Text type="secondary"><ClockCircleOutlined /> 事件耗时合计 {formatStepMs(stats.durationMs)}</Text>
+          </Tooltip>
         )}
       </Space>
     </div>

@@ -3,13 +3,12 @@ import DebriefModal from '../components/DebriefModal';
 import BatchReportModal from '../components/BatchReportModal';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
-import { Button, Drawer, Input, Modal, Select, Space, Tag, Typography, message as antdMessage } from 'antd';
+import { Button, Drawer, Input, Modal, Select, Space, Tag, Tooltip, Typography, message as antdMessage } from 'antd';
 import HoverExpandAlert from '../components/HoverExpandAlert';
 import AiAuditLogsPanel from './settings/AiAuditLogsPanel';
 import { canViewAiAuditLogs } from '../utils/authz';
 import {
   AuditOutlined,
-  ClearOutlined,
   ClockCircleOutlined,
   FileSearchOutlined,
   HistoryOutlined,
@@ -1131,15 +1130,7 @@ const AIAudit: React.FC = () => {
     }
   }, [renameTarget, renameValue]);
 
-  /** 顶栏「删除会话」：作用于当前选中会话（草稿态无可删项） */
-  const handleDeleteCurrentSession = useCallback(() => {
-    const current = chatSessions.find((s) => s.id === activeChatSessionId);
-    if (!current) {
-      antdMessage.info('当前没有可删除的会话');
-      return;
-    }
-    handleDeleteSession(current);
-  }, [chatSessions, activeChatSessionId, handleDeleteSession]);
+  /** 顶栏「删除会话」已随 2026-12-11 产品评审快赢4 移除（删除统一走侧栏会话项，含确认弹窗） */
 
 
   const handleAnalyzeVulnerabilities = useCallback(() => {
@@ -1377,9 +1368,20 @@ const AIAudit: React.FC = () => {
                 </Tag>
               </div>
               <div className="audit-topbar-subtext">
-                {hasIncomingProjectId
-                  ? `${state?.from === 'defect-audit' ? '从漏洞审计进入' : '项目直达'} · 用户 ${resolvedUsername} · ${resolvedProjectId ? `项目 #${resolvedProjectId}` : '未选择项目'}`
-                  : '选择项目后开始审计，或直接进入对话模式。'}
+                {/* 直达来源/用户/项目号属调试信息（评审 P1-4）：主文案只保留操作指引，明细收进 tooltip */}
+                <Tooltip
+                  title={
+                    hasIncomingProjectId
+                      ? `${state?.from === 'defect-audit' ? '从漏洞审计进入' : '项目直达'} · 用户 ${resolvedUsername} · ${resolvedProjectId ? `项目 #${resolvedProjectId}` : '未选择项目'}`
+                      : '未通过 URL 直达本页'
+                  }
+                >
+                  <span>
+                    {hasIncomingProjectId
+                      ? (state?.from === 'defect-audit' ? '从漏洞审计进入' : '项目直达模式')
+                      : '选择项目后开始审计，或直接进入对话模式。'}
+                  </span>
+                </Tooltip>
               </div>
             </div>
             <Space size={8} wrap>
@@ -1418,20 +1420,23 @@ const AIAudit: React.FC = () => {
               >
                 批量审计
               </Button>
-              <Button
-                icon={<ClearOutlined />}
-                title="删除当前会话及其消息记录"
-                onClick={handleDeleteCurrentSession}
-                disabled={isSending || hitDefectsRunning || activeChatSessionId == null}
-              >
-                删除会话
-              </Button>
             </Space>
           </header>
 
-          {/* §8.2c 双轨摘要带：轨道① 命中缺陷审计 ｜ 轨道② 入口巡检 */}
+          {/* §8.2c 双轨摘要带：轨道① 命中缺陷审计 ｜ 轨道② 入口巡检（空态/零态引导 + 复核直达，评审 P0-3/快赢2） */}
           {resolvedProjectId ? (
-            <DualTrackSummaryStrip projectId={resolvedProjectId} />
+            <DualTrackSummaryStrip
+              projectId={resolvedProjectId}
+              onLaunchBatchAudit={aiAuditDisabled ? undefined : () => setBatchModalOpen(true)}
+              onViewReviewList={
+                () => navigate(`/defect-audit?projectId=${resolvedProjectId}&tab=entry-patrol&verdict=review`)
+              }
+              /* 驾驶舱阶段1：时间线点击 → 按 scene 切到批次会话（会话不存在则忽略，如已删除） */
+              onSelectSession={(scene) => {
+                const target = chatSessions.find((s) => (s.scene ?? '') === scene);
+                if (target != null) handleSelectSession(target.id);
+              }}
+            />
           ) : null}
 
           {/* 批量审计（job 化，任务持久化不中断）——发起确认弹窗；成功后交棒切换到「批量审计会话」 */}
@@ -1506,6 +1511,11 @@ const AIAudit: React.FC = () => {
                       ? () => navigate(`/defect-audit?projectId=${resolvedProjectId}&tab=entry-patrol`)
                       : undefined
                   }
+                  onViewReviewList={
+                    resolvedProjectId
+                      ? () => navigate(`/defect-audit?projectId=${resolvedProjectId}&tab=entry-patrol&verdict=review`)
+                      : undefined
+                  }
                 />
               ) : activeBatchSession != null && activeBatchJobId != null && Number.isFinite(activeBatchJobId) && resolvedProjectId ? (
                 <BatchAuditSessionView
@@ -1520,20 +1530,38 @@ const AIAudit: React.FC = () => {
                 />
               ) : (
                 <>
+              {/* 驾驶舱阶段2：空态着陆卡——按「首次审计 / 已有批次」区分动线；
+                  普通对话会话（messages>1）不渲染，着陆行为不变 */}
               {showWorkspaceIntro && (
                 <div className="audit-intro-panel">
                   <div className="audit-intro-head">
                     <div className="audit-intro-title">
-                      准备就绪
+                      {resolvedProjectId && chatSessions.length === 0
+                        ? '开始第一次审计'
+                        : '新会话'}
                       <span className="audit-intro-hint">悬停查看操作指引与快捷问题</span>
                     </div>
                   </div>
                   <div className="audit-intro-expand">
                     <div className="audit-intro-subtitle">
                       {resolvedProjectId
-                        ? '当前项目可直接审计：点击右上角「批量审计」进入执行视图批量研判，或先从下面的快捷问题开始。'
+                        ? chatSessions.length === 0
+                          ? '当前项目还没有审计记录：发起「批量审计」开始第一次 AI 审计（可选并行入口巡检），或先从快捷问题开始对话。'
+                          : '顶部摘要带随时可见审计态势；左侧选择历史批次会话回顾结论，或直接发起新一轮批量审计。'
                         : '第一步在左侧选择项目，然后点击右上角「批量审计」进入执行视图；也可以先从快捷问题进入对话。'}
                     </div>
+                    {resolvedProjectId && !aiAuditDisabled && (
+                      <div className="audit-action-row" style={{ marginBottom: 8 }}>
+                        <Button type="primary" size="small" icon={<ThunderboltOutlined />} onClick={() => setBatchModalOpen(true)}>
+                          发起批量审计
+                        </Button>
+                        {chatSessions.length > 0 && !sessionPanelOpen && (
+                          <Button size="small" onClick={() => setSessionPanelOpen(true)}>
+                            查看历史批次
+                          </Button>
+                        )}
+                      </div>
+                    )}
                     <div className="audit-action-row">
                       {quickPrompts.map((prompt) => (
                         <button key={prompt} type="button" className="audit-action-chip" onClick={() => applyQuickPrompt(prompt)}>

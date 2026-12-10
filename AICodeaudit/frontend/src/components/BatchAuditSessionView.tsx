@@ -26,6 +26,7 @@ import { useThemeTokens } from '../hooks/useThemeTokens';
 import { createKeyedStreamBuffer } from '../hooks/useStreamFlush';
 import { formatMs, toolIcon, toolLabel } from '../utils/toolTimeline';
 import BatchReportModal from './BatchReportModal';
+import BlackboardModal from './BlackboardModal';
 import BatchSummaryCard from './BatchSummaryCard';
 import LazyDetails from './LazyDetails';
 import { pickBatchSummary, readBatchSummary, type BatchSummary } from './batchAudit/batchSummary';
@@ -872,6 +873,8 @@ const BatchAuditSessionView: React.FC<BatchAuditSessionViewProps> = ({
         {!running && (
           <Space style={{ marginTop: 10 }}>
             <BatchReportModal projectId={String(projectId)} size="middle" />
+            {/* 评审 P1-4b：执行过程入口随结果出现（Composer 原入口暂保留） */}
+            <BlackboardModal projectId={String(projectId)} size="middle" />
             {onViewAuditResult != null && hasAuditedResults && (
               <Button type="primary" size="middle" onClick={onViewAuditResult}>在漏洞审计页查看结果</Button>
             )}

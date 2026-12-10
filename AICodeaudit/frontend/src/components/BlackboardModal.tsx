@@ -19,6 +19,10 @@ export interface BlackboardModalProps {
   size?: 'small' | 'middle' | 'large';
   /** 按钮文字（默认「执行过程」） */
   buttonText?: string;
+  /** 受控模式：隐藏内置按钮，由外部通过 open 控制弹窗（批次卡片上下文入口用，评审 P1-4b） */
+  hideTrigger?: boolean;
+  open?: boolean;
+  onClose?: () => void;
 }
 
 interface ExecApiResponse {
@@ -48,8 +52,16 @@ const BlackboardModal: React.FC<BlackboardModalProps> = ({
   projectId,
   size = 'small',
   buttonText = '执行过程',
+  hideTrigger = false,
+  open: controlledOpen,
+  onClose,
 }) => {
-  const [open, setOpen] = useState(false);
+  const [internalOpen, setInternalOpen] = useState(false);
+  const open = controlledOpen ?? internalOpen;
+  const requestClose = () => {
+    setInternalOpen(false);
+    onClose?.();
+  };
   const [steps, setSteps] = useState<ExecutionStep[]>([]);
   const [stats, setStats] = useState<ExecApiResponse['stats'] | null>(null);
 
@@ -94,17 +106,19 @@ const BlackboardModal: React.FC<BlackboardModalProps> = ({
 
   return (
     <>
-      <Tooltip title="弹窗查看 Agent 执行过程（步骤、工具调用、耗时与 token）">
-        <Button
-          size={size}
-          icon={<FundViewOutlined />}
-          onClick={() => setOpen(true)}
-          type={open ? 'primary' : 'default'}
-          ghost={open}
-        >
-          {buttonText}
-        </Button>
-      </Tooltip>
+      {!hideTrigger && (
+        <Tooltip title="弹窗查看 Agent 执行过程（步骤、工具调用、耗时与 token）">
+          <Button
+            size={size}
+            icon={<FundViewOutlined />}
+            onClick={() => setInternalOpen(true)}
+            type={open ? 'primary' : 'default'}
+            ghost={open}
+          >
+            {buttonText}
+          </Button>
+        </Tooltip>
+      )}
 
       <Modal
         title={
@@ -122,7 +136,7 @@ const BlackboardModal: React.FC<BlackboardModalProps> = ({
           </span>
         }
         open={open}
-        onCancel={() => setOpen(false)}
+        onCancel={requestClose}
         footer={null}
         width={1060}
         centered

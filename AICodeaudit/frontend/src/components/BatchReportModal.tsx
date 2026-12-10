@@ -624,7 +624,12 @@ const BatchReportModal: React.FC<BatchReportModalProps> = ({
                   rowKey="defectId"
                   dataSource={defects}
                   columns={columns}
-                  pagination={false}
+                  /* 评审 P2-2：大项目明细数百行全量渲染卡顿——小数据保持单页，>50 行启用分页 */
+                  pagination={defects.length > 50 ? {
+                    pageSize: 50,
+                    showSizeChanger: false,
+                    showTotal: (t) => `共 ${t} 项`,
+                  } : false}
                   scroll={{ x: 960 }}
                   expandable={{
                     onExpand: (expanded, record) => {

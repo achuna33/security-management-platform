@@ -121,8 +121,9 @@ const ChatSessionPanel: React.FC<Props> = ({
         </div>
         {!busy && (
           <div className="audit-session-item-actions" onClick={(e) => e.stopPropagation()}>
-            {/* 批量审计/巡检会话为系统过程记录，标题随批次生成，不开放重命名 */}
-            {!isJobSession && (
+            {/* 批量/巡检会话也可重命名（评审 P2-1：自动标题无法区分意图；标题仅批次创建时生成，改名不会被覆盖）；
+                运行中的批次会话禁用，避免与过程态展示冲突 */}
+            {(!isJobSession || !jobRunning) && (
               <Tooltip title="重命名">
                 <Button
                   type="text"
