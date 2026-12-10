@@ -16,7 +16,14 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.Collection;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
 
 /**
  * 入口巡检「采信 Agent 论证 / 驳回」：把论证卡上的人工结论落到处置上，并留下流水。
@@ -83,6 +90,55 @@ public class EntryPatrolTriageService {
                     "驳回原因不能超过 " + REASON_MAX_LENGTH + " 字，当前 " + trimmed.length() + " 字");
         }
         return trimmed;
+    }
+
+    // ── 处置状态回显（2026-12-11 产品评审 P0-2）─────────────────────────────
+    // verdict（confirmed/review/rejected）是模型审读结论，批次终态即固化，处置不回写；
+    // 人工采信/驳回落在台账/快照行 status 上。结果行补 dispositionStatus 让前端
+    // 呈现「复核 N · 待处理 X · 已处置 Y」，两个维度分开呈现，语义互不污染。
+
+    /**
+     * 处置状态批量查询：快照行 id → 当前状态（open 之外均视为已处置）。
+     */
+    public Map<Long, String> dispositionStatuses(Collection<Long> snapshotIds) {
+        if (snapshotIds == null || snapshotIds.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        Map<Long, String> out = new HashMap<>();
+        for (Vulnerability v : vulnerabilityRepository.findAllById(snapshotIds)) {
+            out.put(v.getId(), v.getStatus());
+        }
+        return out;
+    }
+
+    /**
+     * 给 v1 结果响应行补充 {@code dispositionStatus}：快照优先级与 {@link #triage} 一致
+     * ——{@code vulnerabilityId} 优先，缺省退 {@code deepVulnerabilityId}；无关联快照的行置 null。
+     */
+    public void enrichDispositionStatus(List<Map<String, Object>> rows) {
+        if (rows == null || rows.isEmpty()) {
+            return;
+        }
+        Set<Long> ids = new HashSet<>();
+        for (Map<String, Object> row : rows) {
+            Long primary = asLong(row.get("vulnerabilityId"));
+            Long fallback = primary != null ? null : asLong(row.get("deepVulnerabilityId"));
+            if (primary != null) ids.add(primary);
+            if (fallback != null) ids.add(fallback);
+        }
+        if (ids.isEmpty()) {
+            return;
+        }
+        Map<Long, String> statuses = dispositionStatuses(ids);
+        for (Map<String, Object> row : rows) {
+            Long primary = asLong(row.get("vulnerabilityId"));
+            Long snapshotId = primary != null ? primary : asLong(row.get("deepVulnerabilityId"));
+            row.put("dispositionStatus", snapshotId != null ? statuses.get(snapshotId) : null);
+        }
+    }
+
+    private static Long asLong(Object value) {
+        return value instanceof Number ? ((Number) value).longValue() : null;
     }
 
     private PatrolTriageResult triage(Long resultId, FindingStatus status, String remark, String operator) {

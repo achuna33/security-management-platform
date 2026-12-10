@@ -1984,6 +1984,7 @@ const DefectAudit: React.FC = () => {
               <EntryPatrolCoveragePanel
                 projectId={Number(searchParams.get('projectId'))}
                 initialLogicalId={searchParams.get('entry')}
+                initialVerdict={searchParams.get('verdict')}
               />
             ),
           },

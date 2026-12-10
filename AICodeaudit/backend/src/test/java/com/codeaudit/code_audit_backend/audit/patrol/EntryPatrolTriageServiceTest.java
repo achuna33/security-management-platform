@@ -337,6 +337,83 @@ class EntryPatrolTriageServiceTest {
     }
 
     // ------------------------------------------------------------------
+    // 处置状态回显（2026-12-11 产品评审 P0-2）：dispositionStatuses / enrichDispositionStatus
+    // ------------------------------------------------------------------
+
+    @Test
+    void dispositionStatuses_withEmptyIds_skipsTheRepository() {
+        assertTrue(service.dispositionStatuses(java.util.Collections.emptyList()).isEmpty());
+        verify(vulnerabilityRepository, never()).findAllById(any());
+    }
+
+    @Test
+    void dispositionStatuses_mapsSnapshotIdToItsStatus() {
+        Vulnerability snap = snapshot(SNAPSHOT_ID, FINDING_ID, PROJECT_ID);
+        snap.setStatus("false_positive");
+        when(vulnerabilityRepository.findAllById(any()))
+                .thenReturn(java.util.Collections.singletonList(snap));
+
+        assertEquals("false_positive", service.dispositionStatuses(java.util.Collections.singleton(SNAPSHOT_ID)).get(SNAPSHOT_ID));
+    }
+
+    @Test
+    void enrichDispositionStatus_prefersVulnerabilityIdAndFallsBackToDeepVulnerabilityId() {
+        Vulnerability primary = snapshot(100L, FINDING_ID, PROJECT_ID);
+        primary.setStatus("confirmed");
+        Vulnerability deep = snapshot(200L, FINDING_ID, PROJECT_ID);
+        deep.setStatus("risk_accepted");
+        when(vulnerabilityRepository.findAllById(any())).thenReturn(java.util.Arrays.asList(primary, deep));
+
+        java.util.List<java.util.Map<String, Object>> rows = new java.util.ArrayList<>();
+        rows.add(rowOf(100L, null));   // 只有一审快照
+        rows.add(rowOf(100L, 200L));   // 两个都有：vulnerabilityId（100=confirmed）优先于 deep（200=risk_accepted）
+        rows.add(rowOf(null, 200L));   // 仅有深审快照 → 退 deep（200=risk_accepted）
+        rows.add(rowOf(null, null));   // 无关联快照
+        service.enrichDispositionStatus(rows);
+
+        assertEquals("confirmed", rows.get(0).get("dispositionStatus"));
+        assertEquals("confirmed", rows.get(1).get("dispositionStatus"));
+        assertEquals("risk_accepted", rows.get(2).get("dispositionStatus"));
+        assertNull(rows.get(3).get("dispositionStatus"));
+    }
+
+    @Test
+    void enrichDispositionStatus_onlyQueriesDistinctSnapshotIdsOnce() {
+        Vulnerability snap = snapshot(SNAPSHOT_ID, FINDING_ID, PROJECT_ID);
+        snap.setStatus("open");
+        when(vulnerabilityRepository.findAllById(any()))
+                .thenReturn(java.util.Collections.singletonList(snap));
+
+        java.util.List<java.util.Map<String, Object>> rows = new java.util.ArrayList<>();
+        rows.add(rowOf(SNAPSHOT_ID, null));
+        rows.add(rowOf(SNAPSHOT_ID, null));
+        service.enrichDispositionStatus(rows);
+
+        assertEquals("open", rows.get(0).get("dispositionStatus"));
+        assertEquals("open", rows.get(1).get("dispositionStatus"));
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<java.util.Collection<Long>> captor = ArgumentCaptor.forClass(java.util.Collection.class);
+        verify(vulnerabilityRepository, org.mockito.Mockito.times(1)).findAllById(captor.capture());
+        assertEquals(1, captor.getValue().size());
+    }
+
+    @Test
+    void enrichDispositionStatus_withNoLinkedSnapshots_skipsTheRepository() {
+        java.util.List<java.util.Map<String, Object>> rows = new java.util.ArrayList<>();
+        rows.add(rowOf(null, null));
+        service.enrichDispositionStatus(rows);
+        assertNull(rows.get(0).get("dispositionStatus"));
+        verify(vulnerabilityRepository, never()).findAllById(any());
+    }
+
+    private static java.util.Map<String, Object> rowOf(Long vulnerabilityId, Long deepVulnerabilityId) {
+        java.util.Map<String, Object> row = new java.util.HashMap<>();
+        row.put("vulnerabilityId", vulnerabilityId);
+        row.put("deepVulnerabilityId", deepVulnerabilityId);
+        return row;
+    }
+
+    // ------------------------------------------------------------------
     // 构造辅助
     // ------------------------------------------------------------------
 

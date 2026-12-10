@@ -314,11 +314,27 @@ public class EntryPatrolController {
         if (!"v1".equals(view)) throw new org.springframework.web.server.ResponseStatusException(
                 org.springframework.http.HttpStatus.BAD_REQUEST, "UNSUPPORTED_VIEW_VERSION");
         try {
-            return ResponseEntity.ok(entryPatrolJobService.getJobResults(jobId));
+            return ResponseEntity.ok(enrichWithDispositionStatus(entryPatrolJobService.getJobResults(jobId)));
         } catch (IllegalArgumentException e) {
             return ResponseEntity.status(404).body(ErrorResponses.of(
                     com.codeaudit.common.error.ErrorCode.NOT_FOUND, e.getMessage()));
         }
+    }
+
+    /**
+     * 评审 P0-2：v1 结果行补 dispositionStatus（关联快照的当前处置状态）。
+     * 字段注入的 triage 服务在单元测试环境可能为 null——降级为不补充，保持既有测试兼容。
+     */
+    @SuppressWarnings("unchecked")
+    private Object enrichWithDispositionStatus(Object body) {
+        if (entryPatrolTriageService == null || !(body instanceof Map)) {
+            return body;
+        }
+        Object results = ((Map<String, Object>) body).get("results");
+        if (results instanceof List) {
+            entryPatrolTriageService.enrichDispositionStatus((List<Map<String, Object>>) results);
+        }
+        return body;
     }
 
     /** PR-H1：项目最新批次结果（覆盖视图无 jobId 直达时的兜底）。 */
@@ -334,6 +350,6 @@ public class EntryPatrolController {
                             com.codeaudit.common.error.ErrorCode.NOT_FOUND,
                             "无巡检结果: " + file + "#" + method));
         }
-        return ResponseEntity.ok(entryPatrolJobService.getLatestResults(projectId));
+        return ResponseEntity.ok(enrichWithDispositionStatus(entryPatrolJobService.getLatestResults(projectId)));
     }
 }

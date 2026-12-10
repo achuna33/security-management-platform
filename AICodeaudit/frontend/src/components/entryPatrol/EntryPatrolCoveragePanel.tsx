@@ -59,19 +59,26 @@ const PUBLICATION_MODE_LABEL: Record<string, string> = {
   ENFORCE_V2: '正式发布',
 };
 
+/** 深链 verdict 白名单（initialVerdict 非法取值静默回落 all） */
+const PATROL_VERDICTS: ReadonlyArray<PatrolVerdict> = ['confirmed', 'rejected', 'review', 'skipped', 'failed'];
+
 type Props = {
   projectId: number | string;
   /** 深链预选入口（扫描漏洞页 LLM 行跳入） */
   initialLogicalId?: string | null;
+  /** 深链预置结论过滤（AI 审计页「需人工复核 → 去处理」跳入；取值须为 PatrolVerdict，非法忽略） */
+  initialVerdict?: string | null;
 };
 
-const EntryPatrolCoveragePanel: React.FC<Props> = ({ projectId, initialLogicalId }) => {
+const EntryPatrolCoveragePanel: React.FC<Props> = ({ projectId, initialLogicalId, initialVerdict }) => {
   const [jobs, setJobs] = useState<PatrolJobBrief[]>([]);
   const [selectedJobId, setSelectedJobId] = useState<number | null>(null);
   const [rows, setRows] = useState<PatrolResultRow[] | null>(null);
   const [inventory, setInventory] = useState<EntryInventoryRow[]>([]);
   const [patternGroups, setPatternGroups] = useState<{}[] | null>(null);
-  const [filter, setFilter] = useState<'all' | PatrolVerdict>('all');
+  const [filter, setFilter] = useState<'all' | PatrolVerdict>(() => (
+    PATROL_VERDICTS.includes(initialVerdict as PatrolVerdict) ? (initialVerdict as PatrolVerdict) : 'all'
+  ));
   const [selectedLogicalId, setSelectedLogicalId] = useState<string | null>(initialLogicalId ?? null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
