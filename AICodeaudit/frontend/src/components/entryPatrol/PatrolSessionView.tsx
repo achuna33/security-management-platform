@@ -1,13 +1,25 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Alert, Button, Descriptions, Progress, Space, Tag, Typography } from 'antd';
-import { ArrowRightOutlined, RadarChartOutlined } from '@ant-design/icons';
-import { getPatrolJobResults, getPatrolJobStatus } from './api';
+import { Alert, Button, Descriptions, Progress, Space, Spin, Tag, Tooltip, Typography } from 'antd';
+import { ArrowRightOutlined, CaretDownOutlined, CaretRightOutlined, RadarChartOutlined, ReloadOutlined } from '@ant-design/icons';
+import { getPatrolJobResults, getPatrolJobStatus, getPatrolJobs } from './api';
 import { entryLabel } from './ControlArgumentCard';
-import type { PatrolJobBrief, PatrolResultsResponse } from './types';
+import { normalizeSeverity, severityLabel } from '../../utils/severityDisplay';
+import { CATEGORY_ZH } from './types';
+import type { PatrolJobBrief, PatrolResultsResponse, PatrolResultRow, PatrolVerdict } from './types';
+import BatchReportModal from '../BatchReportModal';
+import BlackboardModal from '../BlackboardModal';
 
 /**
  * 巡检会话视图（呈现设计 §8.2b）——AI 审计页选中 entry_patrol:{jobId} 会话时
- * 替代聊天流：批次状态轮询 + 三态分桶卡 + 逐入口结论行 + 覆盖视图入口。
+ * 替代聊天流：批次状态轮询 + 三态分桶卡 + 逐入口结论分组折叠 + 覆盖视图入口。
+ *
+ * 结论区加载语义（2026-12-11 产品评审 P0-4 整改）：
+ * - 加载中（status / results 未返回）→ Spin 占位，不再留白；
+ * - 接口失败 → 错误 Alert + 重试，不再伪装成「无结果行」；
+ * - 仅当接口明确返回空结果集才提示「旧版本批次」。
+ * 批次终态时 status 与 results 并行请求（结果响应自带批次 status，
+ * 终态即完整可信，直接提交）消除串行空窗；结论按状态分组，默认只展开
+ * 「需人工复核」，确认/控制完备折叠为分组头（评审快赢1）。
  */
 
 type Props = {
@@ -16,49 +28,480 @@ type Props = {
   projectId: number;
   /** 跳缺陷审计页入口巡检 tab（覆盖视图） */
   onViewCoverage?: () => void;
+  /** 「需人工复核」处理通道：跳覆盖视图并预置复核过滤（产品评审快赢2） */
+  onViewReviewList?: () => void;
 };
 
 const RUNNING = ['pending', 'running'];
 
-const PatrolSessionView: React.FC<Props> = ({ jobId, projectId, onViewCoverage }) => {
+/** 结论分组：默认仅展开需人工复核（评审快赢1）；顺序即展示顺序 */
+const VERDICT_GROUPS: Array<{ key: PatrolResultRow['verdict']; label: string; color: string }> = [
+  { key: 'review', label: '需人工复核', color: 'orange' },
+  { key: 'confirmed', label: '确认', color: 'red' },
+  { key: 'rejected', label: '控制完备', color: 'green' },
+];
+
+/** 严重度色阶：先归一化再匹配（severityDisplay 约定，禁止原始串直比） */
+const SEVERITY_COLOR: Record<string, string> = {
+  CRITICAL: 'red', HIGH: 'red', MEDIUM: 'orange', LOW: 'blue',
+};
+
+// ── 批次对比（评审 P1-2）：两批结果按 logicalId 对齐的结论变迁 ──────────────
+
+type VerdictToken = PatrolVerdict | 'absent';
+
+type PatrolDiffRow = {
+  logicalId: string;
+  className?: string | null;
+  methodName?: string | null;
+  category?: string | null;
+  route?: string | null;
+  from: VerdictToken;
+  to: VerdictToken;
+};
+
+const DIFF_VERDICT_LABEL: Record<VerdictToken, string> = {
+  confirmed: '确认', review: '需复核', rejected: '控制完备', absent: '无',
+};
+
+const FINISHED_VERDICTS: PatrolVerdict[] = ['confirmed', 'review', 'rejected'];
+
+/**
+ * 两批逐入口结论 diff（skipped/failed 不参与）：
+ * - 同结论只保留 确认→确认（存量未修复）与 需复核→复核（维持），控制完备→控制完备跳过；
+ * - 上一批有风险的入口在本批消失（代码移除/入口变更）记 to=absent「入口移除」；
+ * - 上一批控制完备的入口消失不报（无风险侧的噪音）。
+ * 导出供单测（entryPatrol 纯函数测试惯例）。
+ */
+export function diffPatrolBatches(prevRows: PatrolResultRow[], currRows: PatrolResultRow[]): PatrolDiffRow[] {
+  const prevMap = new Map(prevRows.filter((r) => FINISHED_VERDICTS.includes(r.verdict)).map((r) => [r.logicalId, r] as const));
+  const currMap = new Map(currRows.filter((r) => FINISHED_VERDICTS.includes(r.verdict)).map((r) => [r.logicalId, r] as const));
+  const out: PatrolDiffRow[] = [];
+  for (const [id, c] of currMap) {
+    const p = prevMap.get(id);
+    const from: VerdictToken = p ? p.verdict : 'absent';
+    const to: VerdictToken = c.verdict;
+    if (from === to && to !== 'confirmed' && to !== 'review') continue;
+    out.push({ logicalId: id, className: c.className, methodName: c.methodName, category: c.category, route: c.route, from, to });
+  }
+  for (const [id, p] of prevMap) {
+    if (currMap.has(id)) continue;
+    if (p.verdict === 'rejected') continue;
+    out.push({ logicalId: id, className: p.className, methodName: p.methodName, category: p.category, route: p.route, from: p.verdict, to: 'absent' });
+  }
+  return out;
+}
+
+/** 对比分桶：顺序即展示顺序，「新增与回归」默认展开 */
+const DIFF_BUCKETS: Array<{ key: string; label: string; color: string; match: (d: PatrolDiffRow) => boolean; defaultOpen?: boolean }> = [
+  { key: 'worse', label: '新增与回归（→ 确认）', color: 'red', match: (d) => d.to === 'confirmed' && (d.from === 'absent' || d.from === 'rejected'), defaultOpen: true },
+  { key: 'persist', label: '持续确认（两批未修复）', color: 'volcano', match: (d) => d.from === 'confirmed' && d.to === 'confirmed' },
+  { key: 'toReview', label: '需复核变化（新增/维持/转入）', color: 'orange', match: (d) => d.to === 'review' },
+  { key: 'reviewConfirmed', label: '复核转确认', color: 'geekblue', match: (d) => d.from === 'review' && d.to === 'confirmed' },
+  { key: 'resolved', label: '好转（→ 控制完备 / 入口移除）', color: 'green', match: (d) => (d.from === 'confirmed' || d.from === 'review') && (d.to === 'rejected' || d.to === 'absent') },
+];
+
+/** 处置状态标签（评审 P0-2 回显；open/缺省 = 待处理） */
+const DISPOSITION_META: Record<string, { label: string; color: string }> = {
+  confirmed: { label: '已采信', color: 'green' },
+  false_positive: { label: '误报·驳回', color: 'default' },
+  risk_accepted: { label: '风险接受', color: 'blue' },
+  ignored: { label: '已忽略', color: 'default' },
+  fixed_candidate: { label: '修复中', color: 'cyan' },
+  fixed: { label: '已修复', color: 'green' },
+};
+
+/** open / 未知 / 缺省 → 待处理 */
+const isPendingDisposition = (status?: string | null): boolean =>
+  status == null || status.trim() === '' || status.trim().toLowerCase() === 'open';
+
+const PatrolSessionView: React.FC<Props> = ({ jobId, projectId, onViewCoverage, onViewReviewList }) => {
   const [job, setJob] = useState<PatrolJobBrief | null>(null);
   const [results, setResults] = useState<PatrolResultsResponse | null>(null);
+  /** results 请求失败（区别于「无结果行」）：接口错误 / 断网 → 错误提示 + 重试 */
+  const [resultsError, setResultsError] = useState(false);
+  /** 重试计数：变化即重挂加载 effect */
+  const [retryKey, setRetryKey] = useState(0);
+  /** 分组展开态：需人工复核默认展开（评审快赢1） */
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({ review: true, confirmed: false, rejected: false });
+  /** 批次对比（评审 P1-2）：展开时懒加载上一批结果，按 logicalId 对齐 */
+  const [compareOpen, setCompareOpen] = useState(false);
+  const [compareState, setCompareState] = useState<{ status: 'idle' | 'loading' | 'no-prev' | 'error' | 'ready'; prevJobId?: number; rows?: PatrolResultRow[] }>({ status: 'idle' });
+  const [compareExpanded, setCompareExpanded] = useState<Record<string, boolean>>({});
+  /** 查看类入口回归批次上下文（评审 P1-4b 增量版）：报告/执行过程弹窗受控开关 */
+  const [reportOpen, setReportOpen] = useState(false);
+  const [execOpen, setExecOpen] = useState(false);
   const timerRef = useRef<number | null>(null);
+  /** 已持有可信（终态）结果：终态确认时避免重复拉取 */
+  const hasTrustedResultsRef = useRef(false);
 
   useEffect(() => {
     let alive = true;
+    // 切换批次 / 重试时复位：旧实现不清理会短暂渲染上一批次的结论行
+    hasTrustedResultsRef.current = false;
+    setResults(null);
+    setResultsError(false);
+    setCompareOpen(false);
+    setCompareState({ status: 'idle' });
+    setCompareExpanded({});
+    let authoritativeFired = false;
+
+    const commit = (r: PatrolResultsResponse) => {
+      if (!alive) return;
+      setResults(r);
+      setResultsError(false);
+    };
+    const fail = () => { if (alive) setResultsError(true); };
+
+    const stopTimer = () => {
+      if (timerRef.current != null) {
+        window.clearInterval(timerRef.current);
+        timerRef.current = null;
+      }
+    };
+
     const poll = async () => {
       try {
         const status = await getPatrolJobStatus(jobId);
         if (!alive) return;
         setJob(status);
         if (!RUNNING.includes(status.status ?? '')) {
-          if (timerRef.current != null) {
-            window.clearInterval(timerRef.current);
-            timerRef.current = null;
+          stopTimer();
+          if (!authoritativeFired && !hasTrustedResultsRef.current) {
+            authoritativeFired = true;
+            getPatrolJobResults(jobId).then((r) => { hasTrustedResultsRef.current = true; commit(r); }).catch(fail);
           }
-          try {
-            const r = await getPatrolJobResults(jobId);
-            if (alive) setResults(r);
-          } catch { /* 旧批次无结果行 */ }
         }
       } catch { /* 轮询失败保持现状 */ }
     };
     void poll();
     timerRef.current = window.setInterval(poll, 3000);
+
+    // 并行投机预取：结果响应自带批次 status——终态则结果完整，直接提交（消除串行空窗）；
+    // 运行中则结果可能不完整，丢弃，等轮询确认终态后权威拉取。
+    getPatrolJobResults(jobId)
+      .then((r) => {
+        if (!alive) return;
+        if (r.status != null && !RUNNING.includes(r.status)) {
+          hasTrustedResultsRef.current = true;
+          commit(r);
+        }
+      })
+      .catch(() => { /* 预取失败：留给终态后的权威拉取与错误态处理 */ });
+
     return () => {
       alive = false;
-      if (timerRef.current != null) window.clearInterval(timerRef.current);
+      stopTimer();
     };
-  }, [jobId, projectId]);
+  }, [jobId, projectId, retryKey]);
+
+  // 批次对比懒加载：首次展开时找上一批（jobId 更小的最近一批）并拉取其结果
+  useEffect(() => {
+    if (!compareOpen || compareState.status !== 'idle') return;
+    let alive = true;
+    setCompareState({ status: 'loading' });
+    void (async () => {
+      try {
+        const jobs = await getPatrolJobs(projectId, 10);
+        if (!alive) return;
+        const prevJob = [...jobs].filter((j) => j.jobId < jobId).sort((a, b) => b.jobId - a.jobId)[0];
+        if (prevJob == null) {
+          setCompareState({ status: 'no-prev' });
+          return;
+        }
+        const r = await getPatrolJobResults(prevJob.jobId);
+        if (!alive) return;
+        setCompareState({ status: 'ready', prevJobId: prevJob.jobId, rows: r.results ?? [] });
+      } catch {
+        if (alive) setCompareState({ status: 'error' });
+      }
+    })();
+    return () => { alive = false; };
+  }, [compareOpen, compareState.status, projectId, jobId]);
 
   const running = job == null || RUNNING.includes(job.status ?? '');
   const rows = results?.results ?? [];
   const finishedRows = rows.filter((r) => r.verdict !== 'skipped' && r.verdict !== 'failed');
 
+  const renderRow = (r: PatrolResultRow) => {
+    const sev = r.severity ? normalizeSeverity(r.severity) : '';
+    const disposition = !isPendingDisposition(r.dispositionStatus)
+      ? DISPOSITION_META[(r.dispositionStatus ?? '').trim().toLowerCase()] : undefined;
+    return (
+      <div key={r.logicalId} style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 12 }}>
+        <Tag
+          color={r.verdict === 'confirmed' ? 'red' : (r.verdict === 'review' ? 'orange' : 'green')}
+          style={{ marginInlineEnd: 0, width: 76, textAlign: 'center', flexShrink: 0 }}
+        >
+          {r.verdict === 'confirmed' ? '确认' : (r.verdict === 'review' ? '需人工复核' : '控制完备')}
+        </Tag>
+        {sev ? (
+          <Tag color={SEVERITY_COLOR[sev] ?? 'default'} style={{ marginInlineEnd: 0, flexShrink: 0 }}>
+            {severityLabel(r.severity)}
+          </Tag>
+        ) : null}
+        {disposition != null && (
+          <Tag color={disposition.color} style={{ marginInlineEnd: 0, flexShrink: 0 }}>{disposition.label}</Tag>
+        )}
+        <Typography.Text code style={{ fontSize: 12 }}>{entryLabel(r)}</Typography.Text>
+        <Typography.Text type="secondary" style={{ fontSize: 11, flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+          {r.category ?? ''}{r.route ? ` · ${r.route}` : ''}
+        </Typography.Text>
+      </div>
+    );
+  };
+
+  /** 风险构成（评审 P1-1）：确认 + 需复核按漏洞类型堆叠分布（控制完备不计入风险面），按总量降序 */
+  const renderRiskDistribution = () => {
+    const riskRows = finishedRows.filter((r) => r.verdict === 'confirmed' || r.verdict === 'review');
+    if (riskRows.length === 0) return null;
+    const byCategory = new Map<string, { confirmed: number; review: number }>();
+    for (const r of riskRows) {
+      const key = r.category || '未分类';
+      const agg = byCategory.get(key) ?? { confirmed: 0, review: 0 };
+      if (r.verdict === 'confirmed') agg.confirmed += 1;
+      else agg.review += 1;
+      byCategory.set(key, agg);
+    }
+    const entries = [...byCategory.entries()]
+      .map(([cat, v]) => ({ cat, ...v, total: v.confirmed + v.review }))
+      .sort((a, b) => b.total - a.total || a.cat.localeCompare(b.cat));
+    const max = entries[0]?.total ?? 1;
+    return (
+      <div>
+        <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+          风险构成（确认 + 需复核，按漏洞类型；控制完备不计入）
+        </Typography.Text>
+        <div style={{ marginTop: 6, display: 'flex', flexDirection: 'column', gap: 4 }}>
+          {entries.map(({ cat, confirmed, review, total }) => (
+            <div key={cat} style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <span
+                title={cat}
+                style={{ width: 96, flexShrink: 0, fontSize: 12, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+              >
+                {CATEGORY_ZH[cat] ?? cat}
+              </span>
+              <Tooltip title={`确认 ${confirmed} · 需复核 ${review}`}>
+                <div style={{ flex: 1, minWidth: 0, height: 8, borderRadius: 4, background: 'rgba(128,128,128,0.15)', overflow: 'hidden', display: 'flex', cursor: 'default' }}>
+                  <div style={{ width: `${(confirmed / max) * 100}%`, background: '#cf1322' }} />
+                  <div style={{ width: `${(review / max) * 100}%`, background: '#d46b08' }} />
+                </div>
+              </Tooltip>
+              <span style={{ width: 56, flexShrink: 0, fontSize: 12, textAlign: 'right', color: '#595959' }}>
+                {total} <span style={{ fontSize: 11, color: '#8c8c8c' }}>条</span>
+              </span>
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  };
+
+  /** 批次对比（评审 P1-2）：与上一批按 logicalId 对齐的结论变迁，懒加载、默认折叠 */
+  const renderCompareSection = () => {
+    if (running || results == null || finishedRows.length === 0) return null;
+    const diffRows = compareState.status === 'ready' ? diffPatrolBatches(compareState.rows ?? [], rows) : [];
+    const bucketRows = DIFF_BUCKETS.map((b) => ({ ...b, list: diffRows.filter(b.match) }));
+    const summary = compareState.status === 'ready' && compareState.prevJobId != null
+      ? `#${compareState.prevJobId} → #${jobId}：${bucketRows.filter((b) => b.list.length > 0).map((b) => `${b.label.replace(/（.*）/, '')} ${b.list.length}`).join(' · ')}`
+      : null;
+    return (
+      <div>
+        <div
+          role="button"
+          tabIndex={0}
+          aria-expanded={compareOpen}
+          onClick={() => setCompareOpen((v) => !v)}
+          onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') setCompareOpen((v) => !v); }}
+          style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', userSelect: 'none', padding: '2px 0' }}
+        >
+          {compareOpen ? <CaretDownOutlined style={{ fontSize: 10, color: '#8c8c8c' }} /> : <CaretRightOutlined style={{ fontSize: 10, color: '#8c8c8c' }} />}
+          <Typography.Text strong style={{ fontSize: 12 }}>与上一批对比</Typography.Text>
+          {summary != null && (
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>{summary}</Typography.Text>
+          )}
+        </div>
+        {compareOpen && (
+          <div style={{ padding: '4px 0 4px 16px' }}>
+            {compareState.status === 'loading' && (
+              <div style={{ padding: '10px 0', textAlign: 'center' }}>
+                <Spin size="small" />
+                <Typography.Text type="secondary" style={{ marginLeft: 8, fontSize: 12 }}>正在加载上一批结论…</Typography.Text>
+              </div>
+            )}
+            {compareState.status === 'no-prev' && (
+              <Typography.Text type="secondary" style={{ fontSize: 12 }}>没有更早的巡检批次可对比</Typography.Text>
+            )}
+            {compareState.status === 'error' && (
+              <Alert
+                type="error"
+                showIcon
+                message="上一批结论加载失败"
+                action={<Button size="small" icon={<ReloadOutlined />} onClick={() => setCompareState({ status: 'idle' })}>重试</Button>}
+              />
+            )}
+            {compareState.status === 'ready' && diffRows.length === 0 && (
+              <Typography.Text type="secondary" style={{ fontSize: 12 }}>两批结论一致，无变化</Typography.Text>
+            )}
+            {compareState.status === 'ready' && diffRows.length > 0 && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                {bucketRows.filter((b) => b.list.length > 0).map((b) => {
+                  const open = compareExpanded[b.key] ?? Boolean(b.defaultOpen);
+                  return (
+                    <div key={b.key}>
+                      <div
+                        role="button"
+                        tabIndex={0}
+                        aria-expanded={open}
+                        aria-label={`${b.label}分组，共 ${b.list.length} 条`}
+                        onClick={() => setCompareExpanded((prev) => ({ ...prev, [b.key]: !open }))}
+                        onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') setCompareExpanded((prev) => ({ ...prev, [b.key]: !open })); }}
+                        style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '3px 2px', cursor: 'pointer', userSelect: 'none' }}
+                      >
+                        {open ? <CaretDownOutlined style={{ fontSize: 10, color: '#8c8c8c' }} /> : <CaretRightOutlined style={{ fontSize: 10, color: '#8c8c8c' }} />}
+                        <Tag color={b.color} style={{ marginInlineEnd: 0, flexShrink: 0 }}>{b.label}</Tag>
+                        <Typography.Text type="secondary" style={{ fontSize: 12 }}>{b.list.length} 条</Typography.Text>
+                      </div>
+                      {open && (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 4, padding: '4px 0 4px 16px' }}>
+                          {b.list.map((d) => (
+                            <div key={d.logicalId} style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 12 }}>
+                              <span style={{ width: 64, flexShrink: 0, fontSize: 11, color: '#8c8c8c', textAlign: 'right', whiteSpace: 'nowrap' }}>
+                                {d.from === 'absent' ? '新增' : `${DIFF_VERDICT_LABEL[d.from]} →`}
+                              </span>
+                              <Tag
+                                color={d.to === 'confirmed' ? 'red' : d.to === 'review' ? 'orange' : d.to === 'rejected' ? 'green' : 'default'}
+                                style={{ marginInlineEnd: 0, width: 76, textAlign: 'center', flexShrink: 0 }}
+                              >
+                                {d.to === 'absent' ? '入口移除' : DIFF_VERDICT_LABEL[d.to]}
+                              </Tag>
+                              <Typography.Text code style={{ fontSize: 12 }}>{entryLabel(d)}</Typography.Text>
+                              <Typography.Text type="secondary" style={{ fontSize: 11, flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                {d.category ?? ''}{d.route ? ` · ${d.route}` : ''}
+                              </Typography.Text>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  /** 结论区三态（加载中 / 失败 / 空）+ 分组列表——仅终态批次渲染结论 */
+  const renderResultsSection = () => {
+    if (running) return null;
+    if (resultsError) {
+      return (
+        <Alert
+          type="error"
+          showIcon
+          message="逐入口结论加载失败"
+          description="结果接口请求失败（网络或服务异常）。这与「批次无结果行」不同，重试后仍失败请查看运维监控。"
+          action={<Button size="small" icon={<ReloadOutlined />} onClick={() => setRetryKey((k) => k + 1)}>重试</Button>}
+        />
+      );
+    }
+    if (results == null) {
+      return (
+        <div style={{ padding: '18px 0', textAlign: 'center' }}>
+          <Spin size="small" />
+          <Typography.Text type="secondary" style={{ marginLeft: 8, fontSize: 12 }}>正在加载逐入口结论…</Typography.Text>
+        </div>
+      );
+    }
+    if (finishedRows.length === 0) {
+      return (
+        <Alert
+          type="info"
+          showIcon
+          message="该批次无逐入口结果行（旧版本批次）——覆盖视图需重新发起巡检"
+        />
+      );
+    }
+    return (
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+        {renderRiskDistribution()}
+        {renderCompareSection()}
+        <div>
+        <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+          逐入口结论（确认 {finishedRows.filter((r) => r.verdict === 'confirmed').length} · 需人工复核 {finishedRows.filter((r) => r.verdict === 'review').length} · 控制完备 {finishedRows.filter((r) => r.verdict === 'rejected').length}）
+        </Typography.Text>
+        <div style={{ marginTop: 6, display: 'flex', flexDirection: 'column', gap: 4 }}>
+          {VERDICT_GROUPS.map((g) => {
+            let groupRows = finishedRows.filter((r) => r.verdict === g.key);
+            if (groupRows.length === 0) return null;
+            // 复核组：待处理排前（评审 P0-2——处置队列语义），并给出待处理/已处置拆分
+            const pendingCount = g.key === 'review'
+              ? groupRows.filter((r) => isPendingDisposition(r.dispositionStatus)).length : null;
+            if (g.key === 'review') {
+              groupRows = [...groupRows].sort((a, b) =>
+                Number(isPendingDisposition(b.dispositionStatus)) - Number(isPendingDisposition(a.dispositionStatus)));
+            }
+            const open = expanded[g.key] ?? false;
+            return (
+              <div key={g.key}>
+                <div
+                  role="button"
+                  tabIndex={0}
+                  aria-expanded={open}
+                  aria-label={`${g.label}分组，共 ${groupRows.length} 条`}
+                  onClick={() => setExpanded((prev) => ({ ...prev, [g.key]: !prev[g.key] }))}
+                  onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') setExpanded((prev) => ({ ...prev, [g.key]: !prev[g.key] })); }}
+                  style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '4px 2px', cursor: 'pointer', userSelect: 'none' }}
+                >
+                  {open ? <CaretDownOutlined style={{ fontSize: 10, color: '#8c8c8c' }} /> : <CaretRightOutlined style={{ fontSize: 10, color: '#8c8c8c' }} />}
+                  <Tag color={g.color} style={{ marginInlineEnd: 0, width: 76, textAlign: 'center' }}>{g.label}</Tag>
+                  <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                    {groupRows.length} 条
+                    {pendingCount != null && (
+                      <> · 待处理 <span style={{ color: pendingCount > 0 ? '#d46b08' : '#389e0d', fontFamily: 'monospace' }}>{pendingCount}</span>
+                        {' · '}已处置 <span style={{ color: '#389e0d', fontFamily: 'monospace' }}>{groupRows.length - pendingCount}</span></>
+                    )}
+                  </Typography.Text>
+                  {g.key === 'review' && onViewReviewList && (
+                    <Button
+                      size="small"
+                      type="link"
+                      title="在漏洞审计页的入口巡检覆盖视图中处理这些复核项"
+                      style={{ padding: 0, height: 'auto', fontSize: 12 }}
+                      onClick={(e) => { e.stopPropagation(); onViewReviewList(); }}
+                    >
+                      去处理 <ArrowRightOutlined />
+                    </Button>
+                  )}
+                </div>
+                {open && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 4, padding: '4px 0 4px 16px' }}>
+                    {groupRows.map(renderRow)}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+        </div>
+      </div>
+    );
+  };
+
   return (
-    <div style={{ padding: '18px 20px', display: 'flex', flexDirection: 'column', gap: 14, maxWidth: 860 }}>
-      <Space>
+    <div
+      className="audit-scroll"
+      style={{
+        padding: '18px 20px', display: 'flex', flexDirection: 'column', gap: 14, maxWidth: 860,
+        /* P0-5（2026-12-11 产品评审续查）：舞台是 overflow:hidden 的 flex 列，长列表被截断且无滚动——
+           与 BatchAuditSessionView 同构，占满舞台并内部滚动（滚动后概览层/输入区天然常驻） */
+        flex: 1, minHeight: 0, overflowY: 'auto',
+      }}
+    >
+      <Space wrap>
         <RadarChartOutlined style={{ color: '#722ed1' }} />
         <Typography.Title level={5} style={{ margin: 0 }}>
           入口巡检批次 #{jobId}
@@ -72,9 +515,18 @@ const PatrolSessionView: React.FC<Props> = ({ jobId, projectId, onViewCoverage }
             在漏洞审计页查看覆盖视图 <ArrowRightOutlined />
           </Button>
         )}
+        {/* 评审 P1-4b：查看类入口放在结果所在处（增量式，Composer 原入口暂保留） */}
+        <Button size="small" type="link" onClick={() => setReportOpen(true)} style={{ padding: 0 }}>
+          批次报告
+        </Button>
+        <Button size="small" type="link" onClick={() => setExecOpen(true)} style={{ padding: 0 }}>
+          执行过程
+        </Button>
       </Space>
+      <BatchReportModal projectId={String(projectId)} hideTrigger open={reportOpen} onClose={() => setReportOpen(false)} />
+      <BlackboardModal projectId={String(projectId)} hideTrigger open={execOpen} onClose={() => setExecOpen(false)} />
 
-      {job != null && (
+      {job != null ? (
         <>
           <Progress
             percent={job.progressPercent ?? 0}
@@ -94,37 +546,14 @@ const PatrolSessionView: React.FC<Props> = ({ jobId, projectId, onViewCoverage }
             <Descriptions.Item label="失败">{job.failedCount ?? 0}</Descriptions.Item>
           </Descriptions>
         </>
+      ) : (
+        <div style={{ padding: '24px 0', textAlign: 'center' }}>
+          <Spin size="small" />
+          <Typography.Text type="secondary" style={{ marginLeft: 8, fontSize: 12 }}>正在加载批次状态…</Typography.Text>
+        </div>
       )}
 
-      {rows.length > 0 ? (
-        <div>
-          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-            逐入口结论（确认 {finishedRows.filter((r) => r.verdict === 'confirmed').length} · 需人工复核 {finishedRows.filter((r) => r.verdict === 'review').length} · 控制完备 {finishedRows.filter((r) => r.verdict === 'rejected').length}）
-          </Typography.Text>
-          <div style={{ marginTop: 6, display: 'flex', flexDirection: 'column', gap: 4 }}>
-            {finishedRows.map((r) => (
-              <div key={r.logicalId} style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 12 }}>
-                <Tag
-                  color={r.verdict === 'confirmed' ? 'red' : (r.verdict === 'review' ? 'orange' : 'green')}
-                  style={{ marginInlineEnd: 0, width: 76, textAlign: 'center', flexShrink: 0 }}
-                >
-                  {r.verdict === 'confirmed' ? '确认' : (r.verdict === 'review' ? '需人工复核' : '控制完备')}
-                </Tag>
-                <Typography.Text code style={{ fontSize: 12 }}>{entryLabel(r)}</Typography.Text>
-                <Typography.Text type="secondary" style={{ fontSize: 11, flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                  {r.category ?? ''}{r.route ? ` · ${r.route}` : ''}
-                </Typography.Text>
-              </div>
-            ))}
-          </div>
-        </div>
-      ) : !running && (
-        <Alert
-          type="info"
-          showIcon
-          message="该批次无逐入口结果行（旧版本批次）——覆盖视图需重新发起巡检"
-        />
-      )}
+      {renderResultsSection()}
     </div>
   );
 };

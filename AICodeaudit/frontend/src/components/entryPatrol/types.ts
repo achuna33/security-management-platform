@@ -56,6 +56,12 @@ export type PatrolResultRow = {
   defectComponents?: DefectComponent[];
   evidenceRefs?: EvidenceRef[];
   vulnerabilityId?: number | null;
+  /**
+   * 关联快照行的当前处置状态（评审 P0-2 回显）：open=待处理；
+   * confirmed/false_positive/risk_accepted/ignored/fixed 系列=已处置。verdict 是模型结论、
+   * 处置是人工动作，两维度分开呈现（后端 EntryPatrolTriageService#enrichDispositionStatus 补充）。
+   */
+  dispositionStatus?: string | null;
   tokens?: number | null;
   durationMs?: number | null;
   createdAt?: string | null;
