@@ -91,6 +91,13 @@ jobs:
           RELEASE_VERSION: ${{ steps.ver.outputs.version }}
         run: sh scripts/pack-engines-release.sh
 
+      # Java 扫描引擎 CLI 独立分发包（复用上一步构建的 worker jar；最终用户 java -jar 即扫）
+      - name: Pack Java engine CLI bundle
+        working-directory: AICodeaudit
+        env:
+          RELEASE_VERSION: ${{ steps.ver.outputs.version }}
+        run: SKIP_BUILD=1 sh scripts/pack-java-cli-release.sh
+
       - name: Upload engine bundles
         uses: actions/upload-artifact@v4
         with:
@@ -102,6 +109,8 @@ jobs:
             AICodeaudit/Releases/dist/aicodeaudit-engines-docker-*.tar.gz.sha256
             AICodeaudit/Releases/dist/aicodeaudit-engines-dist-*.tar.gz
             AICodeaudit/Releases/dist/aicodeaudit-engines-dist-*.tar.gz.sha256
+            AICodeaudit/Releases/dist/aicodeaudit-java-engine-cli-*.tar.gz
+            AICodeaudit/Releases/dist/aicodeaudit-java-engine-cli-*.tar.gz.sha256
 
   release:
     name: Build backend, images and publish

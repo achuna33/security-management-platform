@@ -10,8 +10,8 @@ async function testCreateVulnerability() {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        // 如果需要认证，可以在这里添加token
-        'Authorization': 'Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJhZG1pbiIsImV4cCI6MTc2NjQ4NDI4NywiaWF0IjoxNzY1ODc5NDg3LCJqdGkiOiIxIn0.VILUqB6yCygNWkQj8UDL65TqL1kFsrGGMTgER5x6KlU'
+        // 如果需要认证，可以在这里添加token（勿提交真实 JWT，用环境变量或本地文件注入）
+        'Authorization': 'Bearer ' + (process.env.TEST_API_TOKEN || '<your-token>')
       },
       body: JSON.stringify({
         category: 'A12',

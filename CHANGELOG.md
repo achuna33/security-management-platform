@@ -493,3 +493,14 @@
   `/healthz`；补码统一走进程内工具，跨语言错误文案逐字保留。
 - **旧离线包清理**（TODO-158）：移除随包附带的 16 个 PostgreSQL RPM
   （约 33.8MiB）与 3 处 postgresql15 防御排除，离线包不再携带 PG 资产。
+- **Java 扫描引擎独立 CLI 发布**（2026-12-12）：`java-analysis-worker` 新增
+  `--cli` 模式——不部署平台、不启动 Spring 容器，`java -jar` 直接扫描源码目录
+  或 jar/war 制品并输出 JSON + Markdown 报告（退出码 0/1/2 区分无发现/有发现/
+  错误，便于 CI 集成）。内置 31 条出厂规则包（`cli-default-rulepack.json`，由
+  `DefaultSastRuleCatalog` 经生产映射导出并补文本级 sink 模式），自定义规则经
+  `--rulepack` 传入；规则漂移由 `DefaultJavaDeepRulePackSyncTest` 门禁（已入 CI）。
+  发布流水线新增 `aicodeaudit-java-engine-cli-<版本>.tar.gz` Release 附件
+  （`pack-java-cli-release.sh`，fat jar + README + 默认规则包模板）。
+- **发布前敏感信息清理**（2026-12-12）：README 移除公网演示环境地址（改为联系
+  维护者获取）；`code-audit-report-system/frontend/test-api.js` 中的硬编码 JWT
+  改为环境变量注入占位。

@@ -142,6 +142,37 @@ GET  /worker/v1/capabilities
 X-Worker-Token: <JAVA_ANALYSIS_WORKER_ADMIN_TOKEN>
 ```
 
+## 独立 CLI 扫描模式（--cli）
+
+不部署平台、不启动 Spring 容器，`java -jar` 直接对 Java 源码目录或 jar/war/zip 制品执行
+一次静态扫描并输出报告（GitHub Release 的 `aicodeaudit-java-engine-cli-*.tar.gz` 即此形态，
+包内 jar 名为 `java-scan-cli.jar`）。分析器与 HTTP worker 完全同体（`JavaDeepAnalyzer`），
+无需数据库、Redis 或 LLM API key。
+
+```bash
+# 基本用法（内置 31 条出厂规则，等同平台 sast_rules 默认目录）
+java -jar java-scan-cli.jar --cli --source /path/to/project
+
+# 指定输出与格式（默认 both，生成 <out>.json 与 <out>.md）
+java -jar java-scan-cli.jar --cli --source /path/to/project --out report --format both
+
+# 自定义规则包（复制包内 default-rulepack.json 修改后使用）
+java -jar java-scan-cli.jar --cli --source /path/to/project --rulepack my-rules.json
+
+# 查看帮助
+java -jar java-scan-cli.jar --cli --help
+```
+
+- **JSON 报告**：与 worker-v1 结果契约同构（findings/metrics/warnings/callGraph 等），便于 CI 集成。
+- **Markdown 报告**：人读摘要——严重度分布、发现列表（规则/位置/证明状态/置信度/证据链）。
+- **退出码**：`0` 无发现，`1` 存在发现（扫描器惯例，可在 CI 中按需忽略），`2` 参数或执行错误。
+- **内置默认规则包**：`src/main/resources/cli-default-rulepack.json`，由 backend-scan-orch 的
+  `DefaultSastRuleCatalog` 经生产映射导出，sink 模式额外并入文本级 `sourceCodePattern`
+  （worker 按源码行文本匹配）。漂移由 `DefaultJavaDeepRulePackSyncTest` 门禁，变更后重新生成：
+  `mvn -pl backend-scan-orch test -Dtest=DefaultJavaDeepRulePackSyncTest -Dcli.rulepack.regen=true`。
+
+要求：JDK 17+。
+
 ## 本地启动
 
 ```bash

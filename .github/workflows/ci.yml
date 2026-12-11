@@ -33,7 +33,7 @@ jobs:
       - name: Scan-orch regression suite
         run: >
           mvn -B -pl backend-scan-orch test -DfailIfNoTests=false
-          -Dtest='FindingVerdictGateTest,PhpFindingPersistenceServiceTest,CsharpFindingPersistenceServiceTest,NodeFindingPersistenceServiceTest,NodeRuleTypeConsistencyTest,StainTrackingEngineV2HopMemoTest,StainTrackingEngineV2DetailedTest,TaintResumeStoreTest,SastRuleNeo4jEngineResumeTest,SastCallChainQueryServicePerSinkCapTest,SastRuleExecutionResultCoverageTest,FindingMergeServiceAutoCloseGateTest,ScanResultSnapshotServiceTest,ScanPipelineWorkerTest,ScanPipelineWorkerNeo4jTest,GoDeepStaticAnalysisEngineTest,JavaDeepStaticAnalysisEngineFallbackTest,ScanTaskRecoveryRunnerTest,SingleMethodTaintAnalyzerOverloadTest,MethodReferenceCallEdgeTest,AiAuditConclusionHardeningTest,BenchmarkExpectedResultsTest,RegexSinkBenchmarkRunnerTest'
+          -Dtest='FindingVerdictGateTest,PhpFindingPersistenceServiceTest,CsharpFindingPersistenceServiceTest,NodeFindingPersistenceServiceTest,NodeRuleTypeConsistencyTest,StainTrackingEngineV2HopMemoTest,StainTrackingEngineV2DetailedTest,TaintResumeStoreTest,SastRuleNeo4jEngineResumeTest,SastCallChainQueryServicePerSinkCapTest,SastRuleExecutionResultCoverageTest,FindingMergeServiceAutoCloseGateTest,ScanResultSnapshotServiceTest,ScanPipelineWorkerTest,ScanPipelineWorkerNeo4jTest,GoDeepStaticAnalysisEngineTest,JavaDeepStaticAnalysisEngineFallbackTest,ScanTaskRecoveryRunnerTest,SingleMethodTaintAnalyzerOverloadTest,MethodReferenceCallEdgeTest,AiAuditConclusionHardeningTest,BenchmarkExpectedResultsTest,RegexSinkBenchmarkRunnerTest,DefaultJavaDeepRulePackSyncTest'
         working-directory: AICodeaudit
 
       # 批次 1/7:平台安全止血 + 授权收口(技能授权 / 凭据脱敏 / JWT 弱密钥与 query-token / 聊天归属 / 证据护栏)
