@@ -94,28 +94,9 @@ services:
       retries: 3
       start_period: 60s
 
-  go-analysis-worker:
-    build:
-      context: ./go-analysis-worker
-      dockerfile: Dockerfile
-    restart: unless-stopped
-    environment:
-      GO_ANALYSIS_WORKER_ADMIN_TOKEN: ${GO_DEEP_WORKER_TOKEN:-}
-      GO_ANALYSIS_WORKER_MAX_CONCURRENT_RUNS: ${GO_ANALYSIS_WORKER_MAX_CONCURRENT_RUNS:-2}
-      GO_ANALYSIS_WORKER_QUEUE_CAPACITY: ${GO_ANALYSIS_WORKER_QUEUE_CAPACITY:-64}
-      ENGINE_HEARTBEAT_SERVER_URL: ${ENGINE_HEARTBEAT_SERVER_URL:-http://backend:8082}
-      ENGINE_HEARTBEAT_TOKEN: ${ENGINE_HEARTBEAT_TOKEN:-}
-      ENGINE_HEARTBEAT_INTERVAL_SECONDS: ${ENGINE_HEARTBEAT_INTERVAL_SECONDS:-15}
-    expose:
-      - "18085"
-    volumes:
-      - uploads_data:/app/uploads:ro
-    healthcheck:
-      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:18085/healthz"]
-      interval: 30s
-      timeout: 5s
-      retries: 3
-      start_period: 20s
+  # Go 引擎默认不再随安装程序部署（2026-12 起安装形态仅开放 Java 引擎）。
+  # 需要多语言时叠加 docker-compose.engines-deep.yml，或在 .env 设 GO_DEEP_WORKER_ENABLED=true
+  # 并自行部署 go-analysis-worker 后恢复。
 
   java-analysis-worker:
     build:
@@ -194,9 +175,10 @@ services:
       AI_MEM_WORKER_TOKEN: ${AI_MEM_WORKER_TOKEN:-}
       AI_MEM_WORKER_FALLBACK_TO_INJVM: ${AI_MEM_WORKER_FALLBACK_TO_INJVM:-true}
       # 深度引擎 worker 接线（宽松绑定 analysis.go-deep.worker.* / analysis.java-deep.worker.*）；
-      # 旧名 GO_DEEP_WORKER_*/JAVA_DEEP_WORKER_* 绑到无人消费的属性，等效从未启用
-      ANALYSIS_GODEEP_WORKER_ENABLED: ${GO_DEEP_WORKER_ENABLED:-true}
-      ANALYSIS_GODEEP_WORKER_ENDPOINT: http://go-analysis-worker:18085
+      # 旧名 GO_DEEP_WORKER_*/JAVA_DEEP_WORKER_* 绑到无人消费的属性，等效从未启用。
+      # Go 默认关（安装形态仅 Java 引擎）：worker 已不再随包部署，endpoint 仅为显式开启时保留
+      ANALYSIS_GODEEP_WORKER_ENABLED: ${GO_DEEP_WORKER_ENABLED:-false}
+      ANALYSIS_GODEEP_WORKER_ENDPOINT: ${GO_DEEP_WORKER_ENDPOINT:-http://go-analysis-worker:18085}
       ANALYSIS_GODEEP_WORKER_APIKEY: ${GO_DEEP_WORKER_TOKEN:-}
       ANALYSIS_GODEEP_WORKER_FALLBACKTODETECTOR: ${GO_DEEP_WORKER_FALLBACK_TO_DETECTOR:-true}
       ANALYSIS_JAVADEEP_WORKER_ENABLED: ${JAVA_DEEP_WORKER_ENABLED:-false}
