@@ -504,3 +504,11 @@
 - **发布前敏感信息清理**（2026-12-12）：README 移除公网演示环境地址（改为联系
   维护者获取）；`code-audit-report-system/frontend/test-api.js` 中的硬编码 JWT
   改为环境变量注入占位。
+- **Java 引擎交付混淆**（2026-12-12）：新增 `scripts/obfuscate-jar.sh`（ProGuard 7.4.2，
+  fat jar 解包→重命名一方类→嵌套 jar STORED 重打包，工具自动下载）与
+  `scripts/proguard/worker.pro` 规则（Spring bean 类名保留防冲突，方法/字段与
+  非 bean 类全部改名；HTTP 契约 DTO/控制器保留）。`pack-java-cli-release.sh` 与
+  `pack-engine-dist.sh`（JAVA_DEEP）默认启用（OBFUSCATE=0 可跳过）。实测混淆后
+  CLI 扫描结果与未混淆逐项一致、worker 服务模式契约正常；映射文件随产物另存
+  `*.jar.mapping`（不入发布包）。`backend.pro` 为保守草案（反射面大，需远程
+  验证后再接入构建）。

@@ -9,6 +9,7 @@
 #   ./scripts/pack-java-cli-release.sh               # 构建 worker（需 JDK17+Maven）并打包
 #   SKIP_BUILD=1 ./scripts/pack-java-cli-release.sh  # 复用 target/ 现有 jar（CI：engine-dist 已构建）
 #   RELEASE_VERSION=2026.12 ...                      # 版本号；缺省 <日期>-<gitsha>
+#   OBFUSCATE=0 ...                                  # 跳过 ProGuard 混淆（默认开启）
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -36,6 +37,14 @@ JAR="$(ls "$WORKER_DIR"/target/java-analysis-worker-*.jar 2>/dev/null | grep -v 
 if [ -z "$JAR" ]; then
   err "缺少 worker jar（先构建，或去掉 SKIP_BUILD）"
   exit 1
+fi
+
+# 混淆（默认开启；OBFUSCATE=0 跳过）。运行库 JAVA_HOME 取当前 JAVA_HOME（CI 为 JDK17）。
+if [ "${OBFUSCATE:-1}" = "1" ]; then
+  OBF_JAR="$WORKER_DIR/target/java-analysis-worker-obf.jar"
+  info "混淆 worker jar（ProGuard）..."
+  sh "$ROOT_DIR/scripts/obfuscate-jar.sh" "$JAR" "$OBF_JAR" "$ROOT_DIR/scripts/proguard/worker.pro" "${JAVA_HOME:?混淆需要 JAVA_HOME}"
+  JAR="$OBF_JAR"
 fi
 
 STAGING="$(mktemp -d)"

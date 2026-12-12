@@ -172,6 +172,15 @@ build_engine() {
       fi
       local jar
       jar="$(ls "$ROOT_DIR"/java-analysis-worker/target/java-analysis-worker-*.jar 2>/dev/null | grep -v sources | head -1 || true)"
+      if [ -n "$jar" ] && [ "${OBFUSCATE:-1}" = "1" ]; then
+        # Java 引擎为对外分发的核心 IP：默认 ProGuard 混淆（OBFUSCATE=0 逃生口）
+        local obf_jar="$ROOT_DIR/java-analysis-worker/target/java-analysis-worker-obf.jar"
+        info "混淆 java-analysis-worker（ProGuard；OBFUSCATE=0 可跳过）..."
+        sh "$ROOT_DIR/scripts/obfuscate-jar.sh" "$jar" "$obf_jar" \
+          "$ROOT_DIR/scripts/proguard/worker.pro" "${JAVA_HOME:?}" \
+          || strict_fail "$engine" "混淆失败" || return 1
+        jar="$obf_jar"
+      fi
       [ -n "$jar" ] && cp "$jar" "$staging/" && return 0
       return 1 ;;
     AI_MEM)
