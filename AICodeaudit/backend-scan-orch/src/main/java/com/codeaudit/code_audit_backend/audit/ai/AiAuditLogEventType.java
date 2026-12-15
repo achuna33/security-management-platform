@@ -117,6 +117,15 @@ public final class AiAuditLogEventType {
     /** 工作流 D：批末知识蒸馏完成（details 记 factCount/accepted/filtered/tokensIn/tokensOut；失败必记） */
     public static final String KNOWLEDGE_DISTILL_COMPLETED = "KNOWLEDGE_DISTILL_COMPLETED";
 
+    /** 工作流 D：本次触发未执行蒸馏（details 记 reason：RUNNING / NO_NEW_CORPUS / DISABLED / SHUTDOWN / QUEUE_FULL / PROJECT_DELETED）。 */
+    public static final String KNOWLEDGE_DISTILL_SKIPPED = "KNOWLEDGE_DISTILL_SKIPPED";
+
+    /** 项目知识指纹失效检查（制品 SHA-256 变化后逐行重定位；details 记 trigger / checked / staleCount）。 */
+    public static final String KNOWLEDGE_STALE_MARKED = "KNOWLEDGE_STALE_MARKED";
+
+    /** 守门规则收紧后的存量回扫（details 记 scanned / staleCount；失败必记）。 */
+    public static final String KNOWLEDGE_GUARD_RESCAN = "KNOWLEDGE_GUARD_RESCAN";
+
     /** 环境自适应并发调整（details 记 from/to/reason/cpuLoad/heapUsedRatio/rateLimitSignals） */
     public static final String CONCURRENCY_ADJUSTED = "CONCURRENCY_ADJUSTED";
 

@@ -34,6 +34,16 @@ public final class KnowledgeDistillAnswerParser {
             fact.setTitle(text(f.getString("title")));
             fact.setContent(text(f.getString("content")));
             fact.setConfidence(f.getDouble("confidence"));
+            // 模型可能把 id 写成 "#12" 这样的文本：取出其中的数字，认不出就当没标
+            Object updateOf = f.get("updateOf");
+            String digits = updateOf == null ? "" : String.valueOf(updateOf).replaceAll("[^0-9]", "");
+            if (!digits.isEmpty()) {
+                try {
+                    fact.setUpdateOf(Long.valueOf(digits));
+                } catch (NumberFormatException ignored) {
+                    // 超出 long 范围：当没标
+                }
+            }
             JSONArray evidence = f.getJSONArray("evidence");
             if (evidence != null) {
                 for (int j = 0; j < evidence.size(); j++) {

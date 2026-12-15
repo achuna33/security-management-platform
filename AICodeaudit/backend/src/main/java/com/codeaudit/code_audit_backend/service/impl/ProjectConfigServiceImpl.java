@@ -6,6 +6,7 @@ import com.codeaudit.code_audit_backend.analysis.AnalysisEngineCodes;
 import com.codeaudit.code_audit_backend.analysis.AnalysisEngineLanguageSupport;
 import com.codeaudit.code_audit_backend.analysis.LanguageCodes;
 import com.codeaudit.code_audit_backend.config.CallGraphSettingsDefaults;
+import com.codeaudit.code_audit_backend.entity.FileInfo;
 import com.codeaudit.code_audit_backend.scan.incremental.ScanOptions;
 import com.codeaudit.code_audit_backend.finding.FindingMergeService;
 import com.codeaudit.code_audit_backend.model.GitConfig;
@@ -15,12 +16,14 @@ import com.codeaudit.code_audit_backend.repository.GitConfigRepository;
 import com.codeaudit.code_audit_backend.repository.ProjectConfigRepository;
 import com.codeaudit.code_audit_backend.repository.ProjectRepository;
 import com.codeaudit.code_audit_backend.service.GitSourceService;
+import com.codeaudit.code_audit_backend.service.FileInfoService;
 import com.codeaudit.code_audit_backend.service.ProjectConfigService;
 import com.codeaudit.code_audit_backend.service.UploadStorageCleanupService;
 import com.codeaudit.code_audit_backend.service.UploadedDependencyPackageService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
@@ -44,6 +47,9 @@ public class ProjectConfigServiceImpl implements ProjectConfigService {
     private final UploadStorageCleanupService uploadStorageCleanupService;
     // ObjectProvider 延迟解析，避免 FindingMergeService -> ProjectService 与本服务形成构造器循环依赖
     private final ObjectProvider<FindingMergeService> findingMergeServiceProvider;
+    // 制品登记表（只读）：保存时判断请求携带的制品是不是项目最近上传的，见 resolvePackageToBind
+    @Autowired(required = false)
+    private FileInfoService fileInfoService;
 
     @Override
     public ProjectConfigDTO getProjectConfigByProjectId(Long projectId) {
@@ -261,19 +267,21 @@ public class ProjectConfigServiceImpl implements ProjectConfigService {
             projectConfig.setGitConfigId(null);
             // 本地上传：开启开关时解压→拉依赖→重打包（换 uuid 并同步 FileInfo），关闭时还原源包；
             // 加工失败同样不阻断保存，回退为源上传包并回传告警
+            String packageToBind = resolvePackageToBind(projectConfig, projectConfigDTO.getFileUuid(),
+                    sourceSyncWarnings);
             String targetFileUuid;
             try {
                 UploadedDependencyPackageService.ProcessOutcome outcome =
                         uploadedDependencyPackageService.ensureProcessed(
                                 projectConfigDTO.getProjectId(),
-                                projectConfigDTO.getFileUuid(),
+                                packageToBind,
                                 resolveFetchDependencies(projectConfig, projectConfigDTO));
                 targetFileUuid = outcome.getPackageFilename();
                 projectConfig.setDepFetchFailures(serializeFailures(outcome.getDependencyFetchFailures()));
             } catch (RuntimeException ex) {
                 log.warn("Uploaded package dependency processing failed, keep source package projectId={}: {}",
                         projectConfigDTO.getProjectId(), ex.getMessage());
-                targetFileUuid = projectConfigDTO.getFileUuid();
+                targetFileUuid = packageToBind;
                 sourceSyncWarnings.add("上传包依赖拉取失败，已保留原上传包（可勾选\"保存时重新拉取源码\"重试）："
                         + ex.getMessage());
             }
@@ -435,6 +443,51 @@ public class ProjectConfigServiceImpl implements ProjectConfigService {
             }
         }
         return gitConfigRepository.save(gitConfig).getId();
+    }
+
+    /**
+     * 本次保存要绑定的制品。页面或脚本拿着一份过期的配置回写时，请求里带的是更早的制品——
+     * 以前会悄悄把项目绑回去。制品登记表 file_info 每个项目只有一行、换制品时复用，始终指向该项目
+     * 最近一次上传（或加工出）的制品：项目当前绑定的就是最近上传的那个、请求带来的却是别的制品，
+     * 即视为过期，保留当前绑定并回传告警。判不了的（没有登记、当前绑定的不是最近上传的、
+     * 请求为空、与当前绑定相同）照旧按请求处理。
+     */
+    private String resolvePackageToBind(ProjectConfig projectConfig, String requested, List<String> warnings) {
+        String bound = projectConfig.getFileUuid();
+        if (fileInfoService == null || !StringUtils.hasText(requested) || !StringUtils.hasText(bound)
+                || sameArtifact(requested, bound)) {
+            return requested;
+        }
+        String latest;
+        try {
+            java.util.Optional<FileInfo> info = fileInfoService.getFileInfoByProjectId(projectConfig.getProjectId());
+            latest = info.isPresent() ? info.get().getFileUuid() : null;
+        } catch (RuntimeException ex) {
+            // 判定只是附加保护：登记表查不了不耽误保存
+            log.warn("制品新旧判定失败，按请求处理 projectId={}：{}", projectConfig.getProjectId(), ex.getMessage());
+            return requested;
+        }
+        if (!StringUtils.hasText(latest) || !sameArtifact(latest, bound)) {
+            return requested;
+        }
+        String requestedName = requested.trim();
+        String boundName = bound.trim();
+        log.warn("配置保存携带的制品不是项目最近上传的，保留当前绑定 projectId={} requested={} bound={}",
+                projectConfig.getProjectId(), requestedName, boundName);
+        warnings.add("请求携带的制品 " + requestedName + " 不是本项目最近上传的 " + boundName
+                + "（配置可能已过期），已保留当前制品");
+        return bound;
+    }
+
+    /** 是不是同一个制品：登记表里的 uuid 不带扩展名，配置里有时带，比去掉扩展名后的名字。 */
+    private static boolean sameArtifact(String left, String right) {
+        return artifactBase(left).equals(artifactBase(right));
+    }
+
+    private static String artifactBase(String name) {
+        String trimmed = name.trim();
+        int dot = trimmed.lastIndexOf('.');
+        return dot > 0 ? trimmed.substring(0, dot) : trimmed;
     }
 
     /** Git 源码是否需要同步拉取：仅看 Git 指针（地址/分支/凭证）、首次配置、强制刷新与源码包缺失。 */

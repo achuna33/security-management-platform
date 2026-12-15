@@ -1,5 +1,6 @@
 package com.codeaudit.code_audit_backend.repository;
 
+import com.codeaudit.code_audit_backend.model.EntryPatrolJob;
 import com.codeaudit.code_audit_backend.model.EntryPatrolResult;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
@@ -59,6 +60,21 @@ public interface EntryPatrolResultRepository extends JpaRepository<EntryPatrolRe
             + "WHERE r3.jobId = r.jobId AND r3.logicalId = r.logicalId) "
             + "ORDER BY r.id ASC")
     List<EntryPatrolResult> findLatestJobResultsByProject(@Param("projectId") Long projectId);
+
+    /**
+     * 项目最近一次成功收尾的巡检批次的全部结果行（项目知识蒸馏语料来源；同上按 logicalId 去重取最新）。
+     * 调用方传 success（及同为终态的 partial）；失败 / 取消的批次行不是终态结论，不进语料。
+     */
+    @Query("SELECT r FROM EntryPatrolResult r WHERE r.projectId = :projectId "
+            + "AND r.jobId = (SELECT MAX(j.id) FROM EntryPatrolJob j "
+            + "WHERE j.projectId = :projectId AND j.status IN :statuses) "
+            + "AND r.id = (SELECT MAX(r3.id) FROM EntryPatrolResult r3 "
+            + "WHERE r3.jobId = r.jobId AND r3.logicalId = r.logicalId) "
+            + "ORDER BY r.id ASC")
+    List<EntryPatrolResult> findLatestSuccessJobResultsByProject(
+            @Param("projectId") Long projectId,
+            @Param("statuses") java.util.Collection<EntryPatrolJob.JobStatus> statuses);
+
 
     /** round2 修复（2026-11-17，miss-analysis 杠杆 7）：断点续跑——跨全部批次按 logicalId
      * 去重取最新行（不只最新 job；批次中断重发时据此前跳过已审入口）。 */

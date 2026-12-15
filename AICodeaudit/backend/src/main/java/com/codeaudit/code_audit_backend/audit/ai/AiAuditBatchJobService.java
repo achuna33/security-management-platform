@@ -249,9 +249,12 @@ public class AiAuditBatchJobService {
                                                   java.util.Set<String> reviewReasonCodes,
                                                   java.util.List<Long> defectIds, String trigger) {
         final Long jobId = job.getId();
+        // 发起人在请求线程上解析：整批事件的操作人都取自 LogUtils.resolveUsername()，
+        // 执行批次的工作线程上没有登录态，由下面包一层代行
+        final String operator = LogUtils.resolveUsername();
         AiAuditLogRecord record = AiAuditLogRecord.of(
                         AiAuditLogEventType.BATCH_JOB_CREATED, AiAuditLogEventType.STATUS_RUNNING)
-                .operator(LogUtils.resolveUsername())
+                .operator(operator)
                 .projectId(projectId)
                 .jobId(jobId)
                 .scene("defect_audit")
@@ -298,7 +301,7 @@ public class AiAuditBatchJobService {
                 .cancelFlag(cancelled)
                 .build();
 
-        jobExecutor.submit(() -> {
+        jobExecutor.submit(() -> LogUtils.runAs(operator, () -> {
             try {
                 hitDefectAuditOrchestrator.auditBatch(options, jobReporter);
             } catch (Exception e) {
@@ -307,7 +310,7 @@ public class AiAuditBatchJobService {
             } finally {
                 activeReporters.remove(jobId);
             }
-        });
+        }));
 
         return new BatchJobStartResult(jobId, batchSession != null ? batchSession.getId() : null);
     }

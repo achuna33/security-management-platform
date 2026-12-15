@@ -86,6 +86,9 @@ public class AIAuditController {
     /** 工作流 C：项目知识库只读（可选装配——分离部署未装配时返回 available=false）。 */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.codeaudit.code_audit_backend.audit.knowledge.ProjectKnowledgeService projectKnowledgeService;
+    /** 工作流 D：项目知识蒸馏（手动触发、运行状态、上次结果）。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.codeaudit.code_audit_backend.audit.knowledge.ProjectKnowledgeDistillService projectKnowledgeDistillService;
     private final AiAuditRuntimeCacheService runtimeCache;
     private final AiAuditLogService aiAuditLogService;
     /** 对话链路可插拔技能解析（命中消息关键词 → 注入段 + SSE 命中展示）。 */
@@ -914,7 +917,10 @@ public class AIAuditController {
         return ResponseEntity.ok(body);
     }
 
-    /** 工作流 C6：项目知识只读列表（确定性提取 + 批次蒸馏的架构事实）。 */
+    /**
+     * 工作流 C6：项目知识只读列表（确定性提取 + 批次蒸馏的架构事实）。
+     * 同时给出蒸馏开关、注入开关、运行状态与上次蒸馏结果（事件摘要），供项目配置页展示状态行。
+     */
     @GetMapping("/knowledge")
     public ResponseEntity<Map<String, Object>> projectKnowledge(@RequestParam Long projectId) {
         Map<String, Object> body = new LinkedHashMap<String, Object>();
@@ -935,12 +941,73 @@ public class AIAuditController {
                 item.put("status", knowledge.getStatus() != null ? knowledge.getStatus().name() : null);
                 item.put("updatedAt", knowledge.getUpdatedAt() != null
                         ? knowledge.getUpdatedAt().toString() : null);
+                // 证据引用保留模型原样输出；sourceFile 是解析器定位到的制品条目（可重定位写法）
+                item.put("evidence", knowledgeEvidence(knowledge.getEvidenceRefs()));
+                item.put("sourceFile", knowledge.getSourceFile());
                 items.add(item);
             }
         }
         body.put("available", projectKnowledgeService != null);
         body.put("items", items);
         body.put("total", items.size());
+        boolean distillAssembled = projectKnowledgeDistillService != null;
+        body.put("distillEnabled", distillAssembled && projectKnowledgeDistillService.isEnabled());
+        body.put("injectEnabled", projectKnowledgeService == null || projectKnowledgeService.isInjectEnabled());
+        body.put("running", distillAssembled && projectKnowledgeDistillService.isRunning(projectId));
+        if (distillAssembled) {
+            Map<String, Object> lastRun = projectKnowledgeDistillService.lastRun(projectId);
+            body.put("lastRun", lastRun);
+            body.put("lastRunAvailable", lastRun != null);
+        }
+        return ResponseEntity.ok(body);
+    }
+
+    /** evidence_refs_json（[{file,line,quote}]）转成前端可直接渲染的列表；旧数据或解析失败返回空列表。 */
+    private static java.util.List<Map<String, Object>> knowledgeEvidence(String evidenceRefsJson) {
+        java.util.List<Map<String, Object>> evidence = new java.util.ArrayList<Map<String, Object>>();
+        if (evidenceRefsJson == null || evidenceRefsJson.trim().isEmpty()) {
+            return evidence;
+        }
+        try {
+            com.alibaba.fastjson2.JSONArray array = com.alibaba.fastjson2.JSON.parseArray(evidenceRefsJson);
+            for (int i = 0; i < array.size(); i++) {
+                com.alibaba.fastjson2.JSONObject ref = array.getJSONObject(i);
+                if (ref == null) {
+                    continue;
+                }
+                Map<String, Object> item = new LinkedHashMap<String, Object>();
+                item.put("file", ref.getString("file"));
+                item.put("line", ref.getInteger("line"));
+                item.put("quote", ref.getString("quote"));
+                evidence.add(item);
+            }
+        } catch (Exception e) {
+            // 存量数据不是合法 JSON：按无证据展示
+        }
+        return evidence;
+    }
+
+    /**
+     * 手动触发项目知识蒸馏（项目配置页「重新蒸馏」）。异步执行：单次蒸馏 3–4 分钟，不能同步等。
+     * 鉴权口径同 {@code /rag/local/build}；运行中或开关关闭时返回 accepted=false 并说明原因。
+     */
+    @PostMapping("/knowledge/distill")
+    public ResponseEntity<Map<String, Object>> projectKnowledgeDistill(@RequestParam Long projectId) {
+        Map<String, Object> body = new LinkedHashMap<String, Object>();
+        if (projectId == null || projectId <= 0) {
+            body.put("accepted", false);
+            body.put("message", "projectId 无效");
+            return ResponseEntity.badRequest().body(body);
+        }
+        if (projectKnowledgeDistillService == null) {
+            body.put("accepted", false);
+            body.put("message", "项目知识蒸馏服务未装配");
+            return ResponseEntity.ok(body);
+        }
+        com.codeaudit.code_audit_backend.audit.knowledge.ProjectKnowledgeDistillService.DistillResult result =
+                projectKnowledgeDistillService.triggerManual(projectId, LogUtils.resolveUsername());
+        body.put("accepted", result.isAccepted());
+        body.put("message", result.getMessage());
         return ResponseEntity.ok(body);
     }
 

@@ -50,8 +50,8 @@ class AiAuditLogSearchExcludeTest {
         em.getTransaction().begin();
         em.createQuery("delete from AiAuditLogEntity").executeUpdate();
         em.getTransaction().commit();
-        service = new AiAuditLogServiceImpl(
-                new JpaRepositoryFactory(em).getRepository(AiAuditLogRepository.class));
+        AiAuditLogRepository repository = new JpaRepositoryFactory(em).getRepository(AiAuditLogRepository.class);
+        service = new AiAuditLogServiceImpl(repository, new AiAuditLogWriter(repository));
     }
 
     @AfterEach

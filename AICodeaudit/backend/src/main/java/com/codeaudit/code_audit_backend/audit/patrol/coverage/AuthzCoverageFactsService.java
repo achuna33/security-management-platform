@@ -21,6 +21,10 @@ import java.util.concurrent.Semaphore;
 @Service
 public class AuthzCoverageFactsService {
     public static final String VERSION = "authz-coverage-observations/2";
+    /** 确定性种子在项目知识库里的固定标题（同键覆盖，每项目恒一行）。 */
+    static final String SEED_TITLE = "鉴权控制注册汇总";
+    /** 种子正文里列出的注册描述上限。 */
+    static final int SEED_MAX_REGISTRATIONS = 5;
     private static final int CACHE_MAX_ENTRIES = 32;
     private static final int CACHE_MAX_CHARS = 2 * 1024 * 1024;
     private static final int CACHE_ITEM_CHARS = 256 * 1024;
@@ -35,6 +39,10 @@ public class AuthzCoverageFactsService {
 
     @Autowired(required = false)
     private EvidenceSnapshotBuilder snapshots;
+
+    /** 工作流 C：确定性种子写入项目知识库（可选装配——缺席时只做按文件注入）。 */
+    @Autowired(required = false)
+    private com.codeaudit.code_audit_backend.audit.knowledge.ProjectKnowledgeService projectKnowledgeService;
 
     public String executionFingerprint() {
         return AuditRunContext.digest(Arrays.asList(VERSION, factsInjectionEnabled, ArchiveSourceIdentity.VERSION,
@@ -105,7 +113,10 @@ public class AuthzCoverageFactsService {
                     Map<String, Object> bundle = build(binding, population, AuthzControlRegistry.extract(session));
                     String value = mapper.writeValueAsString(bundle);
                     session.verifySourceIdentity();
-                    if ("COMPLETE_BOUNDED_SCAN".equals(bundle.get("extractionState"))) remember(key, value);
+                    if ("COMPLETE_BOUNDED_SCAN".equals(bundle.get("extractionState"))) {
+                        remember(key, value);
+                        seedProjectKnowledge(projectId, bundle);
+                    }
                     return value;
                 });
                 FutureTask<String> running = computing.get(key);
@@ -247,6 +258,58 @@ public class AuthzCoverageFactsService {
                 chars -= oldest.next().getValue().length(); oldest.remove();
             }
         }
+    }
+
+    /**
+     * 确定性种子：提取完整时把「制品内有哪些鉴权控制注册」写成一条项目知识（每项目恒一行）。
+     * 这是项目级汇总，不绑定单个文件，sourceFile / fileHash 为空（不参与指纹失效，
+     * 制品变化时整行置 STALE，待下次覆盖计算重新写入）。没有提取到注册时不写——
+     * 「0 条」不携带信息，注入审计反而会被读成「项目没有鉴权」。
+     */
+    void seedProjectKnowledge(Long projectId, Map<String, Object> bundle) {
+        com.codeaudit.code_audit_backend.audit.knowledge.ProjectKnowledgeService service = projectKnowledgeService;
+        if (service == null || registrationsOf(bundle).isEmpty()) return;
+        try {
+            com.codeaudit.code_audit_backend.model.ProjectKnowledge knowledge = new com.codeaudit.code_audit_backend.model.ProjectKnowledge();
+            knowledge.setProjectId(projectId);
+            knowledge.setKind(com.codeaudit.code_audit_backend.model.ProjectKnowledge.Kind.AUTHZ_CONTROL);
+            knowledge.setTitle(SEED_TITLE);
+            knowledge.setContent(seedContent(bundle));
+            knowledge.setOrigin(com.codeaudit.code_audit_backend.model.ProjectKnowledge.Origin.DETERMINISTIC);
+            service.record(knowledge);
+        } catch (Exception exception) {
+            log.warn("[CoverageFacts] 确定性种子写入失败 projectId={} reason={}", projectId, exception.getMessage());
+        }
+    }
+
+    /** 从覆盖观察结果里取种子正文：注册总数、前 5 条注册描述、入口文件数与入口数。 */
+    static String seedContent(Map<String, Object> bundle) {
+        List<Map<String, Object>> registrations = registrationsOf(bundle);
+        List<Map<String, Object>> entries = entriesOf(bundle);
+        List<String> descriptions = new ArrayList<String>();
+        for (int index = 0; index < registrations.size() && index < SEED_MAX_REGISTRATIONS; index++)
+            descriptions.add(registrationDescription(registrations.get(index)));
+        Set<String> files = new HashSet<String>();
+        for (Map<String, Object> entry : entries)
+            if (entry.get("sourceFile") != null) files.add(String.valueOf(entry.get("sourceFile")));
+        return seedContent(registrations.size(), descriptions, files.size(), entries.size());
+    }
+
+    static String registrationDescription(Map<String, Object> registration) {
+        return registration.get("kind") + " include=" + registration.get("include")
+                + " exclude=" + registration.get("exclude") + " 源 " + registration.get("sourceRef");
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<Map<String, Object>> registrationsOf(Map<String, Object> bundle) {
+        Object registrations = bundle == null ? null : bundle.get("registrations");
+        return registrations instanceof List ? (List<Map<String, Object>>) registrations : Collections.<Map<String, Object>>emptyList();
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<Map<String, Object>> entriesOf(Map<String, Object> bundle) {
+        Object entries = bundle == null ? null : bundle.get("entries");
+        return entries instanceof List ? (List<Map<String, Object>>) entries : Collections.<Map<String, Object>>emptyList();
     }
 
     @PreDestroy

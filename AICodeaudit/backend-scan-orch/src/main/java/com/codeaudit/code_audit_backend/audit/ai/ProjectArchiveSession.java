@@ -19,6 +19,7 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.Enumeration;
 import java.util.HashMap;
@@ -416,6 +417,313 @@ public class ProjectArchiveSession implements AutoCloseable {
                 log.warn("按条目读取类源码失败 entry={} fileUuid={}: {}", entryName, fileUuid, e.getMessage());
                 return null;
             }
+        }
+    }
+
+    /** 知识证据指纹：条目原始字节的前 512KB 参与 SHA-256（知识条目 fileHash 的口径）。 */
+    public static final int EVIDENCE_FINGERPRINT_MAX_BYTES = 512 * 1024;
+
+    /**
+     * 项目知识证据定位（只定位、不反编译、不加载伴生类）：单个类 FQN 的便捷入口，
+     * 语义见 {@link #locateClassSources(Collection)}。
+     *
+     * @return 定位结果；会话不可用、hint 不像类 FQN 或制品内未找到时返回 null
+     */
+    public LocatedClass locateClassSource(String classHint) {
+        if (!isZipReady() || !looksLikeClassFqnHint(classHint)) {
+            return null;
+        }
+        String classFqn = normalizeClassFqnHint(classHint);
+        Map<String, LocatedClass> located = locateClassSources(Collections.singletonList(classFqn));
+        return located.get(classFqn);
+    }
+
+    /**
+     * 项目知识证据批量定位：按类 FQN（可带 .java 后缀；内部类回退外层类）在顶层条目与
+     * 内嵌 jar / war 中查找 .class / .java 条目，返回可重定位的条目写法与内容指纹。
+     * 顶层未命中的类合并为一次内嵌归档遍历，避免逐类重复解压全部依赖 jar。
+     *
+     * @return 类 FQN → 定位结果；只含找到的类。会话不可用时返回空表
+     */
+    public Map<String, LocatedClass> locateClassSources(Collection<String> classHints) {
+        Map<String, LocatedClass> located = new HashMap<>();
+        if (!isZipReady() || classHints == null || classHints.isEmpty()) {
+            return located;
+        }
+        synchronized (zipLock) {
+            try {
+                List<ClassWish> wishes = new ArrayList<>();
+                for (String hint : classHints) {
+                    if (!looksLikeClassFqnHint(hint)) {
+                        continue;
+                    }
+                    String classFqn = normalizeClassFqnHint(hint);
+                    if (located.containsKey(classFqn)) {
+                        continue;
+                    }
+                    located.put(classFqn, null);
+                    String classRelPath = classFqn.replace('.', '/');
+                    LocatedClass topLevel = locateTopLevelClass(classRelPath);
+                    String enclosing = enclosingTopLevelClassRelPath(classRelPath);
+                    if (topLevel == null && enclosing != null) {
+                        topLevel = locateTopLevelClass(enclosing);
+                    }
+                    if (topLevel != null) {
+                        located.put(classFqn, topLevel);
+                    } else {
+                        wishes.add(new ClassWish(classFqn, classRelPath, false));
+                        if (enclosing != null) {
+                            wishes.add(new ClassWish(classFqn, enclosing, true));
+                        }
+                    }
+                }
+                locateClassSourcesInNestedArchives(located, wishes);
+                located.values().removeIf(java.util.Objects::isNull);
+                return located;
+            } catch (Exception e) {
+                log.warn("定位类条目失败 fileUuid={}: {}", fileUuid, e.getMessage());
+                located.values().removeIf(java.util.Objects::isNull);
+                return located;
+            }
+        }
+    }
+
+    private LocatedClass locateTopLevelClass(String classRelPath) throws IOException {
+        ZipEntry classEntry = ArchiveEntryUtils.findZipEntry(zipFile, classRelPath + ".class");
+        boolean javaSource = false;
+        if (classEntry == null) {
+            classEntry = ArchiveEntryUtils.findZipEntry(zipFile, classRelPath + ".java");
+            javaSource = classEntry != null;
+        }
+        if (classEntry == null) {
+            return null;
+        }
+        try (InputStream inputStream = zipFile.getInputStream(classEntry)) {
+            return new LocatedClass(
+                    ArchiveEntryUtils.normalizeEntryPath(classEntry.getName()),
+                    false,
+                    javaSource,
+                    sha256Prefix(inputStream));
+        }
+    }
+
+    private void locateClassSourcesInNestedArchives(
+            Map<String, LocatedClass> located, List<ClassWish> wishes) {
+        Map<String, List<ClassWish>> wishesBySimpleName = new HashMap<>();
+        for (ClassWish wish : wishes) {
+            wishesBySimpleName.computeIfAbsent(wish.simpleName(), k -> new ArrayList<>(2)).add(wish);
+        }
+        Map<String, NestedHit> best = new HashMap<>();
+        for (String nestedArchiveName : getNestedArchiveEntryNames()) {
+            ZipEntry nestedArchiveEntry = zipFile.getEntry(nestedArchiveName);
+            if (nestedArchiveEntry == null) {
+                continue;
+            }
+            try (InputStream nestedInput = zipFile.getInputStream(nestedArchiveEntry);
+                 ZipInputStream zis = new ZipInputStream(nestedInput)) {
+                ZipEntry entry;
+                while ((entry = zis.getNextEntry()) != null) {
+                    if (entry.isDirectory()) {
+                        zis.closeEntry();
+                        continue;
+                    }
+                    String name = ArchiveEntryUtils.normalizeEntryPath(entry.getName());
+                    String key = classRelPathOfEntry(name);
+                    if (key != null) {
+                        int slash = key.lastIndexOf('/');
+                        List<ClassWish> candidates = wishesBySimpleName.get(key.substring(slash + 1));
+                        if (candidates != null) {
+                            for (ClassWish wish : candidates) {
+                                if (key.equals(wish.relPath) || key.endsWith("/" + wish.relPath)) {
+                                    recordNestedHit(best, wish, nestedArchiveName, name, zis);
+                                }
+                            }
+                        }
+                    }
+                    zis.closeEntry();
+                }
+            } catch (Exception e) {
+                log.debug("跳过无法读取的依赖归档 fileUuid={} archive={}: {}",
+                        fileUuid, nestedArchiveName, e.getMessage());
+            }
+            if (best.size() >= located.size()) {
+                break;
+            }
+        }
+        for (Map.Entry<String, NestedHit> hit : best.entrySet()) {
+            located.put(hit.getKey(), hit.getValue().toLocatedClass());
+        }
+    }
+
+    private static void recordNestedHit(
+            Map<String, NestedHit> best, ClassWish wish, String archiveName, String entryName, ZipInputStream zis)
+            throws IOException {
+        NestedHit existing = best.get(wish.hint);
+        // 同一类的多个候选：自身类优先于内部类回退的外层类，.class 优先于 .java，条目名短者优先
+        //（与调用图补码 loadNestedArchiveClassContent 的择优口径一致）。
+        int rank = (wish.fallback ? 2 : 0) + (entryName.endsWith(".java") ? 1 : 0);
+        if (existing != null
+                && (existing.rank < rank
+                || (existing.rank == rank && existing.entryName.length() <= entryName.length()))) {
+            return;
+        }
+        // 只读条目前 512KB 参与指纹，其余字节由 closeEntry 丢弃，大条目不会触发读取上限。
+        best.put(wish.hint, new NestedHit(archiveName, entryName, sha256Prefix(zis), rank));
+    }
+
+    private static String classRelPathOfEntry(String entryName) {
+        if (entryName.endsWith(".class")) {
+            return entryName.substring(0, entryName.length() - ".class".length());
+        }
+        if (entryName.endsWith(".java")) {
+            return entryName.substring(0, entryName.length() - ".java".length());
+        }
+        return null;
+    }
+
+    /**
+     * 按条目写法重算内容指纹（知识条目失效判定用）：参数为 {@link LocatedClass#getSourceFile()} 的写法，
+     * 即顶层相对路径，或 {@code <归档条目>!<内嵌条目>}。条目不存在或会话不可用返回 null。
+     */
+    public String entryFingerprint(String entryLocator) {
+        if (!isZipReady() || entryLocator == null || entryLocator.trim().isEmpty()) {
+            return null;
+        }
+        synchronized (zipLock) {
+            try {
+                String locator = ArchiveEntryUtils.normalizeEntryPath(entryLocator.trim());
+                int bang = locator.indexOf('!');
+                ZipEntry entry = ArchiveEntryUtils.findZipEntry(
+                        zipFile, bang < 0 ? locator : locator.substring(0, bang));
+                if (entry == null) {
+                    return null;
+                }
+                if (bang < 0) {
+                    try (InputStream inputStream = zipFile.getInputStream(entry)) {
+                        return sha256Prefix(inputStream);
+                    }
+                }
+                String innerName = ArchiveEntryUtils.normalizeEntryPath(locator.substring(bang + 1));
+                if (innerName.isEmpty()) {
+                    return null;
+                }
+                try (InputStream nestedInput = zipFile.getInputStream(entry);
+                     ZipInputStream zis = new ZipInputStream(nestedInput)) {
+                    ZipEntry nested;
+                    while ((nested = zis.getNextEntry()) != null) {
+                        if (!nested.isDirectory()
+                                && ArchiveEntryUtils.normalizeEntryPath(nested.getName()).equals(innerName)) {
+                            return sha256Prefix(zis);
+                        }
+                        zis.closeEntry();
+                    }
+                }
+                return null;
+            } catch (Exception e) {
+                log.debug("计算条目指纹失败 entry={} fileUuid={}: {}", entryLocator, fileUuid, e.getMessage());
+                return null;
+            }
+        }
+    }
+
+    private static String sha256Prefix(InputStream inputStream) throws IOException {
+        java.security.MessageDigest digest = newSha256Digest();
+        byte[] buffer = new byte[8192];
+        int remaining = EVIDENCE_FINGERPRINT_MAX_BYTES;
+        int read;
+        while (remaining > 0
+                && (read = inputStream.read(buffer, 0, Math.min(buffer.length, remaining))) != -1) {
+            digest.update(buffer, 0, read);
+            remaining -= read;
+        }
+        return toHex(digest.digest());
+    }
+
+    private static java.security.MessageDigest newSha256Digest() {
+        try {
+            return java.security.MessageDigest.getInstance("SHA-256");
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private static String toHex(byte[] bytes) {
+        StringBuilder hex = new StringBuilder(bytes.length * 2);
+        for (byte value : bytes) {
+            hex.append(String.format(Locale.ROOT, "%02x", value & 0xff));
+        }
+        return hex.toString();
+    }
+
+    /** 类条目定位需求：自身类路径，或内部类回退到的外层类路径。 */
+    private static final class ClassWish {
+        final String hint;
+        final String relPath;
+        final boolean fallback;
+
+        ClassWish(String hint, String relPath, boolean fallback) {
+            this.hint = hint;
+            this.relPath = relPath;
+            this.fallback = fallback;
+        }
+
+        String simpleName() {
+            return relPath.substring(relPath.lastIndexOf('/') + 1);
+        }
+    }
+
+    private static final class NestedHit {
+        final String archiveEntryName;
+        final String entryName;
+        final String sha256;
+        final int rank;
+
+        NestedHit(String archiveEntryName, String entryName, String sha256, int rank) {
+            this.archiveEntryName = archiveEntryName;
+            this.entryName = entryName;
+            this.sha256 = sha256;
+            this.rank = rank;
+        }
+
+        LocatedClass toLocatedClass() {
+            return new LocatedClass(
+                    ArchiveEntryUtils.normalizeEntryPath(archiveEntryName) + "!" + entryName,
+                    true,
+                    entryName.endsWith(".java"),
+                    sha256);
+        }
+    }
+
+    /** 类在制品内的位置与内容指纹（只定位不反编译）。 */
+    public static final class LocatedClass {
+        private final String sourceFile;
+        private final boolean nestedArchive;
+        private final boolean javaSource;
+        private final String sha256;
+
+        LocatedClass(String sourceFile, boolean nestedArchive, boolean javaSource, String sha256) {
+            this.sourceFile = sourceFile;
+            this.nestedArchive = nestedArchive;
+            this.javaSource = javaSource;
+            this.sha256 = sha256;
+        }
+
+        /** 可重定位写法：顶层归档相对路径，或 {@code <归档相对路径>!<条目路径>}（内嵌 jar / war 内）。 */
+        public String getSourceFile() {
+            return sourceFile;
+        }
+
+        public boolean isNestedArchive() {
+            return nestedArchive;
+        }
+
+        public boolean isJavaSource() {
+            return javaSource;
+        }
+
+        /** 条目原始字节前 512KB 的 SHA-256。 */
+        public String getSha256() {
+            return sha256;
         }
     }
 
@@ -2504,6 +2812,12 @@ public class ProjectArchiveSession implements AutoCloseable {
      * 调用图会扫描 BOOT-INF/lib、WEB-INF/lib 等依赖 JAR；AI 审计提取代码时必须使用相同范围。
      */
     private ArchiveClassContent loadNestedArchiveClassContent(String classRelPath) {
+        NestedArchiveClass located = locateNestedArchiveClassContent(classRelPath);
+        return located == null ? null : located.content;
+    }
+
+    /** 在内嵌 jar / war 中定位并读取类内容，连同所在归档条目名一并返回（证据定位需要归档名）。 */
+    private NestedArchiveClass locateNestedArchiveClassContent(String classRelPath) {
         for (String nestedArchiveName : getNestedArchiveEntryNames()) {
             ZipEntry nestedArchiveEntry = zipFile.getEntry(nestedArchiveName);
             if (nestedArchiveEntry == null) {
@@ -2514,7 +2828,7 @@ public class ProjectArchiveSession implements AutoCloseable {
                 if (content != null) {
                     log.debug("从依赖归档加载调用链类 fileUuid={} archive={} entry={}",
                             fileUuid, nestedArchiveName, content.entryName);
-                    return content;
+                    return new NestedArchiveClass(nestedArchiveName, content);
                 }
             } catch (Exception e) {
                 log.debug("跳过无法读取的依赖归档 fileUuid={} archive={}: {}",
@@ -2679,6 +2993,17 @@ public class ProjectArchiveSession implements AutoCloseable {
             this.methodBlocksByJni = methodBlocksByJni;
             this.uniqueMethodBlocksByName = uniqueMethodBlocksByName;
             this.uniqueMethodLogicalIdsByName = uniqueMethodLogicalIdsByName;
+        }
+    }
+
+    /** 内嵌归档内的类内容及其所在归档条目（顶层归档内的相对名）。 */
+    private static final class NestedArchiveClass {
+        final String archiveEntryName;
+        final ArchiveClassContent content;
+
+        NestedArchiveClass(String archiveEntryName, ArchiveClassContent content) {
+            this.archiveEntryName = archiveEntryName;
+            this.content = content;
         }
     }
 

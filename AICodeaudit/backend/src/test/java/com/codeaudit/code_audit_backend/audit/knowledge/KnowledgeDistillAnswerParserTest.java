@@ -66,4 +66,20 @@ class KnowledgeDistillAnswerParserTest {
         assertNotNull(evidence);
         assertNull(evidence.get(0).getQuote());
     }
+
+    @Test
+    void updateOfIsReadFromANumberOrAnIdWrittenAsText() {
+        String answer = "{\"facts\":["
+                + "{\"kind\":\"ARCH_FACT\",\"title\":\"a\",\"content\":\"c\",\"evidence\":[],\"updateOf\":12},"
+                + "{\"kind\":\"ARCH_FACT\",\"title\":\"b\",\"content\":\"c\",\"evidence\":[],\"updateOf\":\" #21 \"},"
+                + "{\"kind\":\"ARCH_FACT\",\"title\":\"d\",\"content\":\"c\",\"evidence\":[],\"updateOf\":\"不是编号\"},"
+                + "{\"kind\":\"ARCH_FACT\",\"title\":\"e\",\"content\":\"c\",\"evidence\":[]}]}";
+        List<KnowledgeDistillAnswer.DistillFact> facts = KnowledgeDistillAnswerParser.parse(answer).getFacts();
+
+        assertEquals(Long.valueOf(12L), facts.get(0).getUpdateOf());
+        assertEquals(Long.valueOf(21L), facts.get(1).getUpdateOf());
+        // 认不出编号、或没带：都按「新事实」处理
+        assertNull(facts.get(2).getUpdateOf());
+        assertNull(facts.get(3).getUpdateOf());
+    }
 }

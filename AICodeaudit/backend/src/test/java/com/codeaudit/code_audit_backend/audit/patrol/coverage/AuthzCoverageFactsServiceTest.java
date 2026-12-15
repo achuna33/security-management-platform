@@ -3,12 +3,15 @@ package com.codeaudit.code_audit_backend.audit.patrol.coverage;
 import com.codeaudit.code_audit_backend.audit.ai.ProjectArchiveSession;
 import com.codeaudit.code_audit_backend.audit.ai.evidence.AuditRunContext;
 import com.codeaudit.code_audit_backend.audit.ai.evidence.SourceEvidenceBundle;
+import com.codeaudit.code_audit_backend.audit.knowledge.ProjectKnowledgeService;
 import com.codeaudit.code_audit_backend.model.AuditEvidenceSnapshot;
+import com.codeaudit.code_audit_backend.model.ProjectKnowledge;
 import com.codeaudit.code_audit_backend.scan.inventory.*;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.mockito.ArgumentCaptor;
 import org.springframework.test.util.ReflectionTestUtils;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
@@ -225,6 +228,63 @@ class AuthzCoverageFactsServiceTest {
                 assertDebt(service.observationsForEntries(7L, first, null), "COVERAGE_SOURCE_UNAVAILABLE");
             }
         }
+    }
+
+    @Test
+    void deterministicSeedIsWrittenAfterTheCoverageComputationOncePerSource() throws Exception {
+        ProjectKnowledgeService knowledge = mock(ProjectKnowledgeService.class);
+        ReflectionTestUtils.setField(service, "projectKnowledgeService", knowledge);
+        try (ProjectArchiveSession session = ProjectArchiveSession.open(directory.toString(), "source.zip", null)) {
+            Map<String, Object> first = service.observationsForEntries(7L, session, null);
+            assertEquals("COMPLETE_BOUNDED_SCAN", first.get("extractionState"));
+            // 种子来自这次计算的结果；命中缓存不再写
+            service.observationsForEntries(7L, session, null);
+            List<ProjectKnowledge> seeds = seeds(knowledge);
+            assertEquals(1, seeds.size()); assertSeed(seeds.get(0), rows(first, "registrations").size());
+        }
+        // 制品变化后重新计算，种子随之重写（旧行此前已置 STALE，同键覆盖）；注册按行提取，两条注册各占一行
+        writeArchive("class Security { void setup() {\n registry.addInterceptor(control).addPathPatterns(\"/api/**\");\n"
+                + " registry.addInterceptor(other).addPathPatterns(\"/mapi/**\"); } }");
+        try (ProjectArchiveSession session = ProjectArchiveSession.open(directory.toString(), "source.zip", null)) {
+            Map<String, Object> second = service.observationsForEntries(7L, session, null);
+            assertEquals("COMPLETE_BOUNDED_SCAN", second.get("extractionState"));
+            List<ProjectKnowledge> seeds = seeds(knowledge);
+            assertEquals(2, seeds.size()); assertSeed(seeds.get(1), rows(second, "registrations").size());
+            assertEquals(2, rows(second, "registrations").size());
+        }
+    }
+
+    @Test
+    void deterministicSeedIsNotWrittenFromAPartialReadOrWithoutRegistrations() throws Exception {
+        ProjectKnowledgeService knowledge = mock(ProjectKnowledgeService.class);
+        ReflectionTestUtils.setField(service, "projectKnowledgeService", knowledge);
+        try (ProjectArchiveSession actual = ProjectArchiveSession.openSnapshot(context(), null)) {
+            ProjectArchiveSession session = spy(actual);
+            doReturn(null).doCallRealMethod().when(session).readEntryText("Security.java", 512 * 1024L);
+            assertEquals("PARTIAL", service.observationsForEntries(7L, session, keys()).get("extractionState"));
+            assertTrue(seeds(knowledge).isEmpty());
+            // 提取不完整时不写，读全之后补写
+            assertEquals("COMPLETE_BOUNDED_SCAN", service.observationsForEntries(7L, session, keys()).get("extractionState"));
+            assertEquals(1, seeds(knowledge).size());
+        }
+        // 没有提取到注册时不写：「0 条」不携带信息
+        writeArchive("class Security {}");
+        try (ProjectArchiveSession session = ProjectArchiveSession.open(directory.toString(), "source.zip", null)) {
+            assertEquals("COMPLETE_BOUNDED_SCAN", service.observationsForEntries(7L, session, null).get("extractionState"));
+            assertEquals(1, seeds(knowledge).size());
+        }
+    }
+
+    private List<ProjectKnowledge> seeds(ProjectKnowledgeService knowledge) {
+        ArgumentCaptor<ProjectKnowledge> captor = ArgumentCaptor.forClass(ProjectKnowledge.class);
+        verify(knowledge, atLeast(0)).record(captor.capture()); return captor.getAllValues();
+    }
+
+    private void assertSeed(ProjectKnowledge seed, int registrations) {
+        assertEquals(Long.valueOf(7L), seed.getProjectId()); assertEquals(ProjectKnowledge.Kind.AUTHZ_CONTROL, seed.getKind());
+        assertEquals(ProjectKnowledge.Origin.DETERMINISTIC, seed.getOrigin()); assertEquals(AuthzCoverageFactsService.SEED_TITLE, seed.getTitle());
+        assertNull(seed.getSourceFile()); assertNull(seed.getFileHash());
+        assertTrue(seed.getContent().startsWith("制品内提取到鉴权控制注册 " + registrations + " 条"), seed.getContent());
     }
 
     @Test

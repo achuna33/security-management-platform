@@ -65,6 +65,9 @@ public final class NativeAgentOutcome {
         outcome.model = source.getModel();
         outcome.evidenceDelivery = source.getEvidenceDelivery();
         outcome.llmCalls = 1;
+        // 单发路径同样透传用量：不透传时依赖 NativeAgentOutcome 记账的调用方 token 恒为 0
+        outcome.tokensIn = source.getPromptTokens() == null ? 0L : source.getPromptTokens();
+        outcome.tokensOut = source.getCompletionTokens() == null ? 0L : source.getCompletionTokens();
         return outcome;
     }
 

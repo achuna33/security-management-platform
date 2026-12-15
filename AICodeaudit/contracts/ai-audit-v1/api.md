@@ -170,3 +170,100 @@ SSE fixture 包装约定：`{"sseEvent": "<事件名>", "data": {…真实载荷
 | 409 | 结论不是 confirmed / review（`VERDICT_NOT_TRIAGEABLE`，rejected = 入口安全、skipped、failed 都不可处置）；没有关联快照行（`NO_LINKED_SNAPSHOT`）；关联的快照行已不存在（`SNAPSHOT_NOT_FOUND`） | `{ "code": "<原因码>", "message": "<原因>" }` |
 
 **权限**：`@PreAuthorize("hasAnyAuthority('ROLE_SUPER_ADMIN','perm:vulnerability:update_status')")`，与台账处置写端点同一权限键。**待合并到 `findingAuthz` 开关**（`@findingAuthz.canUpdate()` + `finding.server-authorization-enabled`，见 `../finding-registry-v1/api.md` §3.3）：合并后这两个端点跟随开关，关闭开关时回到只要求登录。
+
+## 8. 项目知识：只读列表与手动蒸馏（2026-12）
+
+> 项目知识自动沉淀整改（`docs/项目知识自动沉淀整改方案-2026-12-13.md` §5）。只追加本节，既有章节不变；未配 fixture/schema（同 §7）。
+> `GET /knowledge` 是既有端点的**增量扩展**：`available`、`total` 与 `items[]` 的原有字段（`id`、`kind`、`title`、`content`、`origin`、`status`、`updatedAt`）不变。
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/ai-audit/knowledge?projectId=` | 项目知识只读列表（全状态）+ 蒸馏状态：开关、是否运行中、上次蒸馏摘要 |
+| POST | `/api/ai-audit/knowledge/distill?projectId=` | 手动触发一次蒸馏。异步，**受理语义**：`accepted=true` 只表示已入队，结果以 `GET /knowledge` 的 `running` / `lastRun` 为准 |
+
+### 8.1 GET /knowledge
+
+```json
+{
+  "available": true,
+  "total": 1,
+  "items": [
+    {
+      "id": 1, "kind": "ARCH_FACT", "title": "…", "content": "…",
+      "origin": "AGENT_DISTILL", "status": "ACTIVE", "updatedAt": "2026-12-13T10:20:31",
+      "evidence": [{"file": "com/acme/config/WebMvcConfig.java", "line": 32, "quote": "addInterceptors"}],
+      "sourceFile": "src/main/java/com/acme/config/WebMvcConfig.java"
+    }
+  ],
+  "distillEnabled": true,
+  "injectEnabled": true,
+  "running": false,
+  "lastRun": {
+    "at": "2026-12-13T10:20:31", "eventType": "KNOWLEDGE_DISTILL_COMPLETED", "status": "success",
+    "outcome": "ALL_FILTERED", "model": "glm-4.5", "operator": "alice", "durationMs": 208412,
+    "factCount": 10, "accepted": 0, "filtered": 10,
+    "reasons": {"FILTER_EVIDENCE_CLASS_NOT_FOUND": 9, "FILTER_EVIDENCE_UNRESOLVED": 1},
+    "items": [{"title": "…", "kind": "ARCH_FACT", "disposition": "FILTER_EVIDENCE_CLASS_NOT_FOUND", "detail": "证据 0/1 可定位"}]
+  },
+  "lastRunAvailable": true
+}
+```
+
+**`items[]` 新增字段**
+
+| 字段 | 说明 |
+|---|---|
+| `evidence[]` | 证据引用，模型原样输出。`file` 为类全限定名或源文件路径；`line` 为清单给出的行号，清单未给出时为 `0`；`quote` 是模型从语料清单里摘的文字，**不是源码引文**。存量数据不是合法 JSON 时为 `[]` |
+| `sourceFile` | 证据解析器在制品内定位到的条目（`fileHash` 的锚）：顶层条目为相对路径；内嵌归档里的类为 `<归档相对路径>!<条目路径>`。项目级汇总行与无证据的旧行为 `null` |
+
+`status`：`ACTIVE` 会作为背景注入控制范式缺陷的审计提示词；`STALE` 为已失效，不再注入，仅展示。
+`kind`：`AUTHZ_CONTROL` / `ARCH_FACT` / `PATTERN_OBSERVATION`；`origin`：`DETERMINISTIC` / `AGENT_DISTILL` / `HUMAN`。
+
+**状态字段**
+
+| 字段 | 说明 |
+|---|---|
+| `distillEnabled` | 蒸馏服务未装配或 `ai.audit.knowledge-distill.enabled=false` 时为 `false` |
+| `injectEnabled` | 对应 `ai.audit.knowledge.inject-enabled`；知识服务未装配时恒为 `true` |
+| `running` | 该项目有蒸馏在执行或排队 |
+| `lastRun` | 该项目最近一条 `KNOWLEDGE_DISTILL_COMPLETED` / `KNOWLEDGE_DISTILL_SKIPPED` 事件的摘要；没有记录时为 `null`。**蒸馏服务未装配时不下发该键** |
+| `lastRunAvailable` | `lastRun` 非空时为 `true`；未装配蒸馏服务时不下发 |
+
+`lastRun` 的事件级字段：`at`、`eventType`、`status`（`success` / `failed` / `skipped`）、`errorCode`、`errorMessage`、`model`、`operator`、`durationMs`。
+明细字段仅在事件里存在时下发：`outcome`、`reason`、`note`、`jsonPresent`、`factCount`、`accepted`、`filtered`、`reasons`、`items[]`、`corpusSignature`、`trackARows`、`trackBRows`、`tokensIn`、`tokensOut`（`rawAnswerHead` 不经本接口下发）。
+
+**取值**
+
+| 字段 | 取值 |
+|---|---|
+| `outcome` | `ACCEPTED`（有事实入库）/ `NO_FACTS`（模型未提取出事实）/ `ALL_FILTERED`（提取出的事实全部未通过校验）/ `UNPARSEABLE`（回答无法解析，事件记 `failed`）/ `FAILED` |
+| `reason`（仅 `KNOWLEDGE_DISTILL_SKIPPED`） | `RUNNING` / `NO_NEW_CORPUS` / `DISABLED` / `SHUTDOWN` / `QUEUE_FULL` |
+| `items[].disposition` | `ACCEPTED` / `FILTER_NO_EVIDENCE` / `FILTER_EVIDENCE_UNRESOLVED` / `FILTER_EVIDENCE_CLASS_NOT_FOUND` / `REJECT_EVALUATIVE` / `REJECT_BLANK` / `ERROR` |
+| `errorCode` | `NO_CORPUS` / `ARTIFACT_UNAVAILABLE` / `EMPTY_ANSWER` / `UNPARSEABLE_ANSWER` / `LLM_FAILED` / `INTERNAL_ERROR`，或模型供应商返回的错误码 |
+
+`items[]`（逐条处置）最多 20 条，`title` ≤ 60 字符、`detail` ≤ 160 字符；事件明细总量超过落库上限时会被裁剪，此时事件里另有 `itemsTruncated=true`（不经本接口下发）。
+
+**状态码**
+
+| 状态 | 触发 | 响应体 |
+|---|---|---|
+| 400 | `projectId` 缺失或 ≤ 0 | `{ "message": "projectId 无效" }` |
+| 500 | 读取知识表失败 | 统一错误体 `{success, errorCode, message, …}`。**不回落为空列表**——接口故障与「确实没有知识」必须可区分 |
+
+### 8.2 POST /knowledge/distill
+
+手动触发**不受语料签名去重限制**（批次末 / 巡检末的自动触发在语料与上次完成时相同时会跳过）。蒸馏为单线程队列，单次约 3–4 分钟；调用方按 `GET /knowledge` 的 `running` 轮询。操作人取当前登录用户，写入事件 `operator`。
+
+**响应 `200`**（受理与未受理同为 200）：
+
+```json
+{ "accepted": true, "message": "已提交，蒸馏在后台执行，完成后自动刷新" }
+```
+
+`accepted=false` 的情形，`message` 给出原因：蒸馏服务未装配、蒸馏总开关已关闭、应用正在关闭、同项目的蒸馏正在进行中、蒸馏队列已满。
+
+| 状态 | 触发 | 响应体 |
+|---|---|---|
+| 400 | `projectId` 缺失或 ≤ 0 | `{ "accepted": false, "message": "projectId 无效" }` |
+
+**权限**：与 `POST /api/ai-audit/rag/local/build` 相同——登录态即可，无额外权限注解。项目有可蒸馏语料时会调用一次模型（实测约 2.5 万–3 万 token、3–4 分钟）；没有语料时不调用模型，记 `failed` + `NO_CORPUS`。

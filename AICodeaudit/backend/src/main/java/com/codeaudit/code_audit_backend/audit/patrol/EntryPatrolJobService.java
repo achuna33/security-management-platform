@@ -574,6 +574,8 @@ public class EntryPatrolJobService {
                         ? skipLogicalIdsOf(persisted) : java.util.Collections.<String>emptySet())
                 .build();
 
+        // 操作人在提交线程解析（批次执行线程里没有安全上下文），供批末事件与蒸馏留痕
+        final String jobOperator = com.codeaudit.code_audit_backend.utils.LogUtils.resolveUsername();
         try {
             jobExecutor().submit(() -> {
                 try {
@@ -619,6 +621,10 @@ public class EntryPatrolJobService {
                 } finally {
                     activeCancels.remove(jobId);
                     if (v2Coordinator != null) v2Coordinator.forget(jobId);
+                    // 工作流 D：批末知识蒸馏（巡检产出最结构化——鉴权层级/属主校验形态）。
+                    // 与合并、深审解耦，V2 模式同样触发；只认成功收尾的批次。
+                    // 异步静默——同步跑会焊死执行器线程；是否重复由语料签名去重把关
+                    triggerKnowledgeDistill(jobId, projectId, jobOperator);
                     if (mode != AuditContractMode.ENFORCE_V2 && legacyPhaseRan.get()) {
                     // TODO-191 PR-D：巡检发现（LLM）与 SAST 命中同 sink 收敛 HYBRID（合并开关尊重全局配置）
                     try {
@@ -658,16 +664,6 @@ public class EntryPatrolJobService {
                         log.warn("[EntryPatrol] 批次后深审派发失败（不阻断）projectId={} reason={}",
                                 projectId, deepEx.getMessage());
                     }
-                    // 工作流 D：批末知识蒸馏（巡检产出最结构化——鉴权层级/属主校验形态；
-                    // 异步静默，同深审纪律——同步跑会焊死执行器线程）
-                    try {
-                        if (projectKnowledgeDistillService != null) {
-                            projectKnowledgeDistillService.triggerAsync(projectId);
-                        }
-                    } catch (Exception distillEx) {
-                        log.warn("[EntryPatrol] 批次后知识蒸馏派发失败（不阻断）projectId={} reason={}",
-                                projectId, distillEx.getMessage());
-                    }
                     }
                 }
             });
@@ -683,6 +679,27 @@ public class EntryPatrolJobService {
                 j.setErrorMessage("巡检执行队列已满（" + JOB_QUEUE_CAPACITY + " 并发积压），请稍后重新发起");
                 jobRepository.save(j);
             });
+        }
+    }
+
+    /**
+     * 批次成功收尾（success / partial）后派发知识蒸馏；失败、取消、暂停的批次行不是终态结论，不触发。
+     * 蒸馏是加速器不是依赖：未装配、总开关关闭或派发异常都不影响批次。
+     */
+    private void triggerKnowledgeDistill(Long jobId, Long projectId, String operator) {
+        if (projectKnowledgeDistillService == null) {
+            return;
+        }
+        try {
+            EntryPatrolJob.JobStatus status = jobRepository.findById(jobId)
+                    .map(EntryPatrolJob::getStatus).orElse(null);
+            if (status != EntryPatrolJob.JobStatus.success && status != EntryPatrolJob.JobStatus.partial) {
+                return;
+            }
+            projectKnowledgeDistillService.triggerAsync(projectId, operator);
+        } catch (Exception distillEx) {
+            log.warn("[EntryPatrol] 批次后知识蒸馏派发失败（不阻断）projectId={} reason={}",
+                    projectId, distillEx.getMessage());
         }
     }
 

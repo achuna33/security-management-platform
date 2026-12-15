@@ -54,9 +54,19 @@ public class LogUtils {
     }
 
     /**
-     * 从 SecurityContext 解析当前用户名。
+     * 后台线程代某个用户干活时的操作人。典型是批量审计：发起人在请求线程上解析，
+     * 任务在工作线程上执行，那里的 SecurityContext 是空的。
+     */
+    private static final ThreadLocal<String> ACTING_OPERATOR = new ThreadLocal<String>();
+
+    /**
+     * 解析当前用户名：线程上指定了代行用户（{@link #runAs}）时以代行用户为准，否则从 SecurityContext 解析。
      */
     public static String resolveUsername() {
+        String acting = ACTING_OPERATOR.get();
+        if (StringUtils.hasText(acting)) {
+            return acting;
+        }
         Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
         if (authentication == null || !authentication.isAuthenticated()) {
             return "anonymous";
@@ -66,6 +76,38 @@ public class LogUtils {
             return "anonymous";
         }
         return name;
+    }
+
+    /**
+     * 以 actingOperator 的身份执行 task：期间本线程的 {@link #resolveUsername()} 返回该用户，结束后恢复原状
+     *（task 抛异常同样恢复）。
+     */
+    public static void runAs(String actingOperator, Runnable task) {
+        String previous = ACTING_OPERATOR.get();
+        ACTING_OPERATOR.set(actingOperator);
+        try {
+            task.run();
+        } finally {
+            if (previous == null) {
+                ACTING_OPERATOR.remove();
+            } else {
+                ACTING_OPERATOR.set(previous);
+            }
+        }
+    }
+
+    /**
+     * 把提交线程的操作人带到执行线程：返回的任务不论在哪个线程上跑，
+     * 期间 {@link #resolveUsername()} 都返回提交时的操作人；执行线程上不留痕迹。
+     */
+    public static Runnable carryOperator(final Runnable task) {
+        final String operator = resolveUsername();
+        return new Runnable() {
+            @Override
+            public void run() {
+                runAs(operator, task);
+            }
+        };
     }
 
     /**

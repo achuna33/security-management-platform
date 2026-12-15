@@ -421,8 +421,8 @@ public class HitDefectAuditOrchestrator {
                 core, adaptiveConcurrencyEnabled, defaultAuditConcurrency);
     }
 
-    /** 直构（单测）不走 @PostConstruct 时的惰性兜底。 */
-    private ExecutorService batchExecutor() {
+    /** 直构（单测）不走 @PostConstruct 时的惰性兜底。返回带操作人传递的视图，见 {@link #carryingOperator}。 */
+    private java.util.concurrent.Executor batchExecutor() {
         ExecutorService executor = batchExecutor;
         if (executor == null) {
             synchronized (this) {
@@ -432,7 +432,17 @@ public class HitDefectAuditOrchestrator {
                 executor = batchExecutor;
             }
         }
-        return executor;
+        return carryingOperator(executor);
+    }
+
+    /** 池线程上没有登录态：逐漏洞任务在执行线程上沿用提交线程的操作人，批内事件才记得到发起人。 */
+    static java.util.concurrent.Executor carryingOperator(final java.util.concurrent.Executor delegate) {
+        return new java.util.concurrent.Executor() {
+            @Override
+            public void execute(Runnable command) {
+                delegate.execute(LogUtils.carryOperator(command));
+            }
+        };
     }
 
     public void auditBatch(HitDefectAuditOptions options, HitDefectAuditProgressReporter reporter) {
@@ -893,6 +903,9 @@ public class HitDefectAuditOrchestrator {
                         .detail("coverageReport", planCoordinator.coverageReport()));
                 reporter.onError("计划 mandatory 单元未处置 " + planMissing.size()
                         + " 项（INV-1）：" + planMissing.subList(0, Math.min(3, planMissing.size())));
+                // 工作流 D：批次有未完成项时，只要本批有已审结论也触发蒸馏——
+                // 已审部分同样是有效语料，是否重复由语料签名去重把关（异步静默）
+                triggerKnowledgeDistill(projectId, operator, ctx.processed.get());
                 return;
             }
             planCoordinator.complete();
@@ -947,9 +960,7 @@ public class HitDefectAuditOrchestrator {
             // 批次收尾异步预生成复盘缓存：用户打开批次报告时大概率直接命中（12 号方案两段式加载配套）
             warmDebriefCacheAsync(projectId);
             // 工作流 D：批末知识蒸馏（异步静默——把本批审计理解沉淀为项目事实，供后续批次注入）
-            if (projectKnowledgeDistillService != null) {
-                projectKnowledgeDistillService.triggerAsync(projectId);
-            }
+            triggerKnowledgeDistill(projectId, operator, ctx.processed.get());
         } catch (Exception e) {
             log.error("批量审计归档会话异常 projectId={}: {}", projectId, e.getMessage(), e);
             aiAuditLogService.record(AiAuditLogRecord.of(
@@ -1609,6 +1620,22 @@ public class HitDefectAuditOrchestrator {
             new java.util.concurrent.LinkedBlockingQueue<Runnable>(4),
             new ThreadPoolExecutor.DiscardPolicy());
 
+    /**
+     * 工作流 D：批末知识蒸馏（把本批审计理解沉淀为项目事实，供后续批次注入）。
+     * 批次全部完成与计划门禁未过两条路径都调用：只要本批有已审结论就是有效语料，
+     * 是否重复由蒸馏服务的语料签名去重把关。异步静默，失败不阻塞批次。
+     */
+    private void triggerKnowledgeDistill(Long projectId, String operator, int auditedCount) {
+        if (projectKnowledgeDistillService == null || auditedCount <= 0) {
+            return;
+        }
+        try {
+            projectKnowledgeDistillService.triggerAsync(projectId, operator);
+        } catch (Exception e) {
+            log.warn("批末知识蒸馏派发失败（忽略）projectId={}：{}", projectId, e.getMessage());
+        }
+    }
+
     /** 批次收尾异步预热复盘缓存（12 号方案两段式加载配套）：失败静默，不阻塞批次主流程。 */
     private void warmDebriefCacheAsync(Long projectId) {
         final com.codeaudit.code_audit_backend.audit.ai.report.BatchAuditReportService reportService =
@@ -1617,7 +1644,7 @@ public class HitDefectAuditOrchestrator {
             return;
         }
         try {
-            debriefWarmExecutor.submit(new Runnable() {
+            debriefWarmExecutor.submit(LogUtils.carryOperator(new Runnable() {
                 @Override
                 public void run() {
                     try {
@@ -1627,7 +1654,7 @@ public class HitDefectAuditOrchestrator {
                         log.warn("复盘缓存预热失败 projectId={}：{}", projectId, e.getMessage());
                     }
                 }
-            });
+            }));
         } catch (Exception e) {
             log.warn("复盘预热任务提交失败 projectId={}：{}", projectId, e.getMessage());
         }

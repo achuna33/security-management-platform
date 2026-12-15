@@ -7,7 +7,8 @@ import java.util.List;
 
 /**
  * 知识蒸馏 Agent 结构化输出载体。
- * 契约：{ facts:[{ kind, title, content, evidence:[{file,line,quote}], confidence }] }。
+ * 契约：{ facts:[{ kind, title, content, evidence:[{file,line,quote}], confidence, updateOf }] }。
+ * updateOf 可选：本轮事实是「已沉淀知识」里某一条的再表述时填那一条的 id（提示词里带清单时才有）。
  */
 @Data
 public class KnowledgeDistillAnswer {
@@ -22,6 +23,8 @@ public class KnowledgeDistillAnswer {
         private String content;
         private List<EvidenceRef> evidence = new ArrayList<EvidenceRef>();
         private Double confidence;
+        /** 被再表述的那条已沉淀知识的 id；新事实为 null。 */
+        private Long updateOf;
     }
 
     @Data
