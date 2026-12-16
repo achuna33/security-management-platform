@@ -18,7 +18,6 @@ import {
   notifyStatusShown,
   resolveNextStep,
   suggestedOrderKey,
-  type AiVerdict,
   type EngineVerdict,
   type NextStep,
 } from '../../../utils/nextStep';
@@ -34,11 +33,11 @@ import {
   QUEUE_GROUP_ORDER,
 } from './queueVocabulary';
 import {
-  type MatrixFilter,
   type QueueFilters,
   type QueueGroup,
   type QueueScopeKind,
   type QueueSortKey,
+  type SimpleQueueSortKey,
 } from './queueTypes';
 
 // ---------------------------------------------------------------------------
@@ -154,13 +153,32 @@ export const nextGroupWithCount = (
 // 筛选
 // ---------------------------------------------------------------------------
 
-/** 矩阵里的「分歧」格：AI 与引擎结论相反，用警示色描边提醒人逐条看。 */
-export const isDivergentCell = (ai: AiVerdict, engine: EngineVerdict): boolean =>
-  (ai === 'vulnerable' && (engine === 'SANITIZED' || engine === 'NOT_REACHABLE')) ||
-  (ai === 'not_vulnerable' && (engine === 'PROVEN' || engine === 'CANDIDATE'));
-
-export const matchesMatrix = (row: ScopeRow, cell: MatrixFilter): boolean =>
-  row.step.ai === cell.ai && row.step.engine === cell.engine;
+/**
+ * 关键字搜索的取词范围（E1：一个搜索框搜 编号 / 文件 / CVE / 入口名 / 类型名），大小写不敏感的子串匹配：
+ * - 漏洞编号：统一编号 vulnNo（AVUL-SAST-…）与内部数字 id（同时放进 `#42` 写法与裸数字，
+ *   别的页面只拿到 id 也能定位到队列）；
+ * - 落点 / 文件：lastSeenFile、lastSeenMethod，以及拼好的位置文本（文件缺失时标题里的「类:行」兜底）；
+ * - CVE：台账轻量行没有独立的 CVE 字段——SCA 行的 CVE 编号写在 title 里（包名 + CVE，
+ *   见后端 FindingScaTitleHelper），title 已覆盖；
+ * - 入口名：入口巡检（llm）行没有独立的入口 / 路由字段——后端把巡检漏洞名（含入口信息）写进
+ *   title（FindingMergeService 的 linkRow 传 row.getName()），title 已覆盖；
+ * - 类型名：行上显示的是标准化后的类型名（rowHeadline / vulnType 的中文标签），与引擎原始标题可能不同。
+ */
+export const rowSearchHaystack = (row: ScopeRow): string =>
+  [
+    findingLocation(row).text,
+    row.lastSeenFile,
+    row.lastSeenMethod,
+    row.vulnNo,
+    row.id != null ? String(row.id) : '',
+    row.id != null ? `#${row.id}` : '',
+    row.title,
+    // 行上显示的是标准化后的类型名（与引擎原始标题可能不同）：用户照着看到的字搜也要能搜到
+    rowHeadline(row),
+    (row.vulnType || '').trim() ? getVulnerabilityTypeLabel(row.vulnType) : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
 
 export const matchesFilters = (row: ScopeRow, filters: QueueFilters): boolean => {
   if (filters.severities.length > 0 && !filters.severities.includes(normalizeSeverity(row.severity))) return false;
@@ -172,19 +190,14 @@ export const matchesFilters = (row: ScopeRow, filters: QueueFilters): boolean =>
   if (filters.projectIds.length > 0 && !filters.projectIds.includes(row.projectId ?? 0)) return false;
   if (filters.stale && !aiConclusionStale(row)) return false;
   if (filters.overdue && !row.overdue) return false;
-  if (filters.matrix && !matchesMatrix(row, filters.matrix)) return false;
   const keyword = filters.keyword.trim().toLowerCase();
   if (keyword) {
-    const haystack = [findingLocation(row).text, row.lastSeenFile, row.lastSeenMethod, row.vulnNo, row.title]
-      .filter(Boolean)
-      .join(' ')
-      .toLowerCase();
-    if (!haystack.includes(keyword)) return false;
+    if (!rowSearchHaystack(row).toLowerCase().includes(keyword)) return false;
   }
   return true;
 };
 
-/** 生效的筛选项个数（矩阵过滤单独计 1；「结论可能过期」「逾期」「项目」各计 1）。 */
+/** 生效的筛选项个数（「结论可能过期」「逾期」「项目」各计 1）。 */
 export const countActiveFilters = (filters: QueueFilters): number =>
   [
     filters.severities,
@@ -197,8 +210,7 @@ export const countActiveFilters = (filters: QueueFilters): number =>
   ].filter((list) => list.length > 0).length +
   (filters.keyword.trim() ? 1 : 0) +
   (filters.stale ? 1 : 0) +
-  (filters.overdue ? 1 : 0) +
-  (filters.matrix ? 1 : 0);
+  (filters.overdue ? 1 : 0);
 
 export const isFilterActive = (filters: QueueFilters): boolean => countActiveFilters(filters) > 0;
 
@@ -210,14 +222,10 @@ export const clearFilters = (): QueueFilters => ({
   statuses: [],
   aiVerdicts: [],
   reaches: [],
-  matrix: null,
   stale: false,
   overdue: false,
   projectIds: [],
 });
-
-export const filtersWithoutMatrix = (filters: QueueFilters): QueueFilters =>
-  filters.matrix ? { ...filters, matrix: null } : filters;
 
 // ---------------------------------------------------------------------------
 // 排序
@@ -225,6 +233,23 @@ export const filtersWithoutMatrix = (filters: QueueFilters): QueueFilters =>
 
 const SEVERITY_RANK: Record<string, number> = { CRITICAL: 0, HIGH: 1, MEDIUM: 2, LOW: 3 };
 const SEVERITY_KEYS = ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW'];
+
+/**
+ * 单项目队列（A7）只保留「建议顺序 / 严重程度」两个排序；页面读 URL `sort` 参数时先过这里，
+ * 让旧分享链接落在一个合法排序上而不是落空：
+ * - `severity` → 原样保留；
+ * - 旧排序键 `firstSeen` / `lastSeen` / `dueDate` → `severity`（三个旧键里与「先看严重的」最近似，
+ *   且与跨项目台账服务端 SEVERITY_FIRST_ORDER 的兜底口径一致）；
+ * - 空值 / 无法识别的值 → `suggested`（默认建议顺序）。
+ * 比较前统一小写，`firstSeen` 与 `firstseen` 都能识别。
+ */
+export const normalizeQueueSort = (raw: string | null | undefined): SimpleQueueSortKey => {
+  const value = (raw || '').trim().toLowerCase();
+  if (value === 'severity' || value === 'firstseen' || value === 'lastseen' || value === 'duedate') {
+    return 'severity';
+  }
+  return 'suggested';
+};
 
 const compareKey = (a: number[], b: number[]): number => {
   const length = Math.min(a.length, b.length);

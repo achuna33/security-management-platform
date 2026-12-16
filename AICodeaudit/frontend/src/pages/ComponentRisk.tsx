@@ -867,7 +867,7 @@ const ComponentRisk: React.FC = () => {
       <Space align="center" style={{ marginBottom: 24 }}>
         <BlockOutlined style={{ fontSize: 28, color: tokens.color.secondary }} />
         <div>
-          <Title level={2} style={{ margin: 0 }}>组件风险</Title>
+          <Title level={2} style={{ margin: 0 }}>组件漏洞</Title>
           <Text type="secondary">支持按组件名称或 CVE/漏洞编号搜索；组件搜索可指定版本以判断该版本是否受影响</Text>
         </div>
       </Space>

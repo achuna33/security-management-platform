@@ -12,8 +12,11 @@ import com.codeaudit.code_audit_backend.audit.ai.nativeagent.NativeAgentRequest;
 import lombok.extern.slf4j.Slf4j;
 
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * S9/TODO-077 Phase B：公共循环驱动器——以公共 PiAgentLoop 的架构（系统提示→逐轮
@@ -124,6 +127,13 @@ public class AgentGraphRunner {
     static final String ANSWER_FORMAT_CONVERGENCE_INSTRUCTION =
             "上一条回复不符合约定的输出格式。基于对话中已取得的材料，仅输出一个符合输出纪律的 JSON 对象，"
                     + "不要调用工具，不要再叙述。";
+    /**
+     * W3/TODO-168 跨 run 续跑指令（同 runId 续写时的首个 user 消息；纯程序性描述——只约束续跑
+     * 行为，不含任何漏洞倾向性用语）。格式参数：失败错误摘要（≤120 字符）。
+     */
+    public static final String RESUME_FROM_TRACE_INSTRUCTION =
+            "上一轮模型调用中断（%s）。以上是本轮审计中已经取得的上下文；请基于它继续完成审计："
+                    + "已读取过的代码不要重复请求，仍缺的关键证据可以再调用工具获取，然后给出最终 JSON 结论。";
 
     /** 末轮收束指令（纯程序性描述——只约束收束行为，不含任何漏洞倾向性用语）。 */
     static final String FINAL_TURN_CONVERGENCE_INSTRUCTION =
@@ -134,6 +144,12 @@ public class AgentGraphRunner {
     private final ContextCompactor contextCompactor = new ContextCompactor(ContextCompactor.DEFAULT_KEEP_RECENT);
     /** 压缩后重试已用次数（上限 1——再失败按错误通道终止，不无限烧钱）。 */
     private int contextCompactRetries;
+    /**
+     * 对外轮号偏移（默认 0=零漂移）。同 runId 续跑时轮号必须接着失败段往下编：对话日志按
+     * (turn_number, id) 排序，轮号从 1 重排会把续跑段排到失败段之前。只影响对外发出的轮号
+     * （消息日志 / 执行事件），循环内部的轮次预算不变。
+     */
+    private int turnOffset;
 
     /**
      * 整 run 墙钟预算（Provider 流挂起防护的循环级兜底）：单轮帽
@@ -207,6 +223,12 @@ public class AgentGraphRunner {
         return this;
     }
 
+    /** 对外轮号偏移（同 runId 续跑时接着失败段往下编；默认 0）。 */
+    public AgentGraphRunner setTurnOffset(int turnOffset) {
+        this.turnOffset = Math.max(0, turnOffset);
+        return this;
+    }
+
     private void emitMessage(int turn, AuditLlmMessage message, AuditLlmResult result) {
         emitMessage(turn, message, result, null);
     }
@@ -227,7 +249,8 @@ public class AgentGraphRunner {
      * @param policy 场景策略（轮次/工具门控）
      * @param listener 流式监听器（可 null）
      * @param graphListener 工具观测（可 null）
-     * @param seedMessages 会话历史种子（可 null——PHASE B 会话桥，Phase B 后续接线）
+     * @param seedMessages 会话历史/续跑种子（可 null）。种子不是本次 run 的产出：OutcomeAdapter 回看
+     *                    不越过种子边界，种子里的工具回执回放进证据台账
      */
     public NativeAgentOutcome run(String systemPrompt, String userPrompt,
                                   PiScenePolicy policy,
@@ -237,15 +260,26 @@ public class AgentGraphRunner {
         evidenceDeliveryLedger.reset();
         evidenceDeliveryLedger.registerInitialSources(initialSourceEvidence);
         List<AuditLlmMessage> messages = new ArrayList<AuditLlmMessage>();
+        // 种子身份集：本次 run 自己的消息——OutcomeAdapter 回看（末轮仅工具调用时）不得把种子里的
+        // 历史答案当成本轮结论。按对象身份而不是下标识别：压缩（ContextCompactor）会原地重建列表，
+        // 保留下来的消息对象不变、中段换成一条新的摘要，下标边界在压缩后会失效
+        final Set<AuditLlmMessage> seeds = Collections.newSetFromMap(
+                new IdentityHashMap<AuditLlmMessage, Boolean>());
         if (seedMessages != null) {
             messages.addAll(seedMessages);
+            for (AuditLlmMessage seed : seedMessages) {
+                if (seed != null) {
+                    seeds.add(seed);
+                }
+            }
+            replaySeedToolReceipts(seedMessages);
         }
         if (systemPrompt != null && !systemPrompt.trim().isEmpty()) {
             messages.add(AuditLlmMessage.system(systemPrompt));
-            emitMessage(0, messages.get(messages.size() - 1), null);
+            emitMessage(outTurn(0), messages.get(messages.size() - 1), null);
         }
         messages.add(AuditLlmMessage.user(userPrompt));
-        emitMessage(0, messages.get(messages.size() - 1), null);
+        emitMessage(outTurn(0), messages.get(messages.size() - 1), null);
 
         // 工具声明按场景白名单过滤（null=不过滤）；末轮强制空 tools 保证收束（模型必须给最终答案）
         java.util.function.Supplier<JSONArray> toolDefsSupplier = () -> policy.toolsEnabled() && toolbox != null
@@ -269,31 +303,35 @@ public class AgentGraphRunner {
 
         for (int turn = 1; turn <= policy.getMaxTurns(); turn++) {
             if (runDeadline > 0 && System.currentTimeMillis() > runDeadline) {
-                NativeAgentOutcome wallClock = OutcomeAdapter.toOutcome(messages, lastResult, emitAnswerArgs, llmCalls);
+                NativeAgentOutcome wallClock = OutcomeAdapter.toOutcome(
+                        ownMessages(messages, seeds), lastResult, emitAnswerArgs, llmCalls);
                 wallClock.setTokensIn(tokensInTotal);
                 wallClock.setTokensOut(tokensOutTotal);
                 wallClock.setTurnBudgetExhausted(false); // 预算截停非轮数耗尽
+                wallClock.setRecoveryAttempts(errorRecoveryAttempts);
                 wallClock.setError("整 run 墙钟预算耗尽（" + (runTimeoutMs / 1000)
                         + "s）——Provider 响应过慢或反复超时，本轮显式终止");
                 wallClock.setErrorCode(RUN_WALL_CLOCK_CODE);
                 wallClock.setEvidenceDelivery(evidenceDeliveryLedger.report());
                 log.warn("[AgentGraph] {} run={} 轮次 {}——已用 {}ms 超预算 {}ms",
-                        RUN_WALL_CLOCK_CODE, runId, turn,
+                        RUN_WALL_CLOCK_CODE, runId, outTurn(turn),
                         runTimeoutMs - (runDeadline - System.currentTimeMillis()), runTimeoutMs);
                 return wallClock;
             }
             if (graphListener != null) {
-                graphListener.onTurnStarted(turn);
+                graphListener.onTurnStarted(outTurn(turn));
             }
             // W2/TODO-167：发送前上下文治理——估算超窗先做载体保护压缩；
             // 压缩后仍超窗（载体+近窗即超限）显式终止，优于 Provider 报模糊 400
             if (contextGovernor != null) {
                 contextGovernor.beforeSend(messages);
                 if (contextGovernor.isOverflowAfterCompaction()) {
-                    NativeAgentOutcome overflow = OutcomeAdapter.toOutcome(messages, lastResult, null, llmCalls);
+                    NativeAgentOutcome overflow = OutcomeAdapter.toOutcome(
+                            ownMessages(messages, seeds), lastResult, null, llmCalls);
                     overflow.setErrorCode(ContextGovernor.CONTEXT_OVERFLOW_CODE);
                     overflow.setError("上下文压缩后仍超过窗口预算（载体+近窗即超限），显式终止");
                     overflow.setTurnBudgetExhausted(false);
+                    overflow.setRecoveryAttempts(errorRecoveryAttempts);
                     overflow.setContextCompactions(contextGovernor.getCompactionCount() + contextCompactRetries);
                     overflow.setEvidenceDelivery(evidenceDeliveryLedger.report());
                     return overflow;
@@ -307,7 +345,7 @@ public class AgentGraphRunner {
                     && policy.toolsEnabled() && toolbox != null;
             if (finalTurnWithTools) {
                 messages.add(AuditLlmMessage.user(FINAL_TURN_CONVERGENCE_INSTRUCTION));
-                emitMessage(turn, messages.get(messages.size() - 1), null);
+                emitMessage(outTurn(turn), messages.get(messages.size() - 1), null);
             }
             JSONArray toolDefs = finalTurn && !finalTurnWithTools
                     ? new JSONArray() : toolDefsSupplier.get();
@@ -318,10 +356,12 @@ public class AgentGraphRunner {
             // W0/TODO-165：null 判定必须先于 token 记账——此前先解引用后判空，
             // null 结果必然 NPE，且该 NPE 会被上层 PI→NATIVE 兜底吞掉降级，错误被双重掩盖
             if (result == null) {
-                NativeAgentOutcome nullOutcome = OutcomeAdapter.toOutcome(messages, null, null, llmCalls);
+                NativeAgentOutcome nullOutcome = OutcomeAdapter.toOutcome(
+                        ownMessages(messages, seeds), null, null, llmCalls);
                 nullOutcome.setTokensIn(tokensInTotal);
                 nullOutcome.setTokensOut(tokensOutTotal);
                 nullOutcome.setTurnBudgetExhausted(false); // 异常终止非预算耗尽
+                nullOutcome.setRecoveryAttempts(errorRecoveryAttempts);
                 nullOutcome.setEvidenceDelivery(evidenceDeliveryLedger.report());
                 if (contextGovernor != null) {
                     nullOutcome.setContextCompactions(contextGovernor.getCompactionCount());
@@ -335,7 +375,7 @@ public class AgentGraphRunner {
             tokensInTotal += result.getPromptTokens() != null ? result.getPromptTokens().longValue() : 0;
             tokensOutTotal += result.getCompletionTokens() != null ? result.getCompletionTokens().longValue() : 0;
             if (graphListener != null) {
-                graphListener.onTurnCompleted(turn,
+                graphListener.onTurnCompleted(outTurn(turn),
                         result.getPromptTokens() != null ? result.getPromptTokens().intValue() : 0,
                         result.getCompletionTokens() != null ? result.getCompletionTokens().intValue() : 0);
             }
@@ -359,8 +399,10 @@ public class AgentGraphRunner {
                 // W3/TODO-168：单次就地恢复（run-resume-enabled）——致命/超时错误不再
                 // 整 run 报废：已有工具轮的上下文仍在对话里，追加恢复指令继续用剩余轮次
                 // 收束；仅恢复一次，再次失败按既有错误通道终止
+                // 门槛按本次 run 自己的消息算：有种子时 messages.size() 恒大于 2，不能把「历史里
+                // 已有上下文」当成「本轮已有工具轮」——首次调用即失败交给跨 run 续跑处置
                 if (errorRecoveryEnabled && errorRecoveryAttempts < 1
-                        && turn < policy.getMaxTurns() && messages.size() > 2) {
+                        && turn < policy.getMaxTurns() && ownMessages(messages, seeds).size() > 2) {
                     errorRecoveryAttempts++;
                     String brief = result.getError().length() > 120
                             ? result.getError().substring(0, 120) + "…" : result.getError();
@@ -375,13 +417,13 @@ public class AgentGraphRunner {
             boolean hasToolCalls = result.getToolCalls() != null && !result.getToolCalls().isEmpty();
             if (!hasToolCalls || policy.singleTurn()) {
                 messages.add(AuditLlmMessage.assistantTools(result.getFullAnswer(), result.getToolCalls()));
-                emitMessage(turn, messages.get(messages.size() - 1), result, turnElapsed);
+                emitMessage(outTurn(turn), messages.get(messages.size() - 1), result, turnElapsed);
                 turnBudgetExhausted = false;
                 break;
             }
             // assistant 轮（含 toolCalls）入列，然后逐个执行工具
             messages.add(AuditLlmMessage.assistantTools(result.getFullAnswer(), result.getToolCalls()));
-                emitMessage(turn, messages.get(messages.size() - 1), result, turnElapsed);
+            emitMessage(outTurn(turn), messages.get(messages.size() - 1), result, turnElapsed);
             latestParsed = refreshLatestParsed(latestParsed, result.getFullAnswer());
             boolean emitted = false;
             for (AuditLlmToolCall call : result.getToolCalls()) {
@@ -397,7 +439,7 @@ public class AgentGraphRunner {
                 if (!toolbox.has(call.getName()) || !policy.allowsTool(call.getName())) {
                     messages.add(AuditLlmMessage.tool(call.getId(),
                             "UNKNOWN_TOOL: " + call.getName()));
-                    emitMessage(turn, messages.get(messages.size() - 1), null);
+                    emitMessage(outTurn(turn), messages.get(messages.size() - 1), null);
                     continue;
                 }
                 long toolStart = System.currentTimeMillis();
@@ -413,14 +455,14 @@ public class AgentGraphRunner {
                         && !output.startsWith("UNKNOWN_TOOL")
                         && !output.startsWith("TOOL_ERROR");
                 if (graphListener != null) {
-                    graphListener.onToolExecuted(turn, call.getName(),
+                    graphListener.onToolExecuted(outTurn(turn), call.getName(),
                             System.currentTimeMillis() - toolStart, toolOk, output);
                 }
                 messages.add(AuditLlmMessage.tool(call.getId(), cappedOutput));
                 // TODO-130：工具名落库（agent_conversation_log.tool_name）——链图审计轨迹
                 // 解析依赖此字段；此前 PI 主路径漏设导致全 NULL（PiAgentLoop 旧循环有设）。
                 messages.get(messages.size() - 1).setName(call.getName());
-                emitMessage(turn, messages.get(messages.size() - 1), null);
+                emitMessage(outTurn(turn), messages.get(messages.size() - 1), null);
             }
             if (emitted) {
                 turnBudgetExhausted = false; // emit_answer 已收束
@@ -455,7 +497,7 @@ public class AgentGraphRunner {
                     lastResult = harvest;
                     turnBudgetExhausted = false;
                     messages.add(AuditLlmMessage.assistantTools(harvest.getFullAnswer(), harvest.getToolCalls()));
-                    emitMessage(policy.getMaxTurns(), messages.get(messages.size() - 1), harvest, null);
+                    emitMessage(outTurn(policy.getMaxTurns()), messages.get(messages.size() - 1), harvest, null);
                 }
             }
         }
@@ -475,7 +517,7 @@ public class AgentGraphRunner {
             }
             if (contextGovernor == null || !contextGovernor.isOverflowAfterCompaction()) {
                 messages.add(AuditLlmMessage.user(ANSWER_FORMAT_CONVERGENCE_INSTRUCTION));
-                emitMessage(policy.getMaxTurns() + 1, messages.get(messages.size() - 1), null);
+                emitMessage(outTurn(policy.getMaxTurns() + 1), messages.get(messages.size() - 1), null);
                 AuditLlmResult harvest = executeTurn(messages, new JSONArray(), listener, true);
                 llmCalls++;
                 if (harvest != null) {
@@ -488,15 +530,17 @@ public class AgentGraphRunner {
                 if (harvestOk) {
                     lastResult = harvest;
                     messages.add(AuditLlmMessage.assistantTools(harvest.getFullAnswer(), harvest.getToolCalls()));
-                    emitMessage(policy.getMaxTurns() + 1, messages.get(messages.size() - 1), harvest, null);
+                    emitMessage(outTurn(policy.getMaxTurns() + 1), messages.get(messages.size() - 1), harvest, null);
                 }
             }
         }
 
-        NativeAgentOutcome outcome = OutcomeAdapter.toOutcome(messages, lastResult, emitAnswerArgs, llmCalls);
+        NativeAgentOutcome outcome = OutcomeAdapter.toOutcome(
+                ownMessages(messages, seeds), lastResult, emitAnswerArgs, llmCalls);
         outcome.setTokensIn(tokensInTotal);
         outcome.setTokensOut(tokensOutTotal);
         outcome.setTurnBudgetExhausted(turnBudgetExhausted);
+        outcome.setRecoveryAttempts(errorRecoveryAttempts);
         outcome.setEvidenceDelivery(evidenceDeliveryLedger.report());
         int totalCompactions = contextCompactRetries
                 + (contextGovernor != null ? contextGovernor.getCompactionCount() : 0);
@@ -512,6 +556,39 @@ public class AgentGraphRunner {
             return validator.test(answer);
         } catch (Exception e) {
             return false;
+        }
+    }
+
+    /** 对外轮号（循环内轮号 + 偏移）。 */
+    private int outTurn(int turn) {
+        return turn + turnOffset;
+    }
+
+    /** 本次 run 自己的消息视图（剔除种子）——OutcomeAdapter 回看的合法范围；无种子时原样返回。 */
+    private static List<AuditLlmMessage> ownMessages(List<AuditLlmMessage> messages,
+                                                     Set<AuditLlmMessage> seeds) {
+        if (seeds.isEmpty()) {
+            return messages;
+        }
+        List<AuditLlmMessage> own = new ArrayList<AuditLlmMessage>(messages.size());
+        for (AuditLlmMessage message : messages) {
+            if (!seeds.contains(message)) {
+                own.add(message);
+            }
+        }
+        return own;
+    }
+
+    /**
+     * 种子里的工具回执回放进证据台账：续跑种子携带失败 run 已送达的源码证据（read_source_file /
+     * supplement_methods 的 contractVersion=2 输出），不回放则本 run 的证据报告丢失这些收据。
+     * 台账侧照常做完整性校验（哈希/快照绑定），校验不过的收据按既有口径拒收并记限制。
+     */
+    private void replaySeedToolReceipts(List<AuditLlmMessage> seeds) {
+        for (AuditLlmMessage seed : seeds) {
+            if (seed != null && AuditLlmMessage.ROLE_TOOL.equals(seed.getRole())) {
+                evidenceDeliveryLedger.record(seed.getToolCallId(), seed.getName(), seed.getContent());
+            }
         }
     }
 

@@ -151,6 +151,14 @@ public class SastCallChainQueryService {
         return ruleStr + ".*";
     }
 
+    /**
+     * 行的链身份键的对外入口（TODO-249：同任务折叠闸门跨通道比对用）——与规则内去重
+     * {@link #deduplicateExactPaths} 是同一个键，跨通道两行键相同即同一条路径。
+     */
+    public static String chainKeyOfRow(Map<String, Object> row) {
+        return buildChainKey(row);
+    }
+
     static String buildChainKey(Map<String, Object> row) {
         Object relObj = row.get("relationship");
         if (relObj == null || relObj.toString().isEmpty()) {

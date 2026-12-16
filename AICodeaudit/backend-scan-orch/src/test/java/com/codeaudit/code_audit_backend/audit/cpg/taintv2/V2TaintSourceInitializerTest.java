@@ -336,6 +336,77 @@ class V2TaintSourceInitializerTest {
         assertTrue(map.containsKey("exchange"));
     }
 
+    /**
+     * 源 API 证据（sourceRequired 闸门用）：逐跳透出——zip 源经常出现在非链首跳
+     * （解压方法在第二跳），非链首跳的 webSources 合并同样要带证据。
+     */
+    @Test
+    void nonEntryHop_zipReadCarriesSourceApiEvidence() {
+        Map<String, String> map = new LinkedHashMap<String, String>();
+        CodeParser.ParameterInfo in = param("in", "java.io.InputStream");
+        CodeParser.MethodInfo method = new CodeParser.MethodInfo();
+        method.setName("unzip");
+        // findMatchingMethod 按名字 + 形参数匹配：MethodInfo 必须带上形参
+        method.setParameters(java.util.Collections.singletonList(in));
+        String code = "import java.util.zip.ZipEntry;\n"
+                + "import java.util.zip.ZipInputStream;\n"
+                + "public class S {\n"
+                + "  public void unzip(java.io.InputStream in) throws Exception {\n"
+                + "    ZipInputStream zis = new ZipInputStream(in);\n"
+                + "    ZipEntry e;\n"
+                + "    while ((e = zis.getNextEntry()) != null) {\n"
+                + "      write(e.getName());\n"
+                + "    }\n"
+                + "  }\n"
+                + "}";
+
+        V2TaintSourceInitializer.InitialSourceResult result =
+                V2TaintSourceInitializer.applyInitialSources(
+                        map,
+                        java.util.Collections.singletonList(in),
+                        method,
+                        code,
+                        new LinkedHashSet<Integer>(Arrays.asList(0)),
+                        CrossHopTaintState.builder().taintedParamIndices(new LinkedHashSet<Integer>(Arrays.asList(0))).build(),
+                        false);
+
+        assertTrue(result.getSourceApiEvidence().contains("ZipInputStream.getNextEntry"),
+                result.getSourceApiEvidence().toString());
+        assertTrue(result.getSourceApiEvidence().contains("ZipEntry.getName"),
+                result.getSourceApiEvidence().toString());
+        // 非链首跳不重复给入口分类
+        assertNull(result.getSourceKind());
+    }
+
+    @Test
+    void entryHop_webReadCarriesSourceApiEvidence() {
+        Map<String, String> map = new LinkedHashMap<String, String>();
+        CodeParser.MethodInfo method = new CodeParser.MethodInfo();
+        method.setName("handler");
+        method.setParameters(java.util.Collections.singletonList(
+                param("request", "javax.servlet.http.HttpServletRequest")));
+        String code = "public class S {\n"
+                + "  public String handler(javax.servlet.http.HttpServletRequest request) {\n"
+                + "    return request.getHeader(\"X-A\");\n"
+                + "  }\n"
+                + "}";
+
+        V2TaintSourceInitializer.InitialSourceResult result =
+                V2TaintSourceInitializer.applyInitialSources(
+                        map,
+                        java.util.Collections.<CodeParser.ParameterInfo>emptyList(),
+                        method,
+                        code,
+                        null,
+                        CrossHopTaintState.builder().taintedParamIndices(new LinkedHashSet<Integer>(Arrays.asList(0))).build(),
+                        true);
+
+        assertTrue(result.getSourceApiEvidence().contains("getHeader"),
+                result.getSourceApiEvidence().toString());
+        assertTrue(result.getSourceApiEvidence().contains("HttpServletRequest.getHeader"),
+                result.getSourceApiEvidence().toString());
+    }
+
     private static CodeParser.ParameterInfo param(String name, String type) {
         CodeParser.ParameterInfo p = new CodeParser.ParameterInfo();
         p.setName(name);

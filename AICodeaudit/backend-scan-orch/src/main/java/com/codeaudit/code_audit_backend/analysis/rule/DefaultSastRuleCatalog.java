@@ -11,7 +11,11 @@ import java.util.List;
  */
 public final class DefaultSastRuleCatalog {
 
-    public static final int SCHEMA_VERSION = 2;
+    /**
+     * 版本 3：新增 sourceRequired（源语义强制）——sourcePattern 从「记档」变为
+     * sourceRequired 规则的落库闸门条件（Zip Slip 收窄：sink 去源 API，源必须命中压缩包条目 API）。
+     */
+    public static final int SCHEMA_VERSION = 3;
 
     /**
      * This was published by an earlier catalog revision.  It treated path
@@ -44,6 +48,18 @@ public final class DefaultSastRuleCatalog {
             "(?:java\\.io\\.(?:FileOutputStream|FileWriter|PrintWriter|RandomAccessFile)\\.<init>"
                     + "|java\\.nio\\.file\\.Files\\.(?:write|writeString|copy|move|newOutputStream|createFile|createDirectory)"
                     + "|org\\.springframework\\.web\\.multipart\\.MultipartFile\\.transferTo).*";
+
+    /**
+     * 又一历史变体（finding 22816 双报整改）：「Zip Slip 检测」的宽 sink 把源 API
+     * （ZipEntry/JarEntry.getName）与通用写入 API 混进同一个正则，且 sourcePattern 从不
+     * 被执行——任何写到 Files.copy/FileOutputStream 的链都命中（普通文件上传链双报），
+     * 链尾恰是 getName 的链也反向下报。该变体应被升级为「收窄 sink + sourceRequired」
+     * 的新版 Zip Slip 规则（源必须是压缩包条目 API）。
+     */
+    private static final String LEGACY_ZIP_SLIP_SINK =
+            "(?:java\\.util\\.zip\\.ZipEntry\\.getName|java\\.util\\.jar\\.JarEntry\\.getName"
+                    + "|java\\.nio\\.file\\.Files\\.(?:copy|write|newOutputStream)"
+                    + "|java\\.io\\.FileOutputStream\\.<init>).*";
 
     private static final List<Definition> DEFINITIONS = Collections.unmodifiableList(Arrays.asList(
             new Definition(
@@ -295,14 +311,17 @@ public final class DefaultSastRuleCatalog {
                     "(?:Logger\\.(?:info|warn|error|debug)|log\\()"),
             new Definition(
                     "Zip Slip检测",
-                    "检测压缩包条目名称直接拼接到解压目标路径导致的目录穿越写入风险",
+                    "检测压缩包条目名称直接拼接到解压目标路径导致的目录穿越写入风险；"
+                            + "源语义强制（sourceRequired）：污点必须来自压缩包条目 API，"
+                            + "普通文件上传链（MultipartFile → Files.copy）不命中本规则",
                     "ARBITRARY_FILE_WRITE",
                     "HIGH",
                     "ZipEntry.*getName",
-                    "(?:java\\.util\\.zip\\.ZipEntry\\.getName|java\\.util\\.jar\\.JarEntry\\.getName|java\\.nio\\.file\\.Files\\.(?:copy|write|newOutputStream)|java\\.io\\.FileOutputStream\\.<init>).*",
+                    "(?:java\\.nio\\.file\\.Files\\.(?:copy|write|newOutputStream)|java\\.io\\.FileOutputStream\\.<init>).*",
                     "(?:ZipEntry\\.getName|JarEntry\\.getName|getNextEntry)",
                     "(?:normalize|toRealPath|getCanonicalPath|PathUtils\\.safeJoin|startsWith)",
-                    "(?:ZipEntry\\.getName|JarEntry\\.getName|new File\\(.*getName\\()"),
+                    "(?:ZipEntry\\.getName|JarEntry\\.getName|new File\\(.*getName\\()",
+                    true),
             new Definition(
                     "JAXB-XXE检测",
                     "检测 JAXB、Transformer 或 SchemaFactory 解析不可信 XML 时未限制外部实体的 XXE 风险",
@@ -431,14 +450,24 @@ public final class DefaultSastRuleCatalog {
                         || isLegacyPathTraversalSink(trim(rule.getPattern())))) {
             return true;
         }
-        return "任意文件写入检测".equals(definition.ruleName)
+        if ("任意文件写入检测".equals(definition.ruleName)
                 && (isLegacyArbitraryWriteSink(trim(rule.getMethodSinkPattern()))
-                        || isLegacyArbitraryWriteSink(trim(rule.getPattern())));
+                        || isLegacyArbitraryWriteSink(trim(rule.getPattern())))) {
+            return true;
+        }
+        // finding 22816 双报整改：Zip Slip 旧宽 sink（源 API 混入 sink 正则）升级为新定义
+        return "Zip Slip检测".equals(definition.ruleName)
+                && (isLegacyZipSlipSink(trim(rule.getMethodSinkPattern()))
+                        || isLegacyZipSlipSink(trim(rule.getPattern())));
     }
 
     private static boolean isLegacyPathTraversalSink(String value) {
         return value != null && (matchesLegacySink(value, LEGACY_PATH_TRAVERSAL_SINK)
                 || matchesLegacySink(value, LEGACY_PATH_TRAVERSAL_SINK_WITH_REDIRECT));
+    }
+
+    private static boolean isLegacyZipSlipSink(String value) {
+        return value != null && matchesLegacySink(value, LEGACY_ZIP_SLIP_SINK);
     }
 
     private static boolean isLegacyArbitraryWriteSink(String value) {
@@ -485,6 +514,12 @@ public final class DefaultSastRuleCatalog {
         private final String sourcePattern;
         private final String sanitizerPattern;
         private final String sourceCodePattern;
+        /**
+         * 源语义强制（Schema v3）：true 时 sourcePattern 参与落库闸门
+         * （SastRuleNeo4jEngine#sourcePatternSatisfied）。仅「特定源→特定汇」规则开启——
+         * 通用规则的 sourcePattern 是典型源而非完备集合，强制会造成漏报。
+         */
+        private final boolean sourceRequired;
 
         private Definition(String ruleName,
                            String description,
@@ -495,6 +530,20 @@ public final class DefaultSastRuleCatalog {
                            String sourcePattern,
                            String sanitizerPattern,
                            String sourceCodePattern) {
+            this(ruleName, description, ruleType, severity, legacyPattern, methodSinkPattern,
+                    sourcePattern, sanitizerPattern, sourceCodePattern, false);
+        }
+
+        private Definition(String ruleName,
+                           String description,
+                           String ruleType,
+                           String severity,
+                           String legacyPattern,
+                           String methodSinkPattern,
+                           String sourcePattern,
+                           String sanitizerPattern,
+                           String sourceCodePattern,
+                           boolean sourceRequired) {
             this.ruleName = ruleName;
             this.description = description;
             this.ruleType = ruleType;
@@ -504,6 +553,7 @@ public final class DefaultSastRuleCatalog {
             this.sourcePattern = sourcePattern;
             this.sanitizerPattern = sanitizerPattern;
             this.sourceCodePattern = sourceCodePattern;
+            this.sourceRequired = sourceRequired;
         }
 
         public SastRule newRule() {
@@ -524,7 +574,12 @@ public final class DefaultSastRuleCatalog {
             rule.setSourcePattern(sourcePattern);
             rule.setSanitizerPattern(sanitizerPattern);
             rule.setSourceCodePattern(sourceCodePattern);
+            rule.setSourceRequired(sourceRequired);
             rule.setRuleSchemaVersion(SCHEMA_VERSION);
+        }
+
+        public boolean isSourceRequired() {
+            return sourceRequired;
         }
 
         public String getRuleName() {

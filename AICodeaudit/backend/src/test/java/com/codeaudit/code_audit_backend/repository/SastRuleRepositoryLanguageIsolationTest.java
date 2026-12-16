@@ -45,6 +45,7 @@ class SastRuleRepositoryLanguageIsolationTest {
                 + "source_pattern VARCHAR(2000),"
                 + "sanitizer_pattern VARCHAR(2000),"
                 + "source_code_pattern VARCHAR(2000),"
+                + "source_required TINYINT,"
                 + "rule_schema_version INT NOT NULL DEFAULT 1,"
                 + "enabled TINYINT NOT NULL,"
                 + "create_time TIMESTAMP NOT NULL,"

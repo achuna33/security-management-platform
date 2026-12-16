@@ -37,6 +37,13 @@ public final class NativeAgentOutcome {
     private boolean turnBudgetExhausted;
     /** W2/TODO-167：本 run 上下文压缩次数（治理关闭时为 0；观测/成本口径）。 */
     private int contextCompactions;
+    /**
+     * W3/TODO-168：本 run 已用掉的失败恢复次数（就地恢复或跨 run 续跑合计）。整 run 至多恢复一次——
+     * 调用方据此判定还能否续跑。
+     */
+    private int recoveryAttempts;
+    /** W3/TODO-168：本 outcome 是否为跨 run 续跑后的结果（同 runId 续写；观测口径，不影响结论解析）。 */
+    private boolean resumed;
     private com.codeaudit.code_audit_backend.audit.ai.evidence.EvidenceDeliveryReport evidenceDelivery;
 
     public com.codeaudit.code_audit_backend.audit.ai.evidence.EvidenceDeliveryReport getEvidenceDelivery() {
@@ -192,5 +199,21 @@ public final class NativeAgentOutcome {
 
     public void setContextCompactions(int contextCompactions) {
         this.contextCompactions = contextCompactions;
+    }
+
+    public int getRecoveryAttempts() {
+        return recoveryAttempts;
+    }
+
+    public void setRecoveryAttempts(int recoveryAttempts) {
+        this.recoveryAttempts = recoveryAttempts;
+    }
+
+    public boolean isResumed() {
+        return resumed;
+    }
+
+    public void setResumed(boolean resumed) {
+        this.resumed = resumed;
     }
 }

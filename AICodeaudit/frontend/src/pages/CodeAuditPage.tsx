@@ -12,7 +12,6 @@ import {
   Popconfirm,
   Progress,
   Space,
-  Switch,
   Tabs,
   Tree,
   Typography,
@@ -52,7 +51,7 @@ import { describeScanSastCounts } from '../utils/scanSummaryCopy';
 import Neo4jRelationGraphView from '../components/Neo4jRelationGraphView';
 import WorkerLogDrawer from '../components/WorkerLogDrawer';
 import { extractCallRelationshipLines } from '../utils/neo4jRelationGraphUtils';
-import { sha256HexFromFile } from '../utils/fileContentHash';
+import { SCAN_UPLOAD_ACCEPT, uploadScanArtifact } from '../utils/scanUpload';
 import { detectCodeLanguage, isTextPreviewFile } from '../utils/codePreview';
 import {
   cancelScanTask,
@@ -218,7 +217,7 @@ function getTreeFileIconColor(tokens: ThemeTokens, key: string, isFolder: boolea
   return tokens.color.text.tertiary;
 }
 
-/** IDE/编辑器配置目录与文件：审计文件树默认隐藏（对齐 .gitignore 语境），开关可恢复显示 */
+/** IDE/编辑器配置目录与文件：审计文件树里始终隐藏（对齐 .gitignore 语境），没有开关 */
 const IDE_CONFIG_NODE_NAMES = new Set([
   '.idea', '.vscode', '.git', '.settings',
   '.classpath', '.project', '.iml', 'Thumbs.db',
@@ -382,9 +381,15 @@ type CodeAuditPageProps = {
   onScanTaskSettled?: () => void;
   /** 嵌入漏洞审计页时切换到漏洞审计 Tab；独立路由下回退为页面跳转（UX 整改 #10：主 CTA 服务于结果处理） */
   onViewAuditResult?: () => void;
+  /**
+   * 只保留扫描发起区（上传 / 全量增量 / 发起 / 进度 / 终止），不渲染页头与源码工作区。
+   * 漏洞审计页页头的「重新扫描」抽屉用；扫描成功后直接去看结果。
+   * 完整的源码工作区（源码、AST、调用图检视）仍由 ?tab=code 这个开发入口承载。
+   */
+  scanOnly?: boolean;
 };
 
-const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled, onViewAuditResult }) => {
+const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled, onViewAuditResult, scanOnly = false }) => {
   const tokens = useThemeTokens();
   // 获取URL参数
   const [searchParams, setSearchParams] = useSearchParams();
@@ -401,7 +406,6 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled, onView
   // 受控选中节点（只允许文件节点被选中，目录节点点击只展开/折叠）
   const [treeSelectedKeys, setTreeSelectedKeys] = useState<string[]>([]);
   const [treeSearchKeyword, setTreeSearchKeyword] = useState('');
-  const [showIdeConfigFiles, setShowIdeConfigFiles] = useState(false);
   const [autoLocateFile, setAutoLocateFile] = useState<string | null>(null);
   const autoLocateDoneRef = useRef(false);
   const [breadcrumbPath, setBreadcrumbPath] = useState<string | null>(null);
@@ -457,10 +461,6 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled, onView
   const [aiAuditEnabled, setAiAuditEnabled] = useState<boolean>(false);
   const scanPollSeqRef = useRef(0);
 
-  const scanModeStorageKey = useMemo(
-    () => (projectId != null ? `aicodeaudit:scanMode:${projectId}` : null),
-    [projectId]
-  );
   const [fileUuid, setFileUuid] = useState<string | null>(null);
 
   const treeStorageKey = useMemo(
@@ -468,15 +468,14 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled, onView
     [projectId, fileUuid]
   );
 
-  // IDE/编辑器配置目录默认隐藏（.idea 等），开关恢复显示（UX 整改 T2）
+  // IDE/编辑器配置目录（.idea 等）始终隐藏：审计工具里不需要看它们，也不再让用户开关
   const visibleJarStructure = useMemo<LooseTreeNode[]>(() => {
-    if (showIdeConfigFiles) return jarStructure;
     const filter = (nodes: LooseTreeNode[]): LooseTreeNode[] =>
       nodes
         .filter((node) => !IDE_CONFIG_NODE_NAMES.has(String(node?.name || '')))
         .map((node) => (node.children ? { ...node, children: filter(node.children) } : node));
     return filter(jarStructure);
-  }, [jarStructure, showIdeConfigFiles]);
+  }, [jarStructure]);
 
   // 空状态引导：拉取当前项目最高严重度漏洞，树加载后默认定位其所在文件（UX 整改 T3；仅选中不跳转，一次为限）
   useEffect(() => {
@@ -614,10 +613,9 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled, onView
     if (isFirstScan) {
       return;
     }
+    // 不落本地存储：每次进页面都按接口给的默认模式（首次全量、否则项目配置）初始化，
+    // 之前写进 localStorage 的值没有任何读取方
     setScanMode(value);
-    if (scanModeStorageKey) {
-      localStorage.setItem(scanModeStorageKey, value);
-    }
   };
 
   const loadScanEngineKind = useCallback(async (targetProjectId: number): Promise<ScanEngineKind> => {
@@ -690,8 +688,10 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled, onView
         description: text.replace(/^扫描(部分)?完成：/, ''),
         placement: 'topRight',
         // 常驻到用户处理或手动关闭：此前 5 秒即消失且没有任何入口，
-        // 「未分析范围不能当作已扫干净」的提示也跟着一起消失
-        duration: 0,
+        // 「未分析范围不能当作已扫干净」的提示也跟着一起消失。
+        // 抽屉里发起的扫描例外：完成即自动落到概览，检出数与扫描完整性都在屏上；
+        // 常驻通知会一直压在右上角，挡住页头的「重新扫描 / 报告」和抽屉右上角的控件，停留一会儿自行收起
+        duration: scanOnly ? 8 : 0,
         closable: true,
         btn: (
           <Button
@@ -718,8 +718,12 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled, onView
           </Button>
         ),
       });
+      // 抽屉里发起的扫描：完成就直接去看结果，不用守着抽屉再点一次
+      if (scanOnly) {
+        onViewAuditResult?.();
+      }
     },
-    [navigate, onViewAuditResult, projectId]
+    [navigate, onViewAuditResult, projectId, scanOnly]
   );
 
   const showScanSuccessSummary = useCallback(async (taskId: number, targetProjectId: number) => {
@@ -734,7 +738,7 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled, onView
     const cs = summary.componentScan || {};
     const componentPart =
       cs.totalComponents != null
-        ? `，组件 ${cs.totalComponents} 个${cs.totalComponentVulns != null ? ` / 组件风险 ${cs.totalComponentVulns} 条` : ''}`
+        ? `，组件 ${cs.totalComponents} 个${cs.totalComponentVulns != null ? ` / 组件漏洞 ${cs.totalComponentVulns} 条` : ''}`
         : '';
     const warnings = summary.warnings || [];
     const taintTruncated = warnings.some(
@@ -973,24 +977,7 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled, onView
     setError(null);
 
     try {
-      const expectedSha256 = await sha256HexFromFile(file);
-      const formData = new FormData();
-      formData.append('file', file);
-      formData.append('expectedSha256', expectedSha256);
-
-      const response = await fetch('/api/files/upload', {
-        method: 'POST',
-        headers: {
-          'Authorization': `Bearer ${localStorage.getItem('token') || ''}`
-        },
-        body: formData,
-      });
-
-      const data = await response.json() as UploadResponse & { error?: string; message?: string };
-      if (!response.ok) {
-        throw new Error(data.message || data.error || '上传失败');
-      }
-
+      const data = await uploadScanArtifact(file);
       setUploadedFile(data);
       setFileContent('');
       setSelectedFile(null);
@@ -2090,7 +2077,9 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled, onView
       setScanEngineKind(engineKind);
 
       let overwrite = false;
-      if (checkData.success && checkData.exists) {
+      // 只有「全量扫描」才确认覆盖：它会强制重建调用图；增量扫描沿用上次的结果，不该被
+      // 「是否重新全量扫描、将删除旧结果」拦下——那与所选的模式矛盾
+      if (checkData.success && checkData.exists && scanMode === 'full') {
         // 覆盖扫描确认：antd 异步确认框（勿用 window.confirm——原生对话框会阻塞页面
         // 主线程，自动化/E2E/无头环境无人应答时整页冻结，所有浏览器控制命令超时）
         const confirmOverride = await new Promise<boolean>((resolve) => {
@@ -2099,7 +2088,7 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled, onView
             content:
               engineKind === 'ai-mem'
                 ? '系统将删除同一项目的旧漏洞快照后，重新执行 AI 巡检（不构建调用图、不执行 SAST 规则）。'
-                : '系统将删除同一项目的旧漏洞快照、组件依赖与组件风险快照，以及 Neo4j 中的调用图、CPG 与污点图数据，然后重新解析与扫描。',
+                : '系统将删除同一项目的旧漏洞快照、组件依赖与组件漏洞快照，以及 Neo4j 中的调用图、CPG 与污点图数据，然后重新解析与扫描。',
             okText: '重新全量扫描',
             okButtonProps: { danger: true },
             cancelText: '取消',
@@ -2173,76 +2162,89 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled, onView
     navigate(`/defect-audit?projectId=${projectId}`);
   };
 
+  const scanActions = (
+    <div className="scan-header-actions">
+      {/* 已有制品（URL 或项目配置回源）时上传区隐藏——补"重新上传"入口，避免无法换包 */}
+      {fileUuid && (
+        <Button disabled={isScanning || loading} onClick={handleClear}>
+          重新上传制品
+        </Button>
+      )}
+      {aiAuditEnabled ? (
+        <>
+          {/* AI 能力（TODO-091 口径）开启：扫描发起收敛到 AI 审计工作台，本页不再保留
+              传统「全量/增量 + 发起扫描」入口，避免同一件事双入口（2026-10-14 用户反馈整改）。
+              漏洞审计页的「重新扫描」会直接去工作台，走到这里的只剩 ?tab=code 开发入口 */}
+          <Text type="secondary" style={{ fontSize: 12 }}>
+            已启用 AI 审计：扫描与审计在工作台统一发起
+          </Text>
+          <Button type={scanOnly ? 'primary' : 'default'} disabled={projectId == null} onClick={goAiAuditWorkbench}>
+            前往 AI 审计工作台
+          </Button>
+        </>
+      ) : (
+        <>
+          <Segmented<ScanMode>
+            value={scanEngineKind === 'ai-mem' ? 'full' : scanMode}
+            onChange={handleScanModeChange}
+            disabled={isScanning || scanEngineKind === 'ai-mem'}
+            options={[
+              { label: '全量扫描', value: 'full' },
+              {
+                label: '增量扫描',
+                value: 'incremental',
+                disabled: isFirstScan || scanEngineKind === 'ai-mem',
+              },
+            ]}
+          />
+          {scanEngineKind === 'ai-mem' ? (
+            <Text type="secondary" style={{ fontSize: 12 }}>
+              AI 巡检每次重新执行，不复用上次结果
+            </Text>
+          ) : isFirstScan ? (
+            <Text type="secondary" style={{ fontSize: 12 }}>
+              首次扫描将使用全量模式
+            </Text>
+          ) : null}
+          {/* 整页里扫描发起是次要动作，主按钮让位给结果处理（UX 整改 #10）；
+              抽屉里它就是唯一的主操作 */}
+          <Button
+            type={scanOnly ? 'primary' : 'default'}
+            onClick={handleStartAutoAudit}
+            disabled={!uploadedFile || isScanning || loading || !projectId}
+          >
+            {formatScanButtonLabel(isScanning, scanStep, scanEngineKind)}
+          </Button>
+        </>
+      )}
+      {!scanOnly && (
+        <Button
+          type="primary"
+          onClick={() => (onViewAuditResult ? onViewAuditResult() : fetchAuditResults())}
+          disabled={isFirstScan || !projectId}
+          style={{
+            backgroundColor: tokens.color.status.success,
+            borderColor: tokens.color.status.success,
+          }}
+        >
+          查看扫描结果
+        </Button>
+      )}
+    </div>
+  );
+
   return (
     <div className="workbench-page scan-workspace-page">
-      <WorkbenchPageHeader
-        eyebrow="CODE SCANNING"
-        title="代码上传扫描"
-        description="上传项目代码，按项目配置选择扫描引擎，并在执行后查看扫描结果。"
-        actions={<div className="scan-header-actions">
-          {/* 已有制品（URL 或项目配置回源）时上传区隐藏——补"重新上传"入口，避免无法换包 */}
-          {fileUuid && (
-            <Button disabled={isScanning || loading} onClick={handleClear}>
-              重新上传制品
-            </Button>
-          )}
-          {aiAuditEnabled ? (
-            <>
-              {/* AI 能力（TODO-091 口径）开启：扫描发起收敛到 AI 审计工作台，本页不再保留
-                  传统「全量/增量 + 发起扫描」入口，避免同一件事双入口（2026-10-14 用户反馈整改） */}
-              <Text type="secondary" style={{ fontSize: 12 }}>
-                已启用 AI 审计：扫描与审计在工作台统一发起
-              </Text>
-              <Button disabled={projectId == null} onClick={goAiAuditWorkbench}>
-                前往 AI 审计工作台
-              </Button>
-            </>
-          ) : (
-            <>
-              <Segmented<ScanMode>
-                value={scanEngineKind === 'ai-mem' ? 'full' : scanMode}
-                onChange={handleScanModeChange}
-                disabled={isScanning || scanEngineKind === 'ai-mem'}
-                options={[
-                  { label: '全量扫描', value: 'full' },
-                  {
-                    label: '增量扫描',
-                    value: 'incremental',
-                    disabled: isFirstScan || scanEngineKind === 'ai-mem',
-                  },
-                ]}
-              />
-              {scanEngineKind === 'ai-mem' ? (
-                <Text type="secondary" style={{ fontSize: 12 }}>
-                  AI 巡检每次重新执行，不复用上次结果
-                </Text>
-              ) : isFirstScan ? (
-                <Text type="secondary" style={{ fontSize: 12 }}>
-                  首次扫描将使用全量模式
-                </Text>
-              ) : null}
-              {/* 扫描发起降级为次要动作，主 CTA 让位给结果处理（UX 整改 #10） */}
-              <Button
-                onClick={handleStartAutoAudit}
-                disabled={!uploadedFile || isScanning || loading || !projectId}
-              >
-                {formatScanButtonLabel(isScanning, scanStep, scanEngineKind)}
-              </Button>
-            </>
-          )}
-          <Button
-            type="primary"
-            onClick={() => (onViewAuditResult ? onViewAuditResult() : fetchAuditResults())}
-            disabled={isFirstScan || !projectId}
-            style={{
-              backgroundColor: tokens.color.status.success,
-              borderColor: tokens.color.status.success,
-            }}
-          >
-            查看扫描结果
-          </Button>
-        </div>}
-      />
+      {scanOnly ? (
+        scanActions
+      ) : (
+        <WorkbenchPageHeader
+          eyebrow="CODE SCANNING"
+          title="代码上传扫描"
+          description="上传项目代码，按项目配置选择扫描引擎，并在执行后查看扫描结果。"
+          actions={scanActions}
+        />
+      )}
 
       {isScanning && (
         <div className="scan-active-progress">
@@ -2289,13 +2291,13 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled, onView
 
       {!fileUuid && (
         <Card className="scan-upload-card" style={{ marginBottom: 24 }}>
-          <div className="scan-section-heading"><span className="scan-step-number">01</span><div><h2>上传项目代码</h2><p>支持 JAR、WAR 制品，上传成功后才能开始审计。</p></div></div>
+          <div className="scan-section-heading"><span className="scan-step-number">01</span><div><h2>上传项目代码</h2><p>支持 zip、rar、7z、tar 压缩包，以及 jar、war 等制品，上传成功后才能开始扫描。</p></div></div>
           <div className="scan-file-picker">
             <label htmlFor="scan-source-file">选择要审计的代码文件</label>
           <input
             id="scan-source-file"
             type="file"
-            accept=".jar"
+            accept={SCAN_UPLOAD_ACCEPT}
             onChange={(e) => setFile(e.target.files && e.target.files.length > 0 ? e.target.files[0] : null)}
           />
           </div>
@@ -2338,6 +2340,8 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled, onView
         </Card>
       )}
 
+      {!scanOnly && (
+        <>
         <div className="scan-source-heading"><h2>源码工作区</h2><Text type="secondary">浏览文件、分析结果与方法调用关系</Text></div>
         <div className="scan-source-workspace">
           {/* 左侧：目录结构 */}
@@ -2396,14 +2400,6 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled, onView
                   onChange={(e) => setTreeSearchKeyword(e.target.value)}
                   style={{ borderRadius: 6 }}
                 />
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 6, marginTop: 6 }}>
-                  <Switch
-                    size="small"
-                    checked={showIdeConfigFiles}
-                    onChange={setShowIdeConfigFiles}
-                  />
-                  <Text type="secondary" style={{ fontSize: 11 }}>显示 IDE 配置文件</Text>
-                </div>
               </div>
             )}
 
@@ -3039,6 +3035,8 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled, onView
             </Card>
           </div>
         </div>
+        </>
+      )}
         <WorkerLogDrawer
           taskId={lastTrackedTaskId}
           open={workerLogOpen && lastTrackedTaskId != null}

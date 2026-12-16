@@ -32,6 +32,11 @@ class StreamErrorReauditTest {
                 "TRANSIENT（网络瞬断）");
         assertTrue(HitDefectAuditOrchestrator.isStreamErrorReauditable(ErrorCode.LLM_TIMEOUT.getCode()));
         assertTrue(HitDefectAuditOrchestrator.isStreamErrorReauditable(ErrorCode.AUDIT_TIMEOUT.getCode()));
+        // 2026-12-04（批次 #229）：空响应多数是墙钟超时合成中断后的「流无产出」，
+        // 与 STREAM_ERROR 同源——不补审会让整组会话失败并连锁触发 INV-1 守门失败
+        assertTrue(HitDefectAuditOrchestrator.isStreamErrorReauditable(
+                        ErrorCode.AUDIT_MODEL_EMPTY_RESPONSE.getCode()),
+                "model_empty_response 应进断流补审轮");
         assertTrue(HitDefectAuditOrchestrator.isStreamErrorReauditable("HTTP_502"), "上游 5xx 可重试");
         assertTrue(HitDefectAuditOrchestrator.isStreamErrorReauditable("HTTP_503"));
         assertTrue(HitDefectAuditOrchestrator.isStreamErrorReauditable("HTTP_504"));

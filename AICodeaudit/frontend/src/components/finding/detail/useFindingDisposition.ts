@@ -98,7 +98,8 @@ export const useFindingDisposition = (options: {
   projectId?: string | null;
   setDefects: Dispatch<SetStateAction<DefectAuditRecord[]>>;
   setSelectedVulnerability: Dispatch<SetStateAction<DefectAuditRecord | null>>;
-  onDispositionChanged?: (findingId: number) => void;
+  /** 处置成功（只记流水的动作不调）；kind 是动作类型，调用方据此决定后续（如自动打开下一条） */
+  onDispositionChanged?: (findingId: number, kind: DispositionKind) => void;
   onRequestScan?: () => void;
   /** 每次台账写入成功后调用（详情面板据此重取台账与流水）。 */
   onLedgerChanged?: () => void;
@@ -131,7 +132,7 @@ export const useFindingDisposition = (options: {
       onLedgerChanged?.();
       if (ACTIVITY_ONLY_KINDS.has(kind)) return;
       if (hasLinkedFinding(record.findingId)) {
-        onDispositionChanged?.(record.findingId as number);
+        onDispositionChanged?.(record.findingId as number, kind);
       }
     },
     [onLedgerChanged, onDispositionChanged]

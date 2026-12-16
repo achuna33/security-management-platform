@@ -63,12 +63,21 @@ export type BatchSummaryListKey = 'confirmed' | 'review' | 'falsePositive' | 'fa
 
 export interface BatchSummary {
   schema: string;
-  status: 'done' | 'cancelled';
+  /** 2026-12 暂停续跑：paused=token 预算熔断挂起（可续跑），未审目标不进复核台账 */
+  status: 'done' | 'cancelled' | 'failed' | 'paused';
   finishedAt?: number;
   durationMs?: number | null;
   model?: { llmModelAudit?: string | null; llmModelAuditProvider?: string | null } | null;
   counts: BatchSummaryCounts;
-  targets?: { total?: number; processed?: number; skipped?: number; failed?: number };
+  targets?: {
+    total?: number;
+    processed?: number;
+    skipped?: number;
+    failed?: number;
+    paused?: number;
+    budgetMaxTokens?: number;
+    budgetUsedTokens?: number;
+  };
   severity?: { confirmed?: BatchSeveritySplit; review?: BatchSeveritySplit };
   confirmed?: BatchSummaryFinding[];
   review?: BatchSummaryFinding[];

@@ -1,9 +1,8 @@
 import React from 'react';
-import { Alert, Button, Collapse, Skeleton, Tooltip, Typography } from 'antd';
+import { Alert, Button, Skeleton, Typography } from 'antd';
 import { useThemeTokens } from '../../../hooks/useThemeTokens';
-import { NextStepTag } from '../primitives';
 import { useOverviewStyles } from './overviewStyles';
-import { fmtCount, OVERVIEW_GROUPS, type GroupCardModel } from './overviewModel';
+import { buildDecisionView, fmtCount, type DecisionCard, type GroupCardModel } from './overviewModel';
 
 export type StartHereBlockProps = {
   /** 范围还在加载、且尚无计数。 */
@@ -11,43 +10,49 @@ export type StartHereBlockProps = {
   progress: { loaded: number; total: number } | null;
   error: string | null;
   onRetry: () => void;
-  serverMode: boolean;
-  /** 八个分组的卡片；计数还没有时为 null。计数为 0 的组不占位。 */
+  /** 八个分组的卡片；计数还没有时为 null。这里把它们并成三张决定卡 + 一行状态。 */
   cards: GroupCardModel[] | null;
-  /** 待你处理 = 八组之和；计数还没有时为 null。 */
-  actionable: number | null;
-  /** 本次范围里"通报后待跟进"的条数（已确认、不在上面的分组里）；没有为 0。 */
+  /** 项目台账里过了截止日期还没处理的条数；取不到为 null。 */
+  overdue: number | null;
+  /** 本次范围里"通报后待跟进"的条数（已确认、不在决定卡里）；没有为 0。 */
   followUpCount: number | null;
   /** 本次范围里"已结案"的条数；没有为 0。 */
   disposedCount: number | null;
   onOpenGroup?: (group: string) => void;
-  /** 卡片动作的独立回调通道（如「去发起扫描」不切分组）；不传回落到 onOpenGroup。 */
+  /** 动作的独立回调通道（如「去发起扫描」不切分组）；不传回落到 onOpenGroup。 */
   onAction?: (actionKey: string, step: string) => void;
+  /** 「结论可能过期」：客户端模式给精确条数；服务端模式只加载了部分行，算不出来如实说。 */
+  stale?: { count: number | null; serverMode: boolean; onReview?: () => void };
 };
 
-const NO_QUEUE_TEXT = '当前页面没有接入工作队列';
+const num = (styles: ReturnType<typeof useOverviewStyles>, value: number): React.ReactNode => (
+  <span style={{ ...styles.num, ...styles.numSmall }}>{fmtCount(value)}</span>
+);
 
-const GroupCard = ({
-  card,
-  onOpenGroup,
-  onAction,
-}: {
-  card: GroupCardModel;
-  onOpenGroup?: (group: string) => void;
-  onAction?: (actionKey: string, step: string) => void;
-}): React.JSX.Element => {
+/**
+ * ③ 从这里开始：回答"先看哪"。人要做的决定只有三种——待确认、需判断、疑似误报——各一张卡；
+ * 其余分组（等修复后复测、复测后待确认、待同步、等 AI 审计）不是人在判断，收成一行状态并带动作。
+ * 计数与工作队列读同一份数据。
+ */
+export default function StartHereBlock(props: StartHereBlockProps): React.JSX.Element {
   const styles = useOverviewStyles();
-  const runAction = (actionKey: string): void => {
-    if (onAction) onAction(actionKey, card.step);
-    else onOpenGroup?.(card.step);
+  const tokens = useThemeTokens();
+  const { loading, progress, error, onRetry, cards, overdue, followUpCount, disposedCount, onOpenGroup, onAction, stale } = props;
+
+  const run = (actionKey: string, step: string): void => {
+    if (onAction) onAction(actionKey, step);
+    else onOpenGroup?.(step);
   };
-  return (
-    <div data-next-step={card.step} style={styles.card}>
+  const canAct = Boolean(onOpenGroup || onAction);
+
+  const view = cards ? buildDecisionView(cards) : null;
+  const visibleCards = view?.cards.filter((card) => card.count > 0) ?? [];
+
+  const renderCard = (card: DecisionCard): React.JSX.Element => (
+    <div key={card.key} data-decision={card.key} data-next-step={card.openStep ?? undefined} style={styles.card}>
       <div style={{ ...styles.inline, justifyContent: 'space-between' }}>
-        <span style={styles.inline}>
-          <NextStepTag step={card.step} />
-        </span>
-        <span style={{ ...styles.num, fontSize: 20, lineHeight: 1.2 }}>{fmtCount(card.count)}</span>
+        <span style={{ fontSize: 13, fontWeight: 600 }}>{card.title}</span>
+        {num(styles, card.count)}
       </div>
       <Typography.Text type="secondary" style={styles.muted}>
         {card.description}
@@ -58,42 +63,25 @@ const GroupCard = ({
       {card.actions.length > 0 && (
         <div style={{ ...styles.inline, marginTop: 2 }}>
           {card.actions.map((action, index) =>
-            onOpenGroup || onAction ? (
+            canAct ? (
               <Button
                 key={action.key}
                 size="small"
-                type={index === 0 && card.step === 'priority_confirm' ? 'primary' : 'default'}
-                onClick={() => runAction(action.key)}
+                type={index === 0 && card.key === 'confirm' ? 'primary' : 'default'}
+                onClick={() => run(action.key, card.openStep ?? '')}
               >
                 {action.label}
               </Button>
             ) : (
-              <Tooltip key={action.key} title={NO_QUEUE_TEXT}>
-                <Button size="small" disabled>
-                  {action.label}
-                </Button>
-              </Tooltip>
+              <Button key={action.key} size="small" disabled>
+                {action.label}
+              </Button>
             )
           )}
         </div>
       )}
     </div>
   );
-};
-
-/**
- * ③ 从这里开始：按"下一步"分成八组，回答"先看哪组"。计数与工作队列读同一份数据；
- * 只显示非零的组（0 的组不占位，口径明细里说明全部八个组）；
- * 「待 AI 审计」是并行动作，置顶一条细横幅先发起让机器跑；
- * 已有处理状态的条目（通报后待跟进 / 已结案）不在分组里，单独给计数。
- */
-export default function StartHereBlock(props: StartHereBlockProps): React.JSX.Element {
-  const styles = useOverviewStyles();
-  const tokens = useThemeTokens();
-  const { loading, progress, error, onRetry, serverMode, cards, actionable, followUpCount, disposedCount, onOpenGroup, onAction } = props;
-
-  const visibleCards = cards ? cards.filter((card) => card.count > 0) : null;
-  const parallelAiCount = cards?.find((card) => card.step === 'pending_ai')?.count ?? 0;
 
   return (
     <section style={styles.section}>
@@ -101,24 +89,28 @@ export default function StartHereBlock(props: StartHereBlockProps): React.JSX.El
         <span style={styles.index}>③</span>
         <h3 style={styles.sectionTitle}>从这里开始</h3>
         <Typography.Text type="secondary" style={styles.muted}>
-          待你处理 <span style={{ ...styles.num, ...styles.numSmall }}>{actionable == null ? '—' : actionable}</span>
+          待处理 <span style={{ ...styles.num, ...styles.numSmall }}>{view == null ? '—' : view.actionable}</span>
         </Typography.Text>
+        <Typography.Text type="secondary" style={styles.muted}>
+          逾期{' '}
+          <span
+            data-testid="overdue-count"
+            style={{ ...styles.num, ...styles.numSmall, ...(overdue != null && overdue > 0 ? styles.warn : {}) }}
+          >
+            {overdue == null ? '—' : overdue}
+          </span>
+        </Typography.Text>
+        {overdue != null && overdue > 0 && (
+          <Typography.Text type="secondary" style={styles.tertiary}>
+            逾期 = 过了截止日期还没处理
+          </Typography.Text>
+        )}
         {loading && progress && (
           <Typography.Text type="secondary" style={styles.tertiary}>
             已加载 {progress.loaded} / {progress.total}
           </Typography.Text>
         )}
       </div>
-
-      {serverMode && cards && (
-        <Alert
-          type="info"
-          showIcon
-          title="当前范围较大，已切换为分页模式"
-          description="分组计数来自服务端统计；严重程度、修复点这类明细不在此计算。"
-          style={{ marginBottom: 12 }}
-        />
-      )}
 
       {error && (
         <Alert
@@ -135,57 +127,68 @@ export default function StartHereBlock(props: StartHereBlockProps): React.JSX.El
         />
       )}
 
-      {/* 「待 AI 审计」是异步动作：先发起让机器跑，人同时处理优先确认。计数为 0 不显示。 */}
-      {!error && parallelAiCount > 0 && (
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: 8,
-            flexWrap: 'wrap',
-            padding: '6px 10px',
-            marginBottom: 12,
-            border: `1px solid ${tokens.color.border.default}`,
-            borderRadius: 6,
-          }}
-        >
-          <Typography.Text type="secondary" style={styles.muted}>
-            可并行：先为本批 <span style={{ ...styles.num, ...styles.numSmall }}>{parallelAiCount}</span> 条发起 AI 审计，机器跑的时候你先处理优先确认
-          </Typography.Text>
-          {(onOpenGroup || onAction) && (
-            <Button size="small" style={styles.link} onClick={() => (onAction ? onAction('start', 'pending_ai') : onOpenGroup?.('pending_ai'))}>
-              去发起 →
-            </Button>
-          )}
-        </div>
-      )}
-
       {!cards && loading && (
         <div style={styles.cardGrid}>
-          {OVERVIEW_GROUPS.map((key) => (
-            <div key={key} style={styles.card}>
+          {[0, 1, 2].map((item) => (
+            <div key={item} style={styles.card}>
               <Skeleton active paragraph={{ rows: 2 }} />
             </div>
           ))}
         </div>
       )}
 
-      {cards && (
+      {view && (
         <>
           {visibleCards.length === 0 ? (
             <Typography.Text type="secondary" style={styles.muted}>
-              本次没有待你处理的分组。
+              这次没有需要你处理的漏洞。
             </Typography.Text>
           ) : (
-            <div style={styles.cardGrid}>
-              {visibleCards.map((card) => (
-                <GroupCard key={card.step} card={card} onOpenGroup={onOpenGroup} onAction={onAction} />
+            <div style={styles.cardGrid}>{visibleCards.map(renderCard)}</div>
+          )}
+
+          {(view.status.length > 0 || (stale && (stale.serverMode || (stale.count ?? 0) > 0))) && (
+            <div style={{ ...styles.inline, marginTop: 10, flexWrap: 'wrap', rowGap: 4 }} data-testid="status-line">
+              {view.status.map((item) => (
+                <span key={item.step} style={styles.inline} data-status-step={item.step}>
+                  <Typography.Text type="secondary" style={styles.muted}>
+                    {item.label} {num(styles, item.count)}
+                  </Typography.Text>
+                  {canAct && (
+                    <Button size="small" type="link" style={styles.link} onClick={() => run(item.action.key, item.step)}>
+                      {item.action.label}
+                    </Button>
+                  )}
+                </span>
               ))}
+              {stale && stale.count != null && stale.count > 0 && (
+                <span style={styles.inline} data-testid="stale-line">
+                  <Typography.Text type="secondary" style={styles.muted}>
+                    结论可能过期 {stale.count}：这些 AI 结论基于更早的扫描，代码可能已变化
+                  </Typography.Text>
+                  {stale.onReview && (
+                    <Button
+                      size="small"
+                      type="link"
+                      style={{ ...styles.link, color: tokens.color.status.warning }}
+                      onClick={stale.onReview}
+                    >
+                      重审 →
+                    </Button>
+                  )}
+                </span>
+              )}
+              {stale?.serverMode && (
+                <Typography.Text type="secondary" style={styles.tertiary} data-testid="stale-server">
+                  结论可能过期：范围较大，暂不统计
+                </Typography.Text>
+              )}
             </div>
           )}
+
           {(followUpCount ?? 0) > 0 || (disposedCount ?? 0) > 0 ? (
             <Typography.Text type="secondary" style={{ ...styles.tertiary, display: 'block', marginTop: 8 }}>
-              本次范围里已有处理状态：
+              已有处理状态：
               {(followUpCount ?? 0) > 0 && (
                 <>
                   通报后待跟进 <span style={styles.mono}>{followUpCount}</span>
@@ -197,36 +200,9 @@ export default function StartHereBlock(props: StartHereBlockProps): React.JSX.El
                   已结案 <span style={styles.mono}>{disposedCount}</span>
                 </>
               )}
-              （不在上面的分组里）
             </Typography.Text>
           ) : null}
         </>
-      )}
-
-      {cards && visibleCards.length > 0 && (
-        <Collapse
-          ghost
-          size="small"
-          style={{ marginTop: 4 }}
-          items={[
-            {
-              key: 'groups',
-              label: <Typography.Text type="secondary" style={{ fontSize: 12 }}>「待你处理」的八个分组，逐组说明</Typography.Text>,
-              children: (
-                <ul style={{ margin: 0, paddingLeft: 18, display: 'flex', flexDirection: 'column', gap: 2 }}>
-                  {cards.map((card) => (
-                    <li key={card.step}>
-                      <Typography.Text type="secondary" style={styles.muted}>
-                        {card.label}：{card.description}
-                        {card.count === 0 ? '（本次 0 条）' : ''}
-                      </Typography.Text>
-                    </li>
-                  ))}
-                </ul>
-              ),
-            },
-          ]}
-        />
       )}
     </section>
   );

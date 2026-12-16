@@ -6,15 +6,13 @@
  * 「通报」代替「同步」；重开是徽标不是状态。这里不出现任何内部术语。
  */
 import { ApiError } from '../../../utils/api';
-import type { AiVerdict, EngineVerdict, NextStep } from '../../../utils/nextStep';
-import type { QueueScopeKind, QueueSortKey } from './queueTypes';
+import type { AiVerdict, NextStep } from '../../../utils/nextStep';
+import type { QueueScopeKind, QueueSortKey, SimpleQueueSortKey } from './queueTypes';
+import { SIMPLE_QUEUE_SORT_KEYS } from './queueTypes';
 
 export const NO_PERMISSION_TEXT = '没有处置权限';
 
 export const REASON_MAX_LENGTH = 500;
-
-/** 误报理由的预设下拉：常用理由一点即填，仍可改写成自己的话。 */
-export const FALSE_POSITIVE_PRESET_REASONS = ['净化有效', '业务上不可达', '测试代码', '第三方库不修改', '其它'] as const;
 
 /**
  * 误报弹窗的守门文案（固定显示）：静态分析未识别到输入源，不等于不可达。
@@ -80,7 +78,11 @@ export const QUEUE_SORT_LABELS: Record<QueueSortKey, string> = {
   dueDate: '截止日期',
 };
 
-/** 类型：台账 kind 的用户语言。 */
+/** 单项目队列（A7）的排序选项：只有「建议顺序」「严重程度」；跨项目台账的排序下拉仍用 QUEUE_SORT_LABELS 全集。 */
+export const SIMPLE_QUEUE_SORT_OPTIONS: Array<{ value: SimpleQueueSortKey; label: string }> =
+  SIMPLE_QUEUE_SORT_KEYS.map((value) => ({ value, label: QUEUE_SORT_LABELS[value] }));
+
+/** 来源（台账 kind）的用户语言：漏洞来自哪条产线；详情侧叫「发现来源」。 */
 export const KIND_LABELS: Record<string, string> = {
   sast: '代码',
   sca: '组件',
@@ -111,15 +113,8 @@ export const FOLDED_GROUP_STEPS: NextStep[] = ['follow_up', 'disposed'];
 /** 折叠展开入口的文案：诚实说明后面是哪两组。 */
 export const FOLDED_GROUPS_LABEL = '显示已跟进 / 已结案';
 
-/** 判定矩阵的行：AI 结论（「还不确定」并入「需人工复核」）。 */
-export const MATRIX_AI_ROWS: AiVerdict[] = ['vulnerable', 'not_vulnerable', 'uncertain', 'pending', 'unaudited', 'failed', 'exempt'];
-
-/** 判定矩阵的列：引擎判定。 */
-export const MATRIX_ENGINE_COLS: EngineVerdict[] = ['PROVEN', 'CANDIDATE', 'SANITIZED', 'NOT_REACHABLE', 'INCONCLUSIVE', 'NONE'];
-
-export const MATRIX_FOOTNOTE = '下一步由「AI 结论 × 引擎判定 × 处理状态」派生，只建议先做什么，不改处理状态。';
-
-export const MATRIX_SERVER_UNAVAILABLE = '范围较大，矩阵统计暂不可用';
+/** 「AI 结论」筛选的全部取值（「还不确定」并入「需人工复核」）。 */
+export const AI_VERDICT_FILTER_VALUES: AiVerdict[] = ['vulnerable', 'not_vulnerable', 'uncertain', 'pending', 'unaudited', 'failed', 'exempt'];
 
 export const ACTIVITY_ACTION_LABELS: Record<string, string> = {
   status_change: '处理状态变更',

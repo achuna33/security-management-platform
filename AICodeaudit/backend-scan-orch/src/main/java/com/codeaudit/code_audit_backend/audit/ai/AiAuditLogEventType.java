@@ -100,6 +100,13 @@ public final class AiAuditLogEventType {
     /** TODO-153/PR-D：SHADOW 观察结果（details 记 stored/expected/missing/bounded/elapsedMs；零结论影响） */
     public static final String CHAIN_FUSION_SHADOW_OBSERVED = "CHAIN_FUSION_SHADOW_OBSERVED";
 
+    /** TODO-250：链闭环门——继承写落发生（details 记 eqInherited 与前后 undisposed；PR-1 Tier B） */
+    public static final String CHAIN_CLOSURE_INHERITED = "CHAIN_CLOSURE_INHERITED";
+    /** TODO-250：链闭环门——定向补码轮执行（details 记 rounds/frames/llmCalls；PR-3 Tier C） */
+    public static final String CHAIN_CLOSURE_SUPPLEMENTED = "CHAIN_CLOSURE_SUPPLEMENTED";
+    /** TODO-250：链闭环门——补齐后仍存缺口，显式降级（details 记 blocker 与残留 chainIds；PR-3 起用） */
+    public static final String CHAIN_CLOSURE_DEGRADED = "CHAIN_CLOSURE_DEGRADED";
+
     /** S4/TODO-072 边提议守门结果（details 记 proposed/injected/corroborated/rejected 计数） */
     public static final String EDGE_INTAKE = "EDGE_INTAKE";
     /** TODO-172：断点前沿调用点预扫描（details 记 zeroHit/命中分布/耗时/覆盖文件数；只标注计数不注入明细） */
@@ -145,4 +152,6 @@ public final class AiAuditLogEventType {
     public static final String STATUS_SKIPPED = "skipped";
     public static final String STATUS_CANCELLED = "cancelled";
     public static final String STATUS_RUNNING = "running";
+    /** 2026-12 暂停续跑：批次 token 预算熔断挂起收批（BATCH_COMPLETE 附此状态，可续跑）。 */
+    public static final String STATUS_PAUSED = "paused";
 }

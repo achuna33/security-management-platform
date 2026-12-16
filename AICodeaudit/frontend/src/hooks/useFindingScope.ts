@@ -8,7 +8,7 @@ import {
 } from '../api/findings';
 import type { FindingListResponse, NextStepCounts, ProjectFindingRow } from '../types/finding';
 import { buildFixClusters, clusterSizeById, type FixCluster } from '../utils/fixCluster';
-import { isOverdue, matrixCellKey, resolveNextStep, type NextStepResult } from '../utils/nextStep';
+import { isOverdue, resolveNextStep, type NextStepResult } from '../utils/nextStep';
 
 /**
  * 工作队列与扫描概览共用的范围数据。
@@ -102,8 +102,6 @@ export type FindingScope = {
   counts: Record<string, number>;
   /** 「需人工判断」按复核原因再分。 */
   reasonCounts: Record<string, number>;
-  /** 判定矩阵：`ai|engine` → 条数。 */
-  matrix: Record<string, number>;
   severityCounts: Record<string, number>;
   overdueCount: number;
   clusters: FixCluster<ScopeRow>[];
@@ -128,7 +126,6 @@ const EMPTY: FindingScope = {
   notifyApplicable: false,
   counts: {},
   reasonCounts: {},
-  matrix: {},
   severityCounts: {},
   overdueCount: 0,
   clusters: [],
@@ -288,7 +285,6 @@ export const useFindingScope = (options: FindingScopeOptions = {}): FindingScope
     }
     const counts: Record<string, number> = {};
     const reasonCounts: Record<string, number> = {};
-    const matrix: Record<string, number> = {};
     const severityCounts: Record<string, number> = {};
     let overdueCount = 0;
     const byId = new Map<number, ScopeRow>();
@@ -297,14 +293,12 @@ export const useFindingScope = (options: FindingScopeOptions = {}): FindingScope
       if (row.step.step === 'needs_human') {
         reasonCounts[row.step.reasonBucket] = (reasonCounts[row.step.reasonBucket] ?? 0) + 1;
       }
-      const key = matrixCellKey(row.step.ai, row.step.engine);
-      matrix[key] = (matrix[key] ?? 0) + 1;
       const severity = (row.severity || '').toUpperCase();
       severityCounts[severity] = (severityCounts[severity] ?? 0) + 1;
       if (row.overdue) overdueCount += 1;
       byId.set(row.id, row);
     }
-    return { rows, byId, counts, reasonCounts, matrix, severityCounts, overdueCount, clusters };
+    return { rows, byId, counts, reasonCounts, severityCounts, overdueCount, clusters };
   }, [rowsMap, aiAuditEnabled, notifyApplicable]);
 
   // 跨项目范围不依赖单个项目；单项目范围没有 projectId 时无从加载
@@ -322,7 +316,6 @@ export const useFindingScope = (options: FindingScopeOptions = {}): FindingScope
     notifyApplicable,
     counts: mode === 'server' && serverCounts?.groups ? serverCounts.groups : derived.counts,
     reasonCounts: mode === 'server' && serverCounts?.reasonBuckets ? serverCounts.reasonBuckets : derived.reasonCounts,
-    matrix: derived.matrix,
     severityCounts: derived.severityCounts,
     overdueCount: derived.overdueCount,
     clusters: derived.clusters,

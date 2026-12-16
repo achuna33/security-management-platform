@@ -141,6 +141,18 @@ export type AiPathRow = {
   auditedAt: string | null;
   errorCode: string | null;
   errorMessage: string | null;
+  /** 结论由等价类组会话派生回填（非模型直接判定）：依据与证据在代表路径上，本行未复制。 */
+  derived: boolean;
+  derivedFromPathId: number | null;
+};
+
+/** 聚合层面的派生说明：全部段落为空且路径行为派生回填时给出，替代「AI 未给出判断依据」的误导口径。 */
+export type AiDerivedMeta = {
+  fromPathId: number | null;
+  /** 代表路径所在的漏洞行 id（同 finding 的兄弟行）：按需拉取 /audit-detail 可得全文。 */
+  fromDefectId: number | null;
+  groupSize: number | null;
+  note: string | null;
 };
 
 /** 可定位的证据：文件 + 函数名 + 源码片段（call_stack_details 没有行号，靠文本匹配定位）。 */
@@ -227,6 +239,8 @@ export type AiCardModel = {
   reviewAction: AiReviewAction | null;
   needMoreInfoReason: string | null;
   paths: AiPathRow[];
+  /** 结论继承自等价类代表路径（组会话派生回填）；判断依据/证据在代表路径上，本行未复制。 */
+  derived: AiDerivedMeta | null;
   /** 「3 条路径中 2 条确认、1 条已否决」；路径间没有分歧时为 null。 */
   pathNote: string | null;
   /** 聚合结果的「各路径结论来自不同模型/轮次」提示。 */
@@ -462,6 +476,7 @@ export const buildAiCardModel = ({ record, step, currentTaskId, ledgerAuditedTas
       const conclusion = asString(row.aiAuditConclusion) ?? asString(firstField(nested, ['is_vulnerable'])) ?? null;
       const status = (asString(row.status) ?? '').toLowerCase() || null;
       const disposition = aiPathDispositionOf(conclusion, status, asString(row.lastErrorCode));
+      const derivedFrom = asRecord(nested?.derivedFrom);
       return {
         key: `path-${asString(row.pathId) ?? idx}`,
         index: idx + 1,
@@ -474,6 +489,8 @@ export const buildAiCardModel = ({ record, step, currentTaskId, ledgerAuditedTas
         auditedAt: asString(firstField(row, AUDITED_AT_KEYS)) ?? asString(row.updatedAt),
         errorCode: asString(row.lastErrorCode),
         errorMessage: asString(row.lastErrorMessage),
+        derived: nested?.derived === true,
+        derivedFromPathId: typeof derivedFrom?.pathId === 'number' ? derivedFrom.pathId : null,
       };
     });
 
@@ -490,6 +507,26 @@ export const buildAiCardModel = ({ record, step, currentTaskId, ledgerAuditedTas
   const sectionSource = json
     ? hasSections(json) ? json : (representativePathJson(json) ?? json)
     : null;
+
+  // 派生回填（等价类组会话）：三段全空且路径行为 derived 时写明继承来源，
+  // 不落「AI 未给出判断依据」——依据在代表路径上，是没随行复制，不是模型没给。
+  const derivedMeta: AiDerivedMeta | null = (() => {
+    if (!json || !sectionSource || hasSections(sectionSource)) return null;
+    for (const row of pathRowsRaw) {
+      const record = asRecord(row);
+      if (!record) continue;
+      const nested = parseAiAuditResult(asString(record.aiAuditResult))?.parsedJson ?? null;
+      if (nested?.derived !== true) continue;
+      const from = asRecord(nested.derivedFrom);
+      return {
+        fromPathId: typeof from?.pathId === 'number' ? from.pathId : null,
+        fromDefectId: typeof from?.defectId === 'number' ? from.defectId : null,
+        groupSize: typeof from?.groupSize === 'number' ? from.groupSize : null,
+        note: asString(nested.note),
+      };
+    }
+    return null;
+  })();
 
   const evidence: Array<{ label: string | null; text: string }> = [];
   asStringList(firstField(sectionSource, EVIDENCE_KEYS)).forEach((text) => evidence.push({ label: null, text }));
@@ -550,6 +587,7 @@ export const buildAiCardModel = ({ record, step, currentTaskId, ledgerAuditedTas
     reviewAction: step.step === 'needs_human' ? reviewActionOf(reviewBucket) : null,
     needMoreInfoReason: needMoreInfo ? needMoreInfoReason : null,
     paths,
+    derived: derivedMeta,
     pathNote: describePathSplit(paths),
     mixedModel: json?.mixedModel === true,
     rawText,

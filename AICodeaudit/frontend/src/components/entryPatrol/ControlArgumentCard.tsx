@@ -178,8 +178,9 @@ const ControlArgumentCard: React.FC<Props> = ({
             </Tooltip>
           ) : null}
           {row.ruleCode ? (
-            <Tooltip title="巡检合成规则码（与漏洞台账 slink 同构，非 SAST 规则中心编号）">
-              <Tag style={{ fontFamily: 'monospace', fontSize: 11 }}>{row.ruleCode}</Tag>
+            // 合成规则码是内部标识：正文只说「这是巡检规则」，码本身放进悬浮提示备查
+            <Tooltip title={`规则码 ${row.ruleCode}（与漏洞台账 slink 同构，非 SAST 规则中心编号）`}>
+              <Tag>巡检规则</Tag>
             </Tooltip>
           ) : null}
           <Tag color={VERDICT_COLOR[row.verdict] ?? 'default'}>{VERDICT_LABEL[row.verdict] ?? row.verdict}</Tag>

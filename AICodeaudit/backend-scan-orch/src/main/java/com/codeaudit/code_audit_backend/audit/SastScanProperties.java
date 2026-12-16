@@ -46,6 +46,13 @@ public class SastScanProperties {
      */
     private int neo4jQueryTimeoutSeconds = 300;
 
+    /**
+     * TODO-249：同任务重复链路的无损折叠模式（docs/sast-sink-rule-group-dedup-dev-design.md）。
+     * off=与现状逐行一致；shadow=照常落行，只判定并记日志（上线前对拍用）；on=执行折叠。
+     * 取值见 {@link com.codeaudit.code_audit_backend.analysis.SastSinkDedupGate.Mode}。
+     */
+    private String sinkDedupMode = "shadow";
+
     public int resolvedRuleParallelism() {
         int configured = ruleParallelism > 0 ? ruleParallelism : 1;
         return Math.max(1, Math.min(configured, Math.max(4, Runtime.getRuntime().availableProcessors())));

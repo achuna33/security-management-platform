@@ -21,6 +21,14 @@ public class HitDefectAuditBatchResult {
     private int rateLimitRecovered;
     /** TODO-126：经断流补审轮救回（failed→processed）的目标数。 */
     private int streamErrorRecovered;
+    /** 2026-12 暂停续跑：熔断挂起的目标数（status=paused 时有效，不计入 skipped/failed）。 */
+    private int pausedCount;
+    /** 2026-12 暂停续跑：挂起缺陷清单（续跑批次的点名派发依据；SCA/无路径目标也在此）。 */
+    private List<Long> pausedDefectIds;
+    /** 2026-12 暂停续跑：本批预算上限（token；0=禁用）。 */
+    private long budgetMaxTokens;
+    /** 2026-12 暂停续跑：本批实际用量（token）。 */
+    private long budgetUsedTokens;
     private List<Map<String, Object>> defects;
     private String status;
 }

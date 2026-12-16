@@ -13,6 +13,7 @@ import { useThemeTokens } from '../../../hooks/useThemeTokens';
 import { useHitDefectsAudit } from '../../../hooks/useHitDefectsAudit';
 import type { HitDefectsDonePayload } from '../../../hooks/useHitDefectsAudit';
 import { hasMenu, hasPermission } from '../../../utils/authz';
+import { UPDATE_STATUS_PERMISSION_NAME } from '../../../utils/permissionDisplay';
 import { QUEUE_SORT_LABELS } from './queueVocabulary';
 import DispositionModal, { type DispositionValues, type SubmitResult } from './DispositionModal';
 import FindingDrawer, { type DrawerPager } from './FindingDrawer';
@@ -909,7 +910,7 @@ const GlobalLedgerQueue: React.FC = () => {
               type="warning"
               showIcon
               title={NO_PERMISSION_TEXT}
-              description="当前为只读：可以查看、筛选、导出与看证据；确认、误报、指派等处置动作需要「更新漏洞状态」权限。"
+              description={`当前为只读：可以查看、筛选、导出与看证据；确认、误报、指派等处置动作需要「${UPDATE_STATUS_PERMISSION_NAME}」权限。`}
             />
           )}
           {serverMode && (

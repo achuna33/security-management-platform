@@ -14,6 +14,7 @@ import com.codeaudit.code_audit_backend.analysis.FindingEvidencePersistenceServi
 import com.codeaudit.code_audit_backend.analysis.FindingVerdict;
 import com.codeaudit.code_audit_backend.analysis.FindingVerdictGate;
 import com.codeaudit.code_audit_backend.analysis.LanguageCodes;
+import com.codeaudit.code_audit_backend.analysis.SastSinkDedupGate;
 import com.codeaudit.code_audit_backend.analysis.UnifiedFinding;
 import com.codeaudit.code_audit_backend.analysis.rule.SastRuleSchemaValidator;
 import com.codeaudit.code_audit_backend.scan.incremental.IncrementalScanPlan;
@@ -34,6 +35,7 @@ import com.codeaudit.code_audit_backend.model.Project;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
+import org.springframework.util.StringUtils;
 
 import java.io.IOException;
 import java.util.ArrayList;
@@ -74,6 +76,13 @@ public class SastRuleNeo4jEngine {
     private final TaintResumeStore taintResumeStore;
     private final com.codeaudit.code_audit_backend.finding.VulnerabilityAiConclusionBackupService
             aiConclusionBackupService;
+
+    /**
+     * TODO-249：同任务重复链路的无损折叠闸门。未装配（单测手工构造）时等价于 off：
+     * 预评估与落库仍分两段，但逐行落库结果与装配前一致。
+     */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private SastSinkDedupGate sinkDedupGate;
 
     public boolean checkVulnerabilitiesByProjectId(Long projectId) {
         return vulnerabilityService.existsByProjectId(projectId)
@@ -280,11 +289,25 @@ public class SastRuleNeo4jEngine {
         PersistenceSummary persistence = saveScanResultToDatabase(
                 resultMap, projectId, taintReport, auditTaskId, analysisRunId,
                 taintFailureReason, executionState, reporter);
-        log.info("[SAST] 漏洞落库完成 projectId={} persisted={} precisionFiltered={} prunedFakeChains={} reachabilityProven={} sourceExempted={} failed={} elapsedMs={}",
+        log.info("[SAST] 漏洞落库完成 projectId={} persisted={} precisionFiltered={} sourcePatternFiltered={} prunedFakeChains={} reachabilityProven={} sourceExempted={} failed={} sinkDedupMode={} sinkDedupFolded={} elapsedMs={}",
                 projectId, persistence.persistedCount, persistence.precisionFilteredCount,
+                persistence.sourcePatternFilteredCount,
                 persistence.prunedFakeChainCount, persistence.reachabilityProvenCount,
                 persistence.sourceExemptedCount,
-                persistence.failureCount, System.currentTimeMillis() - persistStart);
+                persistence.failureCount, persistence.sinkDedupMode,
+                persistence.sinkDedupStats != null ? persistence.sinkDedupStats.getFolded() : 0,
+                System.currentTimeMillis() - persistStart);
+        // TODO-249：折叠模式与计数进 stageMetrics（与既有 deduplicatedFindingCount 并列）
+        Map<String, Object> stageMetrics = new LinkedHashMap<String, Object>();
+        if (executionState.coverageMetrics() != null) {
+            stageMetrics.putAll(executionState.coverageMetrics());
+        }
+        if (persistence.sinkDedupMode != null) {
+            stageMetrics.put("sinkDedupMode", persistence.sinkDedupMode.name());
+        }
+        if (persistence.sinkDedupStats != null) {
+            stageMetrics.put("sinkDedupFoldedCount", persistence.sinkDedupStats.getFolded());
+        }
         return SastRuleExecutionResult.detailed(
                 normalizedLanguage,
                 enabledRules,
@@ -300,7 +323,8 @@ public class SastRuleNeo4jEngine {
                 persistence.findings,
                 persistence.persistedEvidenceCount,
                 persistence.deduplicatedFindingCount,
-                executionState.coverageMetrics());
+                stageMetrics,
+                persistence.sinkRetainedIndex);
     }
 
     private static int countCandidates(Map<Long, List<Map<String, Object>>> resultMap) {
@@ -500,6 +524,105 @@ public class SastRuleNeo4jEngine {
         final com.codeaudit.code_audit_backend.finding.VulnerabilityAiConclusionBackupService.RestoreIndex
                 restoreIndex = aiConclusionBackupService.buildRestoreIndex(Long.valueOf(projectId));
 
+        // TODO-249：预评估 → 折叠选择 → 落库三段。预评估与落库共用同一套评估（单一口径）；
+        // 此前逐行「评估完即落库」，无法先比较同任务内同 sink 同链的多条命中再决定保留哪条。
+        // 预评估在 try 之外抛出（如规则查询失败）时：失败点之前的行照常按折叠选择落库，随后异常照旧
+        // 抛出、其后的行不再处理——与接入前「评估完即落库」的逐行顺序一致
+        List<ScanCandidate> candidates = new ArrayList<ScanCandidate>();
+        RuntimeException evaluationFailure = null;
+        try {
+            evaluateScanCandidates(candidates,
+                    resultMap, projectId, auditTaskId, taintReport, taintFailureReason, executionState, summary);
+        } catch (RuntimeException evaluationError) {
+            evaluationFailure = evaluationError;
+        }
+        SastSinkDedupGate.ChannelPlan<ScanCandidate> dedupPlan = sinkDedupGate != null
+                ? sinkDedupGate.plan(SastSinkDedupGate.CHANNEL_CPG, candidates, this::dedupCandidateOf, null)
+                : SastSinkDedupGate.ChannelPlan.<ScanCandidate>inert();
+
+        // 进度按「取到第几行」计（被折叠的行与占位行同样占进度），与逐行落库时的心跳节奏一致
+        final java.util.Iterator<ScanCandidate> rows = candidates.iterator();
+        Iterable<ScanCandidate> progressing = new Iterable<ScanCandidate>() {
+            @Override
+            public java.util.Iterator<ScanCandidate> iterator() {
+                return new java.util.Iterator<ScanCandidate>() {
+                    @Override
+                    public boolean hasNext() {
+                        return rows.hasNext();
+                    }
+
+                    @Override
+                    public ScanCandidate next() {
+                        ScanCandidate candidate = rows.next();
+                        int done = processedCandidates.incrementAndGet();
+                        if (reporter != null && (done % 200 == 0 || done == totalCandidates)) {
+                            int percent = 72 + (int) Math.round(5.0 * done / Math.max(1, totalCandidates));
+                            reporter.update(Math.min(percent, 77), ScanStage.SAST_SCAN,
+                                    "写入漏洞与链证据 " + done + "/" + totalCandidates);
+                        }
+                        return candidate;
+                    }
+
+                    @Override
+                    public void remove() {
+                        throw new UnsupportedOperationException("read-only");
+                    }
+                };
+            }
+        };
+        // 被折叠的行只有在其保留行确实落库成功后才丢弃；保留行落库失败时它们回退为各自落库
+        SastSinkDedupGate.FoldExecution<ScanCandidate> foldExecution = SastSinkDedupGate.persistAll(
+                dedupPlan, progressing, candidate -> {
+                    if (candidate.finding == null) {
+                        // 预评估阶段已跳过或已记失败，这里只占进度位
+                        return false;
+                    }
+                    String severityFloor = dedupPlan.severityFloor(candidate);
+                    if (severityFloor != null) {
+                        candidate.finding.setSeverity(severityFloor);
+                    }
+                    try {
+                        String vulnerabilityRelations = JSONObject.toJSONString(candidate.vul);
+                        Long vulnerabilityId = findingEvidencePersistenceService.persist(
+                                analysisRunId, candidate.finding, vulnerabilityRelations,
+                                candidate.persistVulnerability, restoreIndex);
+                        summary.persistedEvidenceCount++;
+                        if (candidate.persistVulnerability) {
+                            summary.persistedCount++;
+                        }
+                        return candidate.persistVulnerability && vulnerabilityId != null;
+                    } catch (Exception persistenceError) {
+                        summary.recordFailure("SAST_FINDING_PERSIST_FAILED", candidate.ruleId,
+                                "漏洞落库失败: " + safeMessage(persistenceError));
+                        log.error("SAST finding persistence failed projectId={} ruleId={}: {}",
+                                projectId, candidate.ruleId, persistenceError.getMessage(), persistenceError);
+                        return false;
+                    }
+                });
+        if (evaluationFailure != null) {
+            throw evaluationFailure;
+        }
+        summary.sinkDedupMode = dedupPlan.mode();
+        summary.sinkDedupStats = dedupPlan.stats();
+        // 只把确实落成了漏洞行的保留行交给下游通道：没落成的保留行不能吸收下游同 sink 的行
+        summary.sinkRetainedIndex = dedupPlan.retainedIndex(foldExecution::landed);
+        summary.finishWarnings();
+        return summary;
+    }
+
+    /**
+     * 预评估：对每条规则结果行跑与落库相同的一套闸门（假链剪枝 / 源码豁免 / 可达性终局 / 重复键 /
+     * 判定闸门），得出「这一行本会落什么」。返回列表与 resultMap 的遍历顺序一致，落库阶段按同一
+     * 顺序进行，所以模式为 off 时行与行号顺序都与改动前逐行一致。
+     */
+    private void evaluateScanCandidates(List<ScanCandidate> candidates,
+                                       Map<Long, List<Map<String, Object>>> resultMap,
+                                       int projectId,
+                                       Long auditTaskId,
+                                       TaintTrackingReport taintReport,
+                                       String taintFailureReason,
+                                       RuleExecutionState executionState,
+                                       PersistenceSummary summary) {
         for (Long ruleId : resultMap.keySet()) {
             SastRule rule = sastRuleService.getRuleById(ruleId);
             List<Map<String, Object>> vulList = resultMap.get(ruleId);
@@ -514,100 +637,198 @@ public class SastRuleNeo4jEngine {
             }
 
             for (Map<String, Object> vul : vulList) {
-                int done = processedCandidates.incrementAndGet();
-                if (reporter != null && (done % 200 == 0 || done == totalCandidates)) {
-                    int percent = 72 + (int) Math.round(5.0 * done / Math.max(1, totalCandidates));
-                    reporter.update(Math.min(percent, 77), ScanStage.SAST_SCAN,
-                            "写入漏洞与链证据 " + done + "/" + totalCandidates);
-                }
                 if (vul == null) {
                     summary.recordFailure("SAST_FINDING_INVALID", ruleId, "规则结果为空，无法落库");
+                    candidates.add(ScanCandidate.skipped(ruleId));
                     continue;
                 }
                 try {
-                    List<String> vulnKeys = DefaultEngineFindingFactory.legacyTaintLookupKeys(vul);
-                    // P1/TODO-147：整 finding 被假链剪枝裁掉（该键全部链 PRUNABLE）——跳过落库
-                    if (taintReport != null && taintReport.isPruned(ruleId, vulnKeys)) {
-                        summary.prunedFakeChainCount++;
-                        continue;
-                    }
-                    // G3+G5（2026-11-04 复核批量排查）：测试源码 / 代码生成模板不落漏洞单——
-                    // nacos src/test SSRF 与 jeecg ${entityName}Mapper.xml 生成模板两族复核全为误报
-                    Object fileRaw = vul.get("file");
-                    String exemptReason = fileRaw instanceof String
-                            ? com.codeaudit.code_audit_backend.analysis.ScanSourceExemptionPolicy
-                                    .exemptionReason((String) fileRaw, (String) fileRaw)
-                            : null;
-                    if (exemptReason != null) {
-                        summary.sourceExemptedCount++;
-                        continue;
-                    }
-                    FindingVerdict verdict = taintReport != null
-                            ? taintReport.lookupVerdict(ruleId, vulnKeys) : null;
-                    String findingDegradationReason = taintReport != null
-                            ? taintReport.lookupReason(ruleId, vulnKeys) : null;
-                    Double taintConfidence = taintReport != null
-                            ? taintReport.lookupConfidence(ruleId, vulnKeys) : null;
-                    TaintConfidencePolicy.ScoreBreakdown scoreBreakdown = taintReport != null
-                            ? taintReport.lookupScoreBreakdown(ruleId, vulnKeys) : null;
-                    String sinkPattern = sastRuleSchemaValidator.resolveMethodSinkPattern(rule);
-                    UnifiedFinding finding = DefaultEngineFindingFactory.createWithVerdict(
-                            Long.valueOf(projectId),
-                            auditTaskId,
-                            AnalysisEngineCodes.INTERNAL_FAST,
-                            taintAlgorithmVersion(),
-                            rule,
-                            sinkPattern,
-                            vul,
-                            verdict,
-                            findingDegradationReason != null ? findingDegradationReason : taintFailureReason,
-                            executionState.isRuleTruncated(ruleId),
-                            taintConfidence,
-                            scoreBreakdown);
-                    // 逐链污点轨迹：同一 sink 多路径时随证据落库，供前端逐路径展示断点/断因
-                    if (taintReport != null) {
-                        java.util.List<java.util.Map<String, Object>> chainSnapshots =
-                                taintReport.lookupChainSnapshots(ruleId, vulnKeys);
-                        if (!chainSnapshots.isEmpty()) {
-                            finding.setChains(chainSnapshots);
-                        }
-                    }
-                    // TODO-194：可达性证明终局——根方法四事实证明成立时改判 NOT_REACHABLE
-                    // （evidence-only：不落漏洞单、不进 AI 审计），证明随 evidence envelope 落库
-                    if (taintReport != null
-                            && PrivateMethodReachabilityProver.applyFindingOverride(
-                                    finding, taintReport.lookupReachabilityProof(ruleId, vulnKeys))) {
-                        summary.reachabilityProvenCount++;
-                    }
-                    if (!summary.recordFinding(finding)) {
-                        continue;
-                    }
-
-                    // 全引擎统一落库闸门：负判定（SANITIZED/NOT_REACHABLE/INCONCLUSIVE）只落证据，
-                    // SQL 注入非 PROVEN 只落证据——与 csharp/php/go 对齐，消除历史口径分裂
-                    //（旧逻辑仅 SQLi 拦截非 PROVEN，其他规则负判定照落 status=open 误报）
-                    boolean persistVulnerability = FindingVerdictGate.shouldPersistVulnerability(
-                            finding.getProofStatus(), isSqlInjectionRule(rule));
-                    if (!persistVulnerability) {
-                        summary.precisionFilteredCount++;
-                    }
-                    String vulnerabilityRelations = JSONObject.toJSONString(vul);
-                    findingEvidencePersistenceService.persist(
-                            analysisRunId, finding, vulnerabilityRelations, persistVulnerability, restoreIndex);
-                    summary.persistedEvidenceCount++;
-                    if (persistVulnerability) {
-                        summary.persistedCount++;
-                    }
-                } catch (Exception persistenceError) {
+                    ScanCandidate candidate = evaluateScanCandidate(
+                            projectId, auditTaskId, ruleId, rule, vul, taintReport, taintFailureReason,
+                            executionState, summary);
+                    candidates.add(candidate != null ? candidate : ScanCandidate.skipped(ruleId));
+                } catch (Exception evaluationError) {
                     summary.recordFailure("SAST_FINDING_PERSIST_FAILED", ruleId,
-                            "漏洞落库失败: " + safeMessage(persistenceError));
+                            "漏洞落库失败: " + safeMessage(evaluationError));
                     log.error("SAST finding persistence failed projectId={} ruleId={}: {}",
-                            projectId, ruleId, persistenceError.getMessage(), persistenceError);
+                            projectId, ruleId, evaluationError.getMessage(), evaluationError);
+                    candidates.add(ScanCandidate.skipped(ruleId));
                 }
             }
         }
-        summary.finishWarnings();
-        return summary;
+    }
+
+    /** 单行的评估：被剪枝 / 豁免 / 重复键跳过时返回 null，否则返回可直接落库的候选。 */
+    private ScanCandidate evaluateScanCandidate(int projectId,
+                                                Long auditTaskId,
+                                                Long ruleId,
+                                                SastRule rule,
+                                                Map<String, Object> vul,
+                                                TaintTrackingReport taintReport,
+                                                String taintFailureReason,
+                                                RuleExecutionState executionState,
+                                                PersistenceSummary summary) {
+        List<String> vulnKeys = DefaultEngineFindingFactory.legacyTaintLookupKeys(vul);
+        // P1/TODO-147：整 finding 被假链剪枝裁掉（该键全部链 PRUNABLE）——跳过落库
+        if (taintReport != null && taintReport.isPruned(ruleId, vulnKeys)) {
+            summary.prunedFakeChainCount++;
+            return null;
+        }
+        // G3+G5（2026-11-04 复核批量排查）：测试源码 / 代码生成模板不落漏洞单——
+        // nacos src/test SSRF 与 jeecg ${entityName}Mapper.xml 生成模板两族复核全为误报
+        Object fileRaw = vul.get("file");
+        String exemptReason = fileRaw instanceof String
+                ? com.codeaudit.code_audit_backend.analysis.ScanSourceExemptionPolicy
+                        .exemptionReason((String) fileRaw, (String) fileRaw)
+                : null;
+        if (exemptReason != null) {
+            summary.sourceExemptedCount++;
+            return null;
+        }
+        FindingVerdict verdict = taintReport != null
+                ? taintReport.lookupVerdict(ruleId, vulnKeys) : null;
+        String findingDegradationReason = taintReport != null
+                ? taintReport.lookupReason(ruleId, vulnKeys) : null;
+        Double taintConfidence = taintReport != null
+                ? taintReport.lookupConfidence(ruleId, vulnKeys) : null;
+        TaintConfidencePolicy.ScoreBreakdown scoreBreakdown = taintReport != null
+                ? taintReport.lookupScoreBreakdown(ruleId, vulnKeys) : null;
+        String sinkPattern = sastRuleSchemaValidator.resolveMethodSinkPattern(rule);
+        UnifiedFinding finding = DefaultEngineFindingFactory.createWithVerdict(
+                Long.valueOf(projectId),
+                auditTaskId,
+                AnalysisEngineCodes.INTERNAL_FAST,
+                taintAlgorithmVersion(),
+                rule,
+                sinkPattern,
+                vul,
+                verdict,
+                findingDegradationReason != null ? findingDegradationReason : taintFailureReason,
+                executionState.isRuleTruncated(ruleId),
+                taintConfidence,
+                scoreBreakdown);
+        // 逐链污点轨迹：同一 sink 多路径时随证据落库，供前端逐路径展示断点/断因
+        if (taintReport != null) {
+            java.util.List<java.util.Map<String, Object>> chainSnapshots =
+                    taintReport.lookupChainSnapshots(ruleId, vulnKeys);
+            if (!chainSnapshots.isEmpty()) {
+                finding.setChains(chainSnapshots);
+            }
+        }
+        // TODO-194：可达性证明终局——根方法四事实证明成立时改判 NOT_REACHABLE
+        // （evidence-only：不落漏洞单、不进 AI 审计），证明随 evidence envelope 落库
+        if (taintReport != null
+                && PrivateMethodReachabilityProver.applyFindingOverride(
+                        finding, taintReport.lookupReachabilityProof(ruleId, vulnKeys))) {
+            summary.reachabilityProvenCount++;
+        }
+        if (!summary.recordFinding(finding)) {
+            return null;
+        }
+
+        // 全引擎统一落库闸门：负判定（SANITIZED/NOT_REACHABLE/INCONCLUSIVE）只落证据，
+        // SQL 注入非 PROVEN 只落证据——与 csharp/php/go 对齐，消除历史口径分裂
+        //（旧逻辑仅 SQLi 拦截非 PROVEN，其他规则负判定照落 status=open 误报）
+        boolean persistVulnerability = FindingVerdictGate.shouldPersistVulnerability(
+                finding.getProofStatus(), isSqlInjectionRule(rule));
+        if (!persistVulnerability) {
+            summary.precisionFilteredCount++;
+        } else if (!sourcePatternSatisfied(rule, taintReport, ruleId, vulnKeys, summary)) {
+            // 源语义强制（Schema v3）：sourceRequired 规则的链源证据必须命中 sourcePattern
+            //（Zip Slip 的源必须是压缩包条目 API——普通文件上传链不该命中，finding 22816 双报整改）
+            persistVulnerability = false;
+        }
+        return new ScanCandidate(ruleId, vul, finding, persistVulnerability);
+    }
+
+    /**
+     * sourceRequired 源闸门（Schema v3）：规则声明源语义强制时，链上源 API 证据
+     * （{@code @RequestParam}/{@code getHeader}/{@code ZipEntry.getName} …）必须命中
+     * sourcePattern，无一命中即不落漏洞行（证据照落，计数 sourcePatternFiltered）。
+     * <p>证据缺失放行：污点报告降级（null）或该键无轨迹（lookup 返回 null）时不滤——
+     * 证据缺失≠源不匹配，不因引擎局限灭规则（与「证据缺失≠不可达」同一口径）。</p>
+     */
+    private boolean sourcePatternSatisfied(SastRule rule,
+                                           TaintTrackingReport taintReport,
+                                           Long ruleId,
+                                           List<String> vulnKeys,
+                                           PersistenceSummary summary) {
+        if (rule == null || !Boolean.TRUE.equals(rule.getSourceRequired())
+                || !StringUtils.hasText(rule.getSourcePattern())) {
+            return true;
+        }
+        if (taintReport == null) {
+            return true;
+        }
+        java.util.Set<String> evidence = taintReport.lookupSourceApiEvidence(ruleId, vulnKeys);
+        if (evidence == null) {
+            // 该键没有污点轨迹（未跑到）：证据缺失≠源不匹配，放行（与「证据缺失≠不可达」同口径）
+            return true;
+        }
+        if (evidence.isEmpty()) {
+            // 有轨迹但链上没识别出任何源 API：sourceRequired 规则的源语义无从谈起，滤除
+            summary.sourcePatternFilteredCount++;
+            log.info("[SAST] 源语义闸门滤除（链上未识别到规则源）rule={} keys={}", ruleId, vulnKeys);
+            return false;
+        }
+        java.util.regex.Pattern pattern;
+        try {
+            pattern = java.util.regex.Pattern.compile(rule.getSourcePattern().trim());
+        } catch (java.util.regex.PatternSyntaxException e) {
+            // 保存侧已校验正则；此处异常按放行（不因一个坏正则灭规则）
+            return true;
+        }
+        for (String item : evidence) {
+            if (pattern.matcher(item).find()) {
+                return true;
+            }
+        }
+        summary.sourcePatternFilteredCount++;
+        log.info("[SAST] 源语义闸门滤除（链源证据与规则 sourcePattern 不符）rule={} keys={} evidence={}",
+                ruleId, vulnKeys, evidence);
+        return false;
+    }
+
+    /**
+     * 折叠候选抽取（TODO-249）：只针对「本会落漏洞行」的候选——只落证据的负判定行不是候选，
+     * 也不占位。链身份读不出的行不参与折叠：只会少折叠，不会误并。
+     */
+    private SastSinkDedupGate.Candidate dedupCandidateOf(ScanCandidate candidate) {
+        if (candidate == null || candidate.finding == null || !candidate.persistVulnerability) {
+            return null;
+        }
+        String chainKey = SastCallChainQueryService.chainKeyOfRow(candidate.vul);
+        if (!StringUtils.hasText(chainKey)) {
+            return null;
+        }
+        UnifiedFinding finding = candidate.finding;
+        String sinkKey = SastSinkDedupGate.sinkKey(finding.getType(),
+                DefaultEngineFindingFactory.locationClassName(candidate.vul),
+                finding.getFile(), finding.getLine());
+        return SastSinkDedupGate.Candidate.of(finding.getType(), sinkKey, chainKey,
+                finding.getRuleCode(), finding.getProofStatus(), finding.getConfidenceScore(),
+                finding.getSeverity());
+    }
+
+    /** 一条规则结果行的预评估产物：落库阶段只读这里，不重算判定。 */
+    private static final class ScanCandidate {
+        private final Long ruleId;
+        private final Map<String, Object> vul;
+        /** null = 预评估阶段已跳过或已记失败，只占进度位。 */
+        private final UnifiedFinding finding;
+        private final boolean persistVulnerability;
+
+        ScanCandidate(Long ruleId, Map<String, Object> vul, UnifiedFinding finding,
+                      boolean persistVulnerability) {
+            this.ruleId = ruleId;
+            this.vul = vul;
+            this.finding = finding;
+            this.persistVulnerability = persistVulnerability;
+        }
+
+        static ScanCandidate skipped(Long ruleId) {
+            return new ScanCandidate(ruleId, null, null, false);
+        }
     }
 
     SastCallChainQueryResult executeRuleQuery(SastRule rule, int projectId) {
@@ -803,11 +1024,18 @@ public class SastRuleNeo4jEngine {
         private int persistedEvidenceCount;
         private int precisionFilteredCount;
         private int prunedFakeChainCount;
+        /** 源语义强制（Schema v3）滤除数：sourceRequired 规则的链源证据未命中 sourcePattern。 */
+        private int sourcePatternFilteredCount;
         /** TODO-194：可达性证明终局改写数（NOT_REACHABLE evidence-only，不进 AI 审计）。 */
         private int reachabilityProvenCount;
         /** G3+G5（2026-11-04）：测试源码/代码生成模板豁免数（不落漏洞单不进 AI 审计）。 */
         private int sourceExemptedCount;
         private int deduplicatedFindingCount;
+        /** TODO-249：同任务折叠的模式、计数与保留行索引（闸门未装配时为 off / 0 / 空索引）。 */
+        private SastSinkDedupGate.Mode sinkDedupMode;
+        private SastSinkDedupGate.Stats sinkDedupStats;
+        private SastSinkDedupGate.RetainedIndex sinkRetainedIndex =
+                SastSinkDedupGate.RetainedIndex.empty();
         private int failureCount;
         private int warningSamples;
         private int sampledFailureCount;

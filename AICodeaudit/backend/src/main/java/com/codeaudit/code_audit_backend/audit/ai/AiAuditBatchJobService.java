@@ -39,6 +39,15 @@ public class AiAuditBatchJobService {
     private final AiAuditLogService aiAuditLogService;
     private final AiChatSessionService aiChatSessionService;
 
+    /**
+     * 2026-12 暂停续跑：放弃续跑时把挂起行转人工复核 + 续跑清单兜底解析。
+     * required=false 保持既有测试构造零改动（暂停续跑路径未注入时明确报错）。
+     */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.codeaudit.code_audit_backend.repository.VulnerabilityAuditPathRepository auditPathRepository;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private VulnerabilityAuditPathService vulnerabilityAuditPathService;
+
     private final ConcurrentHashMap<Long, JobHitDefectAuditProgressReporter> activeReporters = new ConcurrentHashMap<>();
 
     /**
@@ -243,6 +252,111 @@ public class AiAuditBatchJobService {
         return startJobExecution(job, projectId, false, false, concurrency, null, defectIds, "auto-fallback");
     }
 
+    /**
+     * 2026-12 暂停续跑：续跑预算熔断挂起的批次（对齐巡检 EntryPatrolJob.resume 模型）——
+     * 派生新批次点名重派暂停清单（options_json 记 trigger=budget-resume + resumedFromJobId +
+     * pausedPathsOnly，编排器只重派挂起路径行，已审终态不重审）；原批次标记 resumedToJobId
+     * 防重复续跑。新批次预算窗口重新起算。
+     */
+    public BatchJobStartResult resumePausedJob(Long pausedJobId) {
+        AiAuditBatchJob paused = jobRepository.findById(pausedJobId)
+                .orElseThrow(() -> new IllegalArgumentException("job not found: " + pausedJobId));
+        if (paused.getStatus() != AiAuditBatchJob.JobStatus.paused) {
+            throw new IllegalStateException("JOB_NOT_PAUSED: " + paused.getStatus());
+        }
+        JSONObject opts = parseOptionsJson(paused);
+        if (opts.containsKey("resumedToJobId")) {
+            throw new IllegalStateException("JOB_ALREADY_RESUMED: " + opts.get("resumedToJobId"));
+        }
+        java.util.List<Long> pausedDefectIds = resolvePausedDefectIds(paused);
+        if (pausedDefectIds.isEmpty()) {
+            throw new IllegalStateException("JOB_NO_PAUSED_TARGETS: 暂停清单为空（可能已被单独重审）");
+        }
+        Integer concurrency = opts != null ? opts.getInteger("concurrency") : null;
+        BatchJobStartResult resumed = startJobExecution(
+                buildResumeJob(paused, pausedDefectIds, opts), paused.getProjectId(),
+                false, false, concurrency != null ? concurrency : 0, null,
+                pausedDefectIds, "budget-resume");
+        if (opts != null) {
+            opts.put("resumedToJobId", resumed.getJobId());
+            paused.setOptionsJson(opts.toJSONString());
+            jobRepository.save(paused);
+        }
+        log.info("[暂停续跑] 挂起批次 {} 续跑为新批次 {}（重派 {} 个缺陷）",
+                pausedJobId, resumed.getJobId(), pausedDefectIds.size());
+        return resumed;
+    }
+
+    /** 续跑派生批次行：继承项目与并发口径，options 显式记录续跑语义（编排器/前端可溯）。 */
+    private AiAuditBatchJob buildResumeJob(AiAuditBatchJob paused, java.util.List<Long> pausedDefectIds,
+                                           JSONObject opts) {
+        AiAuditBatchJob job = new AiAuditBatchJob();
+        job.setProjectId(paused.getProjectId());
+        job.setStatus(AiAuditBatchJob.JobStatus.pending);
+        JSONObject resumeOpts = new JSONObject();
+        resumeOpts.put("skipAudited", false);
+        resumeOpts.put("force", false);
+        resumeOpts.put("concurrency", opts != null && opts.getInteger("concurrency") != null
+                ? opts.getInteger("concurrency") : 0);
+        resumeOpts.put("trigger", "budget-resume");
+        resumeOpts.put("resumedFromJobId", paused.getId());
+        resumeOpts.put("pausedPathsOnly", true);
+        resumeOpts.put("defectIds", new com.alibaba.fastjson2.JSONArray(pausedDefectIds).toString());
+        job.setOptionsJson(resumeOpts.toJSONString());
+        return jobRepository.save(job);
+    }
+
+    /**
+     * 暂停清单解析：优先 resultSummary.pausedDefectIds（挂起收批时持久化）；
+     * 缺席（异常路径/历史行）时兜底扫项目内全部活动挂起路径行所属缺陷。
+     */
+    private java.util.List<Long> resolvePausedDefectIds(AiAuditBatchJob paused) {
+        if (paused.getResultSummary() != null && !paused.getResultSummary().trim().isEmpty()) {
+            try {
+                JSONObject summary = JSONObject.parseObject(paused.getResultSummary());
+                com.alibaba.fastjson2.JSONArray ids = summary != null
+                        ? summary.getJSONArray("pausedDefectIds") : null;
+                if (ids != null && !ids.isEmpty()) {
+                    java.util.List<Long> defectIds = new java.util.ArrayList<Long>(ids.size());
+                    for (Object id : ids) {
+                        if (id instanceof Number) {
+                            defectIds.add(Long.valueOf(((Number) id).longValue()));
+                        }
+                    }
+                    if (!defectIds.isEmpty()) {
+                        return defectIds;
+                    }
+                }
+            } catch (Exception e) {
+                log.warn("暂停清单解析失败 jobId={}：{}", paused.getId(), e.getMessage());
+            }
+        }
+        if (auditPathRepository == null) {
+            return java.util.Collections.emptyList();
+        }
+        java.util.Set<Long> defectIds = new java.util.LinkedHashSet<Long>();
+        for (com.codeaudit.code_audit_backend.model.VulnerabilityAuditPath path
+                : auditPathRepository.findByProjectIdAndActiveTrue(paused.getProjectId())) {
+            if (path != null && VulnerabilityAuditPathService.STATUS_PAUSED.equals(path.getStatus())
+                    && path.getVulnerabilityId() != null) {
+                defectIds.add(path.getVulnerabilityId());
+            }
+        }
+        return new java.util.ArrayList<>(defectIds);
+    }
+
+    private static JSONObject parseOptionsJson(AiAuditBatchJob job) {
+        if (job.getOptionsJson() == null || job.getOptionsJson().trim().isEmpty()) {
+            return new JSONObject();
+        }
+        try {
+            JSONObject opts = JSONObject.parseObject(job.getOptionsJson());
+            return opts != null ? opts : new JSONObject();
+        } catch (Exception e) {
+            return new JSONObject();
+        }
+    }
+
     /** 统一的批次执行段：审计日志、动态会话、进度上报器、异步派发与结果返回。 */
     private BatchJobStartResult startJobExecution(AiAuditBatchJob job, Long projectId, boolean skipAudited,
                                                   boolean force, int concurrency,
@@ -298,6 +412,8 @@ public class AiAuditBatchJobService {
                 .concurrency(concurrency)
                 .reviewReasonCodes(reviewReasonCodes != null ? reviewReasonCodes : java.util.Collections.emptySet())
                 .defectIds(defectIds != null ? defectIds : java.util.Collections.emptyList())
+                // 2026-12 暂停续跑：budget-resume 派生批次只重派挂起路径行
+                .pausedPathsOnly("budget-resume".equals(trigger))
                 .cancelFlag(cancelled)
                 .build();
 
@@ -332,6 +448,26 @@ public class AiAuditBatchJobService {
         m.put("errorMessage", job.getErrorMessage());
         m.put("resultSummary", job.getResultSummary());
         m.put("updatedAt", job.getUpdatedAt());
+        // 2026-12 暂停续跑：paused 批次透出挂起明细与续跑去向（前端徽标/续跑按钮数据源）
+        if (job.getStatus() == AiAuditBatchJob.JobStatus.paused) {
+            JSONObject summary;
+            try {
+                summary = job.getResultSummary() != null && !job.getResultSummary().trim().isEmpty()
+                        ? JSONObject.parseObject(job.getResultSummary()) : new JSONObject();
+            } catch (Exception e) {
+                summary = new JSONObject();
+            }
+            m.put("pausedCount", summary != null ? summary.getInteger("pausedCount") : null);
+            m.put("budgetMaxTokens", summary != null ? summary.getLong("budgetMaxTokens") : null);
+            m.put("budgetUsedTokens", summary != null ? summary.getLong("budgetUsedTokens") : null);
+        }
+        JSONObject opts = parseOptionsJson(job);
+        if (opts != null && opts.containsKey("resumedToJobId")) {
+            m.put("resumedToJobId", opts.get("resumedToJobId"));
+        }
+        if (opts != null && opts.containsKey("resumedFromJobId")) {
+            m.put("resumedFromJobId", opts.get("resumedFromJobId"));
+        }
         return m;
     }
 
@@ -339,7 +475,16 @@ public class AiAuditBatchJobService {
         AiAuditBatchJob job = jobRepository.findById(jobId).orElse(null);
         jobRepository.findById(jobId).ifPresent(j -> {
             j.setCancelRequested(true);
+            // 2026-12 暂停续跑：取消暂停批次 = 放弃续跑——挂起行显式转人工复核
+            // （BUDGET_EXCEEDED 桶），不留 paused 悬死；执行中批次仍走原取消路径
+            boolean abandonedPause = j.getStatus() == AiAuditBatchJob.JobStatus.paused;
+            if (abandonedPause) {
+                j.setStatus(AiAuditBatchJob.JobStatus.cancelled);
+            }
             jobRepository.save(j);
+            if (abandonedPause) {
+                abandonPausedRows(j);
+            }
         });
         JobHitDefectAuditProgressReporter reporter = activeReporters.get(jobId);
         if (reporter != null) {
@@ -353,13 +498,32 @@ public class AiAuditBatchJobService {
                 .scene("defect_audit"));
     }
 
+    /** 放弃续跑出口：挂起路径行转人工复核终态并聚合（无执行线程，服务层直接驱动）。 */
+    private void abandonPausedRows(AiAuditBatchJob pausedJob) {
+        if (vulnerabilityAuditPathService == null) {
+            log.warn("放弃续跑转人工失败：路径服务未注入 jobId={}", pausedJob.getId());
+            return;
+        }
+        java.util.List<Long> pausedDefectIds = resolvePausedDefectIds(pausedJob);
+        if (pausedDefectIds.isEmpty()) {
+            return;
+        }
+        int flipped = vulnerabilityAuditPathService.finalizePausedAsNeedsReview(
+                pausedDefectIds, BatchBudgetBreaker.TRIP_CODE,
+                "已放弃续跑，预算熔断挂起的未审目标转人工复核", null);
+        log.info("[放弃续跑] jobId={} 挂起转人工 {} 行（{} 个缺陷）",
+                pausedJob.getId(), flipped, pausedDefectIds.size());
+    }
+
     public void subscribeProgress(Long jobId, SseEmitter emitter, AtomicBoolean cancelled) throws Exception {
         AiAuditBatchJob job = jobRepository.findById(jobId)
                 .orElseThrow(() -> new IllegalArgumentException("job not found: " + jobId));
 
         if (job.getStatus() == AiAuditBatchJob.JobStatus.success
                 || job.getStatus() == AiAuditBatchJob.JobStatus.failed
-                || job.getStatus() == AiAuditBatchJob.JobStatus.cancelled) {
+                || job.getStatus() == AiAuditBatchJob.JobStatus.cancelled
+                // 2026-12 暂停续跑：paused 无执行线程，订阅直接回快照收口
+                || job.getStatus() == AiAuditBatchJob.JobStatus.paused) {
             Map<String, Object> snapshot = getJobStatus(jobId);
             emitter.send(SseEmitter.event().name("job_snapshot").data(snapshot));
             if (job.getResultSummary() != null) {
@@ -464,7 +628,8 @@ public class AiAuditBatchJobService {
         return jobRepository.findById(jobId)
                 .map(j -> j.getStatus() == AiAuditBatchJob.JobStatus.success
                         || j.getStatus() == AiAuditBatchJob.JobStatus.failed
-                        || j.getStatus() == AiAuditBatchJob.JobStatus.cancelled)
+                        || j.getStatus() == AiAuditBatchJob.JobStatus.cancelled
+                        || j.getStatus() == AiAuditBatchJob.JobStatus.paused)
                 .orElse(true);
     }
 }

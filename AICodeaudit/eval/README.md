@@ -307,3 +307,87 @@ APISIX「12 入口全 reject」归因牵出**四个平台缺陷**，全部修复
 **平台缺陷 #8（已修复部署）**：初判"流式闩锁停滞"，深挖后修正定性——**turn 帽（300s）× maxTurns × 补跑轮在合法路径叠加**，job92 单批次数小时；两处 join 点（主轮/补跑轮）`future.get()` **无界**，慢入口合法堵死唯一执行器线程（线程转储中 agent-turn-guard 的长 elapsed 是线程池复用年龄，非单次等待）。修复：**批次级墙钟**——`entry-timeout-seconds`（默认 1800s/入口）× ceil(入口数/并发) 为批 deadline，`joinWithDeadline` 有界 join + 超时 `cancel(true)` 中断（入口任务经既有异常通道落 failed/review 行后自然收尾，数据不丢）。测试 `EntryPatrolBatchDeadlineTest` 4/4 + 巡检包全绿；部署后恢复器实战：重启时 running→failed、11 pending 自动重入队，dev2 shiro-r2 巡检重发（job105）。
 
 **队列状态**：eval1 12 侧巡检消化中（**已有批次墙钟保护**）；跑完后全量轨终评一条命令（上文）。
+
+
+## 审计 PI 路径：跨轮会话记忆 + run 级断点续跑接线（2026-12-16，未实测）
+
+**本节没有基准数字。** 这是两处「接线」改动（机制早已实现、全仓库没有调用方），不是针对失败样本的能力修复；按项目技能 `agent-engineer` 的收尾规矩，部署配置默认打开的改动必须在这里登记。要不要保留默认开，看下面「怎么判好坏」跑出来的数。
+
+| # | 断点 | 改动（只动运行时，编排器零改动） | 开关 |
+|---|---|---|---|
+| 1 | 审计 PI 路径的后续轮（FULL_ONCE 补码轮 / SEGMENTED 后续批次）每轮新建循环，只收到增量短消息，看不到同会话的调用链载体与历史答案 | `NativeAgentRuntime` 以会话历史为种子；`AuditHistorySeed` 剔除编排器刚落库的当前轮副本；上下文链断裂快速失败 `AUDIT_CONTEXT_INCOMPLETE` | `ai.audit.agent-history-seed-enabled` |
+| 2 | run 级断点续跑没有触发点，`rebuildSeedMessages` 无生产调用方 | `NativeAgentRuntime.runViaAgentGraph`：末轮失败 / 空响应 / 首次调用即失败且失败分类可续时，从本 run 对话留痕重建种子、同 runId 续写一次（整 run 至多恢复一次；只拿剩余墙钟；失败段 token 并入记账） | `ai.audit.run-resume-enabled`（同时管就地恢复）；参数 `ai.audit.run-resume-seed-max-messages=60` |
+
+- 验证到哪一步：单元测试 `NativeAgentRuntimeHistorySeedTest` 7 例、`NativeAgentRuntimeRunResumeTest` 14 例、`AgentGraphRunnerSeedBoundaryTest` 13 例、`AuditHistorySeedTest` 8 例、`AuditRunResumeTest` 15 例、`AgentConversationLogServiceTest` 11 例全绿；`backend` 模块全量 4531 例 0 失败（2 例 error 是本机没有 MySQL 的 `CodeAuditBackendApplicationTests` / `TestDataFlowNeo4j`，与本次无关）。**没在平台里实跑过，以下全部未实测。**
+- 基准：未跑。
+- P / R / F1：未实测。
+- 每个缺陷的 token 与耗时：未实测。可预期的方向是**后续轮每轮输入上升**（每轮多带首条载体与最近历史）。
+
+**怎么判好坏**（上线后先看这几个数；连接方式见项目技能 `manual-review-analysis` 第一步）：
+
+| 要看的数 | 从哪取 | 到多少算好 |
+|---|---|---|
+| 后续轮的复核率，按原因分桶 | `project_findings.review_reason_code`；只看同一缺陷的第 2 轮及以后，对比改动前后同口径批次 | `MODEL_UNCERTAIN` / `EVIDENCE_GAP` 占比下降，同时人工否决率不升 |
+| 后续轮首轮输入 token | `agent_conversation_log` 里该 run 第一条 `role='assistant'` 行的 `prompt_tokens` | 上升是预期的；先看每个缺陷总 token 的涨幅分布，再定上限 |
+| 续跑触发次数与救回数 | `agent_execution_events`：`event_type='RUN_END'` 且 `payload_json` 带 `"resumed":true` 的 run；同一条的 `status` 是 SUCCESS 即救回 | 没有基线，先收集两周 |
+| 就地恢复触发次数 | 同上，`payload_json` 带 `recoveryAttempts` | 同上 |
+
+```sql
+-- 续跑：按天统计触发数与救回数
+SELECT DATE(created_at) AS day,
+       COUNT(*) AS resumed_runs,
+       SUM(CASE WHEN status = 'SUCCESS' THEN 1 ELSE 0 END) AS rescued
+FROM agent_execution_events
+WHERE event_type = 'RUN_END' AND payload_json LIKE '%"resumed":true%'
+GROUP BY DATE(created_at) ORDER BY day;
+```
+
+**已知前提**：`SkillEngineInvoker.completeTurnWithRetry` 只对限流与瞬态流错误退避重试；5xx、空响应、超时、连接类错误第一次就回到循环内核。续跑救的是后一类，和既有重试档不重叠。
+
+**代价与撤回**：最坏情况单个 run 的模型调用数翻倍（失败段 + 续跑段各一份轮次预算，受剩余墙钟约束）。`ai.audit.agent-history-seed-enabled=false`、`ai.audit.run-resume-enabled=false` 即回到改动前行为；代码默认值本来就是 false。
+
+**隔离栈对照实测（2026-12-16，命中缺陷复核轨；配方见项目技能 `agent-engineer` 的 `references/evals.md`）**：
+
+- 范围：这条轨没有带标签的基准（深链、authz 制品在今天的规则下扫不出候选），改用主平台审过的真实项目当制品，按缺陷签名裁小样本。评测镜像取自当天工作区；模型 glm-5.3，模型配置与主平台同一份。
+- 开关全开 vs 全关（「权限越权基准-Java33」的前 8 个缺陷，各起新项目）：两遍都 8/8 落库，逐例结论 8/8 一致（6 存在 / 2 不是）；每目标模型调用 4.75 vs 6.75，每目标 token 10.3 万 vs 15.1 万。这 8 例全是单轮会话，差异是轮间波动，不归开关。
+- 就地恢复 / 跨 run 续跑：三遍合计 19 个 run，`RUN_END` 带恢复标记的 1 个（#62 的一个缺陷：第 10 轮模型调用撞上单轮 300 秒墙钟超时，恢复指令后第 11 轮给出结论，run 成功收束；这一轮合计 25 万 token）；其余 18 个没有触发。
+- 历史种子：19 个会话全是单轮，其中 3 个缺陷在主平台 12 月 10–15 日曾审成 2–4 轮。开关没有触发，**后续轮输入上升多少仍没有实测数**。离线估算：主库近 60 天多轮会话占 12.7%（279 / 2199），种子中位数 3.2 万字符，是末轮正文的 20 倍。
+- 花费：合计约 428 万 token。有效三遍约 251 万；另有 ShenYu 一遍每个目标 25–50 万 token，跑了 10 个会话（7 个目标审完）后取消，约 177 万。
+- 顺带发现两处，未改：① 混语言制品一次扫描落两个成功任务时（INTERNAL + GO_DEEP），复核批次只认后结束那个任务的行，另一个任务的行不可见，批次 0 个目标；② `run_e2e.py` 建的项目把 `fileUuid` 的扩展名去掉了，污点追踪按它开 zip 会报文件不存在，扫描出 0 个候选——主库里有 16 个 Java 项目是这种存法。
+
+
+## 入口巡检：Service 预加载查找修复前后对比（2026-12-16）
+
+- 改动：`EntryPatrolOrchestrator.findServiceFile` 文件名匹配改为忽略大小写（`isClassFileNamed`），并优先取入口同目录的同名类、歧义时不注入。修复前从入口源码抓到的是字段名（`batchOrderService`），归档里的文件名是类名（`BatchOrderServiceImpl.java`），区分大小写永远对不上，预加载段恒为空——上文第 4 轮「加上它之后分数没变」的原因（2026-10-31 上线到本次修复前，深链 Java 16 例的入口文件 0 命中）。命中与否现在写一条 debug 日志（容器 `/app/logs/audit.log` 搜 `Service 预加载：入口调用类=`）。单元测试 `EntryPatrolServicePreloadTest` 8 例。
+- 基准：deep-chain-benchmark v3 的 Java 16 例（12 漏洞 + 4 safe）打成一个制品，17 个巡检单元；两套临时隔离栈（各带独立库，产品默认开关，深审按配置文件默认开；模型 glm-4.5 @ GLM coding plan 端点）。两臂同一工作区构建，只差这一处修复。每臂对同一制品重复巡检 3 轮，两臂交替；最终构建（目录优先）另在候选栈确认 1 轮。
+- 机制核实（实跑）：候选 3 轮 × 14 个带 Service 调用的单元全部命中（日志 42 条、空命中 0 条）；3 个控制面单元（SecurityConfig / RoleFilter / ApiGuardInterceptor）不调 Service，不触发。
+- P / R / F1（评分器，文件级，只计第 1 轮的 finding）：基线 P=0.83 R=0.83 F1=0.83（tp10 fp2 fn2 tn2）→ 候选 P=0.75 R=1.00 F1=0.86（tp12 fp4 fn0 tn0）。**这组数不可用**：文件级口径在本基准上两个方向都失真，见备注第 1 条。
+- 入口级（逐例结论，每臂 36 个漏洞样例 + 12 个 safe 样例）：漏洞确认 31/36 → 34/36（逐轮 10 / 11 / 10 → 11 / 12 / 11，最终构建确认轮 12 / 12）；safe 正确否定 6/12 → 8/12（确认轮 3 / 4）；safe 误确认 4/12 → 3/12（确认轮 1 / 4）。dubbo-role-guard 两臂每轮都误确认。
+- 每个入口的 token 与耗时：每轮 63.1 / 64.7 / 63.5 万 → 61.5 / 55.4 / 58.2 万 token（均值 −8.5%，确认轮 54.3 万）；单入口均耗时 50 / 57 / 62s → 70 / 58 / 62s（确认轮 51s），两臂各自的轮间波动就有 ±10s，看不出稳定差别。
+- 归因变化：差额全落在轮间翻动的样例上——基线有 5 例、候选有 2 例只在一轮里落到 review（结论 schema 未收束 / 论证过短被守门拦下 / 模型自请复核），换一轮就回来。候选多出的 3 例来自 dubbo-internal-trust、login-verify（基线各漏一轮，候选三轮全中）和 address-update、invoice-view（候选三轮全中），同时 massdata-export 候选漏一轮。配对三轮都是 +1，但样本量不足以判定召回率有变化；这次能确认的只有「机制生效、token 略降」。
+- 备注：
+  1. **关联层幻影行（既有缺陷，不是本次修复带来的）**：模型论证时常点名 safe 样例作正面对照（「同库对照组 BillViewChain/BillQueryService.java:23 实现 owner 比对，本链缺失」），`persistSecondaryRefs` 把 `risk_evidence` 里出现的每个文件名各拆一条「入口巡检(关联层)」finding，被当作安全典范的文件上因此挂了漏洞行。3 轮里基线 5 处、候选 6 处，两臂都有。再叠加评分器按文件基名匹配（`PaymentService.java` 同时属于 price-override 和 payment-server-side），文件级分数两头失真：候选第 1 轮的 4 个「safe 误报」里 3 个是这样来的，而它入口级漏掉的 price-override 反而被同一条幻影行记成命中。下一轮靶点：`persistSecondaryRefs` 只拆属于缺陷链的文件（`defect_components[].code_ref` / `evidence_refs[].ref` 点到的），不按论证文字里出现的文件名拆。——已修，见下一节（实际只认组件，没有认 `evidence_refs`）。
+  2. **同名类认错目录（本次一并修）**：只按基名取归档里第一个匹配，safe 样例 `PaymentServerSideChain/PaymentController` 被预读成漏洞孪生样例的 `PriceOverrideChain/PaymentService.java`（3 轮 × 2 个入口）。提示词让模型「无需再读」，注错源码会误导审计。目录优先的最终构建在确认轮里两个入口各归各目录。
+  3. 历史成绩不可比：10 月的 0.86 / 1.00 / 0.92 是当时的代码与配置；今天的同口径基线（产品默认开关、glm-4.5）入口级是每轮 10–11 / 12。
+  4. 同一制品重复巡检不是独立样本：后几轮会带上前几轮的巡检记忆，两臂同等受影响。
+  5. 花费：7 个巡检 job 合计约 442 万 token（基线 3 轮 199 万，候选 3 轮 189 万 + 确认轮 54 万），全部走 GLM coding plan 端点；上传扫描不调模型。
+  6. 顺带发现：`package-benchmark-artifacts.py --suite deep-chain` 在 python 语言上报 `KeyError: 'python'`（`lang_file` 缺这一项），前四种语言的制品在此之前已生成；未改。
+
+
+## 入口巡检：关联层行只按缺陷组件拆（2026-12-16，未跑真基准）
+
+- 改动：`EntryPatrolOrchestrator.persistSecondaryRefs` 的取数来源从 `risk_evidence` 论证文字改为缺陷组件 `defect_components[].code_ref`（纯函数 `chainFileHints`：取 code_ref 的文件部分，按文件基名去重保序，排除入口自身）。其余不变：至多 3 条、归档里读不到就丢弃、主行语义与指纹不变、标题前缀「入口巡检(关联层)」。不认 `evidence_refs`：`code_ref` 证据同样会引用「实现正确（非漏洞点）」的文件。
+- 测试：先加会失败的用例再改（修复前 5 例全红），改完补一条走 `patrolBatch` 的全流程用例，`EntryPatrolSecondaryHintsTest` 6 例全绿；`EntryPatrolRootCauseMergeTest` 的落库条数断言按新行为更新（组件点到的 `TokenKit.java` 现在落关联行）。巡检回归 288 例通过。
+- 基准：**没有重跑真基准**。这次改动是模型结论落库前的确定性后处理，不碰提示词、循环和守门，花钱的重跑没有获批。验证用主平台真实数据离线回放。
+- 回放口径（主平台只读导出，2026-12-16）：台账巡检行按「项目 + 方法」对确认结果，文件与某个结果的入口文件相同记主行，否则记关联层行；一条关联层行算「仍产生」，当且仅当同项目同方法、入口文件不同的现存确认结果里，有一条的前 3 个组件文件含它。存在性校验离线做不了，新旧条数都是上限。
+- 回放结果：台账巡检行 1389 = 主行 1055 + 关联层行 271 + 对不上确认结果 63。关联层行 271 → 新规则仍产生 194，不再产生 77。全部确认结果 1636 行（53 个项目，1042 个「项目 + 文件 + 方法」组）：旧规则每行 0.80 条关联行 → 新规则 1.62 条；旧规则提示的文件有 61.6%（807 / 1311）出现在组件里。
+- 不再产生的 77 条是什么（逐条读论证片段人工分类，单读者，没对照源码）：
+  1. 38 条落在正确的控制、对照范例或与本链无关的文件上——这次要去掉的。`CartMapper.java` 占 5 条，论证原文是「属主逐对象校验成立」；`UserService.java` 是「对照组存在 BCrypt 正确做法」。
+  2. 13 条落在本身逻辑正确、只是被上游伪造身份击穿的控制上（`BankCardService.java:L48` 的属主校验以被伪造的 uid 为基准），或承载可控字段的载荷类（`TokenPayload.java`）。
+  3. 14 条是真缺陷位置，模型只在论证里点名、没列进组件——`AddressMapper.java:L34-36`、`DigestKit.java:L15-23`、`SecurityConfig.java:L18-21`、`User.java` 的 password 无 `@JsonIgnore`。这是代价。
+  4. 12 条判不了：台账行来自更早的批次，现存结果里没有点名该文件的论证。
+- 取舍：选组件的理由是提示词本来就要求模型逐项列出缺陷构成，漏列该在模型遵守度上修；按论证文字拆分不清「点名缺陷位置」和「点名正确做法」。下一轮靶点：让模型把论证里点名的缺陷位置都列进 `defect_components`（提示词只约束输出格式和完整性，不得带倾向性用语）。
+- 备注：
+  1. 存量不会自己消失：主平台上已有的这 77 条要等对应项目重扫才会重写。回放只读，没动主平台数据。
+  2. 评分器仍按文件基名匹配、仍分不清主行和关联层行。深链 Java 的文件级分数在这一处修好之后也还不能直接用，要比就比入口级。
+  3. 修复后的构建没有在平台上实跑过。

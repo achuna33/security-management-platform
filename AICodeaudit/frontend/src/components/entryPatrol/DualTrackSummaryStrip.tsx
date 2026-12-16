@@ -3,6 +3,7 @@ import { Button, Tag, Typography } from 'antd';
 import { ArrowRightOutlined } from '@ant-design/icons';
 import { get } from '../../utils/api';
 import { getPatrolJobs } from './api';
+import { patrolJobStatusLabel } from './patrolJobStatus';
 import type { PatrolJobBrief } from './types';
 
 /**
@@ -136,7 +137,7 @@ const DualTrackSummaryStrip: React.FC<Props> = ({ projectId, onLaunchBatchAudit,
               t2.confirmedCount != null ? `确认 ${t2.confirmedCount}` : null,
               t2.reviewCount != null ? `需人工复核 ${t2.reviewCount}` : null,
               t2.rejectedCount != null ? `控制完备 ${t2.rejectedCount}` : null,
-              `批次 #${t2.jobId}${t2.status ? ` · ${t2.status}` : ''}`,
+              `批次 #${t2.jobId}${t2.status ? ` · ${patrolJobStatusLabel(t2.status)}` : ''}`,
             ].filter(Boolean).join(' · ')
             : '尚未发起'}
         </Typography.Text>
@@ -148,7 +149,7 @@ const DualTrackSummaryStrip: React.FC<Props> = ({ projectId, onLaunchBatchAudit,
             style={{ padding: 0, fontSize: 12 }}
             onClick={onViewReviewList}
           >
-            处理复核 <ArrowRightOutlined />
+            去复核 <ArrowRightOutlined />
           </Button>
         )}
       </div>
@@ -171,7 +172,7 @@ const DualTrackSummaryStrip: React.FC<Props> = ({ projectId, onLaunchBatchAudit,
                 key={`${b.kind}-${b.jobId}`}
                 role="button"
                 tabIndex={0}
-                title={`${label} · ${b.status ?? ''}——点击切换到该批次会话`}
+                title={`${label} · ${patrolJobStatusLabel(b.status)}——点击切换到该批次会话`}
                 onClick={() => onSelectSession?.(scene)}
                 onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') onSelectSession?.(scene); }}
                 style={{
@@ -180,7 +181,7 @@ const DualTrackSummaryStrip: React.FC<Props> = ({ projectId, onLaunchBatchAudit,
                   color: tone, userSelect: 'none',
                 }}
               >
-                {label} {b.status === 'success' ? '✓' : (b.status ?? '')}
+                {label} {b.status === 'success' ? '✓' : patrolJobStatusLabel(b.status)}
               </span>
             );
           })}

@@ -14,7 +14,7 @@
 > - **W0 止血包 [完成]**：NPE 判空前移；`AgentCancelledException` 取消穿透（编排器两处 run 调用点接球转 `failed(AUDIT_CANCELLED)`）；`ClipMode.HEAD_TAIL` 技能契约文档保头尾；chat 白名单改 `toolNames()` 单源（grep 行截断经核实本已带标记未改）。
 > - **W1 场景策略 [完成，轮预算默认未调]**：`PiScenePolicy` 完整化 + `forInspection` + `scene.audit.*` 配置族（零漂移）+ `turnBudgetExhausted` seam；审计轮预算 2→6 按纪律留待对拍。
 > - **W2 上下文账本 [完成，默认关]**：Ledger（估算+权威回填校准）/Compactor（载体保护+协议安全边界）/Governor 四链路接线（audit/chat/shadow-quiet/巡检）；RAG query 头尾各 600 修复。
-> - **W3 失败分类与续跑 [完成]**：六类矩阵；`TIMEOUT_PARTIAL` 端到端并**连带修复存量 bug**（编排器超时码 `"timeout"` vs 运行时 `"TIMEOUT"` 大小写不匹配，「超时有部分答案」放行从未生效）；就地恢复（默认关）+跨 run 种子机制（`seedMessages`/`rebuildSeedMessages`，编排器触发为后续项）；孤儿批次 skipAudited 自动续跑（默认关）；SSE 终态闭锁去自旋；派发 64 分片。**偏差**：异步退避未做（需调用链异步化，风险不成比例）。
+> - **W3 失败分类与续跑 [完成]**：六类矩阵；`TIMEOUT_PARTIAL` 端到端并**连带修复存量 bug**（编排器超时码 `"timeout"` vs 运行时 `"TIMEOUT"` 大小写不匹配，「超时有部分答案」放行从未生效）；就地恢复 + 跨 run 断点续跑（同开关 `ai.audit.run-resume-enabled`：种子机制 `seedMessages`/`rebuildSeedMessages` 原已就绪，**2026-12-16 触发点接线**于 `NativeAgentRuntime.runViaAgentGraph` 运行时侧——整 run 至多恢复一次，同 runId 续写而非 `-r2`，详见 §W3 实施记录）；孤儿批次 skipAudited 自动续跑（默认关）；SSE 终态闭锁去自旋；派发 64 分片。**偏差**：异步退避未做（需调用链异步化，风险不成比例）。
 > - **W4 模型层韧性 [部分]**：流池有界化（`max(8,2×CPU)`+队列 256+CallerRuns）；影子采样 `ShadowSampleGate`（确定性哈希+60s 花费窗，rate=1.0 零漂移）。**fallback 链降范围**：核实 `AiProviderEntry` 无默认模型字段、每用途单绑定——「换端点用哪个模型」缺数据支撑，需产品决策后另列。
 > - **W5 [未开工]**：前置 TODO-162（replay 夹具）未就绪；W0–W4 已全部落在收敛后保留侧。
 > - **验证**：backend 全量 `mvn -pl backend -am test`（三模块 reactor）= 2468 tests / 0 fail / 0 error / 1 skip，BUILD SUCCESS（JDK 8）；新增 5 测试类 35 例；feature-flags.md 登记 9 键。
@@ -187,6 +187,7 @@ W0 止血包（立即，无依赖）
    | CONTEXT_OVERFLOW | W2 账本产出 | 压缩后重试 1 次，仍溢出转人工复核 |
 
 2. **run 级断点续跑**（`ai.audit.run-resume-enabled`，默认 false）：利用既有资产——`AgentConversationLogService` 已逐轮逐消息落库（含 runId 分组）、`AgentGraphRunner.run(seedMessages)` 已有种子参数。失败 run 落 `resumable` 标记后，恢复 = 从 conversation log 重建 seedMessages 重开 run（续 runId 加 `-r2` 后缀），`ContextBudgetLedger` 跨恢复累计（防无限续跑：续跑次数上限 1），Pi 侧 findings checkpoint 合并去重已有、不重复落库。**不新增表**（conversation log 即 checkpoint）；只加恢复入口与幂等守卫。
+   > **实施记录（2026-12-16，触发点接线）**：触发点下沉到运行时 `NativeAgentRuntime.runViaAgentGraph`（编排器零改动），不需要独立的 `resumable` 落库标记——失败 outcome 在进程内直接判定。与本节设计稿的三处差异：①续跑**沿用同一 runId**（不加 `-r2`）：前端时间线/消息日志按 runId 跟随，续跑段轮号经 `AgentGraphRunner.turnOffset` 接着失败段往下编；②恢复预算是「整 run 至多一次」——就地恢复（`recoveryAttempts>0`）已用则不再续跑，续跑 run 自身关闭就地恢复；③墙钟不翻倍：续跑只拿原预算的剩余部分，不足一个单轮帽则放弃。只救 PROVIDER_FATAL / UNKNOWN_FATAL 且错误文本不含鉴权/计费/模型不存在类确定性失败；墙钟超时、上下文溢出、超时半截答案不续（后者已由 TIMEOUT_PARTIAL 通道落「需人工复核」）。种子 = 本轮会话历史种子 + 本 run 留痕（`rebuildSeedMessages(defectId, runId, max)` 指定 runId；`AuditRunResume.closeDanglingToolGroups` 修剪未闭合的工具调用组防 Provider 400；种子内 tool 回执回放证据台账）。
 3. **批任务重启续跑**（`ai.audit.batch-resume-on-startup`，默认 false）：`AiAuditBatchJobStartupRecovery` 从「标 failed」改为「以 `skipAudited=true` 自动重新入队」（语义已有，`PostScanAutoAiAuditListener.java:91`），job 记录 `resumedFromJobId` 链；用户显式取消的 job 不自动续。
 4. **派发分片**：`auditBatch` 的全量 future 构建改为按 64 一组分批构建-join-下一批（semaphore 并发语义不变），千级 finding 不再同时驻留千级 future。
 5. **SSE 去自旋**：`subscribeProgress` 的 `Thread.sleep(1500)` 循环改为 jobReporter 终态回调 `emitter.complete()` + 共享 `ScheduledThreadPoolExecutor` 超时看护（SseEmitter 本身异步，不应占线程自旋）；保留一个低频（10s）兜底查库以防回调丢失。

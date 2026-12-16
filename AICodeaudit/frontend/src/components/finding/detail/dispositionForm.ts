@@ -66,23 +66,25 @@ export const dispositionFormConfig = (kind: DispositionKind, snapshot = false): 
     case 'false_positive':
       return withSnapshot({
         ...base,
-        title: '标记为误报',
+        // 与工作队列弹窗同动作同名（queue/DispositionModal 的 TITLES.false_positive）
+        title: '标为误报',
         resultText: snapshot ? '快照行状态 → 误报' : '处理状态 → 误报',
         remarkRequired: true,
         remarkLabel: '理由',
         remarkPlaceholder: '写明可核对的依据，例如污点在哪一跳被净化、入口为何不可达',
         reasonPreset: true,
         warning: FALSE_POSITIVE_INPUT_SOURCE_HINT,
-        okText: '标记为误报',
+        okText: '标为误报',
       });
     case 'ignored':
       return {
         ...base,
-        title: '忽略',
+        // 「标为已忽略」点出结果状态，与工作队列弹窗同名；不再只写「忽略」
+        title: '标为已忽略',
         resultText: '处理状态 → 已忽略',
         needExpiry: 'optional',
         warning: '「已忽略」适用于低优先或暂不处理；到期后可重新进入待处理。',
-        okText: '忽略',
+        okText: '标为已忽略',
       };
     case 'risk_accept':
       return {

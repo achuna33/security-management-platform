@@ -32,7 +32,9 @@ interface PreScanState {
   error?: string | null;
 }
 
-const isTerminal = (s?: string | null) => s === 'success' || s === 'failed' || s === 'cancelled';
+// 2026-12 暂停续跑：paused 同为非执行态（挂起批次不占用「进行中」互斥提示）
+const isTerminal = (s?: string | null) =>
+  s === 'success' || s === 'failed' || s === 'cancelled' || s === 'paused';
 
 export interface BatchExecutionPanelProps {
   open: boolean;
@@ -291,7 +293,7 @@ const BatchExecutionPanel: React.FC<BatchExecutionPanelProps> = ({
             disabled={launching}
             onChange={(e) => setAlsoPatrol(e.target.checked)}
           >
-            同时发起「入口巡检」（TODO-191 双轨道）
+            同时发起入口巡检
           </Checkbox>
           <Text type="secondary" style={{ fontSize: 12, display: 'block', marginLeft: 24 }}>
             Agent 以入口清单为单元自主发现权限绕过/越权/逻辑类漏洞；发现与 SAST 命中自动合并

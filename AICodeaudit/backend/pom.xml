@@ -114,6 +114,12 @@
 			<artifactId>sevenzipjbinding-all-platforms</artifactId>
 			<version>16.02-2.01</version>
 		</dependency>
+		<!-- SVN 拉取支持（SVNKit 纯 Java；http(s):// 与 svn:// 协议） -->
+		<dependency>
+			<groupId>org.tmatesoft.svnkit</groupId>
+			<artifactId>svnkit</artifactId>
+			<version>1.10.11</version>
+		</dependency>
 		<dependency>
 			<groupId>org.apache.poi</groupId>
 			<artifactId>poi-ooxml</artifactId>

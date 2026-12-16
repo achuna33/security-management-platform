@@ -17,9 +17,9 @@
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Alert, Button, Descriptions, Progress, Space, Spin, Tag, Typography, message as antdMessage,
+  Alert, Button, Descriptions, Modal, Progress, Space, Spin, Tag, Typography, message as antdMessage,
 } from 'antd';
-import { StopOutlined, ThunderboltOutlined } from '@ant-design/icons';
+import { CaretRightOutlined, StopOutlined, ThunderboltOutlined } from '@ant-design/icons';
 import { createAuthEventSource, get, post } from '../utils/api';
 import { buildAiAuditTokens } from '../themes/aiAuditStyles';
 import { useThemeTokens } from '../hooks/useThemeTokens';
@@ -43,6 +43,12 @@ interface JobStatusInfo {
   failedCount?: number;
   cancelRequested?: boolean;
   errorMessage?: string | null;
+  /** 2026-12 暂停续跑：paused 批次的挂起明细与续跑去向 */
+  pausedCount?: number | null;
+  budgetMaxTokens?: number | null;
+  budgetUsedTokens?: number | null;
+  resumedToJobId?: number | null;
+  resumedFromJobId?: number | null;
 }
 
 type ToolTraceEntry = {
@@ -54,7 +60,7 @@ type ToolTraceEntry = {
   error?: string;
 };
 
-type DefectStatus = 'auditing' | 'saved' | 'failed' | 'skipped';
+type DefectStatus = 'auditing' | 'saved' | 'failed' | 'skipped' | 'paused';
 
 /** 实时缺陷块（按 defectId 分组 upsert；并发缺陷交错按 activeDefectId 天然消解） */
 interface DefectBlock {
@@ -118,6 +124,8 @@ const JOB_STATUS_META: Record<string, { color: string; label: string }> = {
   success: { color: 'success', label: '已完成' },
   failed: { color: 'error', label: '失败' },
   cancelled: { color: 'warning', label: '已取消' },
+  // 2026-12 暂停续跑：token 预算熔断挂起（可续跑，未审目标不进人工复核台账）
+  paused: { color: 'orange', label: '已暂停·预算熔断' },
 };
 
 const DEFECT_STATUS_META: Record<DefectStatus, { icon: string; label: string; tone: 'accent' | 'green' | 'red' | 'muted' }> = {
@@ -125,9 +133,12 @@ const DEFECT_STATUS_META: Record<DefectStatus, { icon: string; label: string; to
   saved: { icon: '✓', label: '已回写', tone: 'green' },
   failed: { icon: '✗', label: '失败', tone: 'red' },
   skipped: { icon: '⏭', label: '跳过', tone: 'muted' },
+  // 2026-12 暂停续跑：预算熔断挂起（未审计，待续跑重派）
+  paused: { icon: '⏸', label: '预算挂起', tone: 'muted' },
 };
 
-const isTerminal = (s?: string | null) => s === 'success' || s === 'failed' || s === 'cancelled';
+const isTerminal = (s?: string | null) =>
+  s === 'success' || s === 'failed' || s === 'cancelled' || s === 'paused';
 
 /** 事件行上限：超出折叠最旧为计数行（event 行小，纯极端护栏） */
 const MAX_EVENT_ROWS = 2000;
@@ -169,10 +180,12 @@ export interface BatchAuditSessionViewProps {
   onViewAuditResult?: () => void;
   /** 实时路径首次观察到批次终态时触发一次（宿主据此刷新会话列表：转圈/百分比/消息数）；冷进入不触发 */
   onTerminal?: () => void;
+  /** 2026-12 暂停续跑：暂停批次续跑成功后触发（宿主切换到新批次会话） */
+  onResumed?: (newJobId: number, chatSessionId: number | null) => void;
 }
 
 const BatchAuditSessionView: React.FC<BatchAuditSessionViewProps> = ({
-  sessionId, jobId, projectId, onViewAuditResult, onTerminal,
+  sessionId, jobId, projectId, onViewAuditResult, onTerminal, onResumed,
 }) => {
   const themeTokens = useThemeTokens();
   const T = useMemo(() => buildAiAuditTokens(themeTokens), [themeTokens]);
@@ -499,14 +512,23 @@ const BatchAuditSessionView: React.FC<BatchAuditSessionViewProps> = ({
     };
     es.addEventListener('ai_audit_saved', onSettled('saved'));
     es.addEventListener('ai_audit_path_saved', onSettled('saved'));
-    es.addEventListener('skipped', onSettled('skipped'));
+    // 2026-12 暂停续跑：熔断挂起行经 skipped 事件透传（payload.status=paused），落 paused 态
+    es.addEventListener('skipped', (e: Event) => {
+      const d = parse(e);
+      onSettled(String(d?.status) === 'paused' ? 'paused' : 'skipped')(e);
+    });
     es.addEventListener('failed', onSettled('failed'));
     es.addEventListener('audit_done', (e) => {
       const d = parse(e);
+      const pausedDone = String(d?.status) === 'paused';
       const parts = d != null
-        ? [`完成 ${num(d.processed) ?? 0}`, `跳过 ${num(d.skippedCount) ?? 0}`, `失败 ${num(d.failedCount) ?? 0}`, `总数 ${num(d.total) ?? 0}`]
+        ? [`完成 ${num(d.processed) ?? 0}`, `跳过 ${num(d.skippedCount) ?? 0}`, `失败 ${num(d.failedCount) ?? 0}`,
+            pausedDone ? `挂起 ${num(d.pausedCount) ?? 0}` : '', `总数 ${num(d.total) ?? 0}`].filter(Boolean)
         : [];
-      pushEvent(`批次结束：${parts.join(' / ')}`, String(d?.status) === 'cancelled' ? 'muted' : 'success');
+      pushEvent(
+        pausedDone ? `批次暂停（预算熔断）：${parts.join(' / ')}` : `批次结束：${parts.join(' / ')}`,
+        String(d?.status) === 'cancelled' ? 'muted' : pausedDone ? 'info' : 'success',
+      );
       streamBuf.flush();
       closeSse();
       fireTerminal();
@@ -573,9 +595,32 @@ const BatchAuditSessionView: React.FC<BatchAuditSessionViewProps> = ({
   const handleCancel = async () => {
     try {
       await post(`/api/ai-audit/hit-defects/jobs/${jobId}/cancel`, {});
-      antdMessage.info('已请求取消，当前判定完成后停止');
+      antdMessage.info(jobStatus?.status === 'paused'
+        ? '已放弃续跑：挂起目标已转人工复核（预算熔断分桶）'
+        : '已请求取消，当前判定完成后停止');
+      // 2026-12 暂停续跑：暂停批次的取消（放弃续跑转人工）是同步完成的——本地刷新状态，
+      // 否则暂停态已停轮询，进度卡会一直停留在「已暂停」直到手动刷新
+      try {
+        const st = await get<JobStatusInfo>(`/api/ai-audit/hit-defects/jobs/${jobId}`);
+        if (st != null) setJobStatus({ ...st, jobId });
+      } catch { /* 刷新失败不影响取消结果 */
+      }
     } catch {
       antdMessage.error('取消请求失败');
+    }
+  };
+
+  /** 2026-12 暂停续跑：续跑挂起批次——派生新批次只重派挂起路径，预算窗口重新起算 */
+  const handleResume = async () => {
+    try {
+      const res = await post<{ jobId?: number; chatSessionId?: number | null }>(
+        `/api/ai-audit/hit-defects/jobs/${jobId}/resume`, {});
+      if (res?.jobId) {
+        antdMessage.success(`已续跑为新批次 #${res.jobId}（仅重派挂起项，预算重新计）`);
+        onResumed?.(res.jobId, res.chatSessionId ?? null);
+      }
+    } catch {
+      antdMessage.error('续跑失败（批次可能已被续跑或取消）');
     }
   };
 
@@ -851,17 +896,57 @@ const BatchAuditSessionView: React.FC<BatchAuditSessionViewProps> = ({
           {running && (
             <Button size="small" icon={<StopOutlined />} danger onClick={handleCancel}>取消批次</Button>
           )}
+          {/* 2026-12 暂停续跑：预算熔断挂起——续跑（仅重派挂起项）/ 放弃（挂起行转人工复核） */}
+          {!running && jobStatus?.status === 'paused' && (
+            jobStatus.resumedToJobId != null
+              ? <Tag color="processing" style={{ margin: 0 }}>已续跑 → 批次 #{jobStatus.resumedToJobId}</Tag>
+              : (
+                <>
+                  <Button size="small" type="primary" icon={<CaretRightOutlined />} onClick={handleResume}>
+                    续跑批次
+                  </Button>
+                  <Button
+                    size="small"
+                    danger
+                    onClick={() => Modal.confirm({
+                      title: '放弃续跑并转人工复核？',
+                      content: `挂起的 ${jobStatus.pausedCount ?? 0} 个未审目标将进入「需要人工复核」台账（预算熔断分桶，可定向重审），此操作不可撤销。`,
+                      okText: '放弃续跑',
+                      okButtonProps: { danger: true },
+                      cancelText: '再想想',
+                      onOk: handleCancel,
+                    })}
+                  >
+                    放弃·转人工
+                  </Button>
+                </>
+              )
+          )}
         </Space>
         <Progress
           percent={jobStatus?.progressPercent ?? 0}
-          status={jobStatus?.status === 'failed' ? 'exception' : running ? 'active' : 'success'}
+          status={jobStatus?.status === 'failed'
+            ? 'exception'
+            : jobStatus?.status === 'paused' ? 'normal' : running ? 'active' : 'success'}
         />
         <Descriptions size="small" column={4} style={{ marginTop: 6 }}>
           <Descriptions.Item label="完成">{jobStatus?.processedCount ?? 0}</Descriptions.Item>
           <Descriptions.Item label="总数">{jobStatus?.totalCount ?? '—'}</Descriptions.Item>
           <Descriptions.Item label="跳过">{jobStatus?.skippedCount ?? 0}</Descriptions.Item>
           <Descriptions.Item label="失败">{jobStatus?.failedCount ?? 0}</Descriptions.Item>
+          {jobStatus?.status === 'paused' && (
+            <Descriptions.Item label="挂起待续跑">{jobStatus.pausedCount ?? '—'}</Descriptions.Item>
+          )}
         </Descriptions>
+        {!running && jobStatus?.status === 'paused' && jobStatus.resumedToJobId == null && (
+          <Alert
+            type="warning"
+            showIcon
+            style={{ marginTop: 8 }}
+            message="批次因 token 预算熔断暂停"
+            description={`未审计的 ${jobStatus.pausedCount ?? 0} 个目标已挂起（不占用人工复核台账）；点击「续跑批次」只重派挂起项，预算窗口重新起算${jobStatus.budgetMaxTokens ? `（上轮预算 ${jobStatus.budgetUsedTokens ?? 0} / ${jobStatus.budgetMaxTokens} token）` : ''}。`}
+          />
+        )}
         {running && auditingCount > 0 && (
           <Text type="secondary" style={{ fontSize: 12 }}>
             正在审计 {auditingCount} 条漏洞 · 任务后台持久化，可切换会话或离开页面

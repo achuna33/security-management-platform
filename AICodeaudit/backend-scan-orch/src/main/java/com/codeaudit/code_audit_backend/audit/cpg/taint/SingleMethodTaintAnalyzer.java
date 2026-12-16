@@ -184,6 +184,10 @@ public final class SingleMethodTaintAnalyzer {
         final java.util.Set<String> entryCategories = forceAllParamsTainted || webSources.isEmpty()
                 ? java.util.Collections.<String>emptySet()
                 : parser.collectWebInputTaintSourceCategories(method, fullCode);
+        // 源 API 证据（sourceRequired 闸门用）：与细档类别同一条件——本方法没识别到任何源就不走查
+        final java.util.Set<String> sourceEvidence = forceAllParamsTainted || webSources.isEmpty()
+                ? java.util.Collections.<String>emptySet()
+                : parser.collectSourceApiEvidence(method, fullCode);
 
         List<CodeParser.DataFlowRelation> relations = fullCode != null
                 ? parser.analyzeDataFlow(method, fullCode)
@@ -338,14 +342,16 @@ public final class SingleMethodTaintAnalyzer {
         }
 
         if (!sinkFound) {
-            return withEntryKind(Result.withFlags(assumedSource
+            return Result.withEvidence(withEntryKind(Result.withFlags(assumedSource
                     ? Result.inconclusive("方法内未匹配到规则 Sink，且 Source 使用了全参数回退")
-                    : Result.notReachable("方法内未匹配到规则 Sink"), assumedSource, false), entryKind);
+                    : Result.notReachable("方法内未匹配到规则 Sink"), assumedSource, false), entryKind),
+                    sourceEvidence);
         }
         if (dangerous.isEmpty()) {
-            return withEntryKind(
+            return Result.withEvidence(withEntryKind(
                     Result.withFlags(Result.inconclusive("规则未声明可确认的危险 Sink 参数槽位"),
-                            assumedSource, incomplete), entryKind);
+                            assumedSource, incomplete), entryKind),
+                    sourceEvidence);
         }
         boolean hit = false;
         for (Integer index : sinkIndices) {
@@ -373,8 +379,8 @@ public final class SingleMethodTaintAnalyzer {
         } else {
             reason = "污点未进入 Sink 危险参数槽位";
         }
-        return withEntryKind(Result.withFlags(new Result(verdict, reason, sinkLine),
-                assumedSource, incomplete), entryKind, entryCategories);
+        return Result.withEvidence(withEntryKind(Result.withFlags(new Result(verdict, reason, sinkLine),
+                assumedSource, incomplete), entryKind, entryCategories), sourceEvidence);
     }
 
     /** 早退路径（Source 未识别）兜底分类：method 可用时按其形参/源码分类，否则 UNKNOWN。 */
@@ -972,6 +978,8 @@ public final class SingleMethodTaintAnalyzer {
         private final String sourceKind;
         /** TODO-138：Web 源细档类别（SourceType 名称，不可变，空集表示未识别到 Web 源）。 */
         private final java.util.Set<String> sourceCategories;
+        /** 源 API 证据（@RequestParam / getHeader / ZipEntry.getName …，不可变，空集表示未识别到源）。 */
+        private final java.util.Set<String> sourceApiEvidence;
 
         private Result(FindingVerdict verdict, String reason, Integer sinkLine) {
             this(verdict, reason, sinkLine, false, false);
@@ -991,6 +999,14 @@ public final class SingleMethodTaintAnalyzer {
         private Result(FindingVerdict verdict, String reason, Integer sinkLine,
                        boolean assumedSource, boolean incompleteBinding, String sourceKind,
                        java.util.Set<String> sourceCategories) {
+            this(verdict, reason, sinkLine, assumedSource, incompleteBinding, sourceKind,
+                    sourceCategories, java.util.Collections.<String>emptySet());
+        }
+
+        private Result(FindingVerdict verdict, String reason, Integer sinkLine,
+                       boolean assumedSource, boolean incompleteBinding, String sourceKind,
+                       java.util.Set<String> sourceCategories,
+                       java.util.Set<String> sourceApiEvidence) {
             this.verdict = verdict;
             this.reason = reason;
             this.sinkLine = sinkLine;
@@ -1001,25 +1017,43 @@ public final class SingleMethodTaintAnalyzer {
                     ? java.util.Collections.<String>emptySet()
                     : java.util.Collections.unmodifiableSet(
                             new java.util.LinkedHashSet<String>(sourceCategories));
+            this.sourceApiEvidence = sourceApiEvidence == null
+                    ? java.util.Collections.<String>emptySet()
+                    : java.util.Collections.unmodifiableSet(
+                            new java.util.LinkedHashSet<String>(sourceApiEvidence));
         }
 
         /** 保留判定/原因/行号，附加 Source/Sink 绑定标志。 */
         private static Result withFlags(Result result, boolean assumedSource, boolean incompleteBinding) {
             return new Result(result.verdict, result.reason, result.sinkLine,
-                    assumedSource, incompleteBinding, result.sourceKind, result.sourceCategories);
+                    assumedSource, incompleteBinding, result.sourceKind, result.sourceCategories,
+                    result.sourceApiEvidence);
         }
 
         /** 保留既有字段，附加入口 taxonomy 分类。 */
         private static Result withSourceKind(Result result, String sourceKind) {
             return new Result(result.verdict, result.reason, result.sinkLine,
-                    result.assumedSource, result.incompleteBinding, sourceKind, result.sourceCategories);
+                    result.assumedSource, result.incompleteBinding, sourceKind, result.sourceCategories,
+                    result.sourceApiEvidence);
         }
 
         /** TODO-138：入口分类 + Web 源细档类别一并附加。 */
         private static Result withSourceKindAndCategories(Result result, String sourceKind,
                 java.util.Set<String> sourceCategories) {
             return new Result(result.verdict, result.reason, result.sinkLine,
-                    result.assumedSource, result.incompleteBinding, sourceKind, sourceCategories);
+                    result.assumedSource, result.incompleteBinding, sourceKind, sourceCategories,
+                    result.sourceApiEvidence);
+        }
+
+        /** 附上源 API 证据（sourceRequired 闸门用）。 */
+        private static Result withEvidence(Result result, java.util.Set<String> sourceApiEvidence) {
+            return new Result(result.verdict, result.reason, result.sinkLine,
+                    result.assumedSource, result.incompleteBinding, result.sourceKind,
+                    result.sourceCategories, sourceApiEvidence);
+        }
+
+        public java.util.Set<String> getSourceApiEvidence() {
+            return sourceApiEvidence;
         }
 
         public static Result proven(String reason) { return proven(reason, null); }

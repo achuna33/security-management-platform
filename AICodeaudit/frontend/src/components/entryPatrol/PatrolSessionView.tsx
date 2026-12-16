@@ -3,6 +3,7 @@ import { Alert, Button, Descriptions, Progress, Space, Spin, Tag, Tooltip, Typog
 import { ArrowRightOutlined, CaretDownOutlined, CaretRightOutlined, RadarChartOutlined, ReloadOutlined } from '@ant-design/icons';
 import { getPatrolJobResults, getPatrolJobStatus, getPatrolJobs } from './api';
 import { entryLabel } from './ControlArgumentCard';
+import { patrolJobStatusLabel } from './patrolJobStatus';
 import { normalizeSeverity, severityLabel } from '../../utils/severityDisplay';
 import { CATEGORY_ZH } from './types';
 import type { PatrolJobBrief, PatrolResultsResponse, PatrolResultRow, PatrolVerdict } from './types';
@@ -473,7 +474,7 @@ const PatrolSessionView: React.FC<Props> = ({ jobId, projectId, onViewCoverage, 
                       style={{ padding: 0, height: 'auto', fontSize: 12 }}
                       onClick={(e) => { e.stopPropagation(); onViewReviewList(); }}
                     >
-                      去处理 <ArrowRightOutlined />
+                      去复核 <ArrowRightOutlined />
                     </Button>
                   )}
                 </div>
@@ -508,7 +509,7 @@ const PatrolSessionView: React.FC<Props> = ({ jobId, projectId, onViewCoverage, 
         </Typography.Title>
         {/* partial（TODO-227 / W1）：批次跑完但覆盖不完整——有入口未纳入、失败或缓审 */}
         <Tag color={running ? 'processing' : (job?.status === 'success' ? 'success' : (job?.status === 'partial' || job?.status === 'paused' ? 'warning' : 'default'))}>
-          {job?.status ?? '…'}
+          {job?.status ? patrolJobStatusLabel(job.status) : '…'}
         </Tag>
         {onViewCoverage && (
           <Button size="small" type="link" onClick={onViewCoverage} style={{ padding: 0 }}>

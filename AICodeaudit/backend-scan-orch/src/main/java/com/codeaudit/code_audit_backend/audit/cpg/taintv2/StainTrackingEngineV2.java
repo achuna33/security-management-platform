@@ -939,6 +939,8 @@ public class StainTrackingEngineV2 {
                     trace.setSourceCategories(
                             new java.util.ArrayList<String>(local.getSourceCategories()));
                 }
+                // 源 API 证据（sourceRequired 闸门用）：单方法链即唯一一跳的证据
+                trace.addSourceApiEvidence(local.getSourceApiEvidence());
                 trace.setSinkConfirmed(local.getVerdict() == FindingVerdict.PROVEN);
                 trace.setFullyPropagated(local.getVerdict() == FindingVerdict.PROVEN
                         || local.getVerdict() == FindingVerdict.CANDIDATE);
@@ -1002,6 +1004,11 @@ public class StainTrackingEngineV2 {
                         sign, nextEntryName, incomingIndices, hopOptions, hopMode, crossHopState);
 
                 boolean isContinue = Boolean.TRUE.equals(hopResult.getIsContinue());
+                // 源 API 证据（sourceRequired 闸门用）：逐跳累计成全链并集——断跳的证据也计入
+                // （链在下游断掉不代表本跳没识别到规则源）
+                if (hopResult.getSourceApiEvidence() != null) {
+                    trace.addSourceApiEvidence(hopResult.getSourceApiEvidence());
+                }
                 if (firstHop) {
                     // 入口可信度与 verdict 降级都只看链首是否真 Web 源，
                     // 避免被中间跳 V1_ALL_PARAMS 回退污染（M8 修复：assumedSource 不再累计所有跳）

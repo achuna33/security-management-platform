@@ -193,8 +193,19 @@ public class AgentConversationLogService {
         if (latest == null || !StringUtils.hasText(latest.getRunId())) {
             return java.util.Collections.emptyList();
         }
+        return rebuildSeedMessages(defectId, latest.getRunId(), maxMessages);
+    }
+
+    /**
+     * 指定运行版：调用方已知 runId（如刚失败的 run）时直接按 runId 取——「最新一条消息所在 run」
+     * 会与同缺陷的并发写入竞态，续跑必须以自己那次 run 的留痕为准。
+     */
+    public List<AuditLlmMessage> rebuildSeedMessages(Long defectId, String runId, int maxMessages) {
+        if (repository == null || defectId == null || !StringUtils.hasText(runId)) {
+            return java.util.Collections.emptyList();
+        }
         List<com.codeaudit.code_audit_backend.model.AgentConversationLogEntity> run =
-                findByRun(defectId, latest.getRunId());
+                findByRun(defectId, runId);
         if (run.isEmpty()) {
             return java.util.Collections.emptyList();
         }

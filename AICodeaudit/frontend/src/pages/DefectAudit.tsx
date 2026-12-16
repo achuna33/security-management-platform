@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useNavigate } from 'react-router-dom';
+import { useLiveSearchParams } from '../hooks/useLiveSearchParams';
 import {
   Tabs,
   Button,
@@ -11,20 +12,22 @@ import {
   Skeleton,
   Spin,
   Empty,
+  Drawer,
+  Alert,
   message,
+  notification,
 } from 'antd';
 import {
   AuditOutlined,
-  SafetyOutlined,
   ExclamationCircleOutlined,
   AlertOutlined,
   InfoCircleOutlined,
   DashboardOutlined,
   ProfileOutlined,
-  RadarChartOutlined,
-  UploadOutlined,
   DownOutlined,
+  FileTextOutlined,
   FileProtectOutlined,
+  RedoOutlined,
   RobotOutlined,
   EyeOutlined,
   LoadingOutlined,
@@ -66,10 +69,10 @@ import {
 } from '../utils/defectFilters';
 import { formatReviewReason, reviewBucketLabel, reviewBucketOf } from '../utils/reviewReason';
 import { get } from '../utils/api';
-import { fetchAuditDetail, clearAuditDetailCache } from '../utils/auditDetailCache';
+import { clearAuditDetailCache } from '../utils/auditDetailCache';
+import { useAuditDetailPrefetch } from '../hooks/useAuditDetailPrefetch';
 import BatchReportModal from '../components/BatchReportModal';
 import VulnerabilityReportExportModal from '../components/VulnerabilityReportExportModal';
-import BlackboardSummaryBadge from '../components/BlackboardSummaryBadge';
 import {
   extractAiAuditConclusion,
   extractReviewReasonCode,
@@ -94,8 +97,7 @@ import ProjectComponentVulnList from './ProjectComponentVulnList';
 import ScanOverview from './ScanOverview';
 import WorkQueue from './WorkQueue';
 import EntryPatrolCoveragePanel from '../components/entryPatrol/EntryPatrolCoveragePanel';
-import PatrolSummaryStrip from '../components/entryPatrol/PatrolSummaryStrip';
-import { analysisEngineLabel, ENGINE_OPTIONS } from '../utils/analysisEngine';
+import { analysisEngineLabel } from '../utils/analysisEngine';
 import { normalizeSeverity } from '../utils/severityDisplay';
 import { useFindingScope } from '../hooks/useFindingScope';
 import { syncToVulnOps } from '../api/findings';
@@ -104,43 +106,34 @@ import type { DefectAuditRecord, DefectTypeOption, SastRuleType } from '../types
 import { resolveDefectDisplayLocation } from '../utils/defectLocation';
 import type { AiEvidenceRef } from '../components/finding/detail/aiConclusionModel';
 import { describeLocateParams, parseLocateTarget, type LocateTarget } from '../utils/defectAuditDeepLink';
+import EvidencePager from '../components/finding/EvidencePager';
+import {
+  AUTO_NEXT_DISPOSITIONS,
+  isTypingTarget,
+  nextNavItem,
+  prevNavItem,
+  type EvidenceNav,
+  type EvidenceNavItem,
+} from '../utils/evidenceNav';
+import {
+  DEV_VIEW_CODE,
+  TAB_ALIASES,
+  readLocationParams,
+  resolveLanding,
+  type AuditViewKey,
+  type PanelKey,
+} from '../utils/defectAuditLanding';
 
 const { Title, Text } = Typography;
 
-/** 结果页的页签键。「扫描概览」是默认落点，「工作队列」承接原「漏洞列表」「漏洞运营」。 */
-type AuditTabKey = 'code' | 'overview' | 'queue' | 'defect' | 'component-vulns' | 'entry-patrol';
-const AUDIT_TAB_KEYS: AuditTabKey[] = [
-  'code',
-  'overview',
-  'queue',
-  'defect',
-  'component-vulns',
-  'entry-patrol',
-];
-/** 旧页签键作别名跳到工作队列的等价视图：旧链接不断 */
-const TAB_ALIASES: Record<string, { tab: AuditTabKey; view?: 'list' | 'board'; scope?: 'task' | 'all' }> = {
-  'project-vulns': { tab: 'queue', view: 'list', scope: 'task' },
-  'ops-board': { tab: 'queue', view: 'board', scope: 'all' },
-};
-/** 需要漏洞快照行的页签（工作台）；其余页签只取首页以解析扫描范围 */
-const TABS_NEEDING_ROWS = new Set<AuditTabKey>(['defect']);
 type QueuePreset = {
   group?: string | null;
-  view?: 'list' | 'board';
   scope?: 'task' | 'all';
   /** 进入队列时顺带应用的筛选（如「结论可能过期」）；不传即不限定。 */
   filters?: Partial<QueueFilters>;
   /** 进队列即打开的漏洞（组件风险页「处置…」）；nonce 变化即重新打开 */
   openFinding?: { id: number; nonce: number };
   nonce: number;
-};
-const readLocationParams = (): URLSearchParams =>
-  (typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : new URLSearchParams());
-const resolveAuditTab = (raw: string | null): AuditTabKey => {
-  if (!raw) return 'overview';
-  const alias = TAB_ALIASES[raw];
-  if (alias) return alias.tab;
-  return (AUDIT_TAB_KEYS as string[]).includes(raw) ? (raw as AuditTabKey) : 'overview';
 };
 
 /**
@@ -231,20 +224,30 @@ const DefectAudit: React.FC = () => {
   const tokens = useThemeTokens();
   // 获取URL参数
   const navigate = useNavigate();
-  const [searchParams, setSearchParams] = useSearchParams();
-  // 深链一次性初始化：?tab= 取页签键（旧键 project-vulns / ops-board 作别名）；缺省落「扫描概览」。
-  // 带 ?findingId= 的链接直接进工作台并定位到该漏洞。
-  const [mainTab, setMainTab] = useState<AuditTabKey>(() => {
-    const params = readLocationParams();
-    if (!params.get('tab') && params.get('findingId')) return 'defect';
-    return resolveAuditTab(params.get('tab'));
-  });
+  const [searchParams, setSearchParams] = useLiveSearchParams();
+  // 深链一次性初始化：?tab= 取页签键（旧键按别名落到现在的页签和面板）；缺省落「概览」。
+  // 带 ?findingId= 的链接直接进「漏洞」页并打开这条漏洞的证据。
+  const [landing] = useState(() => resolveLanding(readLocationParams()));
+  /**
+   * 当前页签只认地址（缺省 = 概览）：切页签就是改地址。这样「漏洞」页的队列挂载时，地址里一定已经带着 tab，
+   * 它随后写入的分组 / 范围 / 排序不会把 tab 冲掉（否则刷新后落回概览）。
+   */
+  const mainTab: AuditViewKey = resolveLanding(searchParams).view;
   const mainTabRef = useRef(mainTab);
   mainTabRef.current = mainTab;
+  /** 当前打开的面板（扫描 / 证据 / 组件清单 / 巡检覆盖），一次只开一个；同步到地址的 panel 参数 */
+  const [panel, setPanelState] = useState<PanelKey | null>(landing.panel ?? null);
+  const panelRef = useRef(panel);
+  panelRef.current = panel;
+  /** 巡检覆盖的深链筛选（?verdict=review、?entry=…）：只在面板第一次打开时用，用过即清 */
+  const [patrolDeepLink, setPatrolDeepLink] = useState(() => ({
+    verdict: readLocationParams().get('verdict'),
+    entry: readLocationParams().get('entry'),
+  }));
   /** 工作队列的初始定位（来自概览分组或旧页签别名）；nonce 变化即重新应用 */
   const [queuePreset, setQueuePreset] = useState<QueuePreset>(() => {
     const alias = TAB_ALIASES[readLocationParams().get('tab') ?? ''];
-    return alias ? { view: alias.view, scope: alias.scope, nonce: 1 } : { nonce: 0 };
+    return alias?.scope ? { scope: alias.scope, nonce: 1 } : { nonce: 0 };
   });
   const [initialLocate] = useState<LocateTarget | null>(() => parseLocateTarget(readLocationParams()));
   /** 深链定位目标：在已加载的漏洞行里解析出快照行后，转成 locateRequest 交给详情面板 */
@@ -252,12 +255,20 @@ const DefectAudit: React.FC = () => {
   const locateTickRef = useRef(0);
   const [locateTick, setLocateTick] = useState(0);
   const [locateRequest, setLocateRequest] = useState<{ defectId: number; nonce: number } | null>(null);
+  /** 证据面板的连续处置：队列给出的顺序与当前位置；没有顺序（如深链直接打开）时为 null */
+  const [evidenceNav, setEvidenceNav] = useState<EvidenceNav | null>(null);
+  const evidenceNavRef = useRef<EvidenceNav | null>(null);
+  evidenceNavRef.current = evidenceNav;
+  /** 证据面板里处置成功后递增：「漏洞」页的队列据此刷新（它有自己的一份范围数据） */
+  const [queueRefreshToken, setQueueRefreshToken] = useState(0);
+  const evidenceBodyRef = useRef<HTMLDivElement | null>(null);
   /** AI 审计抽屉里点「对应路径 ③」：转成路径选中请求交给缺陷细节分析（nonce 变化即选中一次） */
   const [pathSelectRequest, setPathSelectRequest] = useState<{ defectId: number; pathKey: string; hopIndex?: number; nonce: number } | null>(null);
   /** AI 审计抽屉里点链级证据位置：转成证据定位请求交给缺陷细节分析的代码面板（nonce 变化即定位一次） */
   const [evidenceLocateRequest, setEvidenceLocateRequest] = useState<{ ref: AiEvidenceRef; nonce: number } | null>(null);
-  /** 漏洞报告导出弹窗（扫描概览页头入口） */
+  /** 漏洞报告导出弹窗、批次审计报告弹窗（页头「报告」下拉的两个入口） */
   const [reportOpen, setReportOpen] = useState(false);
+  const [batchReportOpen, setBatchReportOpen] = useState(false);
   /** 发出定位请求后的让路窗口：此间不执行"选中项被筛掉时清空" */
   const locateGuardRef = useRef(0);
   /** 漏洞行是否已对当前查询全量加载（只取了首页时进工作台要补拉） */
@@ -323,36 +334,18 @@ const DefectAudit: React.FC = () => {
   /** callGraph 按需加载：in-flight 去重与失败缓存。 */
   const callGraphInFlightRef = useRef(new Map<number, Promise<string>>());
   const callGraphFailedIdsRef = useRef(new Set<number>());
-  /**
-   * AI 审计详情按需加载（内存整改 P2-D1）：分页列表行后端剥离了 aiAuditResult/httpRequests，
-   * 选中漏洞时经 /audit-detail 补齐（LRU 16 条，缓存命中零请求）。
-   * 已带全文的记录（页内审计回写/单条刷新/全量模式）跳过；仅当确有缺失才拉。
-   */
-  const auditDetailInFlightRef = useRef(new Set<number>());
-  useEffect(() => {
-    const defectId = selectedVulnerability?.id;
-    if (defectId == null || !Number.isFinite(defectId)) return;
-    const rec = selectedVulnerability as DefectAuditRecord;
-    // 已带全文（页内审计回写/单条刷新/全量模式）跳过；无审计痕迹的行仍拉一次（可能有 httpRequests 请求包）
-    const hasFull = rec.aiAuditResult != null || (rec.httpRequests != null && rec.httpRequests.length > 0);
-    if (hasFull) return;
-    if (auditDetailInFlightRef.current.has(defectId)) return;
-    auditDetailInFlightRef.current.add(defectId);
-    void fetchAuditDetail(defectId, get)
-      .then((detail) => {
-        if (detail == null) return;
-        setSelectedVulnerability((prev) => (prev?.id === defectId ? { ...prev, ...detail } : prev));
-        setDefects((prev) => prev.map((d) => (d.id === defectId ? { ...d, ...detail } : d)));
-      })
-      .catch(() => { /* 详情拉取失败不阻断选中展示 */ })
-      .finally(() => { auditDetailInFlightRef.current.delete(defectId); });
-  }, [selectedVulnerability]);
+  // AI 审计详情按需补拉（LRU 缓存）；选中的漏洞没有 AI 结论和请求包时只拉一次（见 useAuditDetailPrefetch）
+  const auditDetailFetchedRef = useAuditDetailPrefetch({
+    record: selectedVulnerability,
+    setDefects,
+    setSelectedVulnerability,
+  });
   /** 当前展示源码元信息；decompiled=true 表示内容来自 .class 反编译——图行号是字节码行号，与展示文本错位 */
   const loadedSourceRef = useRef<
     { projectId: string; className: string; content: string; decompiled: boolean } | null
   >(null);
 
-  const sourceProjectMode = projectConfig?.detectionMethod === 'Git拉取';
+  const sourceProjectMode = projectConfig?.detectionMethod === 'Git拉取' || projectConfig?.detectionMethod === 'SVN拉取';
   const defectQueryKey = useMemo(() => {
     const projectId = searchParams.get('projectId') || '';
     const taskId = searchParams.get('taskId') || '';
@@ -367,7 +360,7 @@ const DefectAudit: React.FC = () => {
     projectId: summaryProjectId ? Number(summaryProjectId) : null,
     taskId: scanScope.taskId ?? null,
     scope: 'task',
-    active: mainTab === 'defect',
+    active: panel === 'evidence',
   });
   const taskDetection = useMemo(() => {
     const ready = taskScope.mode === 'client' && !taskScope.loading && taskScope.error == null;
@@ -742,12 +735,18 @@ const DefectAudit: React.FC = () => {
       };
     });
 
+  /** 需要全量漏洞快照行的场景：开发入口的代码扫描页，或证据面板打开时（要在全部行里定位并展示证据） */
+  const needsFullRows = useCallback(
+    () => mainTabRef.current === DEV_VIEW_CODE || panelRef.current === 'evidence',
+    []
+  );
+
   /**
    * 拉取漏洞快照行。full=false 时只取首页：扫描概览与工作队列读的是台账数据，
    * 不需要把一个任务上万个快照行全部拉下来；进入工作台时再按需补全。
    */
   const fetchDefects = useCallback(async (options?: { full?: boolean }) => {
-    const full = options?.full ?? TABS_NEEDING_ROWS.has(mainTabRef.current);
+    const full = options?.full ?? needsFullRows();
     const params = searchParamsRef.current;
     const projectId = params.get('projectId');
     if (!projectId) {
@@ -801,6 +800,8 @@ const DefectAudit: React.FC = () => {
       setByTypeStats(llmEnabled ? (firstPage.byType || {}) : addRowsByType({}, formattedDefects));
 
       setDefects(formattedDefects);
+      // 行被服务端数据整体替换后不带详情字段：已拉过的记录作废，选中的那条会重新补拉一次
+      auditDetailFetchedRef.current.clear();
       setSelectedVulnerability((prev) => {
         if (!prev) return prev;
         return formattedDefects.find((item) => item.id === prev.id) ?? prev;
@@ -880,7 +881,7 @@ const DefectAudit: React.FC = () => {
         setLoading(false);
       }
     }
-  }, [defectQueryKey]);
+  }, [defectQueryKey, needsFullRows, auditDetailFetchedRef]);
 
   useEffect(() => {
     void fetchDefects();
@@ -892,14 +893,43 @@ const DefectAudit: React.FC = () => {
     void fetchDefects();
   }, [fetchDefects]);
 
-  /** 切页签：同步到 URL 的 tab 参数（概览是默认落点，不写 tab）；进工作台时按需补全漏洞行 */
-  const switchTab = useCallback((rawKey: string) => {
+  /** 只开 / 关面板，不切页签；地址的 panel 参数跟着走，巡检深链的筛选参数随面板关闭一起摘掉 */
+  const setPanel = useCallback((next: PanelKey | null) => {
+    panelRef.current = next;
+    setPanelState(next);
+    setSearchParams((prev) => {
+      const params = new URLSearchParams(prev);
+      if (next) {
+        params.set('panel', next);
+      } else {
+        params.delete('panel');
+        params.delete('verdict');
+        params.delete('entry');
+        // 制品参数只给扫描面板用，面板关了就摘掉；findingId 只描述打开着的那条漏洞
+        params.delete('fileUuid');
+        params.delete('findingId');
+      }
+      return params;
+    }, { replace: true });
+  }, [setSearchParams]);
+
+  /**
+   * 切页签：同步到 URL 的 tab 参数（概览是默认落点，不写 tab）；可顺带打开 / 关闭面板，地址一次写好。
+   * 证据面板跟着「漏洞」页走，切到概览时自动关；证据面板需要全量漏洞行，没取全时补拉。
+   */
+  const switchTab = useCallback((rawKey: string, options?: { panel?: PanelKey | null }) => {
     const alias = TAB_ALIASES[rawKey];
-    const key: AuditTabKey = alias ? alias.tab : (rawKey as AuditTabKey);
-    if (alias) {
-      setQueuePreset((prev) => ({ ...prev, view: alias.view, scope: alias.scope, group: null, nonce: prev.nonce + 1 }));
+    const key: AuditViewKey = alias ? alias.tab : (rawKey as AuditViewKey);
+    if (alias?.scope) {
+      setQueuePreset((prev) => ({ ...prev, scope: alias.scope, group: null, nonce: prev.nonce + 1 }));
     }
-    setMainTab(key);
+    const nextPanel = options
+      ? options.panel ?? null
+      : key === 'overview' && panelRef.current === 'evidence'
+        ? null
+        : panelRef.current;
+    panelRef.current = nextPanel;
+    setPanelState(nextPanel);
     setSearchParams((prev) => {
       const next = new URLSearchParams(prev);
       if (key === 'overview') {
@@ -907,28 +937,33 @@ const DefectAudit: React.FC = () => {
       } else {
         next.set('tab', key);
       }
+      if (nextPanel) {
+        next.set('panel', nextPanel);
+      } else {
+        next.delete('panel');
+      }
       return next;
     }, { replace: true });
-    if (TABS_NEEDING_ROWS.has(key) && fullyLoadedQueryKeyRef.current !== defectQueryKey) {
+    if (needsFullRows() && fullyLoadedQueryKeyRef.current !== defectQueryKey) {
       void fetchDefects({ full: true });
     }
-  }, [defectQueryKey, fetchDefects, setSearchParams]);
+  }, [defectQueryKey, fetchDefects, needsFullRows, setSearchParams]);
 
   /** 概览分组 → 工作队列并定位到该分组 */
   const openQueueGroup = useCallback((group: string) => {
-    setQueuePreset((prev) => ({ ...prev, group, view: 'list', scope: prev.scope ?? 'task', filters: undefined, nonce: prev.nonce + 1 }));
+    setQueuePreset((prev) => ({ ...prev, group, scope: prev.scope ?? 'task', filters: undefined, nonce: prev.nonce + 1 }));
     switchTab('queue');
   }, [switchTab]);
 
   /** 概览「结论可能过期 · 重审」→ 工作队列并带上「结论可能过期」筛选 */
   const openStaleReview = useCallback(() => {
-    setQueuePreset((prev) => ({ ...prev, group: null, view: 'list', scope: prev.scope ?? 'task', filters: { stale: true }, nonce: prev.nonce + 1 }));
+    setQueuePreset((prev) => ({ ...prev, group: null, scope: prev.scope ?? 'task', filters: { stale: true }, nonce: prev.nonce + 1 }));
     switchTab('queue');
   }, [switchTab]);
 
   /** 全部台账（工作队列 all 范围、列表视图） */
   const openLedger = useCallback(() => {
-    setQueuePreset((prev) => ({ group: null, view: 'list', scope: 'all', filters: undefined, openFinding: undefined, nonce: prev.nonce + 1 }));
+    setQueuePreset((prev) => ({ group: null, scope: 'all', filters: undefined, openFinding: undefined, nonce: prev.nonce + 1 }));
     switchTab('queue');
   }, [switchTab]);
 
@@ -939,22 +974,159 @@ const DefectAudit: React.FC = () => {
   const openQueueAtFinding = useCallback((findingId: number) => {
     setQueuePreset((prev) => ({
       group: null,
-      view: 'list',
       scope: 'all',
       filters: undefined,
       openFinding: { id: findingId, nonce: prev.nonce + 1 },
       nonce: prev.nonce + 1,
     }));
-    switchTab('queue');
+    switchTab('queue', { panel: null });
   }, [switchTab]);
 
-  /** 工作队列 / 概览的「看证据」：进工作台并定位到该漏洞的快照行 */
-  const openAudit = useCallback((target: LocateTarget) => {
+  /**
+   * 工作队列 / 概览的「看证据」：到「漏洞」页打开证据面板，并在全部漏洞行里定位到该漏洞。
+   * 队列同时给出它当前的顺序时，面板带「上一条 / 下一条」。
+   */
+  const openAudit = useCallback((target: LocateTarget, nav?: EvidenceNav) => {
+    setEvidenceNav(nav ?? null);
     locateTargetRef.current = { findingId: target.findingId ?? null, snapshotId: target.snapshotId ?? null };
     locateTickRef.current += 1;
     setLocateTick(locateTickRef.current);
-    switchTab('defect');
+    switchTab('queue', { panel: 'evidence' });
   }, [switchTab]);
+
+  // 「扫描完成」的通知常驻在右上角，会压住证据抽屉右上角的「上一条 / 下一条」；
+  // 开始逐条看证据时把它收掉（它带的完整性提示在概览上仍有）
+  useEffect(() => {
+    if (panel === 'evidence') notification.destroy('scan-success');
+  }, [panel]);
+
+  /** 关证据面板：顺序一并清掉，下次打开从队列重新取 */
+  const closeEvidence = useCallback(() => {
+    setEvidenceNav(null);
+    setPanel(null);
+  }, [setPanel]);
+
+  /**
+   * 队列补交来的顺序（证据是按地址打开的，没经过「看证据」；或处置后队列重排）：
+   * 抽样核对的顺序不动它；内容没变就不重设，免得多渲染一轮。
+   */
+  const adoptEvidenceNav = useCallback((nav: EvidenceNav) => {
+    setEvidenceNav((prev) => {
+      if (prev?.kind === 'sample') return prev;
+      const same = prev?.kind === 'list'
+        && prev.index === nav.index
+        && prev.items.length === nav.items.length
+        && prev.items.every((item, i) => item.findingId === nav.items[i].findingId && item.snapshotId === nav.items[i].snapshotId);
+      return same ? prev : nav;
+    });
+  }, []);
+
+  /** 证据面板翻到另一条：只换定位目标，面板不关 */
+  const locateEvidenceItem = useCallback((nav: EvidenceNav, item: EvidenceNavItem, index: number) => {
+    setEvidenceNav({ ...nav, index });
+    locateTargetRef.current = { findingId: item.findingId, snapshotId: item.snapshotId };
+    locateTickRef.current += 1;
+    setLocateTick(locateTickRef.current);
+  }, []);
+
+  const goEvidence = useCallback((delta: -1 | 1): void => {
+    const nav = evidenceNavRef.current;
+    if (!nav || panelRef.current !== 'evidence') return;
+    const item = delta < 0 ? prevNavItem(nav) : nextNavItem(nav);
+    if (item) locateEvidenceItem(nav, item, nav.index + delta);
+  }, [locateEvidenceItem]);
+
+  /**
+   * 证据面板里处置成功：队列跟着刷新；连续处置时自动打开下一条。
+   * 已是最后一条就留在这一条，让人看到它处置后的状态。
+   */
+  const handleEvidenceDisposition = useCallback((findingId: number, kind: string): void => {
+    setQueueRefreshToken((token) => token + 1);
+    const nav = evidenceNavRef.current;
+    if (!nav || nav.kind !== 'list' || !AUTO_NEXT_DISPOSITIONS.has(kind)) return;
+    const item = nextNavItem(nav);
+    if (item) locateEvidenceItem(nav, item, nav.index + 1);
+  }, [locateEvidenceItem]);
+
+  // 键盘翻页：J 下一条、K 上一条（与 vi 方向一致）；焦点在输入框里时不响应
+  useEffect(() => {
+    if (panel !== 'evidence' || !evidenceNav) return;
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      if (isTypingTarget(event.target)) return;
+      const key = event.key.toLowerCase();
+      if (key !== 'j' && key !== 'k') return;
+      event.preventDefault();
+      goEvidence(key === 'j' ? 1 : -1);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [panel, evidenceNav, goEvidence]);
+
+  // 翻到另一条时面板内容从头看
+  useEffect(() => {
+    evidenceBodyRef.current?.parentElement?.scrollTo({ top: 0 });
+  }, [locateTick]);
+
+  /**
+   * 页头 / 概览 / 队列的「重新扫描」：开了 AI 审计的项目，扫描在 AI 审计工作台发起，直接去工作台；
+   * 否则打开扫描面板（上传、全量 / 增量、发起、进度、终止都在里面）。
+   */
+  const openRescan = useCallback(() => {
+    if (aiAuditEnabled) {
+      const params = new URLSearchParams();
+      const pid = searchParamsRef.current.get('projectId');
+      if (pid) params.set('projectId', pid);
+      const systemId = searchParamsRef.current.get('systemId');
+      if (systemId) params.set('systemId', systemId);
+      const systemName = searchParamsRef.current.get('systemName') || projectIdentity.systemName;
+      if (systemName) params.set('systemName', systemName);
+      const name = searchParamsRef.current.get('projectName') || projectIdentity.name;
+      if (name) params.set('projectName', name);
+      navigate(`/ai-audit?${params.toString()}`);
+      return;
+    }
+    setPanel('scan');
+  }, [aiAuditEnabled, navigate, projectIdentity, setPanel]);
+
+  /** 首扫空状态上传成功：把制品写进地址，打开扫描面板即可发起 */
+  const handleArtifactUploaded = useCallback((filename: string) => {
+    setSearchParams((prev) => {
+      const next = new URLSearchParams(prev);
+      next.set('fileUuid', filename);
+      return next;
+    }, { replace: true });
+    setPanel('scan');
+  }, [setPanel, setSearchParams]);
+
+  /** 概览的组件数字 → 组件清单面板 */
+  const openComponents = useCallback(() => setPanel('components'), [setPanel]);
+  /** 概览的巡检一行 → 巡检覆盖面板 */
+  const openPatrol = useCallback(() => setPanel('patrol'), [setPanel]);
+
+  // 深链用的是旧页签键时，初始化后把地址规范成现在的页签 + 面板（刷新、转发都不再依赖旧键）
+  useEffect(() => {
+    const raw = searchParamsRef.current.get('tab');
+    if (!raw || !(raw in TAB_ALIASES)) return;
+    const target = TAB_ALIASES[raw];
+    setSearchParams((prev) => {
+      const next = new URLSearchParams(prev);
+      // 旧键落在「漏洞」页且链接指定了某条漏洞时，证据抽屉同样跟着开（落点解析同一口径）
+      const evidenceFollows = target.tab === 'queue' && Boolean(next.get('findingId') || next.get('snapshotId'));
+      if (target.panel || evidenceFollows) {
+        next.set('panel', target.panel ?? 'evidence');
+      } else {
+        next.delete('panel');
+      }
+      if (target.tab === 'overview') {
+        next.delete('tab');
+      } else {
+        next.set('tab', target.tab);
+      }
+      return next;
+    }, { replace: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const openAiAuditDrawer = useCallback((record: DefectAuditRecord) => {
     setSelectedVulnerability(record);
@@ -1294,52 +1466,45 @@ const DefectAudit: React.FC = () => {
       && !loading
       && defectsLoadProgress == null
       && fullyLoadedQueryKeyRef.current === defectQueryKey
-      && mainTab === 'defect'
+      && panel === 'evidence'
     ) {
       locateTargetRef.current = null;
       message.info(
         `本次扫描结果里没有 ${describeLocateParams({ findingId: target.findingId ?? null, snapshotId: target.snapshotId ?? null })} 对应的漏洞：findingId 填漏洞编号里的数字（台账 id），snapshotId 填快照行 id；也可以到工作队列按漏洞编号查找`
       );
       // 同样摘掉定位参数，免得刷新后再提示一次
-      const stale = searchParamsRef.current;
-      if (stale.has('findingId') || stale.has('snapshotId')) {
-        const next = new URLSearchParams(stale);
-        next.delete('findingId');
-        next.delete('snapshotId');
-        setSearchParams(next, { replace: true });
+      if (searchParamsRef.current.has('findingId') || searchParamsRef.current.has('snapshotId')) {
+        setSearchParams((prev) => {
+          const next = new URLSearchParams(prev);
+          next.delete('findingId');
+          next.delete('snapshotId');
+          return next;
+        }, { replace: true });
       }
     }
-  }, [defects, hasLoadedDefects, loading, defectsLoadProgress, defectQueryKey, mainTab, locateTick, setSearchParams]);
+  }, [defects, hasLoadedDefects, loading, defectsLoadProgress, defectQueryKey, panel, locateTick, setSearchParams]);
 
   // 选中漏洞后把 findingId、tab 写进地址（replace）：刷新或把地址发给别人都能回到同一条漏洞。
   // snapshotId 只用于一次性定位，选中后由 findingId 表达，这里统一摘掉；
   // 定位进行中不动 findingId；没有选中（被筛掉 / 手动取消）时摘掉
   const selectedFindingId = selectedVulnerability?.findingId ?? null;
   useEffect(() => {
-    if (mainTab !== 'defect') return;
-    const next = new URLSearchParams(searchParamsRef.current);
-    let changed = false;
-    if (next.has('snapshotId')) {
+    if (panel !== 'evidence') return;
+    const build = (prev: URLSearchParams): URLSearchParams => {
+      const next = new URLSearchParams(prev);
       next.delete('snapshotId');
-      changed = true;
-    }
-    if (selectedFindingId == null) {
-      if (next.get('findingId') != null && !locateTargetRef.current) {
-        next.delete('findingId');
-        changed = true;
-      }
-    } else {
-      if (next.get('findingId') !== String(selectedFindingId)) {
+      if (selectedFindingId == null) {
+        if (!locateTargetRef.current) next.delete('findingId');
+      } else {
         next.set('findingId', String(selectedFindingId));
-        changed = true;
+        next.set('tab', 'queue');
       }
-      if (next.get('tab') !== 'defect') {
-        next.set('tab', 'defect');
-        changed = true;
-      }
-    }
-    if (changed) setSearchParams(next, { replace: true });
-  }, [selectedFindingId, mainTab, setSearchParams]);
+      return next;
+    };
+    // 没变就不写：连续翻页时每次只改一个参数，不与队列的地址同步互相覆盖
+    if (build(searchParamsRef.current).toString() === searchParamsRef.current.toString()) return;
+    setSearchParams((prev) => build(prev), { replace: true });
+  }, [selectedFindingId, panel, setSearchParams]);
 
   // callGraph 按需加载：列表行不再携带（单行 30KB+），选中漏洞时单条拉取回填记录，
   // 侧栏路径展开 / 跳转导航 / 路径选择等消费方自动可见
@@ -1540,7 +1705,7 @@ const DefectAudit: React.FC = () => {
       }
     },
     {
-      title: '输入源',
+      title: '可达性',
       dataIndex: 'inputSourceMark',
       key: 'inputSourceMark',
       width: 110,
@@ -1775,32 +1940,8 @@ const DefectAudit: React.FC = () => {
                     {projectIdentity.name || `项目 #${projectId}`}
                   </Tag>
                 )}
-                {/* 引擎标签可点选切换：改写 engine 查询参数后按新引擎重新解析任务（UX 整改 #15） */}
-                <Dropdown
-                  trigger={['click']}
-                  menu={{
-                    items: ENGINE_OPTIONS.map((option) => ({ key: option.value, label: option.label })),
-                    selectable: true,
-                    selectedKeys: [
-                      ENGINE_OPTIONS.find(
-                        (option) =>
-                          option.value === scanScope.engine ||
-                          option.label === analysisEngineLabel(scanScope.engine)
-                      )?.value ?? '',
-                    ],
-                    onClick: ({ key }) => {
-                      const next = new URLSearchParams(searchParams);
-                      next.set('engine', key);
-                      // 切引擎后旧 taskId 不再适用，交由后端按引擎解析最新成功任务
-                      next.delete('taskId');
-                      setSearchParams(next);
-                    },
-                  }}
-                >
-                  <Tag color="processing" style={{ margin: 0, cursor: 'pointer' }}>
-                    {analysisEngineLabel(scanScope.engine)} <DownOutlined style={{ fontSize: 10 }} />
-                  </Tag>
-                </Dropdown>
+                {/* 引擎跟项目配置走，这里只读显示；按别的引擎看结果走地址参数 engine，不在页头切换 */}
+                <Tag color="processing" style={{ margin: 0 }}>{analysisEngineLabel(scanScope.engine)}</Tag>
                 {scanScope.scanFinishedAt && (
                   <Text type="secondary" style={{ fontSize: 12 }}>
                     扫描于 {scanScope.scanFinishedAt.replace('T', ' ').slice(0, 16)}
@@ -1812,35 +1953,37 @@ const DefectAudit: React.FC = () => {
               </Space>
             </div>
           </div>
-          <Space size={8}>
-            {/* TODO-095 黑板入口：已选漏洞→链视角；未选→项目黑板总览（全部漏洞一张图） */}
-            <BlackboardSummaryBadge
-              onClick={() => {
-                const pid = searchParams.get('projectId');
-                if (!selectedVulnerability?.id) {
-                  navigate(pid ? `/blackboard?projectId=${pid}` : '/blackboard');
-                  return;
-                }
-                const query = pid
-                  ? `?defectId=${selectedVulnerability.id}&projectId=${pid}`
-                  : `?defectId=${selectedVulnerability.id}`;
-                navigate(`/blackboard-chain${query}`, {
-                  state: {
-                    defect: {
-                      label: `${selectedVulnerability.methodName ?? selectedVulnerability.name ?? ''} #${selectedVulnerability.id}`,
-                      severity: selectedVulnerability.severity,
-                      file: selectedVulnerability.file,
-                      line: selectedVulnerability.line,
-                    },
+          <Space size={8} wrap>
+            {/* 扫描发起：开了 AI 审计的项目直达 AI 审计工作台，否则打开扫描面板（上传 / 发起 / 进度 / 终止） */}
+            <Button icon={<RedoOutlined />} onClick={openRescan}>
+              {scanScope.taskId ? '重新扫描' : '开始扫描'}
+            </Button>
+            {/* 两个报告入口收成一个「报告」：里面说清楚是哪一种 */}
+            <Dropdown
+              menu={{
+                items: [
+                  {
+                    key: 'export',
+                    icon: <FileTextOutlined />,
+                    label: '导出漏洞报告（Word）',
+                    onClick: () => setReportOpen(true),
                   },
-                });
+                  {
+                    key: 'batch',
+                    icon: <AuditOutlined />,
+                    label: '批次审计报告（AI 审计总结）',
+                    onClick: () => setBatchReportOpen(true),
+                  },
+                ],
               }}
-            />
-            {/* 审计完成后当场回看总结 MD（TODO-081 系列入口前移） */}
-            <BatchReportModal projectId={searchParams.get('projectId')} />
+            >
+              <Button icon={<FileTextOutlined />}>
+                报告 <DownOutlined />
+              </Button>
+            </Dropdown>
+            {/* 漏洞运营是另一个系统：留在页头做次要入口，不占主按钮 */}
             {hasVulnOpsMenu && (
               <Button
-                type="primary"
                 icon={<FileProtectOutlined />}
                 disabled={!canOpenVulnOps}
                 title={canOpenVulnOps ? undefined : VULN_OPS_INTEGRATION_REQUIRED_TIP}
@@ -1853,25 +1996,15 @@ const DefectAudit: React.FC = () => {
         </div>
       </div>
 
-      {/* TODO-226 / W0-3：入口巡检摘要带——巡检发现不属于扫描任务，列表页需能看出巡检跑过、跑出了什么 */}
-      {projectId && (
-        <PatrolSummaryStrip projectId={projectId} onOpenPatrol={() => switchTab('entry-patrol')} />
-      )}
-
       <Tabs
         activeKey={mainTab}
         onChange={(key) => switchTab(key)}
         style={{ marginBottom: '24px' }}
         items={[
           {
-            key: 'code',
-            label: <span><UploadOutlined style={{ marginRight: 6 }} />代码扫描</span>,
-            children: <CodeAuditPage onScanTaskSettled={handleScanTaskSettled} onViewAuditResult={() => switchTab('overview')} />,
-          },
-          {
             // 扫描完成后的结果首屏：扫全了吗、多少、先看哪组（默认落点）
             key: 'overview',
-            label: <span><DashboardOutlined style={{ marginRight: 6 }} />扫描概览</span>,
+            label: <span><DashboardOutlined style={{ marginRight: 6 }} />概览</span>,
             children: projectId ? (
               <ScanOverview
                 projectId={Number(projectId)}
@@ -1882,114 +2015,60 @@ const DefectAudit: React.FC = () => {
                 scanFinishedAt={scanScope.scanFinishedAt}
                 componentSummary={componentSummary ?? undefined}
                 active={mainTab === 'overview'}
+                aiAuditEnabled={aiAuditEnabled}
+                onArtifactUploaded={handleArtifactUploaded}
                 onOpenGroup={openQueueGroup}
                 onOpenLedger={openLedger}
                 onOpenAudit={openAudit}
-                onStartScan={() => switchTab('code')}
-                onExportReport={() => setReportOpen(true)}
+                onStartScan={openRescan}
                 onOpenStaleReview={openStaleReview}
+                onOpenComponents={openComponents}
+                onOpenPatrol={openPatrol}
               />
             ) : (
               <Empty description="请先选择项目" style={{ padding: 48 }} />
             ),
           },
           {
-            // 工作队列：承接原「漏洞列表」「漏洞运营」两个页签（旧键作别名跳转）
+            // 「漏洞」页：原工作队列，承接原「漏洞列表」「漏洞运营」两个页签（旧键作别名跳转）
             key: 'queue',
-            label: <span><ProfileOutlined style={{ marginRight: 6 }} />工作队列</span>,
+            label: <span><ProfileOutlined style={{ marginRight: 6 }} />漏洞</span>,
             children: projectId ? (
-              <WorkQueue
-                projectId={Number(projectId)}
-                taskId={scanScope.taskId}
-                engine={scanScope.engine}
-                active={mainTab === 'queue'}
-                initialGroup={queuePreset.group ?? null}
-                initialView={queuePreset.view}
-                initialScope={queuePreset.scope}
-                initialFilters={queuePreset.filters}
-                initialOpenFinding={queuePreset.openFinding ?? null}
-                onOpenAudit={openAudit}
-                onOpenOverview={() => switchTab('overview')}
-                onRequestScan={() => switchTab('code')}
-              />
+                <WorkQueue
+                  projectId={Number(projectId)}
+                  taskId={scanScope.taskId}
+                  engine={scanScope.engine}
+                  active={mainTab === 'queue'}
+                  initialGroup={queuePreset.group ?? null}
+                  refreshToken={queueRefreshToken}
+                  initialScope={queuePreset.scope}
+                  initialFilters={queuePreset.filters}
+                  initialOpenFinding={queuePreset.openFinding ?? null}
+                  onOpenAudit={openAudit}
+                  onEvidenceNavReady={adoptEvidenceNav}
+                  onOpenOverview={() => switchTab('overview')}
+                  onRequestScan={openRescan}
+                />
+
             ) : (
               <Empty description="请先选择项目" style={{ padding: 48 }} />
-            ),
-          },
-          {
-            key: 'defect',
-            label: <span><AuditOutlined style={{ marginRight: 6 }} />漏洞审计</span>,
-            children: !hasLoadedDefects ? (
-              <DefectAuditLoading tokens={tokens} />
-            ) : (
-              <DefectAuditContent
-                searchParams={searchParams}
-                setActiveTab={setActiveTab}
-                defectTypeCollapseKeys={defectTypeCollapseKeys}
-                setDefectTypeCollapseKeys={setDefectTypeCollapseKeys}
-                codeCollapseKeys={codeCollapseKeys}
-                setCodeCollapseKeys={setCodeCollapseKeys}
-                defectTypes={defectTypes}
-                defects={advancedFilteredDefects}
-                allDefects={defects}
-                filters={filters}
-                setFilters={setFilters}
-                isFilterVisible={isFilterVisible}
-                setIsFilterVisible={setIsFilterVisible}
-                activeFilterCount={activeFilterCount}
-                aiAuditEnabled={aiAuditEnabled}
-                setSelectedVulnerability={setSelectedVulnerability}
-                setRightTabKey={setRightTabKey}
-                fetchSourceCode={fetchSourceCode}
-                loadedSourceRef={loadedSourceRef}
-                currentSourceClass={currentSourceClass}
-                selectedVulnerability={selectedVulnerability}
-                columns={columns}
-                filteredDefects={filteredDefects}
-                defectsLoadProgress={defectsLoadProgress}
-                loading={loading}
-                rightTabKey={rightTabKey}
-                totalDefects={totalDefects}
-                setDefects={setDefects}
-                sourceCode={sourceCode}
-                sourceLoadError={sourceLoadError}
-                sourceLoading={sourceLoading}
-                componentSummary={componentSummary}
-                taskId={scanScope.taskId}
-                engine={scanScope.engine}
-                onOpenOpsBoard={openLedger}
-                onRequestScan={() => switchTab('code')}
-                onOpenOverview={() => switchTab('overview')}
-                onOpenQueue={() => switchTab('queue')}
-                detectionSummary={taskDetection}
-                notifyApplicable={taskScope.notifyApplicable}
-                onNotify={notifyToVulnOps}
-                locateRequest={locateRequest}
-                pathSelectRequest={pathSelectRequest}
-                evidenceLocateRequest={evidenceLocateRequest}
-                onStartAiAudit={startSingleAiAudit}
-                onStartPathAiAudit={startSinglePathAiAudit}
-              />
-            ),
-          },
-          {
-            key: 'component-vulns',
-            label: <span><SafetyOutlined style={{ marginRight: 6 }} />组件风险</span>,
-            children: <ProjectComponentVulnList taskId={scanScope.taskId} engine={scanScope.engine} onDispose={openQueueAtFinding} />,
-          },
-          {
-            key: 'entry-patrol',
-            label: <span><RadarChartOutlined style={{ marginRight: 6 }} />入口巡检</span>,
-            children: (
-              <EntryPatrolCoveragePanel
-                projectId={Number(searchParams.get('projectId'))}
-                initialLogicalId={searchParams.get('entry')}
-                initialVerdict={searchParams.get('verdict')}
-              />
             ),
           },
         ]}
       />
+
+      {/* 开发入口（?tab=code）：完整的代码扫描页（源码工作区、AST、调用图检视），不在导航里 */}
+      {mainTab === DEV_VIEW_CODE && (
+        <>
+          <Alert
+            type="info"
+            showIcon
+            style={{ marginBottom: 12 }}
+            message="开发入口：完整的代码扫描页（源码工作区、AST 与调用图检视）。日常的扫描发起在页头「重新扫描」。"
+          />
+          <CodeAuditPage onScanTaskSettled={handleScanTaskSettled} onViewAuditResult={() => switchTab('overview')} />
+        </>
+      )}
 
       {projectId && (
         <VulnerabilityReportExportModal
@@ -2006,6 +2085,145 @@ const DefectAudit: React.FC = () => {
             .map((item) => ({ label: item.label, value: item.value }))}
         />
       )}
+
+      {/* 扫描面板：上传、全量 / 增量、发起、进度、终止；扫描完成自动去看结果 */}
+      <Drawer
+        title={scanScope.taskId ? '重新扫描' : '上传代码并开始扫描'}
+        open={panel === 'scan'}
+        onClose={() => setPanel(null)}
+        width={760}
+        destroyOnHidden
+      >
+        <CodeAuditPage
+          scanOnly
+          onScanTaskSettled={handleScanTaskSettled}
+          onViewAuditResult={() => {
+            setPanel(null);
+            switchTab('overview');
+          }}
+        />
+      </Drawer>
+
+      {/* 证据面板：在「漏洞」页打开一条，右侧就是代码、调用链与 AI 结论，就地处置。
+          不带遮罩——它就是「漏洞」页的右半边，列表还在后面；关闭回到原处 */}
+      <Drawer
+        title="漏洞证据"
+        open={panel === 'evidence'}
+        onClose={closeEvidence}
+        width="min(1240px, 94vw)"
+        mask={false}
+        destroyOnHidden
+        styles={{ body: { paddingTop: 12 } }}
+        extra={
+          evidenceNav && evidenceNav.items.length > 1 ? (
+            <EvidencePager nav={evidenceNav} onPrev={() => goEvidence(-1)} onNext={() => goEvidence(1)} />
+          ) : undefined
+        }
+        // 批量处置前的抽样核对：面板要叠在处置弹窗之上
+        zIndex={evidenceNav?.kind === 'sample' ? 1100 : undefined}
+      >
+        <div ref={evidenceBodyRef}>
+        {!hasLoadedDefects ? (
+          <DefectAuditLoading tokens={tokens} />
+        ) : (
+            <DefectAuditContent
+              variant="evidence"
+              onDispositionChanged={handleEvidenceDisposition}
+              searchParams={searchParams}
+              setActiveTab={setActiveTab}
+              defectTypeCollapseKeys={defectTypeCollapseKeys}
+              setDefectTypeCollapseKeys={setDefectTypeCollapseKeys}
+              codeCollapseKeys={codeCollapseKeys}
+              setCodeCollapseKeys={setCodeCollapseKeys}
+              defectTypes={defectTypes}
+              defects={advancedFilteredDefects}
+              allDefects={defects}
+              filters={filters}
+              setFilters={setFilters}
+              isFilterVisible={isFilterVisible}
+              setIsFilterVisible={setIsFilterVisible}
+              activeFilterCount={activeFilterCount}
+              aiAuditEnabled={aiAuditEnabled}
+              setSelectedVulnerability={setSelectedVulnerability}
+              setRightTabKey={setRightTabKey}
+              fetchSourceCode={fetchSourceCode}
+              loadedSourceRef={loadedSourceRef}
+              currentSourceClass={currentSourceClass}
+              selectedVulnerability={selectedVulnerability}
+              columns={columns}
+              filteredDefects={filteredDefects}
+              defectsLoadProgress={defectsLoadProgress}
+              loading={loading}
+              rightTabKey={rightTabKey}
+              totalDefects={totalDefects}
+              setDefects={setDefects}
+              sourceCode={sourceCode}
+              sourceLoadError={sourceLoadError}
+              sourceLoading={sourceLoading}
+              componentSummary={componentSummary}
+              taskId={scanScope.taskId}
+              engine={scanScope.engine}
+              onOpenOpsBoard={openLedger}
+              onRequestScan={openRescan}
+              onOpenOverview={() => switchTab('overview')}
+              onOpenQueue={() => switchTab('queue')}
+              detectionSummary={taskDetection}
+              notifyApplicable={taskScope.notifyApplicable}
+              onNotify={notifyToVulnOps}
+              locateRequest={locateRequest}
+              pathSelectRequest={pathSelectRequest}
+              evidenceLocateRequest={evidenceLocateRequest}
+              onStartAiAudit={startSingleAiAudit}
+              onStartPathAiAudit={startSinglePathAiAudit}
+            />
+
+        )}
+        </div>
+      </Drawer>
+
+      {/* 组件清单：从概览的组件数字点进来；处置一律走「漏洞」页统一的弹窗 */}
+      <Drawer
+        title="组件漏洞"
+        open={panel === 'components'}
+        onClose={() => setPanel(null)}
+        width="min(1240px, 94vw)"
+        destroyOnHidden
+        styles={{ body: { paddingTop: 12 } }}
+      >
+        <ProjectComponentVulnList
+          taskId={scanScope.taskId}
+          engine={scanScope.engine}
+          onDispose={(findingId) => openQueueAtFinding(findingId)}
+        />
+      </Drawer>
+
+      {/* 巡检覆盖：从概览的巡检一行点进来（批次、漏斗、逐入口论证、采信 / 驳回都在） */}
+      <Drawer
+        title="入口巡检覆盖"
+        open={panel === 'patrol'}
+        onClose={() => setPanel(null)}
+        width="min(1240px, 94vw)"
+        destroyOnHidden
+        styles={{ body: { paddingTop: 12 } }}
+        afterOpenChange={(open) => {
+          // 深链的筛选只在第一次打开时生效
+          if (open) setPatrolDeepLink({ verdict: null, entry: null });
+        }}
+      >
+        <EntryPatrolCoveragePanel
+          projectId={Number(projectId)}
+          initialLogicalId={patrolDeepLink.entry}
+          initialVerdict={patrolDeepLink.verdict}
+        />
+      </Drawer>
+
+      {/* 受控的批次审计报告：入口在页头「报告」下拉里 */}
+      <BatchReportModal
+        projectId={projectId}
+        hideTrigger
+        open={batchReportOpen}
+        onClose={() => setBatchReportOpen(false)}
+      />
 
       <VulnerabilityAiAuditDrawer
         open={auditDrawerOpen}

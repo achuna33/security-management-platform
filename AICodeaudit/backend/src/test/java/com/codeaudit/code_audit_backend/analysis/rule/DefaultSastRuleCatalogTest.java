@@ -171,10 +171,10 @@ class DefaultSastRuleCatalogTest {
                 "request.getParameter(\"msg\")",
                 "encodeForLog(input)"));
         fixtures.put("Zip Slip检测", new Fixture(
-                "java.util.zip.ZipEntry.getName()Ljava/lang/String;",
+                "java.nio.file.Files.copy(java.io.InputStream,java.nio.file.Path)",
                 "ZipEntry.getName()",
                 "",
-                "java.io.FileOutputStream.<init>(Ljava/io/File;)V",
+                "java.util.zip.ZipEntry.getName()Ljava/lang/String;",
                 "jarEntry.getName()",
                 "target.normalize().toRealPath().startsWith(base)"));
         fixtures.put("JAXB-XXE检测", new Fixture(
@@ -298,6 +298,58 @@ class DefaultSastRuleCatalogTest {
                         + "|Paths\\.get)|org\\.springframework\\.core\\.io\\.FileSystemResource\\.<init>).*" );
 
         assertTrue(DefaultSastRuleCatalog.isManagedDefault(existing, pathRule));
+    }
+
+    /**
+     * finding 22816 双报整改：Zip Slip 收窄——sink 去掉源 API（ZipEntry/JarEntry.getName），
+     * 源语义交 sourcePattern + sourceRequired 强制执行；旧宽 sink（源 API 混进 sink 正则）
+     * 必须被识别为托管默认以便升级，普通文件上传链不再命中。
+     */
+    @Test
+    void zipSlipRuleNarrowsSinkAndRequiresZipEntrySource() {
+        DefaultSastRuleCatalog.Definition zipRule = DefaultSastRuleCatalog.findByName("Zip Slip检测");
+        assertTrue(zipRule != null);
+        assertTrue(zipRule.isSourceRequired());
+
+        Pattern sinks = Pattern.compile(zipRule.getMethodSinkPattern());
+        assertTrue(sinks.matcher("java.nio.file.Files.copy(java.io.InputStream,java.nio.file.Path)").matches());
+        assertTrue(sinks.matcher("java.io.FileOutputStream.<init>(java.io.File)").matches());
+        // 源 API 不再是 Sink：链尾恰是 getName 的链不再反向下报
+        assertFalse(sinks.matcher("java.util.zip.ZipEntry.getName()Ljava/lang/String;").matches());
+        assertFalse(sinks.matcher("java.util.jar.JarEntry.getName()Ljava/lang/String;").matches());
+
+        Pattern sources = Pattern.compile(zipRule.getSourcePattern());
+        assertTrue(sources.matcher("ZipEntry.getName").find());
+        assertTrue(sources.matcher("zis.getNextEntry()").find());
+        // 普通上传链的源形态不命中：MultipartFile 上传由「任意文件写入/文件上传」规则覆盖
+        assertFalse(sources.matcher("MultipartFile.getOriginalFilename").find());
+        assertFalse(sources.matcher("@RequestParam").find());
+
+        SastRule applied = zipRule.newRule();
+        assertTrue(Boolean.TRUE.equals(applied.getSourceRequired()));
+    }
+
+    @Test
+    void zipSlipDefaultUpgradeRecognizesPreviousBroadSink() {
+        DefaultSastRuleCatalog.Definition zipRule = DefaultSastRuleCatalog.findByName("Zip Slip检测");
+        SastRule existing = new SastRule();
+        existing.setRuleName("Zip Slip检测");
+        // 旧宽 sink（源 API 混入，可能落在 method_sink_pattern 或 pattern 列）
+        String legacySink = "(?:java\\.util\\.zip\\.ZipEntry\\.getName|java\\.util\\.jar\\.JarEntry\\.getName"
+                + "|java\\.nio\\.file\\.Files\\.(?:copy|write|newOutputStream)|java\\.io\\.FileOutputStream\\.<init>).*";
+        existing.setMethodSinkPattern(legacySink);
+        assertTrue(DefaultSastRuleCatalog.isManagedDefault(existing, zipRule));
+
+        SastRule patternOnlyRow = new SastRule();
+        patternOnlyRow.setRuleName("Zip Slip检测");
+        patternOnlyRow.setPattern(legacySink.replace("\\.", "."));
+        assertTrue(DefaultSastRuleCatalog.isManagedDefault(patternOnlyRow, zipRule));
+
+        // 运营自定义的同名规则不受静默覆盖
+        SastRule custom = new SastRule();
+        custom.setRuleName("Zip Slip检测");
+        custom.setMethodSinkPattern("com\\.mycorp\\.SafeZip\\.extractOnly\\(.*");
+        assertFalse(DefaultSastRuleCatalog.isManagedDefault(custom, zipRule));
     }
 
     private boolean isHighConfidence(DefaultSastRuleCatalog.Definition definition,

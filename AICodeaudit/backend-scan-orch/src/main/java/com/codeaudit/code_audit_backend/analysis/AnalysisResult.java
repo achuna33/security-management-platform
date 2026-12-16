@@ -5,6 +5,7 @@ import lombok.Builder;
 import lombok.Data;
 import lombok.NoArgsConstructor;
 import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.annotation.JsonIgnore;
 
 import java.util.List;
 import java.util.Map;
@@ -37,6 +38,14 @@ public class AnalysisResult {
     private Map<String, Object> businessRelationFacts;
     private List<AnalysisWarning> warnings;
     private Map<Long, List<Map<String, Object>>> legacyRuleResults;
+
+    /**
+     * TODO-249：CPG 污点通道的保留行索引（同任务 sink → 已落漏洞行的链）。主引擎把它显式带给
+     * 后续的附加检测器阶段做跨通道折叠；只在进程内传递，不序列化、不参与 equals。
+     */
+    @JsonIgnore
+    @lombok.EqualsAndHashCode.Exclude
+    private transient SastSinkDedupGate.RetainedIndex sinkRetainedIndex;
 
     public static AnalysisResult completed(String analysisRunId,
                                            String engine,

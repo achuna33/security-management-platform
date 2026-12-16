@@ -170,6 +170,14 @@ public class BatchAuditSessionRecorder implements HitDefectAuditProgressReporter
         if (payload == null || payload.getDefectId() == null) {
             return;
         }
+        // 2026-12 暂停续跑：熔断挂起行（status=paused）经本通道透传——留痕用挂起图标/文案，
+        // 不计入跳过统计（未审计非跳过，收尾总结归「未处理」口径）
+        if ("paused".equals(payload.getStatus())) {
+            persistDefect(payload.getDefectId(), null,
+                    "⏸ 缺陷 #" + payload.getDefectId() + " 挂起待续跑：" + safeText(payload.getMessage()),
+                    null, payload.getCode(), isDefectTerminal(payload), null);
+            return;
+        }
         outcomeTally.issue(payload, false);
         persistDefect(payload.getDefectId(), null,
                 "⏭️ 缺陷 #" + payload.getDefectId() + " 跳过：" + safeText(payload.getMessage()),

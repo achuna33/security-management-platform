@@ -163,6 +163,35 @@ class AuditPlanServiceTest {
         service.markUnit(1L, null, AuditPlanUnit.UnitStatus.AUDITED);
     }
 
+    /**
+     * 2026-12-04（批次 #229 实例）：INV-1 债务清单——未完结计划中滞留非终态的
+     * mandatory vuln 单元解析为缺陷 ID；已处置/非 vuln 键排除；无运行中计划返回空。
+     */
+    @Test
+    void pendingMandatoryVulnDefectIds_只回收滞留非终态的vuln单元() {
+        AuditPlanEntity running = new AuditPlanEntity();
+        running.setId(1L);
+        running.setProjectId(7L);
+        running.setScene("defect_audit");
+        running.setStatus(AuditPlanService.STATUS_RUNNING);
+        when(planRepository.findFirstByProjectIdAndSceneAndStatusOrderByIdDesc(7L, "defect_audit", "RUNNING"))
+                .thenReturn(Optional.of(running));
+        when(unitRepository.findByPlanIdAndMandatoryTrue(1L)).thenReturn(Arrays.asList(
+                unit("vuln:161804", "PENDING"),
+                unit("vuln:161805", "DISPATCHED"),
+                unit("vuln:161806", "AUDITED"),   // 已处置：不回收
+                unit("vuln:161807", "SKIPPED"),   // 跳过留痕：不回收
+                unit("ep:LoginController#login", "PENDING"))); // scope 通道键：不参与候选补录
+
+        assertEquals(Arrays.asList(161804L, 161805L),
+                service.pendingMandatoryVulnDefectIds(7L, "defect_audit"));
+
+        // 无运行中计划：空清单（不是失败）
+        when(planRepository.findFirstByProjectIdAndSceneAndStatusOrderByIdDesc(8L, "defect_audit", "RUNNING"))
+                .thenReturn(Optional.empty());
+        assertTrue(service.pendingMandatoryVulnDefectIds(8L, "defect_audit").isEmpty());
+    }
+
     @Test
     void S7_depth由RiskScorePolicy落库_mandatory恒DEEP低分SAMPLE() {
         when(planRepository.findFirstByProjectIdAndSceneAndStatusOrderByIdDesc(7L, "defect_audit", "RUNNING"))

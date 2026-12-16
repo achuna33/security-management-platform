@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { getVulnerabilityTypeLabel } from '../../../utils/vulnerabilityTypeDisplay';
 import type { ProjectFindingRow } from '../../../types/finding';
 import {
   aiAuditTargets,
@@ -18,9 +19,9 @@ import {
   findingNumber,
   groupCount,
   hiddenOpenCount,
-  isDivergentCell,
   matchesFilters,
   nextGroupWithCount,
+  normalizeQueueSort,
   openCountInScope,
   overdueDays,
   parseGroupKey,
@@ -28,6 +29,7 @@ import {
   queueGroupOptions,
   rowHeadline,
   rowsOfGroup,
+  rowSearchHaystack,
   sortQueueRows,
   statusGroup,
   stepGroup,
@@ -62,7 +64,6 @@ const noFilters = (): QueueFilters => ({
   statuses: [],
   aiVerdicts: [],
   reaches: [],
-  matrix: null,
   stale: false,
   overdue: false,
   projectIds: [],
@@ -178,25 +179,7 @@ describe('queueModel › 分组契约（v2：八个待处理分组 + 折叠的�
   });
 });
 
-describe('queueModel › 判定矩阵过滤', () => {
-  it('点格子后只保留该 AI 结论 × 引擎判定的行', () => {
-    const vulnerableProven = makeRow(1, { aiAuditConclusion: '存在漏洞', engineVerdict: 'PROVEN' });
-    const vulnerableCandidate = makeRow(2, { aiAuditConclusion: '存在漏洞', engineVerdict: 'CANDIDATE' });
-    const notVulnSanitized = makeRow(3, { aiAuditConclusion: '不是漏洞', engineVerdict: 'SANITIZED' });
-    const filters = { ...noFilters(), matrix: { ai: 'vulnerable' as const, engine: 'PROVEN' as const } };
-    const kept = [vulnerableProven, vulnerableCandidate, notVulnSanitized].filter((row) => matchesFilters(row, filters));
-    expect(kept.map((row) => row.id)).toEqual([1]);
-  });
-
-  it('对角线外的分歧格：AI 存在漏洞 × 已净化/不可达，AI 不是漏洞 × 已证明/候选', () => {
-    expect(isDivergentCell('vulnerable', 'SANITIZED')).toBe(true);
-    expect(isDivergentCell('vulnerable', 'NOT_REACHABLE')).toBe(true);
-    expect(isDivergentCell('not_vulnerable', 'PROVEN')).toBe(true);
-    expect(isDivergentCell('not_vulnerable', 'CANDIDATE')).toBe(true);
-    expect(isDivergentCell('vulnerable', 'PROVEN')).toBe(false);
-    expect(isDivergentCell('not_vulnerable', 'NOT_REACHABLE')).toBe(false);
-  });
-
+describe('queueModel › 筛选', () => {
   it('其余筛选：严重程度、类型、位置关键字、负责人、处理状态、AI 结论、可达性', () => {
     const row = makeRow(1, {
       severity: 'critical',
@@ -242,6 +225,62 @@ describe('queueModel › 判定矩阵过滤', () => {
     expect(matchesFilters(staleRow, { ...noFilters(), projectIds: [4] })).toBe(false);
     // 计数：两个小标签各计 1
     expect(countActiveFilters({ ...noFilters(), stale: true, overdue: true })).toBe(2);
+  });
+});
+
+describe('queueModel › 关键字搜索（E1：一个框搜编号、文件、CVE、入口）', () => {
+  it('编号：统一编号（含片段）与内部数字 id（裸数字与 # 写法）都能命中', () => {
+    const row = makeRow(42, { vulnNo: 'AVUL-SAST-00000042' });
+    expect(matchesFilters(row, { ...noFilters(), keyword: 'AVUL-SAST-00000042' })).toBe(true);
+    expect(matchesFilters(row, { ...noFilters(), keyword: '000042' })).toBe(true);
+    expect(matchesFilters(row, { ...noFilters(), keyword: '#42' })).toBe(true);
+    expect(matchesFilters(row, { ...noFilters(), keyword: '42' })).toBe(true);
+    expect(matchesFilters(row, { ...noFilters(), keyword: 'AVUL-SCA' })).toBe(false);
+  });
+
+  it('文件与方法大小写不敏感', () => {
+    const row = makeRow(1, { lastSeenFile: 'src/payment/OrderService.java', lastSeenMethod: 'queryOrder' });
+    expect(matchesFilters(row, { ...noFilters(), keyword: 'orderservice' })).toBe(true);
+    expect(matchesFilters(row, { ...noFilters(), keyword: 'QueryOrder' })).toBe(true);
+    expect(matchesFilters(row, { ...noFilters(), keyword: 'src/payment' })).toBe(true);
+    expect(matchesFilters(row, { ...noFilters(), keyword: 'BillingService' })).toBe(false);
+  });
+
+  it('CVE：台账轻量行没有独立 CVE 字段，SCA 行的 CVE 编号写在标题里（包名 + CVE），搜标题即可命中', () => {
+    const sca = makeRow(3, { kind: 'sca', title: 'org.apache.logging.log4j:log4j-core CVE-2021-44228', vulnNo: 'AVUL-SCA-00000003' });
+    expect(matchesFilters(sca, { ...noFilters(), keyword: 'CVE-2021-44228' })).toBe(true);
+    expect(matchesFilters(sca, { ...noFilters(), keyword: 'cve-2021-44228' })).toBe(true);
+    expect(matchesFilters(sca, { ...noFilters(), keyword: 'log4j-core' })).toBe(true);
+  });
+
+  it('入口名：入口巡检（llm）行没有独立的入口字段，入口信息在后端写进 title，按入口名能搜到', () => {
+    const patrol = makeRow(4, {
+      kind: 'llm',
+      title: '/api/order/list 存在未鉴权数据导出',
+      lastSeenFile: null,
+      lastSeenLine: null,
+      lastSeenMethod: null,
+    });
+    expect(matchesFilters(patrol, { ...noFilters(), keyword: '/api/order/list' })).toBe(true);
+    expect(matchesFilters(patrol, { ...noFilters(), keyword: '未鉴权' })).toBe(true);
+    expect(rowSearchHaystack(patrol)).toContain('/api/order/list');
+  });
+
+  it('rowSearchHaystack 覆盖编号、位置文本与 id 兜底', () => {
+    const haystack = rowSearchHaystack(makeRow(9, { vulnNo: 'AVUL-SAST-00000009' })).toLowerCase();
+    expect(haystack).toContain('avul-sast-00000009');
+    expect(haystack).toContain('src/foo.java');
+    expect(haystack).toContain('bar');
+    expect(haystack).toContain('#9');
+  });
+
+  it('照着行上显示的类型名也能搜到（标题被标准化成中文类型名时与原始标题不同）', () => {
+    const row = makeRow(9, { title: 'Foo.bar:L9.SOME_INTERNAL_RULE', vulnType: 'SQL_INJECTION' });
+    const typeLabel = getVulnerabilityTypeLabel('SQL_INJECTION');
+    expect(row.title).not.toContain(typeLabel);
+    expect(rowSearchHaystack(row)).toContain(rowHeadline(row));
+    expect(rowSearchHaystack(row)).toContain(typeLabel);
+    expect(matchesFilters(row, { ...noFilters(), keyword: typeLabel })).toBe(true);
   });
 });
 
@@ -346,6 +385,30 @@ describe('queueModel › 排序与修复点折叠', () => {
     const critical = makeRow(2, { severity: 'CRITICAL' });
     expect(sortQueueRows([critical, overdueHigh], 'suggested', { today: TODAY }).map((row) => row.id)).toEqual([1, 2]);
     expect(sortQueueRows([overdueHigh, critical], 'severity', { today: TODAY }).map((row) => row.id)).toEqual([2, 1]);
+  });
+});
+
+describe('queueModel › 排序归一（A7：单项目只留两个排序，旧链接落合法排序）', () => {
+  it('合法的新键原样通过', () => {
+    expect(normalizeQueueSort('suggested')).toBe('suggested');
+    expect(normalizeQueueSort('severity')).toBe('severity');
+  });
+
+  it('旧排序键 firstSeen / lastSeen / dueDate 归一为 severity，旧分享链接不落空', () => {
+    expect(normalizeQueueSort('firstSeen')).toBe('severity');
+    expect(normalizeQueueSort('lastSeen')).toBe('severity');
+    expect(normalizeQueueSort('dueDate')).toBe('severity');
+    // 全小写的旧键同样识别
+    expect(normalizeQueueSort('firstseen')).toBe('severity');
+    expect(normalizeQueueSort('duedate')).toBe('severity');
+  });
+
+  it('空值与未知值回到默认建议顺序', () => {
+    expect(normalizeQueueSort('')).toBe('suggested');
+    expect(normalizeQueueSort('  ')).toBe('suggested');
+    expect(normalizeQueueSort(null)).toBe('suggested');
+    expect(normalizeQueueSort(undefined)).toBe('suggested');
+    expect(normalizeQueueSort('blackboard')).toBe('suggested');
   });
 });
 

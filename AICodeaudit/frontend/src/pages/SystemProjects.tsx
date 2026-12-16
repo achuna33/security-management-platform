@@ -27,6 +27,7 @@ import { get, put, del } from '../utils/api';
 import { usePageStyles } from '../hooks/usePageStyles';
 import { useThemeTokens } from '../hooks/useThemeTokens';
 import { badgeStyle } from '../themes/badgeStyles';
+import { buildAuditEntry, isVcsPullMethod } from '../utils/projectConfigModel';
 
 const { Title, Text } = Typography;
 const { Option } = Select;
@@ -143,20 +144,17 @@ const SystemProjects: React.FC = () => {
     try {
       const configData = await get<{ fileUuid?: string | null; detectionMethod?: string; aiAuditEnabled?: boolean | null }>(`/api/project-configs/project/${project.id}`);
       if (configData?.fileUuid) {
-        const targetParams =
-          `projectId=${project.id}` +
-          `&systemName=${encodeURIComponent(system?.systemName || '')}` +
-          `&projectName=${encodeURIComponent(project.name || '')}` +
-          `&systemId=${systemId || ''}`;
-        // 配置开启 AI 审计（LLM 增强判定）→ 直达 AI 审计工作台（URL 定位，批量审计入口就位）；
-        // 未开启 → 纯 SAST 结果页
-        if (configData.aiAuditEnabled === true) {
-          navigate(`/ai-audit?${targetParams}`);
-        } else {
-          navigate(`/defect-audit?${targetParams}&fileUuid=${configData.fileUuid}`);
-        }
+        // 与扫描配置页「保存并开始扫描」同一条路径：开启 AI 审计 → AI 审计工作台，未开启 → 纯 SAST 结果页
+        navigate(buildAuditEntry({
+          projectId: project.id,
+          systemId: systemId || '',
+          systemName: system?.systemName || '',
+          projectName: project.name || '',
+          fileUuid: configData.fileUuid,
+          aiAuditEnabled: configData.aiAuditEnabled,
+        }).path);
       } else {
-        if (configData?.detectionMethod === 'Git拉取') {
+        if (isVcsPullMethod(configData?.detectionMethod)) {
           const tasks = await get<AuditTaskLite[]>(`/api/audit-tasks?projectId=${project.id}`).catch(() => []);
           const latestTask = [...tasks].sort((a, b) => {
             const left = new Date(a.updateTime || a.startTime || 0).getTime();
@@ -168,7 +166,7 @@ const SystemProjects: React.FC = () => {
             navigate('/audit-tasks');
             return;
           }
-          message.warning('Git 拉取模式尚未生成审计文件，请先保存配置以触发拉取与打包');
+          message.warning(`${configData?.detectionMethod || '拉取'}模式尚未生成审计文件，请先保存配置以触发拉取与打包`);
         } else {
           message.warning('项目配置中没有可用文件，请先上传文件或保存配置后再开始审计');
         }

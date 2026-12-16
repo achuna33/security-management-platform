@@ -35,7 +35,11 @@ public final class ChainContractPrompts {
         sb.append("- `verdict`：CONFIRMED / REFUTED / INCONCLUSIVE（仅此三个枚举值，不要中文口语）；\n");
         sb.append("- REFUTED 必须给出 `refuteReason` 与至少一条 `evidenceRefs`（file + 行号），")
             .append("指出每条路径上的净化或不可达依据——只允许「出现但被证据否决」，不允许静默缺失；\n");
-        sb.append("- 允许追加你新发现的链（同样结构，chainId 由你按路径计算说明，来源标 LLM）。\n");
+        sb.append("- 允许追加你新发现的链（同样结构，chainId 由你按路径计算说明，来源标 LLM）；\n");
+        sb.append("- 可选字段 `globalRefutations`：数组，每项 {\"kind\":\"PATTERN_ABSENT\",")
+            .append("\"pattern\":\"<Java 正则>\",\"corpus\":\"project\",\"claim\":\"<一句话事实>\"}——")
+            .append("仅当本轮你已用检索工具实际验证过「该 pattern 在项目制品内零命中」时输出；")
+            .append("系统将独立复验每一条，全部通过才生效，任一非零命中则整组不采用。\n");
         sb.append("chains 数组与既有结论字段同层，示例形态：\n");
         sb.append("{\"is_vulnerable\":\"存在漏洞！\",...,\"chains\":[{\"chainId\":\"<原样回填>\",")
             .append("\"verdict\":\"CONFIRMED\",\"note\":\"...\"},{\"chainId\":\"<原样回填>\",")
@@ -161,6 +165,32 @@ public final class ChainContractPrompts {
         }
         return " ｜ 预扫：命中调用点 " + calls + " 处（另有提及 " + node.ambiguousMentions
                 + " 处）→ 不可达不成立，明细按需 verify_no_callers 展开";
+    }
+
+    /**
+     * TODO-250 Tier C：链闭环补码轮提示——补发此前未交付的帧代码 + 无判定链清单，
+     * 要求按链契约既有格式回填处置（程序性收束指令，不含任何结论倾向）。
+     *
+     * @param codeBlocks 已格式化的补发帧代码块（formatCodeBlocks 产物）
+     * @param undisposedChainIds 当前无判定的链 id（原样回填目标）
+     */
+    public static String buildClosureCompletionPrompt(String codeBlocks, java.util.List<String> undisposedChainIds) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("以下是此前未随调用栈一并交付的帧代码（链闭环补发）：\n\n");
+        sb.append(codeBlocks != null ? codeBlocks : "").append("\n\n");
+        sb.append("请基于以上补充代码与你已掌握的全部证据，对下列尚未给出处置的调用链逐条补齐判定。")
+                .append("只输出一个 JSON 对象（不要裸数组、不要叙述）：\n")
+                .append("{\"chains\":[{\"chainId\":\"<原样回填完整 64 位十六进制值>\",")
+                .append("\"verdict\":\"CONFIRMED / REFUTED / INCONCLUSIVE\",\"refuteReason\":\"...\",")
+                .append("\"evidenceRefs\":[{\"file\":\"...\",\"lineStart\":1,\"lineEnd\":1}],\"note\":\"...\"}]}\n");
+        sb.append("约束与主链契约一致：verdict 仅三个枚举值；REFUTED 必须给 refuteReason 与至少一条")
+                .append("file:line 证据；证据不足以支撑任一枚举值时如实填 INCONCLUSIVE，不要为了闭合而猜测。\n");
+        sb.append("待补齐链（chainId 原样回填）：\n");
+        for (String chainId : undisposedChainIds != null ? undisposedChainIds
+                : java.util.Collections.<String>emptyList()) {
+            sb.append("- ").append(chainId).append('\n');
+        }
+        return sb.toString();
     }
 
     /** repair 轮提示：点名违规明细，要求补齐处置（一轮为限）。 */

@@ -202,6 +202,17 @@ public final class TaintTrackingReport {
         return chains;
     }
 
+    /**
+     * 查询该漏洞的全链源 API 证据并集（@RequestParam / getHeader / ZipEntry.getName …）：
+     * sourceRequired 规则落库前按规则 sourcePattern 匹配——无一命中即源语义不符。
+     * <b>无轨迹返回 null（证据缺失≠源不匹配，闸门对 null 放行）</b>；有轨迹但没有
+     * 任何源 API 证据时返回空集（链上确实没识别出源，sourceRequired 规则应滤除）。
+     */
+    public java.util.Set<String> lookupSourceApiEvidence(Long ruleId, List<String> findingKeys) {
+        TaintConfidencePolicy.ChainTraceSummary summary = lookup(traceSummaries, ruleId, findingKeys);
+        return summary == null ? null : summary.getSourceApiEvidence();
+    }
+
     /** 将一条链的传播轨迹并入聚合统计（线程安全，供并行链任务调用）。 */
     public static void recordTrace(Map<String, TaintConfidencePolicy.ChainTraceSummary> traceSummaries,
                                    ChainTrace trace) {

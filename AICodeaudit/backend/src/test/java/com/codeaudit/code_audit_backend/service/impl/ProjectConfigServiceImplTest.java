@@ -39,6 +39,8 @@ class ProjectConfigServiceImplTest {
     @Mock
     private GitSourceService gitSourceService;
     @Mock
+    private com.codeaudit.code_audit_backend.service.SvnSourceService svnSourceService;
+    @Mock
     private UploadedDependencyPackageService uploadedDependencyPackageService;
     @Mock
     private UploadStorageCleanupService uploadStorageCleanupService;
@@ -56,6 +58,7 @@ class ProjectConfigServiceImplTest {
                 gitConfigRepository,
                 projectRepository,
                 gitSourceService,
+                svnSourceService,
                 uploadedDependencyPackageService,
                 uploadStorageCleanupService,
                 findingMergeServiceProvider);

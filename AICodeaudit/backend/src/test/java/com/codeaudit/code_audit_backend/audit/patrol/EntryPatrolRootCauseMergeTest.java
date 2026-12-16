@@ -154,14 +154,20 @@ class EntryPatrolRootCauseMergeTest {
         run(true);
 
         ArgumentCaptor<UnifiedFinding> finding = ArgumentCaptor.forClass(UnifiedFinding.class);
-        verify(persistence, org.mockito.Mockito.times(2)).persist(eq("entry-patrol"), finding.capture(), isNull(), eq(true));
-        assertEquals("ai-patrol|Orders.java#close#1|JWT_AUTH_BYPASS", finding.getAllValues().get(0).getFindingKey());
+        // 每个入口 1 条入口发现 + 1 条关联行（缺陷组件点到的 TokenKit.java）
+        verify(persistence, org.mockito.Mockito.times(4)).persist(eq("entry-patrol"), finding.capture(), isNull(), eq(true));
+        List<UnifiedFinding> persisted = finding.getAllValues();
+        assertEquals("ai-patrol|Orders.java#close#1|JWT_AUTH_BYPASS", persisted.get(0).getFindingKey());
+        assertEquals("ai-patrol|Orders.java#close#1|JWT_AUTH_BYPASS|ref:TokenKit.java", persisted.get(1).getFindingKey());
+        assertEquals("ai-patrol|Cart.java#list#2|JWT_AUTH_BYPASS", persisted.get(2).getFindingKey());
+        assertEquals("ai-patrol|Cart.java#list#2|JWT_AUTH_BYPASS|ref:TokenKit.java", persisted.get(3).getFindingKey());
     }
 
     @Test
     void 开关关闭_行为不变_控制面组件仍落入口发现() {
         run(false);
 
+        // 2 条入口发现；组件点到的 src/main/java/com/acme/mall/auth/TokenKit.java 不在归档里，不落关联行
         verify(persistence, org.mockito.Mockito.times(2)).persist(eq("entry-patrol"), any(UnifiedFinding.class), isNull(), eq(true));
         verify(persistence, org.mockito.Mockito.never()).persist(eq("entry-patrol-root"), any(UnifiedFinding.class), anyString(), eq(true));
     }

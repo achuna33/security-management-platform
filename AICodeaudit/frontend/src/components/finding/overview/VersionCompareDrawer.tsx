@@ -37,6 +37,8 @@ export type VersionCompareDrawerProps = {
   retestSummary?: RetestSummary | null;
   /** 点击复测标签时打开复测结论抽屉。 */
   onOpenRetest?: () => void;
+  /** 打开时直接展开的段落：概览的「+N 新增」点进来就展开新增清单，不必再找。 */
+  focusSection?: 'added' | null;
 };
 
 const ROW_CAP = 100;
@@ -105,7 +107,7 @@ function DiffRows({ rows, ledger, showPrevious, onOpenAudit }: DiffRowsProps): R
  * 基线 = 同引擎、更早、已成功完成的正式扫描，默认最近的一次；对比接口出错时只给用户语言的原因。
  */
 export default function VersionCompareDrawer(props: VersionCompareDrawerProps): React.JSX.Element {
-  const { open, onClose, projectId, targetTask, onOpenAudit, onPendingChanged, retestSummary, onOpenRetest } = props;
+  const { open, onClose, projectId, targetTask, onOpenAudit, onPendingChanged, retestSummary, onOpenRetest, focusSection = null } = props;
   const styles = useOverviewStyles();
 
   const active = open && targetTask != null;
@@ -128,6 +130,17 @@ export default function VersionCompareDrawer(props: VersionCompareDrawerProps): 
   const [activeKeys, setActiveKeys] = useState<string[]>(['pending', 'regressed']);
   const [showAddedRows, setShowAddedRows] = useState(false);
   const [onlyAutoConfirmed, setOnlyAutoConfirmed] = useState(false);
+
+  // 打开时带着 focusSection：展开那一段并直接列出逐条（只认本次打开，之后的开合由用户自己控制）。
+  // 渲染期按「上次见到的属性」比较后更新，不在 effect 里同步状态
+  const [seenFocus, setSeenFocus] = useState<{ open: boolean; focus: 'added' | null | undefined }>({ open: false, focus: undefined });
+  if (seenFocus.open !== open || seenFocus.focus !== focusSection) {
+    setSeenFocus({ open, focus: focusSection });
+    if (open && focusSection === 'added') {
+      setActiveKeys((prev) => (prev.includes('added') ? prev : [...prev, 'added']));
+      setShowAddedRows(true);
+    }
+  }
 
   const added = useMemo(() => asDiffRows(diff.data?.added).slice(0, ROW_CAP), [diff.data]);
   const regressed = useMemo(() => bySeverity(asDiffRows(diff.data?.regressed)).slice(0, ROW_CAP), [diff.data]);
@@ -314,6 +327,7 @@ export default function VersionCompareDrawer(props: VersionCompareDrawerProps): 
                 />
               ) : (
                 <PendingReverifyPanel
+                  compact
                   projectId={projectId}
                   rows={pending.data ?? []}
                   onChanged={() => {

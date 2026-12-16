@@ -100,20 +100,30 @@ const PathList: React.FC<{
               </Tooltip>
             )}
             {item.aiLabel ? (
-              <Tooltip title="链处置里与这条路径节点序列一致的调用链的结论；与引擎的走通 / 断链是两个独立通道">
+              <Tooltip
+                title={
+                  item.aiInherited
+                    ? '该判定继承自等价类代表链或经服务端复验的全局证据，非模型对本链的直接判定；来源与依据见链处置 note'
+                    : item.aiFromUnit
+                      ? '来自与这条路径对应的 AI 审计单元（逐路径审计结论）；链处置通道没有该链的判定记录，节点序列描述符有差异时按方法序列对应'
+                      : '链处置里与这条路径节点序列一致的调用链的结论；与引擎的走通 / 断链是两个独立通道'
+                }
+              >
                 <Tag color={item.aiColor ?? undefined} style={tagStyle}>
                   AI {item.aiLabel}
+                  {item.aiInherited ? '·继承' : ''}
+                  {item.aiFromUnit ? '·审计单元' : ''}
                 </Tag>
               </Tooltip>
             ) : (
               <Tooltip
                 title={
                   item.chainMatched
-                    ? '链处置里对应的调用链尚未给出结论'
-                    : '链处置里没有与这条路径节点序列一致的调用链：可能是这条链没有进入 AI 审计，也可能是节点键形态不同；不强行匹配'
+                    ? '链处置里对应的调用链尚未给出结论，AI 审计单元里也没有与这条路径对应的结论'
+                    : '链处置与 AI 审计单元里都没有与这条路径节点序列一致的记录：可能是这条链没有进入 AI 审计，也可能是节点键形态不同；不强行匹配'
                 }
               >
-                <Tag style={{ ...tagStyle, color: tokens.color.text.tertiary, borderColor: tokens.color.border.default }}>待处理</Tag>
+                <Tag style={{ ...tagStyle, color: tokens.color.text.tertiary, borderColor: tokens.color.border.default }}>AI 未判定</Tag>
               </Tooltip>
             )}
           </button>

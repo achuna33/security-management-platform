@@ -92,6 +92,8 @@ public class InternalFastStaticAnalysisEngine implements StaticAnalysisEngine {
             result.setAnalyzerVersion("internal-default/1");
             result.setModelPackVersion(String.valueOf(execution.getStageMetrics().get("ruleSetVersion")));
             result.setFindings(execution.getFindings());
+            // TODO-249：CPG 通道保留行索引显式带给后续的附加检测器阶段（跨通道折叠）
+            result.setSinkRetainedIndex(execution.getSinkRetainedIndex());
             result.setWarnings(execution.getWarnings());
             result.getMetrics().setCandidateFindingCount(execution.getCandidateFindingCount());
             result.getMetrics().setPersistedFindingCount(execution.getPersistedFindingCount());

@@ -204,6 +204,10 @@ public class CPGFlowService {
                         // TODO-138：链首 Web 源细档类别（header/cookie/param/body/...）
                         cpgGraph.setSourceCategories(initialSources.getSourceCategories());
                     }
+                    if (!initialSources.getSourceApiEvidence().isEmpty()) {
+                        // 源 API 证据逐跳透出（非链首跳也可能带规则源语义），链轨迹累计
+                        cpgGraph.setSourceApiEvidence(initialSources.getSourceApiEvidence());
+                    }
                     for (int i = 0; i < paramList.size(); i++) {
                         CodeParser.ParameterInfo parameterInfo = paramList.get(i);
                         parameters = parameters.equals("")

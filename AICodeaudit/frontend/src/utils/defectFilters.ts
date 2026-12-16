@@ -29,7 +29,7 @@ export const describeDefectScope = (items: ReadonlyArray<{ discoverySource?: str
     ? '当前扫描任务结果 + 入口巡检发现'
     : '仅展示当前扫描任务结果';
 /**
- * TODO-138 Web 输入源标记（攻击者可控性分层）：
+ * TODO-138 Web 输入源标记（攻击者可控性分层，界面统一叫「可达性」）：
  * WEB=污点数据源自 HTTP 请求面（参数/路径变量/请求体/Header/Cookie/上传）；
  * OTHER_SOURCE=有输入源但非 Web；UNKNOWN=未发现输入源（未发现≠不存在）；NOT_APPLICABLE=非污点型规则。
  */
@@ -121,12 +121,17 @@ export const HIT_FILTER_OPTIONS: { label: string; value: HitFilter }[] = [
   { label: '证据不足', value: 'inconclusive' },
 ];
 
-/** TODO-138：输入源标记展示口径（null/缺省按 UNKNOWN——未发现 ≠ 不存在）。 */
+/**
+ * TODO-138：输入源标记（界面统一叫「可达性」）的筛选选项。措辞与工作队列的
+ * REACH_LABELS（components/finding/primitives/labels.ts）保持同词表：同一个
+ * inputSourceMark 值在筛选、筛选芯片与队列里读起来必须一致。
+ * null/缺省按 UNKNOWN 口径——未发现 ≠ 不存在。
+ */
 export const INPUT_SOURCE_MARK_OPTIONS: { label: string; value: InputSourceMarkFilter }[] = [
-  { label: 'Web 输入源', value: 'WEB' },
-  { label: '其他输入源', value: 'OTHER_SOURCE' },
-  { label: '未发现输入源', value: 'UNKNOWN' },
-  { label: '不适用（非污点型）', value: 'NOT_APPLICABLE' },
+  { label: '外部可达', value: 'WEB' },
+  { label: '有输入源', value: 'OTHER_SOURCE' },
+  { label: '可达性未知', value: 'UNKNOWN' },
+  { label: '不适用', value: 'NOT_APPLICABLE' },
 ];
 
 export const normalizeInputSourceMark = (mark?: string | null): InputSourceMarkFilter => {
@@ -146,17 +151,17 @@ export const INPUT_SOURCE_MARK_META: Record<
   { label: string; color: string; title: string }
 > = {
   WEB: {
-    label: 'Web 输入源',
+    label: '外部可达',
     color: 'blue',
     title: '污点数据源自攻击者可控的 Web 输入面（参数/请求体/Header/Cookie/路径变量/上传），优先复核',
   },
   OTHER_SOURCE: {
-    label: '其他输入源',
+    label: '有输入源',
     color: 'cyan',
     title: '有输入源但非 Web 信任边界（RPC/MQ/定时任务/反序列化/环境配置）',
   },
   UNKNOWN: {
-    label: '未发现输入源',
+    label: '可达性未知',
     color: 'default',
     title: '静态分析未识别到可达输入源（未发现 ≠ 不存在），仅降低优先级、不作为关闭依据',
   },

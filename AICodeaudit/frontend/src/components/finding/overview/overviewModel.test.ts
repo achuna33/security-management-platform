@@ -11,6 +11,7 @@ import {
   aggregateDiffByType,
   asDiffRows,
   buildComparabilityTags,
+  buildDecisionView,
   buildGroupCards,
   buildIntegrity,
   computeLedgerOverflow,
@@ -21,14 +22,17 @@ import {
   diffRowVulnNo,
   humanizeTechnicalText,
   isSystemAutoConfirmed,
+  ledgerOverflowText,
   overdueTooltip,
   parseScanSummary,
   patrolExcludedOf,
   pendingLocation,
   pickBaselineTasks,
   resolveLatestScanTask,
+  SCAN_STALE_DAYS,
+  scanAgeDays,
+  scanFreshnessText,
   severitySplitOf,
-  sumActionable,
   type GroupFactRow,
   type ScanTaskRecord,
 } from './overviewModel';
@@ -288,9 +292,36 @@ describe('从这里开始', () => {
     pending_ai: 9, pending_reverify: 14, follow_up: 20, disposed: 65,
   };
 
-  it('待你处理 = 八组之和（含确认之后的待通报、待复测），不含通报后待跟进与已结案', () => {
-    expect(sumActionable(counts)).toBe(219);
-    expect(sumActionable(null)).toBe(0);
+  it('三张决定卡：待确认 / 需判断（并入"有分歧"）/ 疑似误报；其余分组收成一行状态，计数为 0 的不出现', () => {
+    const view = buildDecisionView(buildGroupCards({ counts, rows: [] }));
+    expect(view.cards.map((card) => [card.key, card.title, card.count, card.openStep])).toEqual([
+      ['confirm', '待确认', 38, 'priority_confirm'],
+      // 需人工判断 47 + 有分歧 6
+      ['judge', '需判断', 53, 'needs_human'],
+      ['reject', '疑似误报', 100, 'suspected_fp'],
+    ]);
+    expect(view.cards[1].facts).toEqual(['其中 AI 与引擎判断不一致 6']);
+    expect(view.status.map((item) => [item.step, item.label, item.count, item.action.label])).toEqual([
+      ['pending_retest', '等修复后复测', 2, '去发起扫描 →'],
+      ['pending_reverify', '复测后待你确认', 14, '去确认'],
+      ['pending_notify', '待同步到漏洞运营', 3, '去通报 →'],
+      ['pending_ai', '等 AI 审计', 9, '为本批发起 AI 审计 →'],
+    ]);
+    // 待处理 = 三张决定卡 + 复测后待你确认（38 + 53 + 100 + 14）；等修复、待同步、等 AI 审计不是人在判断，不计
+    expect(view.actionable).toBe(205);
+  });
+
+  it('只有"有分歧"时「需判断」落到有分歧；决定卡全为 0 时没有去向，待处理为 0', () => {
+    const onlyDivergent = buildDecisionView(buildGroupCards({ counts: { divergent: 4 }, rows: [] }));
+    expect(onlyDivergent.cards.find((card) => card.key === 'judge')).toMatchObject({
+      count: 4,
+      openStep: 'divergent',
+      facts: ['其中 AI 与引擎判断不一致 4'],
+    });
+    const none = buildDecisionView(buildGroupCards({ counts: { pending_notify: 2, follow_up: 3 }, rows: [] }));
+    expect(none.cards.every((card) => card.count === 0 && card.openStep === null)).toBe(true);
+    expect(none.status.map((item) => item.step)).toEqual(['pending_notify']);
+    expect(none.actionable).toBe(0);
   });
 
   it('分组卡片：计数、副行事实（严重 / 外部可达 / 修复点 / 复核原因 / 证据等级）', () => {
@@ -362,6 +393,34 @@ describe('从这里开始', () => {
     expect(computeLedgerOverflow({ triageOpen: 100, counts })?.otherOpen).toBe(0);
     expect(computeLedgerOverflow({ triageOpen: null, counts })).toBeNull();
     expect(computeLedgerOverflow({ triageOpen: undefined, counts })).toBeNull();
+    expect(ledgerOverflowText(65)).toBe('另有 65 条以前报出、这次没再报出，仍待处理');
+  });
+});
+
+describe('扫描新鲜度', () => {
+  // 2026-12-16 12:00
+  const NOW = new Date('2026-12-16T12:00:00').getTime();
+
+  it('距上次扫描按完整天数算；时间取不到或无效时为 null；时钟早于完成时间不出负数', () => {
+    expect(scanAgeDays('2026-12-14T09:00:00', NOW)).toBe(2);
+    expect(scanAgeDays('2026-12-16T08:00:00', NOW)).toBe(0);
+    expect(scanAgeDays('2026-12-20T08:00:00', NOW)).toBe(0);
+    expect(scanAgeDays(null, NOW)).toBeNull();
+    expect(scanAgeDays(undefined, NOW)).toBeNull();
+    expect(scanAgeDays('not-a-date', NOW)).toBeNull();
+  });
+
+  it('首屏那句话：今天刚扫 / 昨天扫的 / 距上次扫描 N 天 / 扫描时间取不到', () => {
+    expect(scanFreshnessText(0)).toBe('今天刚扫');
+    expect(scanFreshnessText(1)).toBe('昨天扫的');
+    expect(scanFreshnessText(35)).toBe('距上次扫描 35 天');
+    expect(scanFreshnessText(null)).toBe('扫描时间取不到');
+  });
+
+  it('超过 30 天算不新鲜；第 30 天还不算', () => {
+    expect(SCAN_STALE_DAYS).toBe(30);
+    expect(scanAgeDays('2026-11-16T13:00:00', NOW)).toBe(29);
+    expect(scanAgeDays('2026-11-15T09:00:00', NOW)).toBe(31);
   });
 });
 

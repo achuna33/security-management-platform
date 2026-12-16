@@ -11,8 +11,12 @@ import com.codeaudit.code_audit_backend.audit.ai.engine.SkillEngineInvoker.Strea
 import com.codeaudit.code_audit_backend.audit.ai.rag.RagHit;
 import com.codeaudit.code_audit_backend.audit.ai.rag.RagQuery;
 import com.codeaudit.code_audit_backend.audit.ai.rag.RagRetriever;
+import com.codeaudit.code_audit_backend.audit.ai.agentloop.AgentConversationLogService;
 import com.codeaudit.code_audit_backend.audit.ai.agentloop.AgentGraphRunner;
 import com.codeaudit.code_audit_backend.audit.ai.agentloop.AgentToolbox;
+import com.codeaudit.code_audit_backend.audit.ai.agentloop.AuditExecutionEventRecorder;
+import com.codeaudit.code_audit_backend.audit.ai.agentloop.AuditHistorySeed;
+import com.codeaudit.code_audit_backend.audit.ai.agentloop.AuditRunResume;
 import com.codeaudit.code_audit_backend.audit.ai.agentloop.ChatAgentEventBridge;
 import com.codeaudit.code_audit_backend.audit.ai.agentloop.ChatAgentEventListener;
 import com.codeaudit.code_audit_backend.audit.ai.agentloop.PiScenePolicy;
@@ -21,10 +25,12 @@ import com.codeaudit.code_audit_backend.audit.ai.agentloop.ShadowComparison;
 import com.codeaudit.code_audit_backend.audit.ai.agentloop.SkillEngineStreamingTurnRunner;
 import com.codeaudit.code_audit_backend.audit.ai.supplement.SupplementMethodService;
 import com.codeaudit.code_audit_backend.config.AuditPromptDefaults;
+import com.codeaudit.common.error.ErrorCode;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
+import org.springframework.util.StringUtils;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -167,9 +173,21 @@ public class NativeAgentRuntime {
     @Value("${ai.audit.context-window-model-overrides:}")
     private String contextWindowModelOverrides;
 
-    /** W3/TODO-168：单轮失败就地恢复（默认 false=现状：错误即终止整 run）。 */
+    /** W3/TODO-168：失败恢复（就地恢复 + 跨 run 续跑；默认 false=现状：错误即终止整 run）。 */
     @Value("${ai.audit.run-resume-enabled:false}")
     private boolean runResumeEnabled;
+
+    /** W3/TODO-168：跨 run 续跑种子条数上限（对话留痕尾部截断，起点回退到 user/system 边界）。 */
+    @Value("${ai.audit.run-resume-seed-max-messages:60}")
+    private int runResumeSeedMaxMessages;
+
+    /**
+     * S9 Phase B 会话桥：审计 PI 路径跨轮会话历史种子。编排器每轮新建循环，后续轮（FULL_ONCE 补码轮 /
+     * SEGMENTED 后续批次）的 prompt 是「依赖同一会话记忆」的增量短消息——开启后以会话历史为种子。
+     * 默认 false=后续轮不带历史（行为=现状）；首轮无历史，任何取值下零漂移。
+     */
+    @Value("${ai.audit.agent-history-seed-enabled:false}")
+    private boolean agentHistorySeedEnabled;
 
     /** W4/TODO-169：PI_SHADOW 影子采样比例（1.0=现状全量；灰度降 0.2 起步）。 */
     @Value("${ai.audit.agent-shadow-sample-rate:1.0}")
@@ -526,8 +544,12 @@ public class NativeAgentRuntime {
         runner.setRunTimeoutMs(scaledAuditRunTimeoutMs(
                 agentRunTimeoutSeconds, agentTurnTimeoutSeconds, policy.getMaxTurns()));
         wireToolContext(runner, ctx);
-        // S9 Phase B 会话种子桥：request 已携带 prompt（含历史拼装），此处不重复注入
-        return runner.run(request.getPrompt(), request.getPrompt(), policy, listener, null, null);
+        // S9 Phase B 会话桥：与主路径同源的历史种子（影子对照不因跨轮历史缺口失真）；
+        // 不做链校验——影子失败不外抛
+        List<AuditLlmMessage> historySeed = auditHistorySeed(request);
+        boolean hasSeed = !historySeed.isEmpty();
+        return runner.run(hasSeed ? null : request.getPrompt(), request.getPrompt(), policy, listener, null,
+                hasSeed ? historySeed : null);
     }
 
     /**
@@ -554,113 +576,74 @@ public class NativeAgentRuntime {
      * PiScenePolicy 决定轮次/工具门控；SkillEngineStreamingTurnRunner 桥流式；
      * 补码从「need_more 解析→外循环取码」变为模型 function call（进程内工具直出）。
      * 返回值映射到 NativeAgentOutcome 门面——编排器/前端零改动。
+     * <p>
+     * S9 Phase B 会话桥：编排器每一轮（FULL_ONCE 补码轮 / SEGMENTED 后续批次）新建循环，而后续轮的
+     * prompt 是「依赖同一会话记忆」的增量短消息——以会话历史为种子补齐跨轮记忆（首轮为空=零漂移）。
+     * W3/TODO-168：失败 run 就地恢复不可用且失败可续时，从本 run 的对话留痕重建种子、同 runId 续写一次。
      */
     private NativeAgentOutcome runViaAgentGraph(NativeAgentRequest request,
                                                 NativeAgentAuditContext ctx,
                                                 StreamDeltaListener listener) {
+        final long roundStartedAt = System.currentTimeMillis();
+        AuditExecutionEventRecorder execRecorder = null;
+        boolean recorderClosed = false;
         try {
+            List<AuditLlmMessage> historySeed = auditHistorySeed(request);
+            List<AuditLlmMessage> requestSeeds = request.getSeedMessages();
+            // 请求自带种子时优先用它（会话历史不发送，也就无需校验它的链）
+            boolean sendHistorySeed = (requestSeeds == null || requestSeeds.isEmpty()) && !historySeed.isEmpty();
+            if (sendHistorySeed && request.requireIntactContextChain()) {
+                // 与旧单发路径 streamWithEvidence 同口径：破链（版本回退/载体被裁）快速失败，
+                // 不允许带残缺调用链继续增量补码
+                AuditChatHistoryReplayer.ContextChainReport chain =
+                        chatHistoryReplayer.inspectContextChain(request.getSessionId());
+                if (chain != null && !chain.isIntact()) {
+                    return NativeAgentOutcome.failed(
+                            "会话上下文链不完整（" + chain.getReason()
+                                    + "），已终止本轮以防基于残缺调用链推理；请重新发起审计以 FULL_ONCE 重建完整上下文",
+                            ErrorCode.AUDIT_CONTEXT_INCOMPLETE.getCode());
+                }
+            }
             PiScenePolicy policy = PiScenePolicy.forScene(request.getScene(),
                     effectiveAuditTurns(auditSceneTurns, ctx),
                     auditSceneMaxTurns, auditSceneToolOutputMaxChars);
-            AgentGraphRunner runner = new AgentGraphRunner(
-                    new SkillEngineStreamingTurnRunner(skillEngineInvoker, false,
-                            request.getSnapshotModel(), request.getSnapshotProvider(),
-                            request.getSnapshotBinding()),
-                    ControlParadigmToolboxFactory.derive(auditAgentToolbox, ctx, controlParadigmToolsEnabled,
-                            controlParadigmPatternLibrary(), secretParadigmToolsEnabled, archiveReadToolsEnabled));
-            // W1/TODO-166：单工具输出上限收进场景策略单源
-            runner.setMaxToolOutputChars(policy.effectiveToolOutputChars(AgentGraphRunner.DEFAULT_MAX_TOOL_OUTPUT_CHARS));
-            // W2/TODO-167：上下文治理（默认关闭）
-            runner.setContextGovernor(newContextGovernorOrNull(false, request.getSnapshotModel()));
-            // W3/TODO-168：单轮失败就地恢复（默认关闭）
-            runner.setErrorRecoveryEnabled(runResumeEnabled);
-            // TODO-225：末轮收割 + run 墙钟随有效轮次联动（深轮探索不被静态 1800s 先截停）
-            runner.setFinalTurnHarvest(agentFinalTurnHarvest);
-            runner.setRunTimeoutMs(scaledAuditRunTimeoutMs(
-                    agentRunTimeoutSeconds, agentTurnTimeoutSeconds, policy.getMaxTurns()));
-            wireToolContext(runner, ctx);
+            // TODO-225：run 墙钟随有效轮次联动（深轮探索不被静态 1800s 先截停）；续跑段只拿剩余预算
+            final long runTimeoutMs = scaledAuditRunTimeoutMs(
+                    agentRunTimeoutSeconds, agentTurnTimeoutSeconds, policy.getMaxTurns());
             // 执行事件先行：recorder 生成 runId（执行事件与对话日志共用同一运行分组）
-            final com.codeaudit.code_audit_backend.audit.ai.agentloop.AuditExecutionEventRecorder execRecorder =
-                    com.codeaudit.code_audit_backend.audit.ai.agentloop.AuditExecutionEventRecorder.start(
-                            executionEventService, executionEventBroadcaster,
-                            request.getProjectId(), ctx != null ? ctx.getDefectId() : null);
-            runner.setRunId(execRecorder.getRunId());
+            execRecorder = AuditExecutionEventRecorder.start(
+                    executionEventService, executionEventBroadcaster,
+                    request.getProjectId(), ctx != null ? ctx.getDefectId() : null);
+            final AuditExecutionEventRecorder recorder = execRecorder;
+            AgentGraphRunner runner = newAuditGraphRunner(request, ctx, policy, runTimeoutMs);
+            runner.setRunId(recorder.getRunId());
             // 对话日志：逐轮逐消息写入（v2 带 runId/耗时，落库成功经 SSE conversation 通知）
-            if (conversationLogService != null) {
-                final Long projId = request.getProjectId();
-                final NativeAgentAuditContext ctxRef = ctx;
-                final String convSessionId =
-                        request.getSessionId() != null ? String.valueOf(request.getSessionId()) : null;
-                runner.setMessageListener(new AgentGraphRunner.MessageListener() {
-                    @Override
-                    public void onMessage(int turn, com.codeaudit.code_audit_backend.audit.ai.engine.AuditLlmMessage message,
-                                          com.codeaudit.code_audit_backend.audit.ai.engine.AuditLlmResult result) {
-                        conversationLogService.logMessage(projId,
-                                ctxRef != null ? ctxRef.getDefectId() : null, convSessionId, turn, message, result);
-                    }
-
-                    @Override
-                    public void onMessage(String runId, int turn,
-                                          com.codeaudit.code_audit_backend.audit.ai.engine.AuditLlmMessage message,
-                                          com.codeaudit.code_audit_backend.audit.ai.engine.AuditLlmResult result,
-                                          Long durationMs) {
-                        conversationLogService.logMessage(runId, projId,
-                                ctxRef != null ? ctxRef.getDefectId() : null, convSessionId,
-                                turn, message, result, durationMs);
-                    }
-                });
-            }
-            NativeAgentOutcome outcome = runner.run(
-                    request.getPrompt(), // systemPrompt 由调用方组装好的完整 prompt
+            AgentGraphRunner.MessageListener messageListener = auditMessageListener(request, ctx);
+            runner.setMessageListener(messageListener);
+            List<AuditLlmMessage> seeds = requestSeeds == null || sendHistorySeed ? historySeed : requestSeeds;
+            boolean hasSeed = !seeds.isEmpty();
+            // 有种子时不另发 system 消息（与聊天循环同一先例——system 不出现在对话中段）
+            NativeAgentOutcome outcome = runner.run(hasSeed ? null : request.getPrompt(),
                     request.getPrompt(), // userPrompt 同源——编排器单 prompt 模型
-                    policy, listener,
-                    new AgentGraphRunner.GraphListener() {                        @Override
-                        public void onTurnStarted(int turn) {
-                            // S9 取消桥：逐轮回查——编排器取消经 reporter 传导后此处可感知。
-                            // W0/TODO-165：改抛专用类型，由下方 catch 先行放行穿透，
-                            // 不再落入「回退 NATIVE 重跑」兜底（取消不得触发新的 LLM 调用）
-                            if (request.getAuditContext() != null
-                                    && request.getAuditContext().isCancelled()) {
-                                throw new com.codeaudit.code_audit_backend.audit.ai.agentloop.AgentCancelledException(
-                                        "AUDIT_CANCELLED");
-                            }
-                            execRecorder.turnStart(turn);
-                        }
-
-                        @Override
-                        public void onToolExecuted(int turn, String toolName, long durationMs,
-                                                   boolean success, String output) {
-                            if (metrics != null) {
-                                metrics.supplementRound();
-                                metrics.supplementToolOutcome(toolOutcomeKind(success, output));
-                            }
-                            execRecorder.toolResult(turn, toolName, durationMs, success,
-                                    toolResultExtras(output));
-                            // 批量审计动态会话桥：工具帧旁路上报 job reporter（SSE tool 事件）
-                            if (request.getToolEventListener() != null) {
-                                try {
-                                    request.getToolEventListener().onToolExecuted(
-                                            ctx != null ? ctx.getDefectId() : null,
-                                            turn, toolName, durationMs, success,
-                                            toolResultExtras(output));
-                                } catch (Exception ignored) {
-                                    // 旁路监听失败不影响审计主流程
-                                }
-                            }
-                        }
-
-                        @Override
-                        public void onTurnCompleted(int turn, int promptTokens, int completionTokens) {
-                            execRecorder.turnEnd(turn, promptTokens, completionTokens);
-                        }
-                    }, request.getSeedMessages()); // W3/TODO-168：断点续跑种子（null=常规）
+                    policy, listener, auditGraphListener(request, ctx, recorder), hasSeed ? seeds : null);
+            // W3/TODO-168：跨 run 断点续跑（同 runId 续写；不满足条件时沿用原 outcome）
+            NativeAgentOutcome resumed = resumeFromTraceIfNeeded(request, ctx, policy, runTimeoutMs, roundStartedAt,
+                    hasSeed ? seeds : Collections.<AuditLlmMessage>emptyList(), outcome, recorder,
+                    messageListener, listener);
+            if (resumed != null) {
+                outcome = resumed;
+            }
             // S3 last-resort 安全网：模型以中间态收束但已点名方法时，服务端兜底补码再审一轮
             // （bounded 1 轮），避免可自动裁决的缺陷因工具链偶发失败被推入人工复核。
             outcome = applyLastResortSupplement(request, ctx, outcome, listener);
-            execRecorder.runEnd(outcome.getError() == null, outcome.getLlmCalls(),
-                    outcome.getTokensIn(), outcome.getTokensOut());
-            log.info("S9 PI 路径完成 scene={} turns={} toolCalls 在 GraphListener 内记账 defectId={}",
-                    request.getScene(), outcome.getLlmCalls(), ctx != null ? ctx.getDefectId() : null);
+            // 失败恢复留痕随 run_end 落库（续跑段与失败段同 runId，只在这里写一次 run_end）
+            recorder.runEnd(outcome.getError() == null, outcome.getLlmCalls(),
+                    outcome.getTokensIn(), outcome.getTokensOut(),
+                    outcome.getRecoveryAttempts(), outcome.isResumed());
+            recorderClosed = true;
+            log.info("S9 PI 路径完成 scene={} turns={} toolCalls 在 GraphListener 内记账 defectId={} resumed={}",
+                    request.getScene(), outcome.getLlmCalls(), ctx != null ? ctx.getDefectId() : null,
+                    outcome.isResumed());
             return outcome;
         } catch (com.codeaudit.code_audit_backend.audit.ai.agentloop.AgentCancelledException ace) {
             // W0/TODO-165：取消穿透——不重试、不回退 NATIVE（取消后再跑一遍手卷内循环
@@ -669,7 +652,213 @@ public class NativeAgentRuntime {
         } catch (Exception e) {
             log.warn("S9 PI 路径失败（回退 NATIVE 手卷内循环）: {}", e.getMessage(), e);
             return runAuditGraph(request, ctx, listener);
+        } finally {
+            // 异常/取消路径补写 run_end（FAILED）——此前异常回退不写 run_end，执行事件里该 run 分组未闭合
+            if (execRecorder != null && !recorderClosed) {
+                execRecorder.runEnd(false, 0, 0L, 0L);
+            }
         }
+    }
+
+    /**
+     * S9 Phase B 会话桥：本轮的会话历史种子（与旧单发路径 streamWithEvidence 同源同截断）。
+     * 编排器调用前已把本轮 prompt 落库，{@link AuditHistorySeed#forRound} 剔除这条当轮消息。
+     * 开关关闭 / 回放器缺席 / 无会话 / 回放失败 / 历史里只有当前轮 → 空列表（调用方按无种子处理）。
+     */
+    private List<AuditLlmMessage> auditHistorySeed(NativeAgentRequest request) {
+        if (!agentHistorySeedEnabled || chatHistoryReplayer == null || request.getSessionId() == null) {
+            return Collections.emptyList();
+        }
+        try {
+            List<AuditLlmMessage> seed = AuditHistorySeed.forRound(
+                    chatHistoryReplayer.replayHistory(request.getSessionId()), request.getPrompt());
+            if (!seed.isEmpty()) {
+                log.info("审计 Agent 历史种子 sessionId={} defectId={} seedMessages={}",
+                        request.getSessionId(), request.getAuditContext() != null
+                                ? request.getAuditContext().getDefectId() : null, seed.size());
+            }
+            return seed;
+        } catch (Exception e) {
+            log.warn("审计 Agent 历史种子回放失败（按无历史继续）sessionId={}: {}",
+                    request.getSessionId(), e.getMessage());
+            return Collections.emptyList();
+        }
+    }
+
+    /** 审计 PI 循环实例装配（主路径与续跑段共用）：轮次策略、工具箱、治理、恢复、墙钟、工具上下文。 */
+    private AgentGraphRunner newAuditGraphRunner(NativeAgentRequest request, NativeAgentAuditContext ctx,
+                                                 PiScenePolicy policy, long runTimeoutMs) {
+        AgentGraphRunner runner = new AgentGraphRunner(
+                new SkillEngineStreamingTurnRunner(skillEngineInvoker, false,
+                        request.getSnapshotModel(), request.getSnapshotProvider(),
+                        request.getSnapshotBinding()),
+                ControlParadigmToolboxFactory.derive(auditAgentToolbox, ctx, controlParadigmToolsEnabled,
+                        controlParadigmPatternLibrary(), secretParadigmToolsEnabled, archiveReadToolsEnabled));
+        // W1/TODO-166：单工具输出上限收进场景策略单源
+        runner.setMaxToolOutputChars(policy.effectiveToolOutputChars(AgentGraphRunner.DEFAULT_MAX_TOOL_OUTPUT_CHARS));
+        // W2/TODO-167：上下文治理（默认关闭）
+        runner.setContextGovernor(newContextGovernorOrNull(false, request.getSnapshotModel()));
+        // W3/TODO-168：单轮失败就地恢复（默认关闭）
+        runner.setErrorRecoveryEnabled(runResumeEnabled);
+        // TODO-225：末轮收割（最后一块关键证据可取）
+        runner.setFinalTurnHarvest(agentFinalTurnHarvest);
+        runner.setRunTimeoutMs(runTimeoutMs);
+        wireToolContext(runner, ctx);
+        return runner;
+    }
+
+    /** 对话日志监听（逐轮逐消息写入 agent_conversation_log；日志服务缺席返回 null）。 */
+    private AgentGraphRunner.MessageListener auditMessageListener(NativeAgentRequest request,
+                                                                  NativeAgentAuditContext ctx) {
+        if (conversationLogService == null) {
+            return null;
+        }
+        final Long projId = request.getProjectId();
+        final NativeAgentAuditContext ctxRef = ctx;
+        final String convSessionId =
+                request.getSessionId() != null ? String.valueOf(request.getSessionId()) : null;
+        return new AgentGraphRunner.MessageListener() {
+            @Override
+            public void onMessage(int turn, com.codeaudit.code_audit_backend.audit.ai.engine.AuditLlmMessage message,
+                                  com.codeaudit.code_audit_backend.audit.ai.engine.AuditLlmResult result) {
+                conversationLogService.logMessage(projId,
+                        ctxRef != null ? ctxRef.getDefectId() : null, convSessionId, turn, message, result);
+            }
+
+            @Override
+            public void onMessage(String runId, int turn,
+                                  com.codeaudit.code_audit_backend.audit.ai.engine.AuditLlmMessage message,
+                                  com.codeaudit.code_audit_backend.audit.ai.engine.AuditLlmResult result,
+                                  Long durationMs) {
+                conversationLogService.logMessage(runId, projId,
+                        ctxRef != null ? ctxRef.getDefectId() : null, convSessionId,
+                        turn, message, result, durationMs);
+            }
+        };
+    }
+
+    /** 审计图观测：取消桥（逐轮回查）+ 指标 + 执行事件落库/SSE + 批量工具事件旁路。 */
+    private AgentGraphRunner.GraphListener auditGraphListener(NativeAgentRequest request,
+                                                              NativeAgentAuditContext ctx,
+                                                              final AuditExecutionEventRecorder recorder) {
+        return new AgentGraphRunner.GraphListener() {
+            @Override
+            public void onTurnStarted(int turn) {
+                // S9 取消桥：逐轮回查——编排器取消经 reporter 传导后此处可感知。
+                // W0/TODO-165：改抛专用类型，由 runViaAgentGraph 的 catch 先行放行穿透，
+                // 不再落入「回退 NATIVE 重跑」兜底（取消不得触发新的 LLM 调用）
+                if (request.getAuditContext() != null
+                        && request.getAuditContext().isCancelled()) {
+                    throw new com.codeaudit.code_audit_backend.audit.ai.agentloop.AgentCancelledException(
+                            "AUDIT_CANCELLED");
+                }
+                recorder.turnStart(turn);
+            }
+
+            @Override
+            public void onToolExecuted(int turn, String toolName, long durationMs,
+                                       boolean success, String output) {
+                if (metrics != null) {
+                    metrics.supplementRound();
+                    metrics.supplementToolOutcome(toolOutcomeKind(success, output));
+                }
+                recorder.toolResult(turn, toolName, durationMs, success,
+                        toolResultExtras(output));
+                // 批量审计动态会话桥：工具帧旁路上报 job reporter（SSE tool 事件）
+                if (request.getToolEventListener() != null) {
+                    try {
+                        request.getToolEventListener().onToolExecuted(
+                                ctx != null ? ctx.getDefectId() : null,
+                                turn, toolName, durationMs, success,
+                                toolResultExtras(output));
+                    } catch (Exception ignored) {
+                        // 旁路监听失败不影响审计主流程
+                    }
+                }
+            }
+
+            @Override
+            public void onTurnCompleted(int turn, int promptTokens, int completionTokens) {
+                recorder.turnEnd(turn, promptTokens, completionTokens);
+            }
+        };
+    }
+
+    /**
+     * W3/TODO-168 跨 run 断点续跑：就地恢复不可用（末轮才失败 / 空响应 / 首次调用即失败）且失败可续时，
+     * 从本 run 的对话留痕重建种子、同 runId 续写一次。整 run 至多恢复一次（就地或续跑）；续跑只拿
+     * 剩余墙钟；失败段的调用数与 token 并入最终 outcome（派发层只按最终 outcome 记一次账）。
+     * 首次模型调用即失败（留痕无 assistant 消息）时没有可续的上下文，等价于按原 prompt 原样重试。
+     * @param baseSeeds 首次 run 用的种子（会话历史；续跑种子 = 它 + 失败 run 留痕）
+     * @return 续跑后的 outcome；不满足条件返回 null（调用方沿用原 outcome）
+     */
+    private NativeAgentOutcome resumeFromTraceIfNeeded(NativeAgentRequest request,
+                                                       NativeAgentAuditContext ctx,
+                                                       PiScenePolicy policy,
+                                                       long runTimeoutMs,
+                                                       long roundStartedAt,
+                                                       List<AuditLlmMessage> baseSeeds,
+                                                       NativeAgentOutcome failed,
+                                                       AuditExecutionEventRecorder recorder,
+                                                       AgentGraphRunner.MessageListener messageListener,
+                                                       StreamDeltaListener listener) {
+        if (!runResumeEnabled || conversationLogService == null || ctx == null || ctx.isCancelled()
+                || ctx.getDefectId() == null || !StringUtils.hasText(recorder.getRunId())
+                || !AuditRunResume.isResumable(failed)) {
+            return null;
+        }
+        long elapsed = System.currentTimeMillis() - roundStartedAt;
+        long remainingMs = runTimeoutMs > 0 ? runTimeoutMs - elapsed : 0L;
+        if (runTimeoutMs > 0 && (remainingMs <= 0 || remainingMs < resumeMinBudgetMs())) {
+            return null; // 剩余墙钟不够一轮——续跑只会再超时
+        }
+        List<AuditLlmMessage> trace;
+        try {
+            trace = AuditRunResume.closeDanglingToolGroups(
+                    conversationLogService.rebuildSeedMessages(ctx.getDefectId(), recorder.getRunId(),
+                            runResumeSeedMaxMessages));
+        } catch (Exception e) {
+            // 留痕重建失败不升级为「PI 路径异常→回退 NATIVE 整单重走」——沿用原失败 outcome
+            log.warn("审计 Agent 跨 run 续跑：留痕重建失败（沿用原失败 outcome）runId={}: {}",
+                    recorder.getRunId(), e.getMessage());
+            return null;
+        }
+        if (trace.isEmpty()) {
+            return null;
+        }
+        // 首次模型调用即失败（留痕无 assistant 消息）：没有可「续」的上下文，按原 prompt 原样重试
+        // （种子/消息形态与首次一致）；否则以留痕为种子 + 续跑指令
+        boolean progressed = AuditRunResume.hasModelOutput(trace);
+        List<AuditLlmMessage> resumeSeeds = progressed
+                ? AuditRunResume.buildSeeds(baseSeeds, trace) : baseSeeds;
+        AgentGraphRunner resumedRunner = newAuditGraphRunner(request, ctx, policy, remainingMs)
+                // 恢复额度已由本次续跑占用——续跑段不再就地恢复
+                .setErrorRecoveryEnabled(false)
+                // 同 runId 续写：轮号接着失败段往下编（对话日志按 turn_number,id 排序）
+                .setTurnOffset(failed.getLlmCalls());
+        resumedRunner.setRunId(recorder.getRunId());
+        resumedRunner.setMessageListener(messageListener);
+        String brief = failed.getError().length() > 120
+                ? failed.getError().substring(0, 120) + "…" : failed.getError();
+        log.warn("审计 Agent 跨 run 续跑 defectId={} runId={} reason={} traceMessages={} progressed={} remainingMs={}",
+                ctx.getDefectId(), recorder.getRunId(), brief, trace.size(), progressed, remainingMs);
+        NativeAgentOutcome resumed = resumedRunner.run(resumeSeeds.isEmpty() ? request.getPrompt() : null,
+                progressed ? String.format(AgentGraphRunner.RESUME_FROM_TRACE_INSTRUCTION, brief)
+                        : request.getPrompt(),
+                policy, listener, auditGraphListener(request, ctx, recorder),
+                resumeSeeds.isEmpty() ? null : resumeSeeds);
+        resumed.setLlmCalls(resumed.getLlmCalls() + failed.getLlmCalls());
+        resumed.setTokensIn(resumed.getTokensIn() + failed.getTokensIn());
+        resumed.setTokensOut(resumed.getTokensOut() + failed.getTokensOut());
+        resumed.setContextCompactions(resumed.getContextCompactions() + failed.getContextCompactions());
+        resumed.setRecoveryAttempts(1);
+        resumed.setResumed(true);
+        return resumed;
+    }
+
+    /** 续跑所需的最小剩余墙钟：一个单轮帽（帽关闭时为 0）。 */
+    private long resumeMinBudgetMs() {
+        return Math.max(0, agentTurnTimeoutSeconds) * 1000L;
     }
 
     /**

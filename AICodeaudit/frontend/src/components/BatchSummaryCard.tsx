@@ -66,6 +66,9 @@ const BatchSummaryCard: React.FC<{ summary: BatchSummary }> = ({ summary }) => {
   const T = useMemo(() => buildAiAuditTokens(themeTokens), [themeTokens]);
 
   const cancelled = summary.status === 'cancelled';
+  /** 2026-12 暂停续跑：预算熔断挂起（未审目标不进复核台账，续跑入口在批次进度卡） */
+  const paused = summary.status === 'paused';
+  const pausedCount = summary.targets?.paused ?? 0;
   const defectTotal = batchSummaryCount(summary, 'defectTotal');
   const confirmedCount = batchSummaryCount(summary, 'confirmed');
   const reviewCount = batchSummaryCount(summary, 'review');
@@ -151,7 +154,7 @@ const BatchSummaryCard: React.FC<{ summary: BatchSummary }> = ({ summary }) => {
       data-testid="batch-summary-card"
       style={{
         border: `1px solid ${T.borderSub}`,
-        borderLeft: `3px solid ${cancelled ? T.orange : T.green}`,
+        borderLeft: `3px solid ${cancelled || paused ? T.orange : T.green}`,
         borderRadius: T.radiusMd,
         background: T.bgSurface,
         padding: '10px 14px',
@@ -161,13 +164,22 @@ const BatchSummaryCard: React.FC<{ summary: BatchSummary }> = ({ summary }) => {
       }}
     >
       <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-        <ThunderboltOutlined style={{ color: cancelled ? T.orange : T.green }} />
+        <ThunderboltOutlined style={{ color: cancelled || paused ? T.orange : T.green }} />
         <Text strong data-testid="batch-summary-title">
-          {cancelled ? '批次审计已取消' : '批次审计完成'}
+          {paused ? '批次审计已暂停（预算熔断）' : cancelled ? '批次审计已取消' : '批次审计完成'}
         </Text>
         {duration && <Text type="secondary" style={{ fontSize: 11 }}>耗时 {duration}</Text>}
         {model && <Text type="secondary" style={{ fontSize: 11 }}>模型 {model}</Text>}
       </div>
+      {paused && (
+        <Text type="warning" style={{ fontSize: 11, display: 'block', marginTop: 4 }}>
+          未审计的 {pausedCount} 项已挂起（不占用人工复核台账）；批次进度卡可一键续跑，只重派挂起项、预算重新计
+          {summary.targets?.budgetMaxTokens
+            ? `（上轮预算 ${summary.targets.budgetUsedTokens ?? 0} / ${summary.targets.budgetMaxTokens} token）`
+            : ''}
+          。
+        </Text>
+      )}
 
       {defectTotal === 0 ? (
         <Text type="secondary" style={{ fontSize: 12, display: 'block', marginTop: 6 }}>

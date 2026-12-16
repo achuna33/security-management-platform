@@ -148,6 +148,9 @@ public class SastRuleServiceImpl implements SastRuleService {
             existingRule.setSourcePattern(rule.getSourcePattern());
             existingRule.setSanitizerPattern(rule.getSanitizerPattern());
             existingRule.setSourceCodePattern(rule.getSourceCodePattern());
+            // null=回传载荷不含该字段（规则中心 UI 编辑）：保留库中原值，不把 TRUE 冲回 FALSE
+            existingRule.setSourceRequired(rule.getSourceRequired() != null
+                    ? rule.getSourceRequired() : existingRule.getSourceRequired());
             existingRule.setRuleSchemaVersion(rule.getRuleSchemaVersion());
             existingRule.setCallChainLimit(normalizeCallChainLimit(rule.getCallChainLimit()));
             existingRule.setJavaDeepSourcePatterns(trimToNull(rule.getJavaDeepSourcePatterns()));

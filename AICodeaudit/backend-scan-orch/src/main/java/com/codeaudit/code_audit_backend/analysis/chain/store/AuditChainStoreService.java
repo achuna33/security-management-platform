@@ -278,6 +278,181 @@ public class AuditChainStoreService {
     }
 
     /**
+     * TODO-250 Tier B：等价类成员继承——同 eqClassKey 组内取「有判定」代表，
+     * 无判定成员补写继承判定（verdictInherited=true + representativeOf 溯源）。
+     * <p>
+     * 判定存在性按链身份（chainId 全局取、写入序取尾）判，与 {@link #verdictSummary} 同口径，
+     * 避免出现「汇总仍计待处理、继承却跳过」的错位。幂等：成员已有任意判定即跳过；
+     * 组内无有判定代表或代表判定不满足 KD4（REFUTED 缺原因/证据）则整组/该成员跳过。
+     *
+     * @return 继承写落条数（0 = 无可继承）
+     */
+    @Transactional
+    public int inheritWithinEqClass(Long vulnerabilityId, String model) {
+        if (vulnerabilityId == null) {
+            return 0;
+        }
+        List<AuditChainEntity> chains = chainRepository.findByVulnerabilityIdOrderByIdAsc(vulnerabilityId);
+        if (chains == null || chains.isEmpty()) {
+            return 0;
+        }
+        // 分组：无 eqClassKey 各自成类（S5 口径）——单成员类无代表可继承，直接不参与
+        Map<String, List<AuditChainEntity>> groups = new LinkedHashMap<String, List<AuditChainEntity>>();
+        for (AuditChainEntity chain : chains) {
+            String key = chain.getEqClassKey();
+            if (StringUtils.hasText(key)) {
+                List<AuditChainEntity> bucket = groups.get(key.trim());
+                if (bucket == null) {
+                    bucket = new ArrayList<AuditChainEntity>();
+                    groups.put(key.trim(), bucket);
+                }
+                bucket.add(chain);
+            }
+        }
+        int inherited = 0;
+        for (List<AuditChainEntity> group : groups.values()) {
+            ChainVerdict representative = null;
+            String representativeChainId = null;
+            List<AuditChainEntity> pending = new ArrayList<AuditChainEntity>();
+            for (AuditChainEntity member : group) {
+                ChainVerdict latest = latestVerdict(findVerdictsByChainId(member.getChainId()));
+                if (latest != null && latest.getVerdict() != null) {
+                    if (representative == null) {
+                        representative = latest;
+                        representativeChainId = member.getChainId();
+                    }
+                } else {
+                    pending.add(member);
+                }
+            }
+            if (representative == null || pending.isEmpty()) {
+                continue;
+            }
+            for (AuditChainEntity member : pending) {
+                try {
+                    attachVerdict(member.getId(), inheritedVerdict(
+                            member.getChainId(), representative, representativeChainId, model));
+                    inherited++;
+                } catch (IllegalArgumentException e) {
+                    // 代表判定不满足 KD4（如历史 REFUTED 缺证据）：该成员跳过，不中断其余继承
+                    log.warn("等价类继承写落被校验拒绝（跳过该成员）vulnerabilityId={} chainId={}：{}",
+                            vulnerabilityId, member.getChainId(), e.getMessage());
+                }
+            }
+        }
+        return inherited;
+    }
+
+    /**
+     * TODO-250 Tier A：全局零命中证据继承——对本漏洞全部未判定链写落 REFUTED（服务端复验通过后）。
+     * <p>
+     * KD4（REFUTED 须带原因与证据）在此的证据是「复验产物」：证据引用指向断言中的
+     * pattern 与服务端复验标记（file=<closure-verify>），行号留空——读取侧
+     * {@code chainEvidenceText} 对空行号只显文件名，语义为「该判定依据是全局检索而非单点 file:line」。
+     * 幂等：仅补当前无判定的链（chainId 全局取尾判，与 verdictSummary 同口径）。
+     *
+     * @param claims   复验通过的断言（调用方保证已整组通过）
+     * @param verifiedNote 复验来源说明（如「服务端复验通过 · 共 N 条断言」）
+     * @return 继承写落条数
+     */
+    @Transactional
+    public int inheritGlobalRefutation(Long vulnerabilityId,
+                                       List<String> claims,
+                                       String verifiedNote,
+                                       String model) {
+        if (vulnerabilityId == null || claims == null || claims.isEmpty()) {
+            return 0;
+        }
+        List<AuditChainEntity> chains = chainRepository.findByVulnerabilityIdOrderByIdAsc(vulnerabilityId);
+        if (chains == null || chains.isEmpty()) {
+            return 0;
+        }
+        StringBuilder claimText = new StringBuilder();
+        for (String claim : claims) {
+            if (claimText.length() > 0) {
+                claimText.append("；");
+            }
+            claimText.append(claim);
+        }
+        List<EvidenceRef> evidence = new ArrayList<EvidenceRef>();
+        evidence.add(EvidenceRef.builder().file("<closure-verify>").build());
+        String note = "全局证据继承：" + claimText
+                + (StringUtils.hasText(verifiedNote) ? "（" + verifiedNote + "）" : "");
+        int inherited = 0;
+        for (AuditChainEntity chain : chains) {
+            if (latestVerdict(findVerdictsByChainId(chain.getChainId())) != null) {
+                continue;
+            }
+            try {
+                attachVerdict(chain.getId(), ChainVerdict.builder()
+                        .chainId(chain.getChainId())
+                        .verdict(ChainVerdict.Verdict.REFUTED)
+                        .refuteReason(ChainVerdict.RefuteReason.OTHER)
+                        .evidenceRefs(evidence)
+                        .note(note)
+                        .model(model)
+                        .verdictInherited(Boolean.TRUE)
+                        .build());
+                inherited++;
+            } catch (IllegalArgumentException e) {
+                log.warn("全局证据继承写落被校验拒绝（跳过该链）vulnerabilityId={} chainId={}：{}",
+                        vulnerabilityId, chain.getChainId(), e.getMessage());
+            }
+        }
+        return inherited;
+    }
+
+    /**
+     * TODO-250 Tier C：本漏洞下当前无任何判定的链 id 清单（写入序取尾判，与 verdictSummary 同口径）。
+     * 供闭环补码轮锁定追问目标链；判定挂在本漏洞链行或同 chainId 的其他链行上都算已判定。
+     */
+    public List<String> undisposedChainIds(Long vulnerabilityId) {
+        List<String> result = new ArrayList<String>();
+        if (vulnerabilityId == null) {
+            return result;
+        }
+        List<AuditChainEntity> chains = chainRepository.findByVulnerabilityIdOrderByIdAsc(vulnerabilityId);
+        java.util.Set<String> seen = new java.util.HashSet<String>();
+        for (AuditChainEntity chain : chains != null ? chains : Collections.<AuditChainEntity>emptyList()) {
+            String chainId = chain.getChainId();
+            if (chainId == null || chainId.trim().isEmpty() || !seen.add(chainId)) {
+                continue;
+            }
+            if (latestVerdict(findVerdictsByChainId(chainId)) == null) {
+                result.add(chainId);
+            }
+        }
+        return result;
+    }
+
+    /** 继承判定构造：verdict/原因/证据沿用代表元，note 与 representativeOf 标注来源。 */
+    private static ChainVerdict inheritedVerdict(String chainId, ChainVerdict representative,
+                                                 String representativeChainId, String model) {
+        StringBuilder note = new StringBuilder("等价类继承自 ")
+                .append(shortChainId(representativeChainId));
+        if (StringUtils.hasText(representative.getNote())) {
+            note.append("：").append(representative.getNote());
+        }
+        return ChainVerdict.builder()
+                .chainId(chainId)
+                .verdict(representative.getVerdict())
+                .refuteReason(representative.getRefuteReason())
+                .evidenceRefs(representative.getEvidenceRefs())
+                .note(note.toString())
+                .model(model)
+                .verdictInherited(Boolean.TRUE)
+                .representativeOf(representativeChainId)
+                .build();
+    }
+
+    private static String shortChainId(String chainId) {
+        if (chainId == null) {
+            return "";
+        }
+        return chainId.length() <= 12 ? chainId : chainId.substring(0, 12);
+    }
+
+    /**
      * 按 chainId 定位链后追加判定（S2 编排器入口：以漏洞视角定位）。
      * @return 落库后的判定实体；链不存在返回 null（调用方按需标记，不抛出）。
      */
@@ -346,6 +521,12 @@ public class AuditChainStoreService {
             }
         }
         return summary;
+    }
+
+    /** 全部判定里写入序最后一条（无判定或判定值为空时返回 null）——TODO-250 继承代表元取用。 */
+    private static ChainVerdict latestVerdict(List<ChainVerdict> verdicts) {
+        ChainVerdict latest = verdicts != null && !verdicts.isEmpty() ? verdicts.get(verdicts.size() - 1) : null;
+        return latest != null && latest.getVerdict() != null ? latest : null;
     }
 
     /** 全部判定里写入序最后一条的判定名（无判定或判定名为空时返回 null）。 */

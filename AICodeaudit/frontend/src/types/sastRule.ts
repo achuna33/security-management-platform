@@ -19,6 +19,12 @@ export interface SastRule {
   methodSinkPattern?: string;
   /** 规则级 Source 正则 */
   sourcePattern?: string;
+  /**
+   * 源语义强制（schema v3）：TRUE 时 sourcePattern 参与落库闸门——链源 API 证据
+   * 必须命中，否则只落证据不落漏洞行（如 Zip Slip 的源必须是压缩包条目 API）。
+   * 编辑回传不含该字段时后端保留库中原值。
+   */
+  sourceRequired?: boolean;
   /** 规则级 Sanitizer 正则 */
   sanitizerPattern?: string;
   /** 源码文本正则（绝不作为 Method Sink 执行） */

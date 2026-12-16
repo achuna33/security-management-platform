@@ -1,4 +1,4 @@
-import type { FindingProgress, ProjectFindingRow, RetestConclusion, RetestSummary, RetestSummaryItem } from '../../../types/finding';
+import type { ProjectFindingRow, RetestConclusion, RetestSummary, RetestSummaryItem } from '../../../types/finding';
 import { analysisEngineLabel, normalizeAnalysisEngine } from '../../../utils/analysisEngine';
 import { fixClusterKeyOf } from '../../../utils/fixCluster';
 import { humanizeTechnicalText } from '../../../utils/humanizeTechnicalText';
@@ -737,9 +737,6 @@ const OPEN_GROUPS: NextStep[] = ['priority_confirm', 'suspected_fp', 'divergent'
 
 const REASON_ORDER = ['evidence', 'supply', 'uncertain', 'parse', 'infra'] as const;
 
-export const sumActionable = (counts?: Record<string, number> | null): number =>
-  OVERVIEW_GROUPS.reduce((sum, step) => sum + (finiteInt(counts?.[step]) ?? 0), 0);
-
 export type GroupAction = { key: string; label: string };
 
 export type GroupCardModel = {
@@ -878,6 +875,119 @@ export const buildGroupCards = (input: GroupCardsInput): GroupCardModel[] => {
   return cards;
 };
 
+/* ─────────────── ③ 从这里开始：三个决定 + 一行状态 ─────────────── */
+
+/** 人要做的决定只有三种：确认、判断、判误报。其余分组不是人在判断，收成一行状态。 */
+export type DecisionCard = {
+  key: 'confirm' | 'judge' | 'reject';
+  title: string;
+  description: string;
+  /** 成员分组计数之和。 */
+  count: number;
+  facts: string[];
+  /** 卡片动作切到哪个分组：成员分组里第一个非零的；全为 0 时为 null。 */
+  openStep: NextStep | null;
+  actions: GroupAction[];
+};
+
+/** 状态行的一项：在等别人（等修复、等同步）或等机器（等 AI 审计），以及复测后要人确认的修复。 */
+export type StatusLineItem = {
+  step: NextStep;
+  label: string;
+  count: number;
+  action: GroupAction;
+};
+
+export type DecisionView = {
+  cards: DecisionCard[];
+  status: StatusLineItem[];
+  /** 首屏的「待处理」= 三张决定卡 + 复测后待确认（都是人要做的判断）。 */
+  actionable: number;
+};
+
+/**
+ * 八个分组 → 三张决定卡 + 一行状态。
+ * 「有分歧」并入「需判断」：两者都是机器定不了、要人看证据，只是提示语不同；
+ * 「待复测」「待通报」「待 AI 审计」不是人在判断，放在状态行里带动作。
+ */
+export const buildDecisionView = (cards: GroupCardModel[]): DecisionView => {
+  const cardOf = (step: NextStep): GroupCardModel | undefined => cards.find((card) => card.step === step);
+  const countOf = (step: NextStep): number => finiteInt(cardOf(step)?.count) ?? 0;
+
+  const judgeFacts = [...(cardOf('needs_human')?.facts ?? [])];
+  if (countOf('divergent') > 0) judgeFacts.push(`其中 AI 与引擎判断不一致 ${countOf('divergent')}`);
+
+  const decisionCards: DecisionCard[] = [
+    {
+      key: 'confirm',
+      title: '待确认',
+      description: '引擎和 AI 都认为成立，等你点头后指派',
+      count: countOf('priority_confirm'),
+      facts: cardOf('priority_confirm')?.facts ?? [],
+      openStep: countOf('priority_confirm') > 0 ? 'priority_confirm' : null,
+      actions: [{ key: 'start', label: '开始 →' }],
+    },
+    {
+      key: 'judge',
+      title: '需判断',
+      description: 'AI 定不了，需要你看证据后决定',
+      count: countOf('needs_human') + countOf('divergent'),
+      facts: judgeFacts,
+      openStep: countOf('needs_human') > 0 ? 'needs_human' : countOf('divergent') > 0 ? 'divergent' : null,
+      actions: [{ key: 'start', label: '人工判断' }],
+    },
+    {
+      key: 'reject',
+      title: '疑似误报',
+      description: NEXT_STEP_DESCRIPTIONS.suspected_fp,
+      count: countOf('suspected_fp'),
+      facts: cardOf('suspected_fp')?.facts ?? [],
+      openStep: countOf('suspected_fp') > 0 ? 'suspected_fp' : null,
+      actions: GROUP_ACTIONS.suspected_fp,
+    },
+  ];
+
+  const statusSpecs: Array<{ step: NextStep; label: string }> = [
+    { step: 'pending_retest', label: '等修复后复测' },
+    { step: 'pending_reverify', label: '复测后待你确认' },
+    { step: 'pending_notify', label: '待同步到漏洞运营' },
+    { step: 'pending_ai', label: '等 AI 审计' },
+  ];
+  const status: StatusLineItem[] = statusSpecs
+    .map((spec) => ({ ...spec, count: countOf(spec.step), action: GROUP_ACTIONS[spec.step][0] }))
+    .filter((item) => item.count > 0 && item.action);
+
+  const reverify = countOf('pending_reverify');
+  return {
+    cards: decisionCards,
+    status,
+    actionable: decisionCards.reduce((sum, card) => sum + card.count, 0) + reverify,
+  };
+};
+
+/* ─────────────── 扫描新鲜度 ─────────────── */
+
+/** 结果超过这个天数就算不新鲜：首屏提醒，并给出重新扫描 */
+export const SCAN_STALE_DAYS = 30;
+
+const DAY_MS = 86_400_000;
+
+/** 距上次扫描过了几天（完整天数，向下取整）；时间取不到为 null。 */
+export const scanAgeDays = (finishedAt: string | null | undefined, now: number = Date.now()): number | null => {
+  if (!finishedAt) return null;
+  const time = new Date(finishedAt).getTime();
+  if (!Number.isFinite(time)) return null;
+  return Math.max(0, Math.floor((now - time) / DAY_MS));
+};
+
+/** 首屏那句「距上次扫描 …」。 */
+export const scanFreshnessText = (days: number | null): string => {
+  if (days == null) return '扫描时间取不到';
+  if (days === 0) return '今天刚扫';
+  if (days === 1) return '昨天扫的';
+  return `距上次扫描 ${days} 天`;
+};
+
 /* ───────────────────────── 台账里另有 N 条 ───────────────────────── */
 
 /**
@@ -895,14 +1005,9 @@ export const computeLedgerOverflow = (input: {
 };
 
 export const ledgerOverflowText = (otherOpen: number): string =>
-  `台账里另有 ${otherOpen} 条待处理不在本次检出中（以前报过、这次没报）`;
+  `另有 ${otherOpen} 条以前报出、这次没再报出，仍待处理`;
 
-/* ───────────────────────── 处置进度（台账口径） ───────────────────────── */
-
-/** 日均为 0 时的固定说明：确实没有处理记录，算不出速度。 */
-export const PROGRESS_NO_ESTIMATE_TEXT = '近 7 天没有处理记录，无法估算';
-/** 日均本身取不到时的固定说明：是数据缺失，不是没有记录。 */
-export const PROGRESS_NO_DATA_TEXT = '暂无处理数据，无法估算';
+/* ───────────────────────── 文本下载 ───────────────────────── */
 
 /** 把文本当文件下载（CSV 等）；浏览器端专用。 */
 export const downloadTextFile = (filename: string, content: string, mime = 'text/csv;charset=utf-8'): void => {
@@ -915,51 +1020,6 @@ export const downloadTextFile = (filename: string, content: string, mime = 'text
   anchor.click();
   document.body.removeChild(anchor);
   URL.revokeObjectURL(url);
-};
-
-export type DispositionProgressModel = {
-  /** 「台账里待处理」——全部台账口径，与"待你处理"（本次扫描检出）不是同一个数。 */
-  pendingText: string;
-  handledTodayText: string;
-  dailyAverageText: string;
-  /** 「按此速度还需 N 天」；daysRemaining 非 null 才有。 */
-  daysText: string | null;
-  /** daysText 为空时给的原因句。 */
-  estimateMissingText: string | null;
-  overdueText: string;
-  /** 拼好的一行主文案（不含快捷入口）。 */
-  line: string;
-};
-
-const formatDays = (days: number): string =>
-  Number.isInteger(days) ? String(days) : String(Math.round(days * 10) / 10);
-
-/** 处置进度一行：任一项取不到写"—"，不补 0；日均或剩余天数为 null 时如实说无法估算。 */
-export const buildDispositionProgress = (progress?: FindingProgress | null): DispositionProgressModel => {
-  const pendingText = fmtCount(progress?.pending ?? null);
-  const handledTodayText = fmtCount(progress?.handledToday ?? null);
-  const dailyAverageText = fmtCount(progress?.dailyAverage7d ?? null);
-  const days = progress?.daysRemaining;
-  const daysText =
-    typeof days === 'number' && Number.isFinite(days) && days >= 0 ? `按此速度还需 ${formatDays(days)} 天` : null;
-  const average = progress?.dailyAverage7d;
-  const estimateMissingText =
-    daysText == null
-      ? typeof average === 'number' && Number.isFinite(average)
-        ? PROGRESS_NO_ESTIMATE_TEXT
-        : PROGRESS_NO_DATA_TEXT
-      : null;
-  const overdueText = fmtCount(progress?.overdue ?? null);
-  const line = [
-    `台账里待处理 ${pendingText}`,
-    `今日已处理 ${handledTodayText}`,
-    `近 7 天日均 ${dailyAverageText}`,
-    daysText ?? estimateMissingText ?? '',
-    `逾期 ${overdueText}`,
-  ]
-    .filter(Boolean)
-    .join(' · ');
-  return { pendingText, handledTodayText, dailyAverageText, daysText, estimateMissingText, overdueText, line };
 };
 
 /* ───────────────────────── 复测结论 ───────────────────────── */
@@ -1321,7 +1381,8 @@ export const buildComparabilityTags = (
 
 export const DIFF_BASELINE_UNAVAILABLE_TEXT = '基线不可得，已修复数不可信';
 
-export const DIFF_REGRESSED_TEXT = '上次已修复、本次又出现';
+/** 重开 = 上次已结案（已修复、误报、已忽略等）的漏洞本次又报出；行上会写明上次的状态。 */
+export const DIFF_REGRESSED_TEXT = '上次已结案（已修复、误报等），本次又报出';
 
 /** 对比接口出错（400 / 404 / 409 等）→ 一句用户语言；后端带 `message` 时附在后面。 */
 export const describeDiffError = (err: unknown): { title: string; detail?: string } => {

@@ -62,7 +62,7 @@ class SastRuleMigrationServiceTest {
                 repository, new SastRuleSchemaValidator()).migrate(false);
 
         assertFalse(report.isDryRun());
-        assertEquals(Integer.valueOf(2), known.getRuleSchemaVersion());
+        assertEquals(Integer.valueOf(3), known.getRuleSchemaVersion());
         assertEquals(known.getMethodSinkPattern(), known.getPattern());
         assertTrue(known.isEnabled());
         assertFalse(manual.isEnabled());

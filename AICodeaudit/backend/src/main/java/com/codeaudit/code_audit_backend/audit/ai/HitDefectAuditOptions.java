@@ -43,6 +43,12 @@ public class HitDefectAuditOptions {
      */
     @Builder.Default
     private java.util.Set<String> reviewReasonCodes = Collections.emptySet();
+    /**
+     * 2026-12 暂停续跑：预算熔断续跑模式（配合 defectIds=暂停清单）——只重派挂起
+     * （paused）路径行并重置为 pending，同缺陷已审出的终态路径不重审；无路径目标
+     * （SCA）整缺陷重派。普通批次恒 false（全路径口径不变）。
+     */
+    private boolean pausedPathsOnly;
     private HitDefectAuditModelSnapshot modelSnapshot;
     private AtomicBoolean cancelFlag;
 

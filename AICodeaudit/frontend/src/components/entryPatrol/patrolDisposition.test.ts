@@ -2,8 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   REJECT_REASON_MAX,
   describePatrolDispositionError,
-  dispositionKey,
-  effectiveDisposition,
+  dispositionFromServerStatus,
   validateRejectReason,
 } from './patrolDisposition';
 
@@ -47,30 +46,22 @@ describe('处置失败文案', () => {
   });
 });
 
-describe('本地处置记录的键', () => {
-  it('按批次 + 结果行区分，没有批次时用 latest', () => {
-    expect(dispositionKey(11, 7)).toBe('11:7');
-    expect(dispositionKey(null, 7)).toBe('latest:7');
-    expect(dispositionKey(12, 7)).not.toBe(dispositionKey(11, 7));
-  });
-});
-
-describe('本地处置与后端结论取一致', () => {
-  it('没有本地记录时不显示徽标', () => {
-    expect(effectiveDisposition(null, 'confirmed')).toBeNull();
-    expect(effectiveDisposition(undefined, 'review')).toBeNull();
+describe('服务端处置状态 → 徽标（dispositionStatus 回显，离开页面后徽标不丢）', () => {
+  it('confirmed → 已采信，false_positive → 已驳回（大小写与首尾空白不敏感）', () => {
+    expect(dispositionFromServerStatus('confirmed')).toBe('adopted');
+    expect(dispositionFromServerStatus('CONFIRMED')).toBe('adopted');
+    expect(dispositionFromServerStatus(' false_positive ')).toBe('rejected');
+    expect(dispositionFromServerStatus('False_Positive')).toBe('rejected');
   });
 
-  it('已采信：后端仍是「Agent 确认」才显示', () => {
-    expect(effectiveDisposition('adopted', 'confirmed')).toBe('adopted');
-    expect(effectiveDisposition('adopted', 'rejected')).toBeNull();
-    expect(effectiveDisposition('adopted', 'failed')).toBeNull();
-  });
-
-  it('已驳回：后端改判为误报后仍显示；行已失败 / 跳过则不显示', () => {
-    expect(effectiveDisposition('rejected', 'rejected')).toBe('rejected');
-    expect(effectiveDisposition('rejected', 'review')).toBe('rejected');
-    expect(effectiveDisposition('rejected', 'skipped')).toBeNull();
-    expect(effectiveDisposition('rejected', 'failed')).toBeNull();
+  it('待处理（open）、空值与其他处置（风险接受 / 忽略 / 修复中）不转成采信/驳回徽标', () => {
+    expect(dispositionFromServerStatus('open')).toBeNull();
+    expect(dispositionFromServerStatus('')).toBeNull();
+    expect(dispositionFromServerStatus(null)).toBeNull();
+    expect(dispositionFromServerStatus(undefined)).toBeNull();
+    expect(dispositionFromServerStatus('risk_accepted')).toBeNull();
+    expect(dispositionFromServerStatus('ignored')).toBeNull();
+    expect(dispositionFromServerStatus('fixed')).toBeNull();
+    expect(dispositionFromServerStatus('fixed_candidate')).toBeNull();
   });
 });

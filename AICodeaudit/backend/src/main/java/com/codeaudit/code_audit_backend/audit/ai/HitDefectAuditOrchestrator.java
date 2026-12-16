@@ -256,6 +256,18 @@ public class HitDefectAuditOrchestrator {
     @Value("${ai.audit.batch.max-total-tokens:5000000}")
     private long batchMaxTotalTokens;
 
+    /**
+     * 按批次规模放宽预算（默认 0=关，预算恒为 max-total-tokens）。开启后预算在固定值与上限之间
+     * 取「每目标预算 × 目标数」。固定 500 万只够审几十到一百多个目标，大项目审一轮要人工续跑好几次
+     * （2026-12-16 实测单个目标 10~50 万 token）。
+     */
+    @Value("${ai.audit.batch.per-target-tokens:0}")
+    private long batchPerTargetTokens;
+
+    /** 按规模放宽后的预算上限：目标数极多的异常制品不会把预算无限放大。 */
+    @Value("${ai.audit.batch.max-total-tokens-ceiling:30000000}")
+    private long batchMaxTotalTokensCeiling;
+
     /** 路径语义分组总开关（kill switch）：关闭时精确回退为每路径一 target 一会话。 */
     @Value("${ai.audit.path-grouping.enabled:true}")
     private boolean pathGroupingEnabled;
@@ -303,6 +315,31 @@ public class HitDefectAuditOrchestrator {
     /** S2 链契约 repair 轮上限（0 关闭；违规经追问补齐，仍违规则落 CHAIN_SUPERSET_VIOLATION 标记）。 */
     @Value("${ai.audit.chain-contract-repair-rounds:1}")
     private int chainContractRepairRounds;
+
+    /**
+     * TODO-250：链闭环门总开关（链未闭环不静默停——Tier A/B/C 与降级统一闸；OFF = 现状行为）。
+     */
+    @Value("${ai.audit.chain-closure.enabled:true}")
+    private boolean chainClosureEnabled;
+
+    /** TODO-250 Tier B：等价类成员继承开关（同 eqClassKey 有判定代表时成员补写继承判定）。 */
+    @Value("${ai.audit.chain-closure.eq-inherit-enabled:true}")
+    private boolean chainClosureEqInheritEnabled;
+
+    /**
+     * TODO-250 Tier A：全局证据继承开关（模型 PATTERN_ABSENT 断言经服务端复验通过后
+     * 批量写落到未判定链；复验失败整组放弃并记 GLOBAL_EVIDENCE_VERIFY_FAILED）。
+     */
+    @Value("${ai.audit.chain-closure.global-inherit-enabled:true}")
+    private boolean chainClosureGlobalInheritEnabled;
+
+    /** TODO-250 Tier C：定向补码轮上限（0 关闭；终局后补发未发送帧并追问链处置）。 */
+    @Value("${ai.audit.chain-closure.max-rounds:2}")
+    private int chainClosureMaxRounds;
+
+    /** TODO-250 Tier C：补码轮每轮帧注入上限（超出截断，DEGRADED 记 FRAME_BUDGET）。 */
+    @Value("${ai.audit.chain-closure.supplement-methods-per-round:24}")
+    private int chainClosureSupplementMethodsPerRound;
 
     /** S2 链读取（scan-orch 共享 Bean，单测可空；空时契约自动退化为关闭）。 */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
@@ -536,6 +573,11 @@ public class HitDefectAuditOrchestrator {
         }
 
         List<VulnerabilityDTO> all = vulnerabilityService.getVulnerabilitiesByProjectId(projectId);
+        // 2026-12 暂停续跑：点名的挂起缺陷按 ID 直取补进候选源——候选源只取最近一次成功扫描任务，
+        // 多引擎项目里后结束的引擎任务（polyglot-fanout）会遮蔽原批次的行，续跑派生批次因此 0 目标即「成功」
+        if (options.isPausedPathsOnly()) {
+            all = appendNamedDefectsById(all, selectedIds, projectId, vulnerabilityService);
+        }
         // inputSourceMark 为运行时从 finding 证据派生的字段（取数默认不带），
         // Web 输入源过滤启用时需先富化，否则所有候选标记为 null 会被误拦成 0 条
         if (scopeFilter.needsInputSourceMark() && all != null && !all.isEmpty()) {
@@ -606,6 +648,46 @@ public class HitDefectAuditOrchestrator {
             }
         }
 
+        // 2026-12-04（批次 #229 实例）：INV-1 债务补录——未完结计划中滞留非终态的 mandatory
+        // 单元对应缺陷强制回到派发清单。这些行的缺陷级结论多为失败路径聚合出的「需要人工
+        // 复核」，skipAudited=true 的常规入口会永久排除它们，计划永远无法收口（守门毒丸）。
+        // 点名单发与复核桶筛选是显式收窄意图，不做补录（其债务由后续常规批次偿还）。
+        if (!explicitSelection
+                && (options.getReviewReasonCodes() == null || options.getReviewReasonCodes().isEmpty())
+                && planEnabled && auditPlanService != null) {
+            try {
+                List<Long> debtIds = auditPlanService.pendingMandatoryVulnDefectIds(projectId, scene);
+                if (!debtIds.isEmpty()) {
+                    java.util.Set<Long> present = new java.util.HashSet<Long>();
+                    for (VulnerabilityDTO v : candidates) {
+                        if (v != null && v.getId() != null) {
+                            present.add(v.getId());
+                        }
+                    }
+                    java.util.Map<Long, VulnerabilityDTO> byId = new java.util.HashMap<Long, VulnerabilityDTO>();
+                    for (VulnerabilityDTO v : all) {
+                        if (v != null && v.getId() != null) {
+                            byId.put(v.getId(), v);
+                        }
+                    }
+                    List<VulnerabilityDTO> debtAdds = new java.util.ArrayList<VulnerabilityDTO>();
+                    for (Long debtId : debtIds) {
+                        if (!present.contains(debtId) && byId.containsKey(debtId)) {
+                            debtAdds.add(byId.get(debtId));
+                        }
+                    }
+                    if (!debtAdds.isEmpty()) {
+                        candidates = new java.util.ArrayList<>(candidates);
+                        candidates.addAll(debtAdds);
+                        log.info("[INV-1 债务补录] 历史未完结必检项回灌派发清单 projectId={} 补录={}/{}",
+                                projectId, debtAdds.size(), debtIds.size());
+                    }
+                }
+            } catch (Exception e) {
+                log.warn("INV-1 债务补录查询失败（跳过，不影响本批）projectId={}: {}", projectId, e.getMessage());
+            }
+        }
+
         List<Map<String, Object>> defectMaps = candidates.stream()
                 .map(this::toDefectMap)
                 .collect(Collectors.toList());
@@ -614,12 +696,23 @@ public class HitDefectAuditOrchestrator {
         final com.codeaudit.code_audit_backend.audit.ai.plan.AuditBatchPlanCoordinator planCoordinator =
                 new com.codeaudit.code_audit_backend.audit.ai.plan.AuditBatchPlanCoordinator(
                         auditPlanService, planEnabled, planMode, projectId, scene);
-        planCoordinator.begin(candidates);
 
         // P3：互斥跳过集合——同缺陷被另一活跃审计任务持有时跳过并向前端明示原因
         final java.util.Set<Long> skippedInFlight = new java.util.HashSet<Long>();
         List<AuditTarget> auditTargets = buildAuditTargets(candidates, options.isForce(),
-                options.getPathId(), options.getPathKeyHash(), skippedInFlight);
+                options.getPathId(), options.getPathKeyHash(), skippedInFlight,
+                options.isPausedPathsOnly());
+        // 2026-12 暂停续跑：续跑模式按实际派发缺陷登记计划（无挂起行被跳过的缺陷
+        // 不进 INV-1 守门——其计划单元由原批次/后续常规批次收口）；普通批次语义不变
+        if (options.isPausedPathsOnly() && !auditTargets.isEmpty()) {
+            planCoordinator.begin(auditTargets.stream()
+                    .map(AuditTarget::getVulnerability)
+                    .filter(java.util.Objects::nonNull)
+                    .distinct()
+                    .collect(Collectors.toList()));
+        } else {
+            planCoordinator.begin(candidates);
+        }
         if (!skippedInFlight.isEmpty()) {
             log.warn("同缺陷审计互斥跳过 projectId={} skipped={}", projectId, skippedInFlight);
             for (Long skippedId : skippedInFlight) {
@@ -690,7 +783,8 @@ public class HitDefectAuditOrchestrator {
         BatchDispatchContext ctx = new BatchDispatchContext(options, reporter, auditSemaphore,
                 operator, projectId, batchSystemId, sessionId, scene, llmUserId,
                 modelSnapshot, planCoordinator, auditTargets.size());
-        ctx.budget = new BatchBudgetBreaker(batchMaxTotalTokens);
+        ctx.budget = new BatchBudgetBreaker(BatchBudgetBreaker.resolveLimit(
+                batchMaxTotalTokens, batchPerTargetTokens, auditTargets.size(), batchMaxTotalTokensCeiling));
 
         try (ProjectArchiveSession archiveSession = callChainCodeExtractor.openArchiveSession(fileUuid)) {
             if (archiveSession.isZipReady()) {
@@ -757,7 +851,16 @@ public class HitDefectAuditOrchestrator {
             // W3/TODO-168：派发分片——千级 target 不再一次性驻留千级 future/任务对象，
             // 分片构建-join-下一片；semaphore 并发语义不变，defectIndex 全批单调递增
             int dispatchChunk = Math.max(16, dispatchChunkSize);
+            // 2026-12 暂停续跑：熔断后剩余分片不再进入派发管线（此前逐 target 短路，
+            // 尾部行全落 needs_review 终态）；已提交分片正常 join 收口
+            int dispatchedUpTo = 0;
             for (int from = 0; from < dispatchTargets.size(); from += dispatchChunk) {
+                if (ctx.budget.isTripped()) {
+                    log.warn("[批次费用熔断] 预算 {} 已用 {}，剩余 {} 个 target 停止派发待续跑",
+                            ctx.budget.maxTokens(), ctx.budget.usedTokens(),
+                            dispatchTargets.size() - dispatchedUpTo);
+                    break;
+                }
                 int to = Math.min(from + dispatchChunk, dispatchTargets.size());
                 List<CompletableFuture<Void>> futures = new ArrayList<>(to - from);
                 for (AuditTarget target : dispatchTargets.subList(from, to)) {
@@ -766,6 +869,21 @@ public class HitDefectAuditOrchestrator {
                             () -> dispatchOneTarget(ctx, target, defectIndex, 0), batchExecutor()));
                 }
                 CompletableFuture.allOf(futures.toArray(new CompletableFuture[0])).join();
+                dispatchedUpTo = to;
+            }
+            // 熔断挂起收尾：未派发 target 逐个短路落 paused（纯落库不耗 LLM）——
+            // 路径行挂起非终态 + 缺陷进入暂停清单，供续跑批次点名重派
+            if (ctx.budget.isTripped()) {
+                for (AuditTarget target : dispatchTargets.subList(dispatchedUpTo, dispatchTargets.size())) {
+                    try {
+                        budgetTripOneTarget(ctx, target, orderCounter.incrementAndGet());
+                    } catch (Exception e) {
+                        log.warn("熔断挂起落库失败 defectId={}：{}",
+                                target.getVulnerability() != null ? target.getVulnerability().getId() : null,
+                                e.getMessage(), e);
+                    }
+                }
+                releasePausedDefectLocks(ctx);
             }
 
             if (archiveSession.isZipReady()) {
@@ -779,6 +897,15 @@ public class HitDefectAuditOrchestrator {
                 finalizeAbandonedPaths(batchTouchedDefects,
                         VulnerabilityAuditPathService.ERR_BATCH_CANCELLED,
                         "审计已取消，未派发/未完成路径回收为 failed", modelSnapshot, reporter);
+                // 2026-12 暂停续跑：取消即放弃续跑——熔断挂起行显式转人工复核
+                // （BUDGET_EXCEEDED 桶），不留 paused 悬死（cancelled 批次不可再续跑）
+                if (ctx.budget.isTripped() && !ctx.pausedDefectIds.isEmpty()) {
+                    vulnerabilityAuditPathService.finalizePausedAsNeedsReview(
+                            new ArrayList<Long>(ctx.pausedDefectIds),
+                            BatchBudgetBreaker.TRIP_CODE,
+                            "批次已取消，预算熔断挂起的未审目标转人工复核", modelSnapshot);
+                    releasePausedDefectLocks(ctx);
+                }
                 aiAuditLogService.record(AiAuditLogRecord.of(
                                 AiAuditLogEventType.BATCH_COMPLETE, AiAuditLogEventType.STATUS_CANCELLED)
                         .operator(operator)
@@ -809,16 +936,20 @@ public class HitDefectAuditOrchestrator {
             }
 
             // TODO-116：批末 429 限流补审轮——冷却后重派仍限流失败的路径（救回的 failed 单元可让 INV-1 守门通过）
-            runRateLimitReauditRounds(ctx, this::dispatchOneTarget, batchExecutor(),
-                    resolveReauditCooldownMs(rateLimitReauditCooldownSeconds),
-                    rateLimitReauditEnabled, rateLimitReauditMaxRounds);
+            // 2026-12 暂停续跑：熔断挂起时预算已尽，补审轮重派只会立即再熔断——
+            // failed 行保持原状（PATH_AUDIT_FAILED 桶可定向重审），挂起清单不掺入
+            if (!ctx.budget.isTripped()) {
+                runRateLimitReauditRounds(ctx, this::dispatchOneTarget, batchExecutor(),
+                        resolveReauditCooldownMs(rateLimitReauditCooldownSeconds),
+                        rateLimitReauditEnabled, rateLimitReauditMaxRounds);
 
-            // TODO-126：批末断流补审轮——STREAM_ERROR/瞬态失败短冷却重派（模型流秒级抖动的兜底，
-            // 压低「需要人工复核」的兜底率；限流轮先跑，其 60s 冷却期同时覆盖了断流时间窗）
-            runReauditRounds(ctx, ctx.streamErrorRequeue, REAUDIT_CLASS_STREAM_ERROR,
-                    ctx.streamErrorRecovered, this::dispatchOneTarget, batchExecutor(),
-                    resolveReauditCooldownMs(streamErrorReauditCooldownSeconds),
-                    streamErrorReauditEnabled, streamErrorReauditMaxRounds);
+                // TODO-126：批末断流补审轮——STREAM_ERROR/瞬态失败短冷却重派（模型流秒级抖动的兜底，
+                // 压低「需要人工复核」的兜底率；限流轮先跑，其 60s 冷却期同时覆盖了断流时间窗）
+                runReauditRounds(ctx, ctx.streamErrorRequeue, REAUDIT_CLASS_STREAM_ERROR,
+                        ctx.streamErrorRecovered, this::dispatchOneTarget, batchExecutor(),
+                        resolveReauditCooldownMs(streamErrorReauditCooldownSeconds),
+                        streamErrorReauditEnabled, streamErrorReauditMaxRounds);
+            }
 
             // scope 通道（无提示自主选题的通用化）：非 SAST 计划单元（ENTRYPOINT 优先）
             // 开放式审计——单元级 Agent 可直接新建漏洞行（engine=AI_SCOPE）。
@@ -876,6 +1007,46 @@ public class HitDefectAuditOrchestrator {
                 return;
             }
 
+            // 2026-12 暂停续跑：熔断挂起收批——批次以 paused 终态收尾（可续跑），未审目标
+            // 不伪装成待复核；计划单元留待续跑批/INV-1 债务补录收口，不走守门失败口径
+            if (ctx.budget.isTripped()) {
+                releasePausedDefectLocks(ctx);
+                aiAuditLogService.record(AiAuditLogRecord.of(
+                                AiAuditLogEventType.BATCH_COMPLETE, AiAuditLogEventType.STATUS_PAUSED)
+                        .operator(operator)
+                        .projectId(projectId)
+                        .systemId(batchSystemId)
+                        .sessionId(sessionId)
+                        .scene(scene)
+                        .durationMs(System.currentTimeMillis() - batchStartedAt)
+                        .llmCalls(ctx.chainNodes.get())
+                        .detail("total", ctx.total)
+                        .detail("processed", ctx.processed.get())
+                        .detail("skipped", ctx.skipped.get())
+                        .detail("failed", ctx.failed.get())
+                        .detail("pausedCount", ctx.paused.get())
+                        .detail("budgetMaxTokens", ctx.budget.maxTokens())
+                        .detail("budgetUsedTokens", ctx.budget.usedTokens()));
+                reporter.onDone(HitDefectAuditBatchResult.builder()
+                        .sessionId(sessionId)
+                        .total(ctx.total)
+                        .processed(ctx.processed.get())
+                        .skippedCount(ctx.skipped.get())
+                        .failedCount(ctx.failed.get())
+                        .pausedCount(ctx.paused.get())
+                        .pausedDefectIds(new java.util.ArrayList<>(ctx.pausedDefectIds))
+                        .budgetMaxTokens(ctx.budget.maxTokens())
+                        .budgetUsedTokens(ctx.budget.usedTokens())
+                        .chainNodesProcessed(ctx.chainNodes.get())
+                        .reauditRounds(ctx.reauditRounds)
+                        .rateLimitRecovered(ctx.rateLimitRecovered.get())
+                        .streamErrorRecovered(ctx.streamErrorRecovered.get())
+                        .defects(defectMaps)
+                        .status("paused")
+                        .build());
+                return;
+            }
+
             // S6/TODO-074：INV-1 批末守门——mandatory 单元缺处置则响亮暴露（不静默关批）
             java.util.List<String> planMissing = planCoordinator.gateMissing();
             if (!planMissing.isEmpty()) {
@@ -901,8 +1072,25 @@ public class HitDefectAuditOrchestrator {
                         .detail("missingMandatory", planMissing.size())
                         .detail("missingSample", planMissing.subList(0, Math.min(5, planMissing.size())))
                         .detail("coverageReport", planCoordinator.coverageReport()));
-                reporter.onError("计划 mandatory 单元未处置 " + planMissing.size()
-                        + " 项（INV-1）：" + planMissing.subList(0, Math.min(3, planMissing.size())));
+                // 批次以失败收尾仍发终态计数（onDone=failed）：作业行/前端的 完成/总数/失败
+                // 对齐目标口径，不再出现「完成 60 / 总数 21」倒挂（运行期逐事件累计是路径口径）；
+                // onError 随后落失败文案（SSE 双事件：audit_done → error，闭锁两次 countDown 幂等）
+                reporter.onDone(HitDefectAuditBatchResult.builder()
+                        .sessionId(sessionId)
+                        .total(ctx.total)
+                        .processed(ctx.processed.get())
+                        .skippedCount(ctx.skipped.get())
+                        .failedCount(ctx.failed.get())
+                        .chainNodesProcessed(ctx.chainNodes.get())
+                        .reauditRounds(ctx.reauditRounds)
+                        .rateLimitRecovered(ctx.rateLimitRecovered.get())
+                        .streamErrorRecovered(ctx.streamErrorRecovered.get())
+                        .defects(defectMaps)
+                        .status("failed")
+                        .build());
+                reporter.onError("本批有 " + planMissing.size() + " 个必检项未完成审计（由目标审计失败导致，如 "
+                        + planMissing.subList(0, Math.min(3, planMissing.size()))
+                        + "）；重新执行批量审计将自动补审未完成项并收口计划");
                 // 工作流 D：批次有未完成项时，只要本批有已审结论也触发蒸馏——
                 // 已审部分同样是有效语料，是否重复由语料签名去重把关（异步静默）
                 triggerKnowledgeDistill(projectId, operator, ctx.processed.get());
@@ -1069,6 +1257,11 @@ public class HitDefectAuditOrchestrator {
      * TODO-126：断流/瞬态失败码识别——STREAM_ERROR（空响应/未归类 IO 中断）、TRANSIENT、
      * 各类超时与上游 5xx。明确排除限流（429 轮负责）、配额耗尽（充值才能解决）与
      * HTTP_4xx（除 408/425 外多为确定性失败，重试无意义）。
+     * <p>
+     * 2026-12-04（批次 #229 实例）：AUDIT_MODEL_EMPTY_RESPONSE 纳入——实测多数空响应是
+     * Agent 单轮墙钟超时被合成中断后的「流无产出」产物（与 STREAM_ERROR 同源），批内
+     * 零重试会让整组会话失败并连锁触发 INV-1 守门失败。批内补审轮数有限，确定性配置
+     * 错误只会多耗一轮冷却，可接受。
      */
     static boolean isStreamErrorReauditable(String errorCode) {
         if (errorCode == null || errorCode.trim().isEmpty()) {
@@ -1083,6 +1276,7 @@ public class HitDefectAuditOrchestrator {
                 || ErrorCode.LLM_TRANSIENT.getCode().equals(errorCode)
                 || ErrorCode.LLM_TIMEOUT.getCode().equals(errorCode)
                 || ErrorCode.AUDIT_TIMEOUT.getCode().equals(errorCode)
+                || ErrorCode.AUDIT_MODEL_EMPTY_RESPONSE.getCode().equals(errorCode)
                 || ErrorCode.AUDIT_MODEL_REQUEST_FAILED.getCode().equals(errorCode)) {
             return true;
         }
@@ -1203,6 +1397,11 @@ public class HitDefectAuditOrchestrator {
         final AtomicInteger processed = new AtomicInteger(0);
         final AtomicInteger skipped = new AtomicInteger(0);
         final AtomicInteger failed = new AtomicInteger(0);
+        /** 2026-12 暂停续跑：熔断挂起的目标数（不计入 skipped/failed——未审计非跳过）。 */
+        final AtomicInteger paused = new AtomicInteger(0);
+        /** 熔断挂起清单（defectId，续跑批次的点名派发依据；保序去重）。 */
+        final java.util.Set<Long> pausedDefectIds =
+                java.util.Collections.synchronizedSet(new java.util.LinkedHashSet<Long>());
         final AtomicInteger chainNodes = new AtomicInteger(0);
         final AtomicInteger rateLimitRecovered = new AtomicInteger(0);
         /** 断流补审（STREAM_ERROR 语义）救回数：dispatchOneTarget 写统一计数，轮次层按类别分流到此。 */
@@ -1550,19 +1749,17 @@ public class HitDefectAuditOrchestrator {
      * 豁免目标处置：不派发 LLM，直接以豁免码落路径终态并聚合。
      * 计数守恒：计入 skipped（total 已含豁免目标）；计划单元 dispatch+done 照记，守门不缺账。
      */
-    /** 费用熔断短路：目标转人工复核（不消耗模型调用），沿用豁免记账骨架。 */
+    /**
+     * 费用熔断短路（2026-12 暂停续跑改造）：目标从未被审计，路径行落 <b>paused</b> 挂起态
+     * （非终态，不进人工复核台账、不写缺陷结论），不消耗模型调用；缺陷进入暂停清单，
+     * 由续跑批次点名重派。计划单元不记 done——留给续跑批/INV-1 债务补录收口。
+     */
     private void budgetTripOneTarget(BatchDispatchContext ctx, AuditTarget target, int defectIndex) {
         VulnerabilityDTO vuln = target.getVulnerability();
         VulnerabilityAuditPath path = target.getPath();
-        try {
-            ctx.planCoordinator.onDefectDispatch(vuln.getId());
-            ctx.planCoordinator.onDefectDone(vuln.getId(), true, false, 0, 0L);
-        } catch (Exception e) {
-            log.warn("熔断目标计划记账失败 defectId={}：{}", vuln.getId(), e.getMessage(), e);
-        }
-        ctx.skipped.incrementAndGet();
-        ctx.completed.incrementAndGet();
-        savePathIssueAndAggregate(path, VulnerabilityAuditPathService.STATUS_NEEDS_REVIEW,
+        ctx.paused.incrementAndGet();
+        ctx.pausedDefectIds.add(vuln.getId());
+        savePathIssueAndAggregate(path, VulnerabilityAuditPathService.STATUS_PAUSED,
                 BatchBudgetBreaker.TRIP_CODE,
                 BatchBudgetBreaker.TRIP_MESSAGE + "（预算 " + ctx.budget.maxTokens()
                         + "，已用 " + ctx.budget.usedTokens() + "）",
@@ -1573,14 +1770,15 @@ public class HitDefectAuditOrchestrator {
                 .pathIndex(path != null ? path.getPathIndex() : null)
                 .pathCount(target.getPathCount())
                 .pathKeyHash(path != null ? path.getPathKeyHash() : null)
-                .status("needs_review")
+                .status(VulnerabilityAuditPathService.STATUS_PAUSED)
                 .code(BatchBudgetBreaker.TRIP_CODE)
                 .message(BatchBudgetBreaker.TRIP_MESSAGE)
                 .modelSnapshot(ctx.modelSnapshot)
                 .build());
-        markGroupMembersIssue(ctx, target, "needs_review", BatchBudgetBreaker.TRIP_CODE,
+        markGroupMembersIssue(ctx, target, VulnerabilityAuditPathService.STATUS_PAUSED,
+                BatchBudgetBreaker.TRIP_CODE,
                 "组会话熔断：" + BatchBudgetBreaker.TRIP_MESSAGE, 0, false);
-        log.warn("[批次费用熔断] defectId={} file={} 已转人工复核 defectIndex={}",
+        log.warn("[批次费用熔断] defectId={} file={} 挂起待续跑 defectIndex={}",
                 vuln.getId(), vuln.getFile(), defectIndex);
     }
 
@@ -2298,6 +2496,11 @@ public class HitDefectAuditOrchestrator {
                                         lastParsed = repaired.parsed;
                                     }
                                 }
+                                // TODO-250 Tier C：点名补码终局——落库前补发未发送帧并追问链处置
+                                llmCalls = runChainClosureCompletionRound(sendPlan, nextBatchIndex,
+                                        supplementedSignatures, supplementSession, inputs, llmUserId,
+                                        conversationId, chatSession, defectId, modelSnapshot,
+                                        reporter, defectIndex, defectTotal, llmCalls);
                                 return persistAuditAnswer(defectId, path, lastFullAnswer, lastParsed, ctx, archiveSession, supplementStats, modelSnapshot,
                                         reporter, defectIndex, defectTotal, llmCalls, lastSupplementOutcome,
                                         supplementedSignatures).withSendMeta(sendPlan).withTokens(tokensIn, tokensOut);
@@ -2327,6 +2530,11 @@ public class HitDefectAuditOrchestrator {
                         lastParsed = repaired.parsed;
                     }
                 }
+                // TODO-250 Tier C：分段终局——落库前补发未发送帧并追问链处置（链未闭环不静默停）
+                llmCalls = runChainClosureCompletionRound(sendPlan, nextBatchIndex,
+                        supplementedSignatures, supplementSession, inputs, llmUserId,
+                        conversationId, chatSession, defectId, modelSnapshot,
+                        reporter, defectIndex, defectTotal, llmCalls);
                 return persistAuditAnswer(defectId, path, answerToSave, parsed, ctx, archiveSession, supplementStats, modelSnapshot,
                         reporter, defectIndex, defectTotal, llmCalls, lastSupplementOutcome,
                         supplementedSignatures).withSendMeta(sendPlan).withTokens(tokensIn, tokensOut);
@@ -3312,6 +3520,181 @@ public class HitDefectAuditOrchestrator {
      *
      * @return 追加标记后的 toSave（无违规时原样返回）
      */
+    /**
+     * TODO-250 PR-3（Tier C）：链闭环定向补码轮——终局已定但链集合仍有缺口时，
+     * 把分段模式下未发送批次的帧补发给模型，同会话追问一轮「仅对无判定链回填处置」。
+     * <ul>
+     *   <li>触发：undisposed>0 且存在「未发批次中未补码的帧」——帧已发完仍不判的链属模型
+     *       合法存疑（R2 区分点），不触发、不降级；</li>
+     *   <li>预算：{@code ai.audit.chain-closure.max-rounds}（默认 2）；每轮帧注入上限
+     *       {@code supplement-methods-per-round}（默认 24，超出截断）；</li>
+     *   <li>追问指令为程序性收束（仅链契约格式义务，无结论倾向——AGENTS.md 约束）；</li>
+     *   <li>收尾：补齐落判定后仍有缺口且还有可补帧未发 → 记 CHAIN_CLOSURE_DEGRADED
+     *       （blocker=FRAME_BUDGET/ROUND_BUDGET）；执行过补码必记 CHAIN_CLOSURE_SUPPLEMENTED。</li>
+     * </ul>
+     * 关闭/无链融合/异常均不阻塞落库（零行为漂移）。FULL_ONCE 不接入（帧已全量交付）。
+     *
+     * @return 更新后的 llmCalls（未触发原样返回）
+     */
+    private int runChainClosureCompletionRound(CallChainSendPlan sendPlan,
+                                               int nextBatchIndex,
+                                               Set<String> supplementedSignatures,
+                                               AuditSupplementSession supplementSession,
+                                               Map<String, Object> inputs,
+                                               String llmUserId,
+                                               String conversationId,
+                                               AiChatSession chatSession,
+                                               Long defectId,
+                                               HitDefectAuditModelSnapshot modelSnapshot,
+                                               HitDefectAuditProgressReporter reporter,
+                                               int defectIndex,
+                                               int defectTotal,
+                                               int llmCalls) {
+        if (!chainClosureEnabled || chainClosureMaxRounds <= 0
+                || !chainFusionInjectionEnabled() || auditChainStoreService == null
+                || reporter.isCancelled()) {
+            return llmCalls;
+        }
+        try {
+            int rounds = 0;
+            int framesSent = 0;
+            boolean frameBudgetHit = false;
+            for (int round = 0; round < chainClosureMaxRounds; round++) {
+                java.util.List<String> undisposed = auditChainStoreService.undisposedChainIds(defectId);
+                if (undisposed.isEmpty()) {
+                    break;
+                }
+                java.util.List<CallChainFrame> pending = new ArrayList<>();
+                java.util.List<List<CallChainFrame>> batches = sendPlan != null ? sendPlan.getBatches() : null;
+                if (batches != null) {
+                    for (int i = Math.max(nextBatchIndex, 0); i < batches.size(); i++) {
+                        pending.addAll(filterSupplementedFrames(batches.get(i), supplementedSignatures));
+                    }
+                }
+                if (pending.isEmpty()) {
+                    // 帧已发完仍不判：模型合法存疑，不烧钱不降级（Tier A/B 由落库闸兜底）
+                    break;
+                }
+                if (pending.size() > chainClosureSupplementMethodsPerRound) {
+                    pending = new ArrayList<>(pending.subList(0, chainClosureSupplementMethodsPerRound));
+                    frameBudgetHit = true;
+                }
+                addFrameSignatures(pending, supplementedSignatures);
+                syncSessionSupplementSeeds(supplementSession, supplementedSignatures);
+                String prompt = com.codeaudit.code_audit_backend.audit.ai.chaincontract.ChainContractPrompts
+                        .buildClosureCompletionPrompt(
+                                callChainCodeExtractor.formatCodeBlocks(pending), undisposed);
+                reporter.onProcessing(defectIndex, defectTotal, defectId, "llm");
+                reporter.onStreamThinkingStart(defectId);
+                inputs.put(INPUT_KEY_CONTEXT_MODE, "CHAIN_CLOSURE");
+                inputs.put(INPUT_KEY_CONTEXT_VERSION, "1");
+                aiChatSessionService.persistMessage(chatSession, "user", "prompt",
+                        "[漏洞#" + defectId + "][链闭环补齐" + (round + 1) + "] " + prompt, null, modelSnapshot);
+                reporter.onPromptSent(defectId, prompt);
+                LlmStreamOutcome outcome = invokeLlmStream(
+                        chatSession != null ? chatSession.getProjectId() : null,
+                        prompt, inputs, llmUserId, conversationId, defectId, reporter,
+                        chatSession != null ? chatSession.getId() : null);
+                rounds++;
+                llmCalls++;
+                framesSent += pending.size();
+                if (outcome.error != null
+                        || outcome.fullAnswer == null || outcome.fullAnswer.trim().isEmpty()) {
+                    break;
+                }
+                aiChatSessionService.persistMessage(chatSession, "assistant", "response",
+                        "[漏洞#" + defectId + "] " + outcome.fullAnswer,
+                        outcome.fullThinking != null && !outcome.fullThinking.trim().isEmpty()
+                                ? outcome.fullThinking : null,
+                        modelSnapshot);
+                com.codeaudit.code_audit_backend.audit.ai.chaincontract.ChainContractAnswer answer =
+                        com.codeaudit.code_audit_backend.audit.ai.chaincontract.ChainContractAnswerParser
+                                .parse(outcome.fullAnswer);
+                persistChainVerdicts(defectId, answer, modelSnapshot);
+            }
+            if (rounds > 0) {
+                recordChainContractEvent(AiAuditLogEventType.CHAIN_CLOSURE_SUPPLEMENTED,
+                        AiAuditLogEventType.STATUS_SUCCESS, defectId,
+                        "rounds", Integer.valueOf(rounds),
+                        "frames", Integer.valueOf(framesSent));
+            }
+            // 降级判定：补齐后仍有缺口，且还有可补帧没发完（预算受限），才显式降级
+            java.util.List<String> residual = auditChainStoreService.undisposedChainIds(defectId);
+            if (!residual.isEmpty()) {
+                java.util.List<CallChainFrame> remaining = new ArrayList<>();
+                java.util.List<List<CallChainFrame>> batches = sendPlan != null ? sendPlan.getBatches() : null;
+                if (batches != null) {
+                    for (int i = Math.max(nextBatchIndex, 0); i < batches.size(); i++) {
+                        remaining.addAll(filterSupplementedFrames(batches.get(i), supplementedSignatures));
+                    }
+                }
+                if (!remaining.isEmpty()) {
+                    java.util.List<String> residualHead = new ArrayList<>(
+                            residual.subList(0, Math.min(residual.size(), 5)));
+                    recordChainContractEvent(AiAuditLogEventType.CHAIN_CLOSURE_DEGRADED,
+                            AiAuditLogEventType.STATUS_FAILED, defectId,
+                            "blocker", frameBudgetHit ? "FRAME_BUDGET" : "ROUND_BUDGET",
+                            "residualChainIds", residualHead);
+                }
+            }
+        } catch (Exception e) {
+            log.warn("链闭环补码轮执行失败（不阻塞落库）defectId={}：{}", defectId, e.getMessage());
+        }
+        return llmCalls;
+    }
+
+    /**
+     * TODO-250 PR-1/PR-2：链闭环门编排（persistAuditAnswer 落库闸后调用）。
+     * 关闭/无链存取服务/无链/执行失败 → 不动现状（零行为漂移）；继承发生才记事件，
+     * 无事不刷（避免每缺陷一条噪音，闭环判定完整化留给 PR-3）。
+     * Tier A 的断言取自本次全文回答的 globalRefutations（复验失败记
+     * GLOBAL_EVIDENCE_VERIFY_FAILED——失败也是可观测结果，不静默吞）。
+     */
+    private void runChainClosureGate(Long defectId, String fullAnswer, ProjectArchiveSession archiveSession,
+                                     HitDefectAuditModelSnapshot modelSnapshot) {
+        if (!chainClosureEnabled || auditChainStoreService == null) {
+            return;
+        }
+        try {
+            java.util.List<com.codeaudit.code_audit_backend.audit.ai.chaincontract.ChainContractAnswer.GlobalRefutation>
+                    claims = java.util.Collections.emptyList();
+            if (chainClosureGlobalInheritEnabled && StringUtils.hasText(fullAnswer)) {
+                com.codeaudit.code_audit_backend.audit.ai.chaincontract.ChainContractAnswer answer =
+                        com.codeaudit.code_audit_backend.audit.ai.chaincontract.ChainContractAnswerParser
+                                .parse(fullAnswer);
+                if (answer.getGlobalRefutations() != null) {
+                    claims = answer.getGlobalRefutations();
+                }
+            }
+            com.codeaudit.code_audit_backend.audit.ai.chaincontract.ChainClosureGate.Result closure =
+                    com.codeaudit.code_audit_backend.audit.ai.chaincontract.ChainClosureGate.close(
+                            new com.codeaudit.code_audit_backend.audit.ai.chaincontract.ChainClosureGate.Request(
+                                    defectId,
+                                    modelSnapshot != null ? modelSnapshot.getLlmModelAudit() : null,
+                                    chainClosureEqInheritEnabled,
+                                    chainClosureGlobalInheritEnabled,
+                                    claims, archiveSession),
+                            auditChainStoreService);
+            if (closure == null || !closure.ran) {
+                return;
+            }
+            if (closure.eqInherited + closure.globalInherited > 0) {
+                recordChainContractEvent(AiAuditLogEventType.CHAIN_CLOSURE_INHERITED,
+                        AiAuditLogEventType.STATUS_SUCCESS, defectId,
+                        "eqInherited", Integer.valueOf(closure.eqInherited),
+                        "globalInherited", Integer.valueOf(closure.globalInherited));
+            }
+            if (closure.verifyFailure != null) {
+                recordChainContractEvent("GLOBAL_EVIDENCE_VERIFY_FAILED",
+                        AiAuditLogEventType.STATUS_FAILED, defectId,
+                        "failure", closure.verifyFailure,
+                        "claims", Integer.valueOf(claims != null ? claims.size() : 0));
+            }
+        } catch (Exception e) {
+            log.warn("链闭环门执行失败（不阻塞落库）defectId={}：{}", defectId, e.getMessage());
+        }
+    }
+
     private String enforceChainContract(Long defectId, String fullAnswer, String toSave,
                                         HitDefectAuditModelSnapshot modelSnapshot) {
         if (!chainFusionInjectionEnabled() || auditChainStoreService == null || !StringUtils.hasText(fullAnswer)) {
@@ -3806,6 +4189,10 @@ public class HitDefectAuditOrchestrator {
             return AuditOneResult.failed(ErrorCode.AUDIT_MODEL_EMPTY_RESPONSE.getCode(), "模型返回内容为空，无法落库");
         }
         toSave = enforceChainContract(defectId, fullAnswer, toSave, modelSnapshot);
+        // TODO-250 PR-1/PR-2：链闭环门——落库闸写完模型判定后补齐链集合缺口
+        // （Tier B 等价类继承 + Tier A 全局证据继承），继承明细入 CHAIN_CLOSURE_INHERITED 事件；
+        // 复验失败记 GLOBAL_EVIDENCE_VERIFY_FAILED；失败/关闭均不阻塞落库（零行为漂移）。
+        runChainClosureGate(defectId, fullAnswer, archiveSession, modelSnapshot);
         String conclusion = parsed != null ? parsed.isVulnerable : null;
         // TODO-121 S5a：补码命中分类统计入审计日志（无补码行为的缺陷不记，控制日志量）
         if (supplementStats != null && !supplementStats.isEmpty()) {
@@ -4309,6 +4696,11 @@ public class HitDefectAuditOrchestrator {
         }
         if (reason.contains("PATH_AUDIT_SKIPPED")) {
             return "PATH_AUDIT_SKIPPED";
+        }
+        // 批次 token 预算熔断（2026-12）：未审计即暂停/转人工的行，重审（续跑）可解——
+        // 不得落入证据缺口兜底桶（与真 EVIDENCE_GAP 混桶会让定向重审无法一键捞回）
+        if (reason.contains(BatchBudgetBreaker.TRIP_CODE)) {
+            return "BUDGET_EXCEEDED";
         }
         // G14（2026-11-05）：全路径豁免态（第三方/依赖/组件忽略代码区）
         if (reason.contains("EXEMPT_CODE_ZONE")) {
@@ -4985,6 +5377,42 @@ public class HitDefectAuditOrchestrator {
     }
 
     /**
+     * 2026-12 暂停续跑：点名的缺陷不在候选源里的按 ID 直取补齐（只补本项目的行；已在候选里的不重复）。
+     * 续跑模式专用——普通批次的候选口径不变。
+     */
+    static List<VulnerabilityDTO> appendNamedDefectsById(List<VulnerabilityDTO> candidates,
+                                                          Set<Long> selectedIds, Long projectId,
+                                                          VulnerabilityService vulnerabilityService) {
+        if (selectedIds == null || selectedIds.isEmpty()) {
+            return candidates;
+        }
+        Set<Long> present = new HashSet<>();
+        if (candidates != null) {
+            for (VulnerabilityDTO candidate : candidates) {
+                if (candidate != null && candidate.getId() != null) {
+                    present.add(candidate.getId());
+                }
+            }
+        }
+        List<VulnerabilityDTO> merged = candidates == null
+                ? new ArrayList<VulnerabilityDTO>() : new ArrayList<VulnerabilityDTO>(candidates);
+        for (Long id : selectedIds) {
+            if (id == null || present.contains(id)) {
+                continue;
+            }
+            VulnerabilityDTO named = vulnerabilityService.getVulnerabilityById(id);
+            if (named == null || named.getId() == null
+                    || (projectId != null && named.getProjectId() != null
+                        && !projectId.equals(named.getProjectId()))) {
+                continue;
+            }
+            merged.add(named);
+            present.add(id);
+        }
+        return merged;
+    }
+
+    /**
      * AI 审计准入可信度：
      * <ul>
      *   <li>有 confidence_score：如实使用；</li>
@@ -5069,7 +5497,7 @@ public class HitDefectAuditOrchestrator {
     List<AuditTarget> buildAuditTargets(List<VulnerabilityDTO> candidates, boolean force,
                                                 Long scopePathId, String scopePathKeyHash) {
         return buildAuditTargets(candidates, force, scopePathId, scopePathKeyHash,
-                new java.util.HashSet<Long>());
+                new java.util.HashSet<Long>(), false);
     }
 
     /**
@@ -5080,6 +5508,18 @@ public class HitDefectAuditOrchestrator {
     List<AuditTarget> buildAuditTargets(List<VulnerabilityDTO> candidates, boolean force,
                                                 Long scopePathId, String scopePathKeyHash,
                                                 java.util.Set<Long> skippedInFlightOut) {
+        return buildAuditTargets(candidates, force, scopePathId, scopePathKeyHash,
+                skippedInFlightOut, false);
+    }
+
+    /**
+     * 2026-12 暂停续跑扩展签名：{@code pausedOnly=true} 为续跑模式——只重派挂起路径行
+     * （见方法体内过滤块），配合 defectIds=暂停清单使用。
+     */
+    List<AuditTarget> buildAuditTargets(List<VulnerabilityDTO> candidates, boolean force,
+                                                Long scopePathId, String scopePathKeyHash,
+                                                java.util.Set<Long> skippedInFlightOut,
+                                                boolean pausedOnly) {
         List<AuditTarget> targets = new ArrayList<AuditTarget>();
         if (candidates == null) {
             return targets;
@@ -5122,6 +5562,30 @@ public class HitDefectAuditOrchestrator {
                 // 该漏洞全部路径结果，单路径重审必须只重置目标行
                 List<VulnerabilityAuditPath> paths = vulnerabilityAuditPathService
                         .materializePaths(vuln, force && !pathScoped);
+                // 2026-12 暂停续跑：续跑模式只重派挂起（paused）路径行并重置 pending——
+                // 同缺陷已审出的终态路径不重审（省预算）；无挂起行的缺陷整缺陷跳过
+                if (pausedOnly && !pathScoped) {
+                    List<VulnerabilityAuditPath> pausedPaths = new ArrayList<VulnerabilityAuditPath>();
+                    for (VulnerabilityAuditPath path : paths) {
+                        if (path != null && VulnerabilityAuditPathService.STATUS_PAUSED
+                                .equals(path.getStatus())) {
+                            pausedPaths.add(path);
+                        }
+                    }
+                    if (pausedPaths.isEmpty()) {
+                        continue;
+                    }
+                    for (VulnerabilityAuditPath path : pausedPaths) {
+                        vulnerabilityAuditPathService.resetPathForReaudit(path.getId());
+                        if (pathMembers != null) {
+                            pathMembers.add(new AuditTargetGrouper.GroupMember(
+                                    vuln, path, Math.max(1, paths.size())));
+                        } else {
+                            targets.add(new AuditTarget(vuln, path, Math.max(1, paths.size())));
+                        }
+                    }
+                    continue;
+                }
                 int pathCount = Math.max(1, paths.size());
                 if (pathScoped) {
                     VulnerabilityAuditPath matched = null;
@@ -5274,6 +5738,22 @@ public class HitDefectAuditOrchestrator {
         }
         inFlightAuditDefects.computeIfPresent(defectId,
                 (id, prev) -> System.currentTimeMillis() + defectLockTtlMs());
+    }
+
+    /**
+     * 2026-12 暂停续跑：批次挂起/放弃收尾时释放暂停清单的缺陷租约——否则 TTL（默认 30 分钟）
+     * 内的续跑批次会在 buildAuditTargets 被同缺陷互斥整批跳过。常规批次仍靠 TTL 自然过期。
+     */
+    private void releasePausedDefectLocks(BatchDispatchContext ctx) {
+        if (ctx == null || ctx.pausedDefectIds.isEmpty()) {
+            return;
+        }
+        // synchronizedSet 迭代须持锁或拷贝——此处统一拷贝（调用点均在派发 join 之后，防御性）
+        for (Long defectId : new ArrayList<Long>(ctx.pausedDefectIds)) {
+            if (defectId != null) {
+                inFlightAuditDefects.remove(defectId);
+            }
+        }
     }
 
     // ── P2：批次取消/异常收尾回写（防 pending/running 悬死阻塞聚合） ────────────

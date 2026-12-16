@@ -44,7 +44,7 @@ describe('链处置汇总（summarizeChainDispositions）', () => {
     });
   });
 
-  it('未处置与未知判定归「待处理」；节点序列顺序不同不算对应', () => {
+  it('未处置与未知判定归「AI 未判定」；节点序列顺序不同不算对应', () => {
     const summary = summarizeChainDispositions(
       [chain('p', ['A.a', 'B.b']), chain('q', ['A.a', 'B.b'], 'INCONCLUSIVE'), chain('r', ['B.b', 'A.a'], 'CONFIRMED')],
       [{ nodeKeys: ['A.a', 'B.b'] }],
@@ -57,13 +57,13 @@ describe('链处置汇总文案（chainDispositionSummaryText）', () => {
   it('四个状态都写全，括号里给链总数与对应得上的条数', () => {
     const summary = summarizeChainDispositions(chains, [{ nodeKeys: ['A.a', 'B.b'] }, { nodeKeys: ['A.a', 'C.c'] }]);
     expect(chainDispositionSummaryText(summary, '审计页路径')).toBe(
-      '链处置：确认 0 · 已否决 8 · 存疑 0 · 待处理 0（共 8 条链，其中 2 条对应审计页路径）'
+      '链处置：确认 0 · 已否决 8 · 存疑 0 · AI 未判定 0（共 8 条链，其中 2 条对应审计页路径）'
     );
   });
 
   it('不给路径名词时只写总数', () => {
     expect(chainDispositionSummaryText(summarizeChainDispositions(chains.slice(0, 3)), null)).toBe(
-      '链处置：确认 0 · 已否决 3 · 存疑 0 · 待处理 0（共 3 条链）'
+      '链处置：确认 0 · 已否决 3 · 存疑 0 · AI 未判定 0（共 3 条链）'
     );
   });
 });

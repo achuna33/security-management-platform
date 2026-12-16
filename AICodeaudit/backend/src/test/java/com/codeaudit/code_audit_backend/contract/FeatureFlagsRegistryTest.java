@@ -56,6 +56,7 @@ class FeatureFlagsRegistryTest {
             "ai.audit.skill-mode-gray-project-ids",
             "ai.audit.orchestrator",
             "ai.audit.native-inner-supplement",
+            "ai.audit.agent-history-seed-enabled",
             "codeql.runner.mode"
     };
 

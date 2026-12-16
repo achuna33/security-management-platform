@@ -6,12 +6,12 @@ import { normalizeSeverity, severityLabel } from '../../../utils/severityDisplay
 import { useThemeTokens } from '../../../hooks/useThemeTokens';
 import type { ScopeRow } from '../../../hooks/useFindingScope';
 import { SeverityTag } from '../primitives';
+import { FALSE_POSITIVE_PRESET_REASONS } from '../dispositionPresets';
 import type { ActionRequest } from './queueActionContext';
 import { findingNumber, rowHeadline } from './queueModel';
 import {
   BATCH_SAMPLE_SIZE,
   FALSE_POSITIVE_GATE_TEXT,
-  FALSE_POSITIVE_PRESET_REASONS,
   isNoInputSourceReason,
   MARK_FIXED_WARNING,
   NO_INPUT_SOURCE_BLOCK_TEXT,
@@ -53,7 +53,7 @@ const TITLES: Record<ActionRequest['kind'], string> = {
   batch_false_positive: '批量标为误报',
   assign: '指派',
   ignore: '标为已忽略',
-  batch_ignore: '批量已忽略',
+  batch_ignore: '批量标为已忽略',
   risk_accept: '风险接受',
   retest: '发起复测',
   batch_retest: '批量发起复测',
@@ -62,6 +62,44 @@ const TITLES: Record<ActionRequest['kind'], string> = {
   reopen: '重开',
   revert: '撤销处置',
   dissent_ai: '不认同 AI 结论',
+};
+
+/**
+ * 确认按钮的文案：与工作台详情弹窗（detail/dispositionForm）同动作同名，同一动作两个入口
+ * 读起来一致；批量动作写明条数。
+ */
+const okTextFor = (kind: ActionRequest['kind'], rowCount: number): string => {
+  switch (kind) {
+    case 'confirm_assign':
+    case 'batch_confirm':
+      return '确认';
+    case 'false_positive':
+      return '标为误报';
+    case 'batch_false_positive':
+      return `确认将 ${rowCount} 条标为误报`;
+    case 'assign':
+      return '指派';
+    case 'ignore':
+      return '标为已忽略';
+    case 'batch_ignore':
+      return `确认将 ${rowCount} 条标为已忽略`;
+    case 'risk_accept':
+      return '接受风险';
+    case 'retest':
+      return '去发起扫描';
+    case 'batch_retest':
+      return `确认将 ${rowCount} 条记入复测名单`;
+    case 'notify':
+      return '通报';
+    case 'mark_fixed':
+      return '标记已修复';
+    case 'reopen':
+      return '重开';
+    case 'dissent_ai':
+      return '提交';
+    default:
+      return '确定';
+  }
 };
 
 const SEVERITY_ORDER = ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW'];
@@ -193,19 +231,7 @@ const DispositionModal: React.FC<DispositionModalProps> = ({ request, assignable
       open={request !== null}
       destroyOnHidden
       title={TITLES[kind]}
-      okText={
-        kind === 'retest'
-          ? '去发起扫描'
-          : kind === 'batch_retest'
-            ? `确认将 ${rows.length} 条记入复测名单`
-            : kind === 'batch_ignore'
-              ? `确认将 ${rows.length} 条标为已忽略`
-              : kind === 'notify'
-                ? '通报'
-                : kind === 'batch_false_positive'
-                  ? `确认将 ${rows.length} 条标为误报`
-                  : '确定'
-      }
+      okText={okTextFor(kind, rows.length)}
       okButtonProps={{
         danger: isFalsePositive || kind === 'mark_fixed' || kind === 'reopen' || kind === 'revert',
         disabled: assignableUnavailable && (kind === 'assign' || kind === 'confirm_assign' || kind === 'batch_confirm'),
@@ -240,14 +266,15 @@ const DispositionModal: React.FC<DispositionModalProps> = ({ request, assignable
 
         {isFalsePositive && (
           <>
-            <Form.Item label="常用理由" name="preset">
+            <Form.Item label="预设理由" name="preset">
               <Select
-                placeholder="选择一个常用理由"
+                placeholder="选择一条预设理由填入下方，或直接自行填写"
                 options={FALSE_POSITIVE_PRESET_REASONS.map((value) => ({ value, label: value }))}
                 onChange={(value: string) => {
+                  // 已有自定义理由时不覆盖；当前理由本身是预设时允许换选
                   const current = (form.getFieldValue('reason') as string | undefined) ?? '';
                   if (!current.trim() || (FALSE_POSITIVE_PRESET_REASONS as readonly string[]).includes(current.trim())) {
-                    form.setFieldValue('reason', value === '其它' ? current : value);
+                    form.setFieldValue('reason', value);
                   }
                 }}
               />
@@ -346,7 +373,7 @@ const DispositionModal: React.FC<DispositionModalProps> = ({ request, assignable
             <Space style={{ marginTop: 8 }}>
               <Button onClick={() => onSample(sampleRows)}>先抽 {sampleRows.length} 条核对</Button>
               <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                逐条打开轻详情，看完再决定
+                逐条打开证据，看完再决定
               </Typography.Text>
             </Space>
             <Form.Item

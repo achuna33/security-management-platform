@@ -21,40 +21,95 @@ public class JavaDeepFindingPersistenceService {
     private final SastRuleService sastRuleService;
     private final FindingEvidencePersistenceService findingEvidencePersistenceService;
 
+    /** TODO-249：同任务重复链路的无损折叠闸门；未装配时等价于 off。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private SastSinkDedupGate sinkDedupGate;
+
     public int persist(AnalysisRequest request, AnalysisResult result) {
         if (request == null || result == null || result.getLegacyRuleResults() == null
                 || result.getLegacyRuleResults().isEmpty()) {
             return 0;
         }
-        int saved = 0;
-        for (Map.Entry<Long, List<Map<String, Object>>> entry : result.getLegacyRuleResults().entrySet()) {
-            Long ruleId = entry.getKey();
-            SastRule rule = ruleId != null ? sastRuleService.getRuleById(ruleId) : null;
-            List<Map<String, Object>> rows = entry.getValue();
-            if (rows == null || rows.isEmpty()) {
-                continue;
-            }
-            for (Map<String, Object> row : rows) {
-                if (row == null) {
+        // TODO-249：预评估 → 折叠选择 → 落库。finding 的构建仍在 try 之外：构建/规则查询失败时，
+        // 失败点之前的行照常按折叠选择落库，随后异常照旧整体抛出、其后的行不再处理——与接入前逐行落库一致
+        List<RowCandidate> candidates = new ArrayList<RowCandidate>();
+        RuntimeException evaluationFailure = null;
+        try {
+            for (Map.Entry<Long, List<Map<String, Object>>> entry : result.getLegacyRuleResults().entrySet()) {
+                Long ruleId = entry.getKey();
+                SastRule rule = ruleId != null ? sastRuleService.getRuleById(ruleId) : null;
+                List<Map<String, Object>> rows = entry.getValue();
+                if (rows == null || rows.isEmpty()) {
                     continue;
                 }
-                UnifiedFinding finding = toUnifiedFinding(request, result, ruleId, rule, row);
-                try {
-                    // 全引擎统一闸门：负判定只落证据 + SQL 注入精度闸门（原硬编码 true 会把
-                    // 远端 worker 的 SANITIZED/NOT_REACHABLE/INCONCLUSIVE 候选也落成漏洞行）
-                    findingEvidencePersistenceService.persist(
-                            request.getAnalysisRunId(), finding, JSONObject.toJSONString(row),
-                            FindingVerdictGate.shouldPersistVulnerability(
-                                    finding.getProofStatus(), isSqlInjectionFinding(finding)));
-                    saved++;
-                } catch (Exception e) {
-                    log.warn("JAVA_DEEP 漏洞候选入库失败 analysisRunId={} ruleId={} file={} line={} reason={}",
-                            request.getAnalysisRunId(), ruleId, finding.getFile(), finding.getLine(), e.getMessage());
+                for (Map<String, Object> row : rows) {
+                    if (row == null) {
+                        continue;
+                    }
+                    candidates.add(new RowCandidate(ruleId, row,
+                            toUnifiedFinding(request, result, ruleId, rule, row)));
                 }
             }
+        } catch (RuntimeException evaluationError) {
+            evaluationFailure = evaluationError;
         }
-        log.info("JAVA_DEEP 远端候选入库完成 analysisRunId={} saved={}", request.getAnalysisRunId(), saved);
-        return saved;
+        SastSinkDedupGate.ChannelPlan<RowCandidate> dedupPlan = sinkDedupGate != null
+                ? sinkDedupGate.plan(SastSinkDedupGate.CHANNEL_JAVA_DEEP, candidates,
+                        this::dedupCandidateOf, null)
+                : SastSinkDedupGate.ChannelPlan.<RowCandidate>inert();
+        // 被折叠的行只有在其保留行确实落库成功后才丢弃；保留行落库失败时它们回退为各自落库
+        final int[] saved = new int[1];
+        SastSinkDedupGate.persistAll(dedupPlan, candidates, candidate -> {
+            String severityFloor = dedupPlan.severityFloor(candidate);
+            if (severityFloor != null) {
+                candidate.finding.setSeverity(severityFloor);
+            }
+            try {
+                // 全引擎统一闸门：负判定只落证据 + SQL 注入精度闸门（原硬编码 true 会把
+                // 远端 worker 的 SANITIZED/NOT_REACHABLE/INCONCLUSIVE 候选也落成漏洞行）
+                boolean vulnerabilityRow = FindingVerdictGate.shouldPersistVulnerability(
+                        candidate.finding.getProofStatus(), isSqlInjectionFinding(candidate.finding));
+                Long vulnerabilityId = findingEvidencePersistenceService.persist(
+                        request.getAnalysisRunId(), candidate.finding, JSONObject.toJSONString(candidate.row),
+                        vulnerabilityRow);
+                saved[0]++;
+                return vulnerabilityRow && vulnerabilityId != null;
+            } catch (Exception e) {
+                log.warn("JAVA_DEEP 漏洞候选入库失败 analysisRunId={} ruleId={} file={} line={} reason={}",
+                        request.getAnalysisRunId(), candidate.ruleId, candidate.finding.getFile(),
+                        candidate.finding.getLine(), e.getMessage());
+                return false;
+            }
+        });
+        if (evaluationFailure != null) {
+            throw evaluationFailure;
+        }
+        SastSinkDedupGate.recordStageMetrics(result, dedupPlan);
+        log.info("JAVA_DEEP 远端候选入库完成 analysisRunId={} saved={}", request.getAnalysisRunId(), saved[0]);
+        return saved[0];
+    }
+
+    /** 折叠候选抽取：只落证据的候选（负判定、非 PROVEN 的 SQL 注入）不参与折叠，也不占位。 */
+    private SastSinkDedupGate.Candidate dedupCandidateOf(RowCandidate candidate) {
+        UnifiedFinding finding = candidate.finding;
+        if (finding == null || !FindingVerdictGate.shouldPersistVulnerability(
+                finding.getProofStatus(), isSqlInjectionFinding(finding))) {
+            return null;
+        }
+        return SastSinkDedupGate.candidateOf(finding);
+    }
+
+    /** 一行 worker 结果及其预构建的 finding：落库阶段只读这里，不重建。 */
+    private static final class RowCandidate {
+        private final Long ruleId;
+        private final Map<String, Object> row;
+        private final UnifiedFinding finding;
+
+        RowCandidate(Long ruleId, Map<String, Object> row, UnifiedFinding finding) {
+            this.ruleId = ruleId;
+            this.row = row;
+            this.finding = finding;
+        }
     }
 
     private UnifiedFinding toUnifiedFinding(AnalysisRequest request,

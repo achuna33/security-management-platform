@@ -922,6 +922,9 @@ public class AuditChainViewController {
         view.put("evidenceRefs", evidence);
         view.put("note", latest.getNote());
         view.put("model", latest.getModel());
+        // TODO-250：继承溯源透传（等价类/全局证据继承的判定带来源标记，前端角标用）
+        view.put("verdictInherited", latest.getVerdictInherited());
+        view.put("representativeOf", latest.getRepresentativeOf());
         return view;
     }
 

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useLiveSearchParams } from '../hooks/useLiveSearchParams';
 import { Alert, Button, ConfigProvider, Pagination, Space, Typography, message } from 'antd';
 import type { TablePaginationConfig } from 'antd';
 import { SyncOutlined } from '@ant-design/icons';
@@ -29,6 +29,7 @@ import {
   isFilterActive,
   matchesFilters,
   nextGroupWithCount,
+  normalizeQueueSort,
   openCountInScope,
   parseGroupKey,
   queueGroupOptions,
@@ -46,19 +47,18 @@ import { QueueEmpty, QueueError, QueueLoading } from '../components/finding/queu
 import QueueTable from '../components/finding/queue/QueueTable';
 import QueueToolbar from '../components/finding/queue/QueueToolbar';
 import { numericStyle } from '../components/finding/queue/queueStyles';
-import VerdictMatrix from '../components/finding/queue/VerdictMatrix';
 import {
   describeActionError,
   describeLoadError,
-  MATRIX_SERVER_UNAVAILABLE,
   NO_PERMISSION_TEXT,
   NO_SNAPSHOT_AI_TOOLTIP,
   NO_SNAPSHOT_TOOLTIP,
   QUEUE_SCOPE_LABELS,
-  QUEUE_SORT_LABELS,
   REVERT_DISPOSITION_REMARK,
 } from '../components/finding/queue/queueVocabulary';
-import type { MatrixFilter, QueueFilters, QueueGroup, QueueScopeKind, QueueSortKey, QueueView } from '../components/finding/queue/queueTypes';
+import { UPDATE_STATUS_PERMISSION_NAME } from '../utils/permissionDisplay';
+import { SIMPLE_QUEUE_SORT_KEYS, type QueueFilters, type QueueGroup, type QueueScopeKind, type QueueSortKey } from '../components/finding/queue/queueTypes';
+import type { EvidenceNav } from '../utils/evidenceNav';
 import { useFillHeight } from '../components/finding/queue/useFillHeight';
 import { useQueueMutations } from '../components/finding/queue/useQueueMutations';
 import { useVulnOpsIntegration } from '../contexts/VulnOpsIntegrationContext';
@@ -78,7 +78,6 @@ import {
 } from '../api/findings';
 import type { AssignableUser, OpsMetrics } from '../types/finding';
 import { hasMenu, hasPermission } from '../utils/authz';
-import ProjectFindingsBoard from './ProjectFindingsBoard';
 import type { WorkQueueProps } from '../components/finding/queue/queueTypes';
 
 export type { WorkQueueProps } from '../components/finding/queue/queueTypes';
@@ -95,7 +94,6 @@ type AiRun = { findingIds: number[]; snapshotIds: number[]; total: number; done:
 type DrawerState = { id: number; zIndex?: number; sampleIndex?: number };
 type EmptyVariant = 'first_scan' | 'scope' | 'group' | 'filtered';
 
-const isSortKey = (value: string | null): value is QueueSortKey => value != null && value in QUEUE_SORT_LABELS;
 const readScope = (value: string | null): QueueScopeKind | null => (value === 'task' || value === 'all' ? value : null);
 
 /** 分组键是否成立（项目未开启 AI 审计时没有「待 AI 审计」组）。 */
@@ -126,16 +124,17 @@ const WorkQueue: React.FC<WorkQueueProps> = ({
   engine,
   active = true,
   initialGroup,
-  initialView,
   initialScope,
   initialFilters,
   initialOpenFinding,
   onOpenAudit,
+  onEvidenceNavReady,
   onOpenOverview,
   onRequestScan,
+  refreshToken,
 }) => {
   const tokens = useThemeTokens();
-  const [searchParams, setSearchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useLiveSearchParams();
   const taskIdValue = taskId ?? null;
   const systemId = searchParams.get('systemId') ?? undefined;
 
@@ -157,16 +156,12 @@ const WorkQueue: React.FC<WorkQueueProps> = ({
     const fromUrl = searchParams.get('group');
     return groupKeyIsValid(fromUrl, true) ? String(fromUrl) : '';
   });
-  const [view, setView] = useState<QueueView>(() => initialView ?? (searchParams.get('view') === 'board' ? 'board' : 'list'));
-  const [sort, setSort] = useState<QueueSortKey>(() => {
-    const fromUrl = searchParams.get('sort');
-    return isSortKey(fromUrl) ? fromUrl : 'suggested';
-  });
+  // 排序只有「建议顺序」「严重程度」；旧地址里的其它排序方式落到「严重程度」，选择写回地址（见 URL 同步）
+  const [sort, setSort] = useState<QueueSortKey>(() => normalizeQueueSort(searchParams.get('sort')));
 
   // 没有当前扫描任务时「本次扫描检出」无从谈起，退回全部台账
   const effectiveScope: QueueScopeKind = taskIdValue == null && scopeKind === 'task' ? 'all' : scopeKind;
 
-  const [matrixOpen, setMatrixOpen] = useState(false);
   const [filters, setFilters] = useState<QueueFilters>(() => {
     // URL keyword（别的页面按编号定位到队列）合入初始筛选；props 的 initialFilters 优先级更高
     const urlKeyword = (searchParams.get('keyword') ?? '').trim();
@@ -175,12 +170,11 @@ const WorkQueue: React.FC<WorkQueueProps> = ({
   const [today] = useState<Date>(startOfToday);
 
   // 页签保持挂载时 props 变化要同步进来：渲染期按「上次见到的值」比较后更新，不用副作用
-  const [seenProps, setSeenProps] = useState({ initialGroup, initialView, initialScope });
-  if (seenProps.initialGroup !== initialGroup || seenProps.initialView !== initialView || seenProps.initialScope !== initialScope) {
+  const [seenProps, setSeenProps] = useState({ initialGroup, initialScope });
+  if (seenProps.initialGroup !== initialGroup || seenProps.initialScope !== initialScope) {
     const nextGroup = groupKeyIsValid(initialGroup, true) ? String(initialGroup) : null;
-    setSeenProps({ initialGroup, initialView, initialScope });
+    setSeenProps({ initialGroup, initialScope });
     if (nextGroup) setGroupKey(nextGroup);
-    if (initialView) setView(initialView);
     if (initialScope) setScopeKind(initialScope);
     // initialFilters 与 initial* 同源（同一个 queuePreset）：preset 变化时重新应用一次
     if (initialFilters) setFilters(() => ({ ...clearFilters(), ...initialFilters }));
@@ -222,24 +216,25 @@ const WorkQueue: React.FC<WorkQueueProps> = ({
   const isPendingGroup = group.kind === 'status' ? group.status === 'fixed_candidate' : group.step === 'pending_reverify';
   const foldClusters = group.kind === 'step' && group.step === 'priority_confirm' && !serverMode;
 
-  // ---------------- URL 同步（group / view / scope） ----------------
+  // ---------------- URL 同步（group / scope / sort）：刷新或把地址发给别人都能回到原状 ----------------
   useEffect(() => {
     if (!active) return;
-    const next = new URLSearchParams(searchParams);
-    let changed = false;
-    const target: Array<[string, string]> = [
-      ['group', resolvedGroupKey],
-      ['view', view],
-      ['scope', effectiveScope],
-    ];
-    for (const [key, value] of target) {
-      if (next.get(key) !== value) {
-        next.set(key, value);
-        changed = true;
-      }
-    }
-    if (changed) setSearchParams(next, { replace: true });
-  }, [active, resolvedGroupKey, view, effectiveScope, searchParams, setSearchParams]);
+    // 用函数式更新拿「当前」的地址：刚切到「漏洞」页时页签壳也在写 tab 参数，
+    // 拿闭包里的旧地址回写会把它刚写上的 tab=queue 冲掉（刷新后落回概览）
+    setSearchParams((prev) => {
+      const next = new URLSearchParams(prev);
+      const target: Array<[string, string]> = [
+        ['group', resolvedGroupKey],
+        ['scope', effectiveScope],
+        ['sort', sort],
+      ];
+      for (const [key, value] of target) next.set(key, value);
+      // 队列只有列表一种视图：旧地址里的 ?view=board 摘掉，落到列表
+      next.delete('view');
+      return next;
+    }, { replace: true });
+    // 地址变了（页签壳写 tab、浏览器前进后退）也跟着对齐一次；值没变时不会再次触发
+  }, [active, resolvedGroupKey, effectiveScope, sort, searchParams, setSearchParams]);
 
   // 深链 keyword（别的页面按漏洞编号定位到队列）：地址没指定分组时落在默认分组；该分组下没有匹配，
   // 就切到第一个有匹配的分组（本范围都没有时切到「全部台账」）并说明——只在进入时判断一次，
@@ -500,6 +495,16 @@ const WorkQueue: React.FC<WorkQueueProps> = ({
   const [activityVersion, setActivityVersion] = useState(0);
   const bumpActivity = useCallback((): void => setActivityVersion((version) => version + 1), []);
   const reloadAfterChange = useCallback((): void => setReloadToken((token) => token + 1), []);
+  // 证据面板里处置成功（refreshToken 变化）：范围数据重新拉取，流水与评论跟着刷新
+  const seenRefreshTokenRef = useRef(refreshToken);
+  const reloadScope = scope.reload;
+  useEffect(() => {
+    if (seenRefreshTokenRef.current === refreshToken) return;
+    seenRefreshTokenRef.current = refreshToken;
+    void reloadScope();
+    bumpActivity();
+    reloadAfterChange();
+  }, [refreshToken, reloadScope, bumpActivity, reloadAfterChange]);
 
   const settleAiRun = useCallback(
     (payload?: HitDefectsDonePayload | null): void => {
@@ -916,12 +921,41 @@ const WorkQueue: React.FC<WorkQueueProps> = ({
     [canDispose]
   );
 
+  /**
+   * 看证据：带上「队列当前看到的顺序」，证据抽屉据此给「上一条 / 下一条」并连续处置。
+   * 客户端模式是筛后排序的全部行；分页模式是已加载的这一页（或正在查看的那个修复点）。
+   */
+  const navRows = useMemo<ScopeRow[]>(
+    () => (isPendingGroup && serverMode ? serverRows : tableRows),
+    [isPendingGroup, serverMode, serverRows, tableRows]
+  );
+  const evidenceNavOf = useCallback(
+    (rows: ScopeRow[], row: ScopeRow, kind: EvidenceNav['kind']): EvidenceNav | undefined => {
+      const index = rows.findIndex((item) => item.id === row.id);
+      if (index < 0) return undefined;
+      return {
+        items: rows.map((item) => ({ findingId: item.id, snapshotId: item.snapshotId ?? null })),
+        index,
+        kind,
+      };
+    },
+    []
+  );
   const openAudit = useCallback(
     (row: ScopeRow): void => {
-      onOpenAudit?.({ findingId: row.id, snapshotId: row.snapshotId ?? null });
+      onOpenAudit?.({ findingId: row.id, snapshotId: row.snapshotId ?? null }, evidenceNavOf(navRows, row, 'list'));
     },
-    [onOpenAudit]
+    [onOpenAudit, evidenceNavOf, navRows]
   );
+
+  // 证据是按地址打开的（刷新、转发来的链接）：没有经过「看证据」，队列这里把当前顺序补交给面板
+  const deepLinkFindingId = searchParams.get('panel') === 'evidence' ? Number(searchParams.get('findingId')) : NaN;
+  useEffect(() => {
+    if (!active || !onEvidenceNavReady || !Number.isInteger(deepLinkFindingId) || deepLinkFindingId <= 0) return;
+    const row = navRows.find((item) => item.id === deepLinkFindingId);
+    const nav = row ? evidenceNavOf(navRows, row, 'list') : undefined;
+    if (nav) onEvidenceNavReady(nav);
+  }, [active, deepLinkFindingId, navRows, evidenceNavOf, onEvidenceNavReady]);
 
   const canOpenAudit = useCallback(
     (row: ScopeRow): { ok: boolean; reason?: string } => {
@@ -934,13 +968,22 @@ const WorkQueue: React.FC<WorkQueueProps> = ({
 
   const auditingIds = useMemo<ReadonlySet<number>>(() => new Set(aiRun?.snapshotIds ?? []), [aiRun]);
 
+  /**
+   * 打开一条即看证据：有快照行的直接进证据抽屉（带着队列顺序，可以连续处置）；
+   * 没有快照行的（组件漏洞、入口巡检发现、快照已清理）没有代码可看，才落在轻详情抽屉。
+   */
   const openDrawer = useCallback(
     (findingId: number): void => {
       setSample(null);
+      const row = rowIndex.get(findingId);
+      if (row && row.snapshotId != null && onOpenAudit) {
+        openAudit(row);
+        return;
+      }
       setDrawer({ id: findingId });
       trackUsageEvent({ type: 'row_open', projectId, taskId: taskIdValue, findingId });
     },
-    [projectId, taskIdValue]
+    [rowIndex, onOpenAudit, openAudit, projectId, taskIdValue]
   );
 
   const requestScan = onRequestScan ?? null;
@@ -1001,9 +1044,17 @@ const WorkQueue: React.FC<WorkQueueProps> = ({
   // ---------------- 抽样核对（批量误报前先抽 5 条） ----------------
   const openSample = useCallback((rows: ScopeRow[]): void => {
     if (rows.length === 0) return;
+    // 抽样核对看的是证据：抽到的条目都有快照行时直接进证据抽屉（叠在处置弹窗之上），逐条翻看
+    if (onOpenAudit && rows.every((row) => row.snapshotId != null)) {
+      onOpenAudit(
+        { findingId: rows[0].id, snapshotId: rows[0].snapshotId ?? null },
+        evidenceNavOf(rows, rows[0], 'sample')
+      );
+      return;
+    }
     setSample(rows);
     setDrawer({ id: rows[0].id, zIndex: 1100, sampleIndex: 0 });
-  }, []);
+  }, [onOpenAudit, evidenceNavOf]);
   const closeDrawer = useCallback((): void => {
     setDrawer(null);
     setSample(null);
@@ -1022,8 +1073,7 @@ const WorkQueue: React.FC<WorkQueueProps> = ({
       : null;
 
   // ---------------- 布局 ----------------
-  const isBoard = view === 'board';
-  const isListActive = active && !isBoard;
+  const isListActive = active;
   const [clustersExpanded, setClustersExpanded] = useState(false);
   const gotoGroup = useCallback(
     (option: GroupOption): void => {
@@ -1032,7 +1082,6 @@ const WorkQueue: React.FC<WorkQueueProps> = ({
     },
     [projectId, taskIdValue, effectiveScope]
   );
-  const setMatrixCell = useCallback((cell: MatrixFilter | null): void => setFilters((prev) => ({ ...prev, matrix: cell })), []);
   const emptyVariant = (): EmptyVariant => {
     if (isFilterActive(filters)) return 'filtered';
     if (scope.total === 0) return effectiveScope === 'task' && taskIdValue != null ? 'first_scan' : 'scope';
@@ -1052,11 +1101,9 @@ const WorkQueue: React.FC<WorkQueueProps> = ({
   const [fillRef, fillHeight] = useFillHeight<HTMLDivElement>({
     reserve: 96,
     min: 320,
-    remeasureKey: `${active}|${matrixOpen}|${view}|${items.length > 0}|${scope.loading}|${serverState.loading}`,
+    remeasureKey: `${active}|${items.length > 0}|${scope.loading}|${serverState.loading}`,
   });
 
-  const matrixData = serverMode ? scope.serverCounts?.matrix : scope.matrix;
-  const showMatrix = isListActive && matrixOpen && matrixData != null && Object.keys(matrixData).length > 0;
   const serverClusterTotal = serverClusters.list.reduce((sum, cluster) => sum + (cluster.count ?? 0), 0);
 
   const tablePagination: false | TablePaginationConfig =
@@ -1235,7 +1282,7 @@ const WorkQueue: React.FC<WorkQueueProps> = ({
               type="warning"
               showIcon
               title={NO_PERMISSION_TEXT}
-              description="当前为只读：可以查看、筛选、导出与看证据；确认、误报、指派等处置动作需要「更新漏洞状态」权限。"
+              description={`当前为只读：可以查看、筛选、导出与看证据；确认、误报、指派等处置动作需要「${UPDATE_STATUS_PERMISSION_NAME}」权限。`}
             />
           )}
           {active && serverMode && (
@@ -1255,11 +1302,7 @@ const WorkQueue: React.FC<WorkQueueProps> = ({
             onGroupSelect={gotoGroup}
             sort={sort}
             onSortChange={setSort}
-            matrixOpen={matrixOpen}
-            onMatrixToggle={() => setMatrixOpen((value) => !value)}
-            view={view}
-            onViewChange={setView}
-            serverMode={serverMode}
+            sortOptions={SIMPLE_QUEUE_SORT_KEYS}
             loading={scope.loading}
             onReload={() => {
               void scope.reload();
@@ -1286,12 +1329,9 @@ const WorkQueue: React.FC<WorkQueueProps> = ({
               </>
             }
           />
-          {showMatrix && <VerdictMatrix matrix={matrixData ?? {}} cell={filters.matrix} onPick={setMatrixCell} readOnly={serverMode} />}
-          {isListActive && matrixOpen && !showMatrix && (
-            <Alert type="info" showIcon title={MATRIX_SERVER_UNAVAILABLE} description="判定矩阵的计数来自当前范围；范围较大时请缩小范围后再看。" />
-          )}
           {isListActive && (
             <QueueFilterBar
+              simple
               filters={filters}
               onChange={setFilters}
               assigneeOptions={assigneeOptions}
@@ -1348,29 +1388,6 @@ const WorkQueue: React.FC<WorkQueueProps> = ({
               onGotoGroup={gotoGroup}
               hiddenOpen={hiddenOpen}
               onShowAllLedger={() => setScopeKind('all')}
-            />
-          )}
-          {active && isBoard && (
-            <ProjectFindingsBoard
-              projectId={projectId}
-              taskId={taskIdValue ?? undefined}
-              engine={engine ?? undefined}
-              view="board"
-              active={active}
-              onOpenAudit={(target) => {
-                if (target) {
-                  onOpenAudit?.(target);
-                  return;
-                }
-                // 看板把待甄别的条目藏了起来：把人带回能处理它们的列表分组
-                setView('list');
-                setGroupKey((scope.counts.pending_ai ?? 0) > 0 ? 'pending_ai' : 'needs_human');
-              }}
-              onOpenDetail={(finding) => {
-                setSample(null);
-                setDrawer({ id: finding.id });
-              }}
-              onOpenFullList={() => setView('list')}
             />
           )}
         </div>

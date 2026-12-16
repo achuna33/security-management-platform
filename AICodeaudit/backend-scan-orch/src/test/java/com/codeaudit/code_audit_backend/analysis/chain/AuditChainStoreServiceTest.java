@@ -402,4 +402,222 @@ class AuditChainStoreServiceTest {
         assertEquals(Integer.valueOf(1), summary.get("INCONCLUSIVE"));
         assertEquals(Integer.valueOf(0), summary.get("undisposed"));
     }
+
+    // ------------------------------------------------------------------
+    // TODO-250 Tier B：等价类成员继承（inheritWithinEqClass）
+    // ------------------------------------------------------------------
+
+    private static AuditChainEntity chainRow(Long id, String chainId, String eqClassKey) {
+        AuditChainEntity entity = new AuditChainEntity();
+        entity.setId(id);
+        entity.setChainId(chainId);
+        entity.setEqClassKey(eqClassKey);
+        return entity;
+    }
+
+    /** 合规 REFUTED 判定实体（KD4：原因 + 至少一条 file:line 证据）。 */
+    private static AuditChainVerdictEntity refutedVerdict(String chainId) {
+        AuditChainVerdictEntity entity = new AuditChainVerdictEntity();
+        entity.setChainId(chainId);
+        entity.setVerdict("REFUTED");
+        entity.setRefuteReason("SANITIZER_ON_ALL_PATHS");
+        entity.setEvidenceRefsJson("[{\"file\":\"src/A.java\",\"lineStart\":10,\"lineEnd\":12}]");
+        entity.setNote("每条路径均有 escapeHtml");
+        entity.setModel("rep-model");
+        return entity;
+    }
+
+    @Test
+    void 等价类继承_有判定代表时未判定成员补写继承判定() {
+        // 同 eqClassKey 三成员：代表已否决，一成员未判定，一成员已存疑（不重复继承）
+        AuditChainEntity rep = chainRow(41L, "chain-rep", "eq-1");
+        AuditChainEntity pending = chainRow(42L, "chain-pending", "eq-1");
+        AuditChainEntity judged = chainRow(43L, "chain-judged", "eq-1");
+        when(chainRepository.findByVulnerabilityIdOrderByIdAsc(501L))
+                .thenReturn(Arrays.asList(rep, pending, judged));
+        when(verdictRepository.findByChainIdOrderByIdAsc("chain-rep"))
+                .thenReturn(Collections.singletonList(refutedVerdict("chain-rep")));
+        when(verdictRepository.findByChainIdOrderByIdAsc("chain-pending"))
+                .thenReturn(Collections.<AuditChainVerdictEntity>emptyList());
+        AuditChainVerdictEntity judgedVerdict = new AuditChainVerdictEntity();
+        judgedVerdict.setChainId("chain-judged");
+        judgedVerdict.setVerdict("INCONCLUSIVE");
+        when(verdictRepository.findByChainIdOrderByIdAsc("chain-judged"))
+                .thenReturn(Collections.singletonList(judgedVerdict));
+        when(verdictRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
+
+        int inherited = service.inheritWithinEqClass(501L, "m1");
+
+        assertEquals(1, inherited);
+        org.mockito.ArgumentCaptor<AuditChainVerdictEntity> captor =
+                org.mockito.ArgumentCaptor.forClass(AuditChainVerdictEntity.class);
+        verify(verdictRepository).save(captor.capture());
+        AuditChainVerdictEntity saved = captor.getValue();
+        assertEquals(42L, saved.getChainEntityId());
+        assertEquals("chain-pending", saved.getChainId());
+        assertEquals("REFUTED", saved.getVerdict());
+        assertEquals("SANITIZER_ON_ALL_PATHS", saved.getRefuteReason());
+        assertEquals(Boolean.TRUE, saved.getVerdictInherited());
+        assertEquals("chain-rep", saved.getRepresentativeOf());
+        assertEquals("m1", saved.getModel());
+        assertTrue(saved.getNote().contains("等价类继承自 chain-rep"));
+        assertTrue(saved.getNote().contains("每条路径均有 escapeHtml"));
+        // 代表的证据原样复制（KD4 对继承判定同等生效）
+        assertTrue(saved.getEvidenceRefsJson().contains("src/A.java"));
+    }
+
+    @Test
+    void 等价类继承_组内无判定代表或无待继承成员时零写入() {
+        // eq-a 全员未判定（无代表）；eq-b 全员已判定（无 pending）；无 key 链各自成类
+        AuditChainEntity a1 = chainRow(51L, "a1", "eq-a");
+        AuditChainEntity a2 = chainRow(52L, "a2", "eq-a");
+        AuditChainEntity b1 = chainRow(53L, "b1", "eq-b");
+        AuditChainEntity noKey = chainRow(54L, "no-key", " ");
+        when(chainRepository.findByVulnerabilityIdOrderByIdAsc(502L))
+                .thenReturn(Arrays.asList(a1, a2, b1, noKey));
+        when(verdictRepository.findByChainIdOrderByIdAsc(anyString()))
+                .thenReturn(Collections.<AuditChainVerdictEntity>emptyList());
+        when(verdictRepository.findByChainIdOrderByIdAsc("b1"))
+                .thenReturn(Collections.singletonList(refutedVerdict("b1")));
+
+        assertEquals(0, service.inheritWithinEqClass(502L, "m1"));
+        verify(verdictRepository, never()).save(any());
+    }
+
+    @Test
+    void 等价类继承_成员已有判定不重复继承_重跑幂等() {
+        AuditChainEntity rep = chainRow(61L, "chain-rep2", "eq-c");
+        AuditChainEntity member = chainRow(62L, "chain-member", "eq-c");
+        when(chainRepository.findByVulnerabilityIdOrderByIdAsc(503L))
+                .thenReturn(Arrays.asList(rep, member));
+        when(verdictRepository.findByChainIdOrderByIdAsc(anyString()))
+                .thenReturn(Collections.singletonList(refutedVerdict("chain-rep2")));
+
+        assertEquals(0, service.inheritWithinEqClass(503L, "m1"));
+        verify(verdictRepository, never()).save(any());
+    }
+
+    @Test
+    void 等价类继承_代表REFUTED缺证据KD4拒绝时该成员跳过不中断() {
+        // 两组：eq-d 代表不合规（缺证据），eq-e 代表合规——eq-d 成员跳过、eq-e 正常继承
+        AuditChainEntity badRep = chainRow(71L, "bad-rep", "eq-d");
+        AuditChainEntity badPending = chainRow(72L, "bad-pending", "eq-d");
+        AuditChainEntity goodRep = chainRow(73L, "good-rep", "eq-e");
+        AuditChainEntity goodPending = chainRow(74L, "good-pending", "eq-e");
+        when(chainRepository.findByVulnerabilityIdOrderByIdAsc(504L))
+                .thenReturn(Arrays.asList(badRep, badPending, goodRep, goodPending));
+        AuditChainVerdictEntity noEvidence = refutedVerdict("bad-rep");
+        noEvidence.setEvidenceRefsJson(null);
+        when(verdictRepository.findByChainIdOrderByIdAsc("bad-rep"))
+                .thenReturn(Collections.singletonList(noEvidence));
+        when(verdictRepository.findByChainIdOrderByIdAsc("bad-pending"))
+                .thenReturn(Collections.<AuditChainVerdictEntity>emptyList());
+        when(verdictRepository.findByChainIdOrderByIdAsc("good-rep"))
+                .thenReturn(Collections.singletonList(refutedVerdict("good-rep")));
+        when(verdictRepository.findByChainIdOrderByIdAsc("good-pending"))
+                .thenReturn(Collections.<AuditChainVerdictEntity>emptyList());
+        when(verdictRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
+
+        assertEquals(1, service.inheritWithinEqClass(504L, "m1"));
+        org.mockito.ArgumentCaptor<AuditChainVerdictEntity> captor =
+                org.mockito.ArgumentCaptor.forClass(AuditChainVerdictEntity.class);
+        verify(verdictRepository).save(captor.capture());
+        assertEquals("good-pending", captor.getValue().getChainId());
+    }
+
+    @Test
+    void 等价类继承_无漏洞或无链零写入() {
+        assertEquals(0, service.inheritWithinEqClass(null, "m1"));
+        when(chainRepository.findByVulnerabilityIdOrderByIdAsc(505L))
+                .thenReturn(Collections.<AuditChainEntity>emptyList());
+        assertEquals(0, service.inheritWithinEqClass(505L, "m1"));
+        verify(verdictRepository, never()).save(any());
+    }
+
+    // ------------------------------------------------------------------
+    // TODO-250 Tier A：全局证据继承（inheritGlobalRefutation）
+    // ------------------------------------------------------------------
+
+    @Test
+    void 全局证据继承_未判定链补写REFUTED_已判定链不动() {
+        AuditChainEntity pending1 = chainRow(81L, "g-pending-1", null);
+        AuditChainEntity pending2 = chainRow(82L, "g-pending-2", null);
+        AuditChainEntity judged = chainRow(83L, "g-judged", null);
+        when(chainRepository.findByVulnerabilityIdOrderByIdAsc(601L))
+                .thenReturn(Arrays.asList(pending1, pending2, judged));
+        when(verdictRepository.findByChainIdOrderByIdAsc("g-pending-1"))
+                .thenReturn(Collections.<AuditChainVerdictEntity>emptyList());
+        when(verdictRepository.findByChainIdOrderByIdAsc("g-pending-2"))
+                .thenReturn(Collections.<AuditChainVerdictEntity>emptyList());
+        when(verdictRepository.findByChainIdOrderByIdAsc("g-judged"))
+                .thenReturn(Collections.singletonList(refutedVerdict("g-judged")));
+        when(verdictRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
+
+        int inherited = service.inheritGlobalRefutation(601L,
+                Arrays.asList("全库无 Zip 解压 API", "sink 参数无外部赋值点"),
+                "服务端复验通过 · 共 2 条断言", "m2");
+
+        assertEquals(2, inherited);
+        org.mockito.ArgumentCaptor<AuditChainVerdictEntity> captor =
+                org.mockito.ArgumentCaptor.forClass(AuditChainVerdictEntity.class);
+        verify(verdictRepository, org.mockito.Mockito.times(2)).save(captor.capture());
+        for (AuditChainVerdictEntity saved : captor.getAllValues()) {
+            assertEquals("REFUTED", saved.getVerdict());
+            assertEquals("OTHER", saved.getRefuteReason());
+            assertEquals(Boolean.TRUE, saved.getVerdictInherited());
+            assertEquals("m2", saved.getModel());
+            assertTrue(saved.getNote().startsWith("全局证据继承："));
+            assertTrue(saved.getNote().contains("全库无 Zip 解压 API"));
+            assertTrue(saved.getNote().contains("服务端复验通过 · 共 2 条断言"));
+            // KD4：证据引用 = 复验产物占位（行号空，读取侧只显文件名）
+            assertTrue(saved.getEvidenceRefsJson().contains("\"file\":\"<closure-verify>\""));
+        }
+        // 已判定链不重复写落（幂等）
+        org.mockito.Mockito.verify(verdictRepository, org.mockito.Mockito.times(2)).save(any());
+    }
+
+    @Test
+    void 全局证据继承_空断言或无链零写入() {
+        assertEquals(0, service.inheritGlobalRefutation(null,
+                Collections.singletonList("c"), null, "m2"));
+        assertEquals(0, service.inheritGlobalRefutation(602L,
+                Collections.<String>emptyList(), null, "m2"));
+        when(chainRepository.findByVulnerabilityIdOrderByIdAsc(603L))
+                .thenReturn(Collections.<AuditChainEntity>emptyList());
+        assertEquals(0, service.inheritGlobalRefutation(603L,
+                Collections.singletonList("c"), null, "m2"));
+        verify(verdictRepository, never()).save(any());
+    }
+
+    // ------------------------------------------------------------------
+    // TODO-250 Tier C：无判定链清单（undisposedChainIds）
+    // ------------------------------------------------------------------
+
+    @Test
+    void 无判定链清单_只含无判定链且去重() {
+        AuditChainEntity a = chainRow(91L, "u-a", null);
+        AuditChainEntity b = chainRow(92L, "u-b", null);
+        AuditChainEntity dup = chainRow(93L, "u-a", null); // 同 chainId 重复链行
+        AuditChainEntity judged = chainRow(94L, "u-judged", null);
+        when(chainRepository.findByVulnerabilityIdOrderByIdAsc(701L))
+                .thenReturn(Arrays.asList(a, b, dup, judged));
+        when(verdictRepository.findByChainIdOrderByIdAsc("u-a"))
+                .thenReturn(Collections.<AuditChainVerdictEntity>emptyList());
+        when(verdictRepository.findByChainIdOrderByIdAsc("u-b"))
+                .thenReturn(Collections.<AuditChainVerdictEntity>emptyList());
+        when(verdictRepository.findByChainIdOrderByIdAsc("u-judged"))
+                .thenReturn(Collections.singletonList(refutedVerdict("u-judged")));
+
+        java.util.List<String> result = service.undisposedChainIds(701L);
+
+        assertEquals(Arrays.asList("u-a", "u-b"), result);
+    }
+
+    @Test
+    void 无判定链清单_null或无链空集合() {
+        assertTrue(service.undisposedChainIds(null).isEmpty());
+        when(chainRepository.findByVulnerabilityIdOrderByIdAsc(702L))
+                .thenReturn(Collections.<AuditChainEntity>emptyList());
+        assertTrue(service.undisposedChainIds(702L).isEmpty());
+    }
 }

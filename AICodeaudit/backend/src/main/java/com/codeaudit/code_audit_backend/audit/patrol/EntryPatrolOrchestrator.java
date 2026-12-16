@@ -1096,7 +1096,7 @@ public class EntryPatrolOrchestrator {
             // 同时收集单元文件域（入口 + 已解析 Service 文件）供 A5 SAST 只读传感器作用域守门
             java.util.Set<String> unitScopeFiles = new java.util.LinkedHashSet<String>();
             unitScopeFiles.add(entry.getFilePath());
-            String serviceText = preloadCalledServices(session, source, unitScopeFiles);
+            String serviceText = preloadCalledServices(session, entry.getFilePath(), source, unitScopeFiles);
             // 外部 ID / 角色参数入口需要更多追链轮次——动态提升 maxTurns（8→14）
             int effectiveMaxTurns = maxTurns;
             if (entry.getParamProfile() != null
@@ -1167,8 +1167,8 @@ public class EntryPatrolOrchestrator {
      * 在归档中查找对应文件并返回源码——借鉴 deepseek-harness 的 agent-injections
      * 预注入模式：Agent 不必消耗工具轮次去发现/读取 Service 层。
      */
-    private String preloadCalledServices(ProjectArchiveSession session, String entrySource,
-            java.util.Set<String> resolvedServiceFiles) {
+    private String preloadCalledServices(ProjectArchiveSession session, String entryFilePath,
+            String entrySource, java.util.Set<String> resolvedServiceFiles) {
         try {
             java.util.Set<String> calledClasses = new java.util.HashSet<String>();
             java.util.regex.Matcher m = SERVICE_CALL_PATTERN.matcher(entrySource);
@@ -1179,19 +1179,23 @@ public class EntryPatrolOrchestrator {
                 return null;
             }
             StringBuilder sb = new StringBuilder();
+            java.util.List<String> resolvedFiles = new java.util.ArrayList<String>();
             for (String className : calledClasses) {
                 String implName = className.replace("Service", "ServiceImpl");
                 // 先找 Impl 再找接口同名的实现类
-                String serviceFile = findServiceFile(session, implName, className);
+                String serviceFile = findServiceFile(session, entryFilePath, implName, className);
                 String source = session.readEntryText(serviceFile, MAX_SERVICE_SOURCE_CHARS);
                 if (source != null) {
                     if (resolvedServiceFiles != null && serviceFile != null) {
                         resolvedServiceFiles.add(serviceFile);
                     }
+                    resolvedFiles.add(serviceFile);
                     sb.append("// ── ").append(className).append(" 实现 ──\n")
                       .append(source).append("\n\n");
                 }
             }
+            // 命中与否都留痕：预加载落空曾是静默的（查找区分大小写时恒 0 命中，无人察觉）
+            log.debug("[EntryPatrol] Service 预加载：入口调用类={}，命中文件={}", calledClasses, resolvedFiles);
             return sb.length() > 0 ? sb.toString() : null;
         } catch (Exception e) {
             log.debug("[EntryPatrol] Service 预加载失败（不影响巡检）: {}", e.getMessage());
@@ -1205,25 +1209,71 @@ public class EntryPatrolOrchestrator {
 
     private static final int MAX_SERVICE_SOURCE_CHARS = 8 * 1024;
 
-    /** 在归档中查找 Service 实现文件（先找 Impl 再找同名）——用 fuzzyFindClassSourceEntries。 */
-    private String findServiceFile(ProjectArchiveSession session, String implName, String interfaceName) {
-        // 遍历 zip 条目匹配文件名
+    /**
+     * 在归档中查找 Service 实现文件（先找 Impl 再找同名）。文件名匹配忽略大小写（{@link #isClassFileNamed}）；
+     * 同名类可能分散在多个包：优先入口同目录的，全局唯一才跨目录取，多个且都不在入口目录下则不猜——
+     * 提示词让模型不必再读，注错源码会直接误导审计。
+     */
+    private String findServiceFile(ProjectArchiveSession session, String entryFilePath,
+                                   String implName, String interfaceName) {
         try {
-            java.util.Enumeration<? extends java.util.zip.ZipEntry> entries = session.zipEntries();
             for (String candidate : new String[]{implName, interfaceName}) {
-                entries = session.zipEntries(); // 重置枚举
+                String soleHit = null;
+                int hits = 0;
+                java.util.Enumeration<? extends java.util.zip.ZipEntry> entries = session.zipEntries();
                 while (entries.hasMoreElements()) {
                     java.util.zip.ZipEntry e = entries.nextElement();
-                    String name = e.getName();
-                    if (name.endsWith("/" + candidate + ".java") || name.equals(candidate + ".java")) {
-                        return name;
+                    if (!isClassFileNamed(e.getName(), candidate)) {
+                        continue;
                     }
+                    if (sameDirectory(entryFilePath, e.getName())) {
+                        return e.getName();
+                    }
+                    hits++;
+                    soleHit = e.getName();
+                }
+                if (hits == 1) {
+                    return soleHit;
                 }
             }
         } catch (Exception ex) {
             log.debug("[EntryPatrol] Service 文件查找失败: {}", ex.getMessage());
         }
         return null;
+    }
+
+    /** 两个归档路径是否在同一目录：目录部分相等，或一方多出前缀（平台解包会剥 zip 顶层目录）。 */
+    private static boolean sameDirectory(String a, String b) {
+        String dirA = directoryOf(a);
+        String dirB = directoryOf(b);
+        if (dirA.equalsIgnoreCase(dirB)) {
+            return true;
+        }
+        String lowerA = dirA.toLowerCase(Locale.ROOT);
+        String lowerB = dirB.toLowerCase(Locale.ROOT);
+        return !lowerA.isEmpty() && !lowerB.isEmpty()
+                && (lowerA.endsWith("/" + lowerB) || lowerB.endsWith("/" + lowerA));
+    }
+
+    private static String directoryOf(String path) {
+        int cut = path.lastIndexOf('/');
+        return cut < 0 ? "" : path.substring(0, cut);
+    }
+
+    /**
+     * 归档条目是否为 {@code <simpleName>.java}（任意目录下，忽略大小写）。
+     * 入口源码里抓到的多半是字段名（batchOrderService），而文件名是类名
+     * （BatchOrderServiceImpl.java）——只有首字母大小写不同；区分大小写时永远对不上，
+     * 预加载曾因此恒为空（2026-10-31 上线至 2026-12-16 修复）。
+     */
+    private static boolean isClassFileNamed(String entryName, String simpleName) {
+        if (entryName == null || simpleName == null || simpleName.isEmpty()) {
+            return false;
+        }
+        String expected = simpleName + ".java";
+        int start = entryName.lastIndexOf('/') + 1;
+        return entryName.length() - start == expected.length()
+                && entryName.regionMatches(true, start, expected, 0, expected.length());
     }
 
     /**
@@ -1604,26 +1654,23 @@ public class EntryPatrolOrchestrator {
     /**
      * round2 修复（2026-11-17，miss-analysis 杠杆 4）：巡检把一族问题锚在单入口行（实测
      * xxljob：/jobinfo/update 的 confirmed 论证已覆盖 childJobId 服务层语义，但行锚在
-     * JobInfoController.java，台账按文件对账时服务层锚点错位判 FN）。对 riskEvidence 显式
-     * 点名的二级源码文件追加关联行（至多 3 个，存在性经归档会话校验防幻影行）；
-     * 主行语义/指纹不变，关联行仅作锚点富化（标题前缀「入口巡检(关联层)」可辨识）。
+     * JobInfoController.java，台账按文件对账时服务层锚点错位判 FN）。对缺陷组件
+     * （defect_components[].code_ref）点到的源码文件追加关联行（至多 3 个，存在性经归档会话
+     * 校验防幻影行）；主行语义/指纹不变，关联行仅作锚点富化（标题前缀「入口巡检(关联层)」可辨识）。
+     *
+     * <p>2026-12-16 起不再按 riskEvidence 论证文字里出现的文件名拆：模型常点名 safe 的同类入口作
+     * 正面对照（「同库对照组 X.java:23 实现 owner 比对，本链缺失」），也引用本来正确的控制，按文字
+     * 拆会把它们挂上漏洞行。也不认 evidence_refs——code_ref 证据同样会引用「非漏洞点」。</p>
      */
     private void persistSecondaryRefs(ProjectArchiveSession session, Long projectId, EntryRecord entry,
                                       EntryPatrolAnswerParser.Parsed parsed, Long primaryVulnerabilityId) {
-        if (session == null || parsed == null || parsed.getRiskEvidence() == null
-                || parsed.getRiskEvidence().trim().isEmpty()) {
+        if (session == null || parsed == null) {
             return;
         }
-        String evidence = parsed.getRiskEvidence();
-        String entryBasename = basenameOf(entry.getFilePath());
-        java.util.List<String> hints = secondaryFileHints(evidence, entry.getFilePath(), 8);
         int emitted = 0;
-        for (String hint : hints) {
+        for (String hint : chainFileHints(parsed.getComponents(), entry.getFilePath())) {
             if (emitted >= 3) {
                 break;
-            }
-            if (basenameOf(hint).equalsIgnoreCase(entryBasename)) {
-                continue;
             }
             // 存在性校验：归档会话找不到该文件即丢弃（防 UI/台账幻影行）。
             // 用窗口化读取（流式截断、不抛超限）：readEntryText 对超过上限的文件整读失败返回 null，
@@ -1660,34 +1707,26 @@ public class EntryPatrolOrchestrator {
         }
     }
 
-    /** 显式源码文件名（带扩展名）提示：riskEvidence 中的 Foo.java / app/Bar.php 等。 */
-    private static final java.util.regex.Pattern SECONDARY_FILE_HINT = java.util.regex.Pattern.compile(
+    /** code_ref 里的源码文件部分：Foo.java / app/Bar.java（可带行号，如 Foo.java:12-20、Foo.java#L18）。 */
+    private static final java.util.regex.Pattern SOURCE_FILE_IN_REF = java.util.regex.Pattern.compile(
             "\\b([A-Za-z_][\\w./\\\\-]*\\.(?:java|php|cs|go|py|js|ts|kt))\\b");
 
-    /** 类.方法( 调用形态（无扩展名）：典型分层后缀类 → 按入口扩展名合成文件名。 */
-    private static final java.util.regex.Pattern SECONDARY_CLASS_METHOD_HINT = java.util.regex.Pattern.compile(
-            "\\b([A-Z]\\w*(?:Service|Controller|Mapper|Repository|Impl|Dao|Manager|Handler|Utils?))\\.[a-z]\\w*\\s*\\(");
-
-    /** 纯函数（单测锚点）：从论证文本提取二级源码文件提示——显式文件名优先，其次
-     * 类.方法( 调用形态按入口扩展名合成；去重保序，排除入口自身文件。 */
-    static java.util.List<String> secondaryFileHints(String evidence, String entryFilePath, int maxUnique) {
+    /** 纯函数（单测锚点）：缺陷组件点到的源码文件——取 code_ref 的文件部分，按基名去重保序，
+     * 排除入口自身文件（入口已有主行）。 */
+    static java.util.List<String> chainFileHints(java.util.List<EntryPatrolAnswerParser.DefectComponent> components,
+                                                 String entryFilePath) {
         java.util.LinkedHashSet<String> hints = new java.util.LinkedHashSet<String>();
-        if (evidence == null || evidence.trim().isEmpty()) {
-            return new java.util.ArrayList<String>(hints);
-        }
-        java.util.regex.Matcher m = SECONDARY_FILE_HINT.matcher(evidence);
-        while (m.find() && hints.size() < maxUnique) {
-            hints.add(m.group(1));
-        }
-        String ext = extensionOf(entryFilePath);
-        if (ext != null && !ext.isEmpty()) {
-            java.util.regex.Matcher cm = SECONDARY_CLASS_METHOD_HINT.matcher(evidence);
-            while (cm.find() && hints.size() < maxUnique) {
-                hints.add(cm.group(1) + ext);
+        java.util.Set<String> seen = new java.util.HashSet<String>();
+        if (components != null) {
+            for (EntryPatrolAnswerParser.DefectComponent component : components) {
+                java.util.regex.Matcher m = SOURCE_FILE_IN_REF.matcher(component.getCodeRef());
+                if (m.find() && seen.add(basenameOf(m.group(1)).toLowerCase(Locale.ROOT))) {
+                    hints.add(m.group(1));
+                }
             }
         }
         String entryBasename = basenameOf(entryFilePath);
-        java.util.List<String> out = new java.util.ArrayList<String>();
+        java.util.List<String> out = new ArrayList<String>();
         for (String hint : hints) {
             if (!basenameOf(hint).equalsIgnoreCase(entryBasename)) {
                 out.add(hint);
@@ -1703,12 +1742,6 @@ public class EntryPatrolOrchestrator {
         String p = path.replace('\\', '/');
         int slash = p.lastIndexOf('/');
         return slash >= 0 ? p.substring(slash + 1) : p;
-    }
-
-    private static String extensionOf(String path) {
-        String base = basenameOf(path);
-        int dot = base.lastIndexOf('.');
-        return dot > 0 ? base.substring(dot) : "";
     }
 
     /**

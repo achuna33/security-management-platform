@@ -300,7 +300,9 @@ public class AIAuditController {
                 .build();
 
         try {
-            defectAuditExecutor.submit(() -> {
+            // 整批事件的操作人在批次线程上解析（那里没有登录态）：与作业批次同口径，
+            // 提交时把发起人带到执行线程，否则批次开始 / 逐条审计 / 发布等事件都记成 anonymous
+            defectAuditExecutor.submit(LogUtils.carryOperator(() -> {
                 try {
                     SseHitDefectAuditProgressReporter reporter =
                             new SseHitDefectAuditProgressReporter(emitter, cancelled);
@@ -319,7 +321,7 @@ public class AIAuditController {
                     runtimeCache.getProcessingFlags().put(sessionId, false);
                     runtimeCache.getResponseQueue().remove(sessionId);
                 }
-            });
+            }));
         } catch (java.util.concurrent.RejectedExecutionException rex) {
             logger.error("缺陷审计任务提交失败: {}", rex.getMessage());
             try {
@@ -479,6 +481,27 @@ public class AIAuditController {
         body.put("jobId", jobId);
         body.put("status", "cancel_requested");
         return ResponseEntity.ok(body);
+    }
+
+    /**
+     * 2026-12 暂停续跑：续跑预算熔断挂起的批次——派生新批次点名重派暂停清单
+     * （只重派挂起路径行，已审终态不重审；预算窗口重新起算）。
+     */
+    @PostMapping("/hit-defects/jobs/{jobId}/resume")
+    public ResponseEntity<Map<String, Object>> resumeHitDefectsJob(@PathVariable Long jobId) {
+        Map<String, Object> body = new HashMap<>();
+        try {
+            com.codeaudit.code_audit_backend.audit.ai.AiAuditBatchJobService.BatchJobStartResult result =
+                    aiAuditBatchJobService.resumePausedJob(jobId);
+            body.put("jobId", result.getJobId());
+            body.put("chatSessionId", result.getChatSessionId());
+            body.put("resumedFromJobId", jobId);
+            return ResponseEntity.ok(body);
+        } catch (IllegalStateException | IllegalArgumentException e) {
+            logger.warn("续跑失败 jobId={}：{}", jobId, e.getMessage());
+            body.put("error", e.getMessage());
+            return ResponseEntity.status(org.springframework.http.HttpStatus.CONFLICT).body(body);
+        }
     }
 
     private void runHitDefectsJobSubscribe(Long jobId, SseEmitter emitter, String sessionId,

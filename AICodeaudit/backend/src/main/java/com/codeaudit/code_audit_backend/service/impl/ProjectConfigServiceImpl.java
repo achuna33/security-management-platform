@@ -18,6 +18,7 @@ import com.codeaudit.code_audit_backend.repository.ProjectRepository;
 import com.codeaudit.code_audit_backend.service.GitSourceService;
 import com.codeaudit.code_audit_backend.service.FileInfoService;
 import com.codeaudit.code_audit_backend.service.ProjectConfigService;
+import com.codeaudit.code_audit_backend.service.SvnSourceService;
 import com.codeaudit.code_audit_backend.service.UploadStorageCleanupService;
 import com.codeaudit.code_audit_backend.service.UploadedDependencyPackageService;
 import lombok.RequiredArgsConstructor;
@@ -43,6 +44,7 @@ public class ProjectConfigServiceImpl implements ProjectConfigService {
     private final GitConfigRepository gitConfigRepository;
     private final ProjectRepository projectRepository;
     private final GitSourceService gitSourceService;
+    private final com.codeaudit.code_audit_backend.service.SvnSourceService svnSourceService;
     private final UploadedDependencyPackageService uploadedDependencyPackageService;
     private final UploadStorageCleanupService uploadStorageCleanupService;
     // ObjectProvider 延迟解析，避免 FindingMergeService -> ProjectService 与本服务形成构造器循环依赖
@@ -263,6 +265,64 @@ public class ProjectConfigServiceImpl implements ProjectConfigService {
                             + ex.getMessage());
                 }
             }
+        } else if (isSvnPullMethod(projectConfigDTO.getDetectionMethod())) {
+            // SVN拉取：与 Git 同构（复用 GitConfig 存地址/版本路径/凭证，重拉判定同口径），
+            // 区别仅在于拉取实现走 SvnSourceService（SVNKit）
+            GitConfig previousGitConfig = null;
+            if (projectConfig.getGitConfigId() != null) {
+                previousGitConfig = gitConfigRepository.findById(projectConfig.getGitConfigId()).orElse(null);
+            }
+            GitConfig nextGitConfig = buildSvnConfig(projectConfigDTO);
+            boolean pointerChanged = shouldRefreshGitSource(projectConfig, projectConfigDTO, previousGitConfig,
+                    nextGitConfig);
+            boolean fetchDependencies = resolveFetchDependencies(projectConfig, projectConfigDTO);
+            boolean dependenciesScopeFlipped = dependenciesFetchFlipped(projectConfig, projectConfigDTO);
+            Long gitConfigId = saveOrUpdateGitConfig(projectConfig, nextGitConfig);
+            projectConfig.setGitConfigId(gitConfigId);
+            if (pointerChanged) {
+                // SVN 指针变化/首次配置/勾选强制刷新：同步拉取，失败阻断保存（换源语义）；
+                // 依赖拉取为尽力语义——失败明细落库，进页气泡提示
+                SvnSourceService.SvnFetchOutcome outcome = svnSourceService.fetchAndPackage(
+                        projectConfigDTO.getProjectId(),
+                        projectConfigDTO.getGitUrl(),
+                        projectConfigDTO.getGitBranch(),
+                        projectConfigDTO.getCredentialId(),
+                        fetchDependencies,
+                        Boolean.TRUE.equals(projectConfigDTO.getForceGitRefresh())
+                );
+                projectConfig.setFileUuid(outcome.getPackageFilename());
+                projectConfig.setDepFetchFailures(serializeFailures(outcome.getDependencyFetchFailures()));
+            } else if (dependenciesScopeFlipped) {
+                // 仅依赖口径翻转：优先本地缓存工作副本重打包（不访问 SVN 远程），缓存不可用回退远程
+                try {
+                    SvnSourceService.SvnFetchOutcome outcome;
+                    try {
+                        outcome = svnSourceService.repackageFromLocalCache(
+                                projectConfigDTO.getProjectId(),
+                                projectConfigDTO.getGitUrl(),
+                                projectConfigDTO.getGitBranch(),
+                                fetchDependencies);
+                    } catch (SvnSourceService.LocalCacheUnavailableException cacheEx) {
+                        log.info("SVN local source cache unavailable, fallback to remote fetch projectId={}: {}",
+                                projectConfigDTO.getProjectId(), cacheEx.getMessage());
+                        outcome = svnSourceService.fetchAndPackage(
+                                projectConfigDTO.getProjectId(),
+                                projectConfigDTO.getGitUrl(),
+                                projectConfigDTO.getGitBranch(),
+                                projectConfigDTO.getCredentialId(),
+                                fetchDependencies,
+                                Boolean.TRUE.equals(projectConfigDTO.getForceGitRefresh())
+                        );
+                    }
+                    projectConfig.setFileUuid(outcome.getPackageFilename());
+                    projectConfig.setDepFetchFailures(serializeFailures(outcome.getDependencyFetchFailures()));
+                } catch (RuntimeException ex) {
+                    log.warn("SVN source repackage after dependency toggle failed, keep old package projectId={}: {}",
+                            projectConfigDTO.getProjectId(), ex.getMessage());
+                    sourceSyncWarnings.add("依赖开关变更后的源码重新打包失败，已保留原源码包（可勾选\"保存时重新拉取源码\"重试）："
+                            + ex.getMessage());
+                }
+            }
         } else {
             projectConfig.setGitConfigId(null);
             // 本地上传：开启开关时解压→拉依赖→重打包（换 uuid 并同步 FileInfo），关闭时还原源包；
@@ -392,6 +452,10 @@ public class ProjectConfigServiceImpl implements ProjectConfigService {
         return "Git拉取".equals(detectionMethod);
     }
 
+    private boolean isSvnPullMethod(String detectionMethod) {
+        return "SVN拉取".equals(detectionMethod);
+    }
+
     /**
      * 引擎切换后，老引擎的 open/confirmed 台账不会再被新引擎扫描收敛
      * （FindingMergeService.sameComparableScope 会跳过跨引擎比较），这里统一转为疑似已修复，
@@ -427,6 +491,23 @@ public class ProjectConfigServiceImpl implements ProjectConfigService {
         gitConfig.setId(projectConfigDTO.getGitConfigId());
         gitConfig.setRepoUrl(gitUrl.trim());
         gitConfig.setBranchName(gitBranch);
+        gitConfig.setCredentialId(projectConfigDTO.getCredentialId());
+        return gitConfig;
+    }
+
+    /** SVN 拉取的 VCS 指针：复用 GitConfig 列（repoUrl=SVN根地址，branchName=版本路径，默认 trunk）。 */
+    private GitConfig buildSvnConfig(ProjectConfigDTO projectConfigDTO) {
+        String svnUrl = projectConfigDTO.getGitUrl();
+        if (!StringUtils.hasText(svnUrl)) {
+            throw new IllegalArgumentException("SVN拉取方式必须填写SVN仓库地址");
+        }
+        String svnPath = StringUtils.hasText(projectConfigDTO.getGitBranch())
+                ? projectConfigDTO.getGitBranch().trim()
+                : "trunk";
+        GitConfig gitConfig = new GitConfig();
+        gitConfig.setId(projectConfigDTO.getGitConfigId());
+        gitConfig.setRepoUrl(svnUrl.trim());
+        gitConfig.setBranchName(svnPath);
         gitConfig.setCredentialId(projectConfigDTO.getCredentialId());
         return gitConfig;
     }

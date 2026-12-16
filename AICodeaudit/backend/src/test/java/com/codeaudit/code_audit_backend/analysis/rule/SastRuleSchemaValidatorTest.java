@@ -45,7 +45,52 @@ class SastRuleSchemaValidatorTest {
         assertEquals("(?:java\\.lang\\.Runtime\\.exec|java\\.lang\\.ProcessBuilder\\.start).*",
                 structured.getMethodSinkPattern());
         assertEquals(structured.getMethodSinkPattern(), structured.getPattern());
-        assertEquals(Integer.valueOf(2), structured.getRuleSchemaVersion());
+        // Schema v3：sourceRequired（源语义强制）随版本引入
+        assertEquals(Integer.valueOf(3), structured.getRuleSchemaVersion());
+    }
+
+    @Test
+    void sourceRequiredRuleMustDeclareSourcePattern() {
+        SastRule rule = javaRule("特定源规则", "compat", true);
+        rule.setMethodSinkPattern("java\\.nio\\.file\\.Files\\.copy.*");
+        rule.setSourceRequired(true);
+        rule.setSourcePattern(null);
+
+        assertThrows(IllegalArgumentException.class, () -> validator.prepareForWrite(rule));
+
+        rule.setSourcePattern("(?:ZipEntry\\.getName|getNextEntry)");
+        validator.prepareForWrite(rule);
+        assertEquals(Integer.valueOf(3), rule.getRuleSchemaVersion());
+    }
+
+    /**
+     * finding 22816 双报的病灶形态防呆：sourcePattern 备选混进 sinkPattern 时告警。
+     */
+    @Test
+    void detectsSourcePatternBranchLeakingIntoSinkPattern() {
+        // 旧 Zip Slip 形态：源 API 与写 API 混在 sink 正则里
+        String legacySink = "(?:java\\.util\\.zip\\.ZipEntry\\.getName|java\\.util\\.jar\\.JarEntry\\.getName"
+                + "|java\\.nio\\.file\\.Files\\.(?:copy|write|newOutputStream)).*";
+        String sourcePattern = "(?:ZipEntry\\.getName|JarEntry\\.getName|getNextEntry)";
+        String warning = SastRuleSchemaValidator.detectSourcePatternSinkLeak(sourcePattern, legacySink);
+        org.junit.jupiter.api.Assertions.assertNotNull(warning);
+        org.junit.jupiter.api.Assertions.assertTrue(warning.contains("ZipEntry"));
+
+        // 收窄后的新形态：源与汇分离，不再告警
+        String narrowedSink = "(?:java\\.nio\\.file\\.Files\\.(?:copy|write|newOutputStream)).*";
+        org.junit.jupiter.api.Assertions.assertNull(
+                SastRuleSchemaValidator.detectSourcePatternSinkLeak(sourcePattern, narrowedSink));
+
+        // 备选只是名字撞车（方法名级）不算泄漏：getNextEntry 不在 sink 里
+        org.junit.jupiter.api.Assertions.assertNull(
+                SastRuleSchemaValidator.detectSourcePatternSinkLeak(
+                        "(?:getNextEntry)", narrowedSink));
+
+        // 空侧不告警
+        org.junit.jupiter.api.Assertions.assertNull(
+                SastRuleSchemaValidator.detectSourcePatternSinkLeak(null, narrowedSink));
+        org.junit.jupiter.api.Assertions.assertNull(
+                SastRuleSchemaValidator.detectSourcePatternSinkLeak(sourcePattern, null));
     }
 
     @Test

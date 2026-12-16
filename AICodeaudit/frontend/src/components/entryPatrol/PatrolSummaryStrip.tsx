@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Tag, Typography } from 'antd';
 import { getPatrolJobs } from './api';
+import { patrolJobStatusLabel } from './patrolJobStatus';
 import { describeExcluded } from './patrolCoverage';
 import { parsePatrolSummary, type PatrolJobBrief } from './types';
 
@@ -80,7 +81,7 @@ const PatrolSummaryStrip: React.FC<Props> = ({ projectId, onOpenPatrol }) => {
   const { job, latestAttempt } = state;
   const running = isRunning(job);
   const failureHint = latestAttempt != null && !isRunning(latestAttempt)
-    ? ` · 最新尝试 #${latestAttempt.jobId} ${statusOf(latestAttempt) === 'FAILED' ? '失败' : statusOf(latestAttempt)}`
+    ? ` · 最新尝试 #${latestAttempt.jobId} ${patrolJobStatusLabel(latestAttempt.status)}`
     : '';
   const summary = running
     ? `进行中${job.progressPercent != null ? ` ${job.progressPercent}%` : ''}`

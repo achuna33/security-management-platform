@@ -68,6 +68,28 @@ class ProjectArchiveSessionEnumApiTest {
     }
 
     @Test
+    void readEntryText_capExceededIsNotLoggedAsWarning() throws Exception {
+        // 超限是预期内的结果（调用方随后窗口化读取或跳过），不打 WARN——否则一轮巡检下来数千条告警淹没真实信号
+        ch.qos.logback.classic.Logger logger = (ch.qos.logback.classic.Logger)
+                org.slf4j.LoggerFactory.getLogger(ProjectArchiveSession.class);
+        ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent> appender =
+                new ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            writeZip("demo.zip");
+            try (ProjectArchiveSession session = ProjectArchiveSession.open(tempDir.toString(), "demo.zip", null)) {
+                assertNull(session.readEntryText("config/app.xml", 2));
+            }
+            assertTrue(appender.list.stream().noneMatch(event ->
+                    event.getLevel().isGreaterOrEqual(ch.qos.logback.classic.Level.WARN)));
+        } finally {
+            logger.detachAppender(appender);
+            appender.stop();
+        }
+    }
+
+    @Test
     void parseJavaEntry_returnsMethodList() throws Exception {
         writeZip("demo.zip");
         try (ProjectArchiveSession session = ProjectArchiveSession.open(tempDir.toString(), "demo.zip", null)) {

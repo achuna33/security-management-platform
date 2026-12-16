@@ -7,6 +7,7 @@ import type { ScopeRow } from '../../../hooks/useFindingScope';
 import { useQueueActionContext, type ActionKind } from './queueActionContext';
 import { DIVERGENT_HINT, NEEDS_HUMAN_HINT, NO_SNAPSHOT_AI_TOOLTIP } from './queueVocabulary';
 import { vulnerabilityStatusLabel } from '../../../utils/vulnerabilityStatus';
+import { UPDATE_STATUS_PERMISSION_NAME } from '../../../utils/permissionDisplay';
 import { lineStyle } from './queueStyles';
 import type { QueueGroup } from './queueTypes';
 
@@ -237,7 +238,7 @@ const RowActions: React.FC<RowActionsProps> = ({ row, group, layout = 'table' })
     ) : null;
 
   const auditButton = (
-    <Tooltip title={audit.ok ? '进漏洞审计工作台并定位到这条漏洞' : audit.reason}>
+    <Tooltip title={audit.ok ? '打开这条漏洞的证据（代码、调用链、AI 结论），可就地处置' : audit.reason}>
       <span>
         <Button {...small} type="link" style={{ padding: '0 6px' }} disabled={!audit.ok} onClick={() => openAudit(row)}>
           看证据 →
@@ -252,6 +253,10 @@ const RowActions: React.FC<RowActionsProps> = ({ row, group, layout = 'table' })
     </Button>
   );
 
+  // 「详情」与「看证据」合并：有证据的直接看证据（点行也是同一落点）；没有证据可看的（组件漏洞、
+  // 入口巡检发现、快照已清理）才给「详情」。表格里不再并排两个通向同一处的按钮。
+  const openButton = audit.ok ? auditButton : detailButton;
+
   if (layout === 'inline') {
     return (
       <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
@@ -262,7 +267,7 @@ const RowActions: React.FC<RowActionsProps> = ({ row, group, layout = 'table' })
         {moreButton}
         {auditButton}
         {!canDispose && (
-          <span title="需要「漏洞状态更新」权限" style={{ fontSize: 12, color: tokens.color.text.tertiary }}>
+          <span title={`需要「${UPDATE_STATUS_PERMISSION_NAME}」权限`} style={{ fontSize: 12, color: tokens.color.text.tertiary }}>
             没有处置权限，当前为只读
           </span>
         )}
@@ -274,8 +279,7 @@ const RowActions: React.FC<RowActionsProps> = ({ row, group, layout = 'table' })
     <div style={{ display: 'flex', flexDirection: 'column', gap: 4, height: 52, justifyContent: 'center' }}>
       <div style={lineStyle}>
         {primary}
-        {detailButton}
-        {auditButton}
+        {openButton}
         {hint && !primary && (
           <Tooltip title={hint}>
             <span style={{ fontSize: 12, color: tokens.color.text.tertiary, ...ellipsis, cursor: 'default' }}>需核对证据</span>

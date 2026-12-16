@@ -35,6 +35,13 @@ public class FindingAiSyncService {
             if (trimmed.startsWith("{")) {
                 try {
                     JSONObject json = JSON.parseObject(trimmed);
+                    // 存量懒修正（2026-12 预算熔断分桶）：桶码上线前预算熔断行兜底落了
+                    // EVIDENCE_GAP，但 review_reason 原文携带 AI_BUDGET_EXCEEDED——按原文
+                    // 优先归 BUDGET_EXCEEDED，避免与真证据缺口混桶（G9 定向重审依赖本口径）
+                    String rawReason = json != null ? json.getString("review_reason") : null;
+                    if (rawReason != null && rawReason.contains("AI_BUDGET_EXCEEDED")) {
+                        return "BUDGET_EXCEEDED";
+                    }
                     String code = json != null ? json.getString("review_reason_code") : null;
                     if (StringUtils.hasText(code)) {
                         return code.trim();

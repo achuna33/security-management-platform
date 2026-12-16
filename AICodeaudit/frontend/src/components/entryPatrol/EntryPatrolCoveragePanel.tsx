@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Alert, Button, Empty, Input, Modal, Select, Space, Spin, Table, Tag, Tooltip, Typography, message } from 'antd';
 import {
-  BugOutlined, EyeOutlined, FunnelPlotOutlined, MinusOutlined, RadarChartOutlined,
+  BugOutlined, EyeOutlined, FunnelPlotOutlined, MinusOutlined, RadarChartOutlined, ReloadOutlined,
   SafetyCertificateOutlined, WarningOutlined,
 } from '@ant-design/icons';
 import {
@@ -9,9 +9,10 @@ import {
   rejectPatrolResult, resumePatrolJob,
 } from './api';
 import {
-  PATROL_DISPOSITION_PERMISSION, REJECT_REASON_MAX, describePatrolDispositionError, dispositionKey,
-  effectiveDisposition, validateRejectReason, type PatrolDisposition,
+  PATROL_DISPOSITION_PERMISSION, REJECT_REASON_MAX, describePatrolDispositionError,
+  dispositionFromServerStatus, validateRejectReason, type PatrolDisposition,
 } from './patrolDisposition';
+import { patrolJobStatusLabel } from './patrolJobStatus';
 import ControlArgumentCard, { entryLabel } from './ControlArgumentCard';
 import AuditPlanV2Panel from './AuditPlanV2Panel';
 import PatrolCoverageNotice from './PatrolCoverageNotice';
@@ -26,8 +27,8 @@ import { hasPermission } from '../../utils/authz';
  * 入口巡检覆盖视图（呈现设计 §4.3/§7.3）——master-detail：
  * 批次选择 + 覆盖漏斗（分段过滤）+ 同形态聚类横幅 + 入口表 + 控制论证卡。
  * 挂漏洞审计页「入口巡检」tab；数据 = entry_inventory × entry_patrol_results。
- * 论证卡接入「采信 / 驳回」：采信走二次确认，驳回走理由必填弹窗；处置结果先记在本地
- * （切换选中行后保留），重新拉取结果后以后端结论为准。
+ * 论证卡接入「采信 / 驳回」：采信走二次确认，驳回走理由必填弹窗；处置徽标以服务端回显
+ * 的 dispositionStatus 为准（成功后先同步本行），离开页面再进来徽标不丢。
  */
 
 const VERDICT_TAG: Record<PatrolVerdict, { color: string; label: string; icon: React.ReactNode }> = {
@@ -44,15 +45,7 @@ const DISPOSITION_TAG: Record<PatrolDisposition, { color: string; label: string 
   rejected: { color: 'default', label: '已驳回' },
 };
 
-/** 批次状态 / 发布模式 → 用户可读名称（后端内部码不直接显示） */
-const JOB_STATUS_LABEL: Record<string, string> = {
-  running: '进行中',
-  success: '已完成',
-  partial: '部分完成',
-  paused: '已暂停',
-  failed: '失败',
-  cancelled: '已取消',
-};
+/** 发布模式 → 用户可读名称（批次状态词表在 patrolJobStatus 共享模块） */
 const PUBLICATION_MODE_LABEL: Record<string, string> = {
   LEGACY: '历史口径',
   SHADOW_V2: '影子评估',
@@ -76,6 +69,10 @@ const EntryPatrolCoveragePanel: React.FC<Props> = ({ projectId, initialLogicalId
   const [rows, setRows] = useState<PatrolResultRow[] | null>(null);
   const [inventory, setInventory] = useState<EntryInventoryRow[]>([]);
   const [patternGroups, setPatternGroups] = useState<{}[] | null>(null);
+  /** 结果接口请求失败（区别于「无结果行」）：网络 / 服务异常 → 错误提示 + 重试 */
+  const [resultsError, setResultsError] = useState(false);
+  /** 重试计数：变化即重挂结果加载 effect */
+  const [resultsRetryKey, setResultsRetryKey] = useState(0);
   const [filter, setFilter] = useState<'all' | PatrolVerdict>(() => (
     PATROL_VERDICTS.includes(initialVerdict as PatrolVerdict) ? (initialVerdict as PatrolVerdict) : 'all'
   ));
@@ -89,8 +86,6 @@ const EntryPatrolCoveragePanel: React.FC<Props> = ({ projectId, initialLogicalId
   // ── 采信 / 驳回（处置）──────────────────────────────────────────────
   /** 处置权限：没有权限时按钮禁用并提示 */
   const canDispose = hasPermission(PATROL_DISPOSITION_PERMISSION);
-  /** 本地处置记录（批次:结果行 → 处置结果）：切换选中行后保留；结果重新拉取后与后端结论取一致 */
-  const [dispositions, setDispositions] = useState<Record<string, PatrolDisposition>>({});
   const [adopting, setAdopting] = useState(false);
   const [rejectTarget, setRejectTarget] = useState<PatrolResultRow | null>(null);
   const [rejectReason, setRejectReason] = useState('');
@@ -127,13 +122,15 @@ const EntryPatrolCoveragePanel: React.FC<Props> = ({ projectId, initialLogicalId
     return () => { alive = false; };
   }, [projectId, reloadKey]);
 
-  // 选中批次 → 结果全集（含聚类）
+  // 选中批次 → 结果全集（含聚类）。请求失败是明确错误（错误提示 + 重试），
+  // 与「批次无逐入口结果行」的空态分开呈现，不再都降级成空结果
   useEffect(() => {
     if (selectedJobId == null) return;
     const selected = jobs.find((job) => job.jobId === selectedJobId);
     if (selected?.contractVersion === 2 && selected.publicationMode !== 'SHADOW_V2') {
       setRows([]);
       setPatternGroups([]);
+      setResultsError(false);
       return;
     }
     let alive = true;
@@ -145,16 +142,18 @@ const EntryPatrolCoveragePanel: React.FC<Props> = ({ projectId, initialLogicalId
         if (!alive) return;
         setRows(data.results ?? []);
         setPatternGroups((data.patternGroups ?? []) as {}[]);
+        setResultsError(false);
       } catch {
         if (alive) {
-          // 旧批次无结果行（PR-H1 之前的批次）→ 降级：空结果 + 提示
+          // 请求失败：清掉旧批次的残留行，交给错误态呈现（不伪装成「无结果行」）
           setRows([]);
           setPatternGroups([]);
+          setResultsError(true);
         }
       }
     })();
     return () => { alive = false; };
-  }, [selectedJobId, projectId, jobs]);
+  }, [selectedJobId, projectId, jobs, resultsRetryKey]);
 
   const counts = useMemo(() => {
     const base: Record<string, number> = { confirmed: 0, rejected: 0, review: 0, skipped: 0, failed: 0 };
@@ -196,11 +195,20 @@ const EntryPatrolCoveragePanel: React.FC<Props> = ({ projectId, initialLogicalId
   };
   const budgetLimit = selectedJob?.tokenBudget ?? selectedSummary?.budgetLimit ?? null;
 
-  /** 本条结果行的有效处置（本地记录 × 后端最新结论） */
+  /**
+   * 本条结果行的处置徽标：以服务端回显为准（dispositionStatus 由后端按关联台账/快照行的
+   * 当前状态补充）。采信 / 驳回成功后同步更新本行，重新拉取结果后同样来自服务端——
+   * 离开页面再回来徽标不再丢失（此前记在本地 state，刷新即失效）。
+   */
   const dispositionOf = (r: PatrolResultRow): PatrolDisposition | null =>
-    effectiveDisposition(dispositions[dispositionKey(selectedJobId, r.id)], r.verdict);
+    dispositionFromServerStatus(r.dispositionStatus);
 
-  /** 采信：二次确认后调用 adopt；成功后本地记为已采信 */
+  /** 采信 / 驳回成功后把台账侧状态同步到本行（服务端已落库，下次拉取以服务端为准） */
+  const markRowDisposition = (resultId: number, status: 'confirmed' | 'false_positive') => {
+    setRows((prev) => (prev ?? []).map((row) => (row.id === resultId ? { ...row, dispositionStatus: status } : row)));
+  };
+
+  /** 采信：二次确认后调用 adopt；成功后本行记为已采信（台账状态 confirmed） */
   const handleAdopt = (row: PatrolResultRow) => {
     if (!canDispose) {
       message.warning('没有处置权限');
@@ -215,7 +223,7 @@ const EntryPatrolCoveragePanel: React.FC<Props> = ({ projectId, initialLogicalId
         setAdopting(true);
         try {
           await adoptPatrolResult(row.id);
-          setDispositions((prev) => ({ ...prev, [dispositionKey(selectedJobId, row.id)]: 'adopted' }));
+          markRowDisposition(row.id, 'confirmed');
           message.success('已采信：这条入口巡检发现已确认为漏洞');
         } catch (e) {
           message.error(describePatrolDispositionError(e));
@@ -226,7 +234,7 @@ const EntryPatrolCoveragePanel: React.FC<Props> = ({ projectId, initialLogicalId
     });
   };
 
-  /** 驳回：理由必填（≤500 字），通过后调用 reject；成功后本地记为已驳回 */
+  /** 驳回：理由必填（≤500 字），通过后调用 reject；成功后本行记为已驳回（台账状态误报） */
   const openReject = (row: PatrolResultRow) => {
     if (!canDispose) {
       message.warning('没有处置权限');
@@ -246,7 +254,7 @@ const EntryPatrolCoveragePanel: React.FC<Props> = ({ projectId, initialLogicalId
     setRejecting(true);
     try {
       await rejectPatrolResult(rejectTarget.id, rejectReason.trim());
-      setDispositions((prev) => ({ ...prev, [dispositionKey(selectedJobId, rejectTarget.id)]: 'rejected' }));
+      markRowDisposition(rejectTarget.id, 'false_positive');
       message.success('已驳回：这条入口巡检发现已按误报处理');
       setRejectTarget(null);
     } catch (e) {
@@ -368,7 +376,7 @@ const EntryPatrolCoveragePanel: React.FC<Props> = ({ projectId, initialLogicalId
           options={jobs.map((job) => ({
             value: job.jobId,
             label: `#${job.jobId} · ${PUBLICATION_MODE_LABEL[job.publicationMode ?? ''] ?? job.publicationMode ?? '历史口径'}`
-              + (job.status ? ` · ${JOB_STATUS_LABEL[job.status] ?? job.status}` : ''),
+              + (job.status ? ` · ${patrolJobStatusLabel(job.status)}` : ''),
           }))}
         />
         {selectedJob.contractState !== 'READY' || selectedJob.planId == null
@@ -398,8 +406,9 @@ const EntryPatrolCoveragePanel: React.FC<Props> = ({ projectId, initialLogicalId
           onChange={(v) => { setSelectedJobId(Number(v)); setFilter('all'); }}
           options={jobs.map((j) => ({
             value: j.jobId,
-            label: `#${j.jobId} · ${j.status ? (JOB_STATUS_LABEL[j.status] ?? j.status) : ''} · 确认 ${j.confirmedCount ?? 0} / 需人工复核 ${j.reviewCount ?? 0} / 共 ${j.totalCount ?? 0}`
-              + (j.createdAt ? ` · ${String(j.createdAt).slice(5, 16)}` : ''),
+            label: `#${j.jobId} · ${j.status ? patrolJobStatusLabel(j.status) : ''} · 确认 ${j.confirmedCount ?? 0} / 需人工复核 ${j.reviewCount ?? 0} / 共 ${j.totalCount ?? 0}`
+              // 后端给的是 ISO 时间（2026-10-30T08:28:…）：取「月-日 时:分」，不要把中间的 T 原样露出来
+              + (j.createdAt ? ` · ${String(j.createdAt).slice(5, 16).replace('T', ' ')}` : ''),
           }))}
         />
         <Typography.Text type="secondary" style={{ fontSize: 12 }}>
@@ -478,7 +487,24 @@ const EntryPatrolCoveragePanel: React.FC<Props> = ({ projectId, initialLogicalId
             失败 {counts.failed}
           </Tag.CheckableTag>
         </div>
-        {totalAudited === 0 && (
+        {resultsError ? (
+          <Alert
+            type="error"
+            showIcon
+            style={{ marginTop: 8 }}
+            message="逐入口结论加载失败"
+            description="结果接口请求失败（网络或服务异常）。这与「批次无结果行」不同，重试后仍失败请查看运维监控。"
+            action={(
+              <Button
+                size="small"
+                icon={<ReloadOutlined />}
+                onClick={() => setResultsRetryKey((key) => key + 1)}
+              >
+                重试
+              </Button>
+            )}
+          />
+        ) : totalAudited === 0 && (
           <Alert
             type="info"
             showIcon

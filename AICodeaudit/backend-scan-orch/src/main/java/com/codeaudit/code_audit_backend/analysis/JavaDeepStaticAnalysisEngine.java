@@ -152,6 +152,8 @@ public class JavaDeepStaticAnalysisEngine implements StaticAnalysisEngine {
                     execution.getRuleResults(),
                     System.currentTimeMillis() - start);
             result.setFindings(execution.getFindings());
+            // 兼容回退走的是 CPG 通道：保留行索引同样要带给附加检测器阶段（TODO-249）
+            result.setSinkRetainedIndex(execution.getSinkRetainedIndex());
             result.getMetrics().setStageMetrics(execution.getStageMetrics());
             result.setAnalyzerVersion("sast-neo4j-compat");
             result.setModelPackVersion(request.getModelPackVersion());

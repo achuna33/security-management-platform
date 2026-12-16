@@ -62,6 +62,12 @@ public class CPGGraph {
     /** TODO-138：链首 Web 输入源细档类别（TaintSource.SourceType 名称集合，仅链首跳有值）。 */
     private java.util.Set<String> sourceCategories;
 
+    /**
+     * 本跳源 API 证据（@RequestParam / getHeader / ZipEntry.getName …，逐跳均可能有值）：
+     * 链轨迹累计成全链并集后，供 sourceRequired 规则的落库前源闸门匹配。
+     */
+    private java.util.Set<String> sourceApiEvidence;
+
     /** 本跳绑定/续链失败的具体原因（NONE=未失败或未判定），供诊断与断因分布统计。 */
     private TaintBindingCause bindingFailCause = TaintBindingCause.NONE;
 

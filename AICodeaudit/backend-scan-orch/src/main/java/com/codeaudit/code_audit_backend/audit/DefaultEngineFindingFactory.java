@@ -95,32 +95,10 @@ public final class DefaultEngineFindingFactory {
             throw new IllegalArgumentException("调用链未包含可解析的方法节点");
         }
         PathNode source = path.get(0);
-        PathNode sink = path.get(path.size() - 1);
-        Integer localSinkLine = integer(row != null ? row.get("localSinkLine") : null);
-        boolean hasLocalMethodAnalysis = path.size() == 1 && row != null
-                && (row.containsKey("localTaintVerdict") || localSinkLine != null);
-        if (hasLocalMethodAnalysis && localSinkLine != null) {
-            sink = new PathNode(sink.file, localSinkLine, sink.methodName, sink.logicalId);
-        }
-        // SINK 调用点合成：sink 是共享逻辑方法节点（如 Logger.error，无源码行号）时，
-        // 用「进入 sink 的 CALLS 边」行号 + 调用方（倒数第二跳）文件还原真实调用点，
-        // 避免漏洞主位置回退到链首 SOURCE（AVUL-SAST-00015541 案例：error 定位到 SysUserServiceImpl:500）
-        boolean callSiteResolved = false;
-        if (!isFileBackedSink(sink) && path.size() >= 2) {
-            PathNode callerHop = path.get(path.size() - 2);
-            Integer callSiteLine = sink.callSiteLine;
-            if (callSiteLine != null && callSiteLine.intValue() > 0
-                    && StringUtils.hasText(callerHop.file)) {
-                sink = new PathNode(callerHop.file, callSiteLine, callerHop.methodName,
-                        sink.logicalId, callerHop.className, callSiteLine);
-                callSiteResolved = true;
-            }
-        }
-        PathNode primaryLocation = hasLocalMethodAnalysis && localSinkLine != null
-                ? sink
-                : callSiteResolved || isFileBackedSink(sink)
-                ? sink
-                : source;
+        ResolvedSink resolved = resolveSink(path, row);
+        PathNode sink = resolved.sink;
+        boolean hasLocalMethodAnalysis = resolved.hasLocalMethodAnalysis;
+        PathNode primaryLocation = resolved.primaryLocation;
         PathNode sanitizerHeuristic = findSanitizer(path, rule != null ? rule.getSanitizerPattern() : null);
         FindingVerdict verdict = taintVerdict != null
                 ? taintVerdict
@@ -158,6 +136,53 @@ public final class DefaultEngineFindingFactory {
                 .build();
         finding.setFindingKey(UnifiedFindingFingerprint.compute(finding));
         return finding;
+    }
+
+    /**
+     * sink 落点与漏洞主位置的解析（{@link #createWithVerdict} 的同一口径）：本地方法分析的 sink 行号、
+     * 共享逻辑 sink 的调用点合成、以及二者都不成立时回退链首 SOURCE。
+     */
+    private static ResolvedSink resolveSink(List<PathNode> path, Map<String, Object> row) {
+        PathNode source = path.get(0);
+        PathNode sink = path.get(path.size() - 1);
+        Integer localSinkLine = integer(row != null ? row.get("localSinkLine") : null);
+        boolean hasLocalMethodAnalysis = path.size() == 1 && row != null
+                && (row.containsKey("localTaintVerdict") || localSinkLine != null);
+        if (hasLocalMethodAnalysis && localSinkLine != null) {
+            sink = new PathNode(sink.file, localSinkLine, sink.methodName, sink.logicalId);
+        }
+        // SINK 调用点合成：sink 是共享逻辑方法节点（如 Logger.error，无源码行号）时，
+        // 用「进入 sink 的 CALLS 边」行号 + 调用方（倒数第二跳）文件还原真实调用点，
+        // 避免漏洞主位置回退到链首 SOURCE（AVUL-SAST-00015541 案例：error 定位到 SysUserServiceImpl:500）
+        boolean callSiteResolved = false;
+        if (!isFileBackedSink(sink) && path.size() >= 2) {
+            PathNode callerHop = path.get(path.size() - 2);
+            Integer callSiteLine = sink.callSiteLine;
+            if (callSiteLine != null && callSiteLine.intValue() > 0
+                    && StringUtils.hasText(callerHop.file)) {
+                sink = new PathNode(callerHop.file, callSiteLine, callerHop.methodName,
+                        sink.logicalId, callerHop.className, callSiteLine);
+                callSiteResolved = true;
+            }
+        }
+        PathNode primaryLocation = hasLocalMethodAnalysis && localSinkLine != null
+                ? sink
+                : callSiteResolved || isFileBackedSink(sink)
+                ? sink
+                : source;
+        return new ResolvedSink(sink, primaryLocation, hasLocalMethodAnalysis);
+    }
+
+    /**
+     * 漏洞主位置节点的类名（同任务 sink 身份键用，TODO-249）；链不可解析时返回 null。
+     * 与 {@link #createWithVerdict} 写入 finding 的位置是同一个节点。
+     */
+    static String locationClassName(Map<String, Object> row) {
+        List<PathNode> path = readPath(row);
+        if (path.isEmpty()) {
+            return null;
+        }
+        return resolveSink(path, row).primaryLocation.className;
     }
 
     static List<String> pathLogicalIds(Map<String, Object> row) {
@@ -444,6 +469,19 @@ public final class DefaultEngineFindingFactory {
 
     private static String defaultText(String value, String fallback) {
         return StringUtils.hasText(value) ? value : fallback;
+    }
+
+    /** {@link #resolveSink} 的产物：证据用的 sink 节点、漏洞主位置节点、是否本地方法分析。 */
+    private static final class ResolvedSink {
+        private final PathNode sink;
+        private final PathNode primaryLocation;
+        private final boolean hasLocalMethodAnalysis;
+
+        ResolvedSink(PathNode sink, PathNode primaryLocation, boolean hasLocalMethodAnalysis) {
+            this.sink = sink;
+            this.primaryLocation = primaryLocation;
+            this.hasLocalMethodAnalysis = hasLocalMethodAnalysis;
+        }
     }
 
     private static final class PathNode {

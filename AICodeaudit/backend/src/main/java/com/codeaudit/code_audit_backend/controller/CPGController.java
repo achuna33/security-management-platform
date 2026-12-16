@@ -241,9 +241,8 @@ public class CPGController {
                         className = className.replaceFirst("BOOT-INF.classes.", "");
                         result = cpgParserEngine.parseBytecode(classBytes, className, projectId);
                     }
-                } else if (ArchiveTypeUtil.isZipContainer(ArchiveTypeUtil.detectByFilename(actualFilePath))
-                        || ArchiveTypeUtil.detectByFilename(actualFilePath) == com.codeaudit.code_audit_backend.utils.archive.ArchiveFormat.RAR) {
-                    // 解析整个JAR文件
+                } else if (ArchiveTypeUtil.isResolvableArchive(ArchiveTypeUtil.detectByFilename(actualFilePath))) {
+                    // 解析整个JAR文件（rar/tar 系/7z 由 resolveForRead 归一化为 zip）
                     try (ArchiveReadHandle handle = ArchiveResolver.resolveForRead(java.nio.file.Paths.get(actualFilePath))) {
                         result = cpgParserEngine.parseJar(handle.getEffectivePath().toString(), projectId);
                     }

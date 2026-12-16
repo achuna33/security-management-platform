@@ -6,7 +6,11 @@ import com.github.javaparser.JavaParser;
 import com.github.javaparser.ast.CompilationUnit;
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.body.Parameter;
+import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.expr.AnnotationExpr;
+import com.github.javaparser.ast.expr.AssignExpr;
+import com.github.javaparser.ast.expr.CastExpr;
+import com.github.javaparser.ast.expr.EnclosedExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.body.VariableDeclarator;
@@ -264,6 +268,17 @@ public final class WebFrameworkTaintSourceCollector {
         }
     };
 
+    /**
+     * Zip Slip 专项污点源（ZIP_ENTRY 档）：压缩包条目 API。<b>接收者类型门控</b>——
+     * {@code getName} 是常见方法名，只有接收者声明类型是 ZipEntry/JarEntry（或条目流
+     * ZipInputStream/JarInputStream 的 getNextEntry）才认定为压缩包条目读取；
+     * 类型解析不到就不认（不猜，宁缺勿滥）。
+     */
+    private static final Set<String> ZIP_ENTRY_RECEIVER_TYPES = new HashSet<>(Arrays.asList(
+            "java.util.zip.ZipEntry", "java.util.jar.JarEntry"));
+    private static final Set<String> ZIP_STREAM_RECEIVER_TYPES = new HashSet<>(Arrays.asList(
+            "java.util.zip.ZipInputStream", "java.util.jar.JarInputStream"));
+
     public static Map<String, String> collect(CodeParser.MethodInfo method, String fullCode) {
         Map<String, String> out = new LinkedHashMap<>();
         if (fullCode == null || fullCode.trim().isEmpty() || method == null) {
@@ -308,6 +323,79 @@ public final class WebFrameworkTaintSourceCollector {
         Map<String, String> categories = new LinkedHashMap<>();
         collectInto(method, cu, new LinkedHashMap<String, String>(), categories);
         return new LinkedHashSet<>(categories.values());
+    }
+
+    /**
+     * 源 API 证据（规则级源闸门用，见 SastRuleNeo4jEngine 的 sourceRequired 校验）：
+     * 本方法体内识别到的污点源 API 形态串，出现序去重。三种形态：
+     * <ul>
+     *   <li>绑定注解：{@code @RequestParam}（简单名，含 JAX-RS/Solon）；</li>
+     *   <li>Web 读取方法：{@code getHeader}；接收者类型可解析时追加
+     *       {@code MultipartFile.getOriginalFilename} 形态（规则正则两种写法都能对上）；</li>
+     *   <li>压缩包条目读取：{@code ZipEntry.getName} / {@code ZipInputStream.getNextEntry}
+     *       （接收者类型门控，与 {@link #collectZipEntrySources} 同口径）。</li>
+     * </ul>
+     */
+    public static Set<String> collectSourceApiEvidence(CodeParser.MethodInfo method, String fullCode) {
+        if (fullCode == null || fullCode.trim().isEmpty() || method == null) {
+            return Collections.emptySet();
+        }
+        try {
+            JavaParser parser = JavaParsers.light();
+            ParseResult<CompilationUnit> parseResult = parser.parse(fullCode);
+            if (!parseResult.isSuccessful() || !parseResult.getResult().isPresent()) {
+                return Collections.emptySet();
+            }
+            return collectSourceApiEvidence(method, parseResult.getResult().get());
+        } catch (Exception e) {
+            log.debug("WebFrameworkTaintSourceCollector: {}", e.getMessage());
+        }
+        return Collections.emptySet();
+    }
+
+    /** {@link #collectSourceApiEvidence(CodeParser.MethodInfo, String)} 的已解析上下文重载。 */
+    public static Set<String> collectSourceApiEvidence(CodeParser.MethodInfo method, CompilationUnit cu) {
+        Set<String> evidence = new LinkedHashSet<>();
+        if (cu == null || method == null) {
+            return evidence;
+        }
+        try {
+            Optional<MethodDeclaration> mdOpt = findMatchingMethod(cu, method);
+            if (!mdOpt.isPresent()) {
+                return evidence;
+            }
+            MethodDeclaration md = mdOpt.get();
+            Map<String, String> importMap = extractImportMap(cu);
+            Map<String, String> localTypes = buildLocalTypeTable(md, importMap);
+            for (Parameter p : md.getParameters()) {
+                for (AnnotationExpr ann : p.getAnnotations()) {
+                    String simple = annotationSimpleName(ann);
+                    if (WEB_BINDING_ANNOTATION_CATEGORIES.containsKey(simple)) {
+                        evidence.add("@" + simple);
+                    }
+                }
+            }
+            if (md.getBody().isPresent()) {
+                for (MethodCallExpr mce : md.findAll(MethodCallExpr.class)) {
+                    String name = mce.getNameAsString();
+                    String zipEvidence = zipReadEvidence(mce, localTypes);
+                    if (zipEvidence != null) {
+                        evidence.add(zipEvidence);
+                        continue;
+                    }
+                    if (WEB_INPUT_READ_METHODS.contains(name)) {
+                        evidence.add(name);
+                        String receiverType = receiverDeclaredType(mce, localTypes);
+                        if (receiverType != null) {
+                            evidence.add(receiverType + "." + name);
+                        }
+                    }
+                }
+            }
+        } catch (Exception e) {
+            log.debug("WebFrameworkTaintSourceCollector: {}", e.getMessage());
+        }
+        return evidence;
     }
 
     /** 基于已解析 CompilationUnit 的重载：调用方（分析上下文缓存）一次解析多方复用。 */
@@ -356,11 +444,157 @@ public final class WebFrameworkTaintSourceCollector {
                 // 将该调用的接收者对象变量也标记为污点源，防止追踪在「实参→方法」边处断路。
                 // 场景：后续跳方法体直接将 Web 读取作为实参传给 Sink，不经过中间变量赋值。
                 collectFromInlineWebArgReceivers(md, out, categoriesOut, localTypes);
+                // Zip Slip 专项：压缩包条目读取（接收者类型门控）——findAll 覆盖 while 循环等
+                // visitStatement 不到达的语句形态（`while ((e = zis.getNextEntry()) != null)`）
+                collectZipEntrySources(md, importMap, out, categoriesOut);
             }
         } catch (Exception e) {
             log.debug("WebFrameworkTaintSourceCollector: {}", e.getMessage());
         }
         return out;
+    }
+
+    // ───────── Zip Slip 专项：压缩包条目源（接收者类型门控）与源 API 证据辅助 ─────────
+
+    /**
+     * 压缩包条目读取 → 污点种子：接收者（条目/条目流变量）与赋值目标
+     * （`String n = entry.getName()`、`while ((e = zis.getNextEntry()) != null)`）都标 ZIP_ENTRY。
+     * findAll 全量扫描，不依赖 visitStatement 的语句覆盖（while 循环等形态）。
+     */
+    private static void collectZipEntrySources(MethodDeclaration md, Map<String, String> importMap,
+            Map<String, String> out, Map<String, String> categoriesOut) {
+        Map<String, String> localTypes = buildLocalTypeTable(md, importMap);
+        for (MethodCallExpr mce : md.findAll(MethodCallExpr.class)) {
+            String evidence = zipReadEvidence(mce, localTypes);
+            if (evidence == null) {
+                continue;
+            }
+            String receiverVar = resolveReceiverName(mce.getScope().orElse(null));
+            String receiverType = receiverVar != null ? localTypes.get(receiverVar) : null;
+            String fallbackType = mce.getNameAsString().equals("getNextEntry")
+                    ? "java.util.zip.ZipInputStream" : "java.util.zip.ZipEntry";
+            String typeValue = receiverType != null ? receiverType : fallbackType;
+            if (receiverVar != null) {
+                // 条目/条目流对象本身即 zip 内容载体：标污，让后续读点按接收者污点传播
+                out.put(receiverVar, typeValue);
+                recordCategory(categoriesOut, receiverVar, TaintSource.SourceType.ZIP_ENTRY.name());
+            }
+            String target = assignedVariableName(mce);
+            if (target != null) {
+                String declared = localTypes.get(target);
+                out.put(target, declared != null ? declared : typeValue);
+                recordCategory(categoriesOut, target, TaintSource.SourceType.ZIP_ENTRY.name());
+            }
+        }
+    }
+
+    /**
+     * 调用是否是压缩包条目读取（接收者类型门控）；是则返回证据串
+     * {@code ZipEntry.getName} / {@code ZipInputStream.getNextEntry}，否则 null。
+     * 证据串同时供 {@link #collectSourceApiEvidence} 复用。
+     */
+    private static String zipReadEvidence(MethodCallExpr mce, Map<String, String> localTypes) {
+        String name = mce.getNameAsString();
+        boolean entryRead = "getName".equals(name);
+        boolean streamRead = "getNextEntry".equals(name);
+        if (!entryRead && !streamRead) {
+            return null;
+        }
+        String receiverVar = resolveReceiverName(mce.getScope().orElse(null));
+        String receiverType = receiverVar != null ? localTypes.get(receiverVar) : null;
+        if (receiverType == null || receiverType.isEmpty()) {
+            return null;
+        }
+        String simple = simpleTypeName(receiverType);
+        if (entryRead && matchesZipReceiverType(receiverType, ZIP_ENTRY_RECEIVER_TYPES)) {
+            return simple + ".getName";
+        }
+        if (streamRead && matchesZipReceiverType(receiverType, ZIP_STREAM_RECEIVER_TYPES)) {
+            return simple + ".getNextEntry";
+        }
+        return null;
+    }
+
+    /** 接收者声明类型是否落在压缩包 API 集合（FQN 直配或简单名等值——import 表解析失败时形态）。 */
+    private static boolean matchesZipReceiverType(String type, Set<String> fqnSet) {
+        if (type == null || type.isEmpty()) {
+            return false;
+        }
+        String simple = simpleTypeName(type);
+        for (String fqn : fqnSet) {
+            if (type.equals(fqn) || fqn.endsWith("." + simple)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** 完整局部类型表（形参 + 方法体内全部声明，含 while/try 等 visitStatement 不到达形态）。 */
+    private static Map<String, String> buildLocalTypeTable(MethodDeclaration md, Map<String, String> importMap) {
+        Map<String, String> types = new HashMap<>();
+        for (Parameter p : md.getParameters()) {
+            types.put(p.getNameAsString(), resolveType(p.getType().asString(), importMap));
+        }
+        if (md.getBody().isPresent()) {
+            for (VariableDeclarationExpr vde : md.getBody().get().findAll(VariableDeclarationExpr.class)) {
+                String type = resolveType(vde.getElementType().asString(), importMap);
+                for (VariableDeclarator vd : vde.getVariables()) {
+                    types.put(vd.getNameAsString(), type);
+                }
+            }
+        }
+        return types;
+    }
+
+    /** 读取调用的接收者声明类型简单名（未知返回 null）。 */
+    private static String receiverDeclaredType(MethodCallExpr mce, Map<String, String> localTypes) {
+        String receiverVar = resolveReceiverName(mce.getScope().orElse(null));
+        if (receiverVar == null) {
+            return null;
+        }
+        String type = localTypes.get(receiverVar);
+        return type == null || type.isEmpty() ? null : simpleTypeName(type);
+    }
+
+    /** 类型文本（FQN 或简名）→ 简单名。 */
+    private static String simpleTypeName(String type) {
+        int dot = type.lastIndexOf('.');
+        return dot >= 0 ? type.substring(dot + 1) : type;
+    }
+
+    /**
+     * 读取调用的赋值目标变量名：`String n = entry.getName()`（声明初始化）与
+     * `e = zis.getNextEntry()`（赋值，含 while 条件内括号包裹形态）；其它上下文返回 null。
+     */
+    private static String assignedVariableName(MethodCallExpr mce) {
+        Node parent = mce.getParentNode().orElse(null);
+        int hops = 0;
+        while (parent != null && hops < 3) {
+            if (parent instanceof VariableDeclarator) {
+                return ((VariableDeclarator) parent).getNameAsString();
+            }
+            if (parent instanceof AssignExpr) {
+                AssignExpr assign = (AssignExpr) parent;
+                return assign.getTarget().isNameExpr()
+                        ? assign.getTarget().asNameExpr().getNameAsString()
+                        : null;
+            }
+            // 只穿透括号/强制转型包裹层（`while ((e = call()) != null)` 的 e 在 AssignExpr 上）
+            if (parent instanceof EnclosedExpr || parent instanceof CastExpr) {
+                parent = parent.getParentNode().orElse(null);
+                hops++;
+                continue;
+            }
+            return null;
+        }
+        return null;
+    }
+
+    /** 注解简单名（去包前缀；带实参的注解取名字部分）。 */
+    private static String annotationSimpleName(AnnotationExpr ann) {
+        String name = ann.getNameAsString();
+        int dot = name.lastIndexOf('.');
+        return dot >= 0 ? name.substring(dot + 1) : name;
     }
 
     /**

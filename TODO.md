@@ -11,6 +11,25 @@
 
 来源：Java 引擎剩余缺口开发方案（S1–S7）及 Security Agent 阶段 5.3 收尾。
 
+### TODO-249 [~] SAST 同任务重复链路——引擎源头无损折叠（治本，零漏报增量）（2026-12-09 立题并完成开发；待真实环境影子对拍后切 on）
+- 负责人：本轮开发（ZCode 会话）；分支：`monthly/2026.12`（代码在工作区，**未提交、未部署**）
+- 背景：双规则组重复落库的三层治标（台账宽松签名兜底 / 兄弟链展示去重 / 报告快照折叠）收口后登记的治本方向。实证案例 16652 是**跨通道**的：同一任务里 CPG 污点通道（`SastRuleNeo4jEngine`，file=类名，`DEFAULT-{id}`）与附加检测器行级通道（`ScanPipelineWorker.persistArtifactDetectorFindings`，file=路径+行，`java-ssrf` 等）对同一个 sink 各落一行，`type` 相同，在详情「多路径」子表里重复出现（`chainCount = N+1`），并对同一 sink 各进一次 AI 审计。改的是落库语义，按项目惯例先出方案评审：`AICodeaudit/docs/sast-sink-rule-group-dedup-dev-design.md`（v2「无损折叠」稿取代 v1「首个命中占位」稿——v1 的首个命中可能是弱行，会压掉后来的强行，造成漏报）。
+- 约束与做法：两条硬约束——① 不显示重复的链路；② 漏报零增量。做法是「只在可证明不丢信息时折叠」：候选行 X 与保留行 Y **同 sink（类型+类+行）、同链（或 X 自身没有链信息）、且 X 的判定与置信度都不高于 Y** 才折叠，其余照旧落行；同一条链的多条命中保留最强的一条（判定 > 置信度 > 严重度 > ruleId），与遍历顺序无关，保留行严重度取等价类最高（不降级）。
+- 内容（按指示一次性做完，评审稿的 A 期 + B 期）：
+  - 新增 `SastSinkDedupGate`：身份键、折叠条件、两阶段选择、三种模式（`scan.sast.sink-dedup-mode = off | shadow | on`，默认 `shadow`）、计数与结构化日志（`[SAST-SINK-DEDUP]`）。
+  - 接入全部 9 个通道：CPG 污点通道（预评估 → 选择 → 落库，产出保留索引）、附加检测器通道（跨通道折叠 + 类身份歧义守卫）、JAVA_DEEP / GO_DEEP / PYTHON / NODE / PHP / CPP / CSHARP 七个 worker 通道。
+  - **折叠在落库阶段才算执行**：被折叠的行只有在保留行确实落成了漏洞行之后才丢弃；保留行落库失败或落库循环在它之前中止时，被折叠行照常各自落库；交给下游的保留索引只收录落库成功的行。
+  - `off` 与接入前逐行一致；未装配闸门等价于 `off`；失败语义（失败点之前的行照常落、异常照旧抛出、其后的行不再处理）与接入前一致。
+  - 被折叠行不落漏洞行 / 证据行 / 链，只有日志与计数（「是否留规则痕迹」的开放问题未收到答复，按方案默认处理）。
+- 验证：
+  - 单测（JDK 8）新增 127 例全绿：`SastSinkDedupGateTest` 37、`SastSinkDedupGateWiringTest` 3（Spring 装配，不依赖数据库）、`SastRuleNeo4jEngineSinkDedupTest` 10、`ScanPipelineWorkerArtifactDedupTest` 17、`WorkerChannelSinkDedupTest` 60（同一组场景 × 7 个 worker 通道）。
+  - 模块回归（JDK 8，离线）：backend-common 118 通过；backend-scan-orch 1694 通过（0 失败，19 个跳过为既有）；backend 4234 个用例 0 断言失败、2 个报错——`CodeAuditBackendApplicationTests.contextLoads` 与 `TestDataFlowNeo4j`，都是完整 `@SpringBootTest`，卡在连不上 MySQL（项目 MySQL 容器未把 3306 映射到宿主机），环境依赖、与本改动无关（未做去掉本改动的对照跑）；121 个跳过为既有。
+  - 三层治标代码零改动。
+  - **未做**：真实环境影子对拍（方案 §5）——需要重建并重启共享后端容器，待确认后进行。
+  - 观察项：`NodeHttp202Test`（真起 worker HTTP 服务连 127.0.0.1:18091）在一轮全量回归里偶发「Connection refused」，其余各轮通过；与本次改动无关。
+- 下一步：① 确认后重建后端容器，以 `shadow` 重扫 16652 所在项目与至少一个大项目，看 `[SAST-SINK-DEDUP][shadow]` 日志——16652 型 finding 应出现 `fold:cross-channel`，并统计 `kept:chain-differs` / `kept:stronger` 占比；② 对拍通过后切 `scan.sast.sink-dedup-mode=on`；③ 提交代码与本条台账。
+- 提交：待提交。
+
 ### TODO-248 [x] 漏洞详情「查看模型原答案」死按钮整改——审计全文缺失时禁用并说明恢复途径（2026-12-04 立题并完成）
 - 负责人：本轮开发（ZCode 会话）；分支：`monthly/2026.12`
 - 背景：用户报漏洞审计页（项目 72 · 任务 #361 · AVUL-SAST-00016623）「查看模型原答案」点了没反应。根因：分页列表行已剥离 `aiAuditResult` 大字段（内存整改 P2-D1），选中漏洞时前端经 `/api/defects/{id}/audit-detail` 按需补齐，该拉取失败被 `DefectAudit.tsx` 的 `catch(() => {})` 静默吞掉后 `rawText` 为空——`AiConclusionCard` 里该按钮 onClick 只做 `setRawOpen(true)`，而原文区渲染条件是 `rawOpen && model.rawText`，点击后无任何渲染反馈，成为无反馈死按钮（底部「原文」按钮有 `model.rawText &&` 守卫，唯独需人工复核块里这个按钮没有）。
@@ -2394,7 +2413,7 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
   - [x] 批任务重启续跑（`ai.audit.batch-resume-on-startup` 默认关）：`AiAuditBatchJobStartupRecovery` 未取消的孤儿批次以 skipAudited=true 自动转续跑（resumedToJobId 留痕；失败回落标 failed）；
   - [x] SSE 去自旋：`subscribeProgress` 的 1.5s `Thread.sleep` 轮询改「终态闭锁（onDone/onError delegate 即时释放）+ 10s 兜底查库」；
   - [x] 派发分片（`ai.audit.dispatch-chunk-size:64`）：`auditBatch` 千级 target 不再一次性驻留千级 future，分片构建-join-下一片（defectIndex 全批单调、semaphore 语义不变）。
-- 偏差说明：①跨 run 断点续跑的编排器触发点未接线（机制+种子重建已就绪并有测试，接线到 FULL_ONCE 重试流需集成测试保护，后续项）；②异步退避（退避期释放 AIMD 许可）未做——需同步调用链异步化重构，风险不成比例，维持现状（已有 InterruptedException 处理）。
+- 偏差说明：①跨 run 断点续跑的编排器触发点未接线（机制+种子重建已就绪并有测试，接线到 FULL_ONCE 重试流需集成测试保护，后续项）→ **2026-12-16 已接线**（触发点下沉到运行时 `NativeAgentRuntime.runViaAgentGraph`，编排器零改动）：就地恢复未触发且失败分类为 PROVIDER_FATAL/UNKNOWN_FATAL（排除鉴权/计费/模型不存在类确定性失败、墙钟超时、上下文溢出、超时半截答案）时，从本 run 对话留痕重建种子（`rebuildSeedMessages` 指定 runId 重载）重开一次——**同 runId 续写**（不改设计稿的 `-r2` 后缀：前端时间线按 runId 跟随、轮号经 `AgentGraphRunner.turnOffset` 接着失败段往下编）、整 run 至多恢复一次（就地或续跑）、只拿剩余墙钟、失败段 token 并入记账；`AuditRunResume` 负责可续判定与悬空工具组修剪。同批接通审计 PI 路径的跨轮会话记忆（`ai.audit.agent-history-seed-enabled`，S9 Phase B 会话桥：后续轮以会话历史为种子、剔除刚落库的当前轮副本、破链快速失败）；②异步退避（退避期释放 AIMD 许可）未做——需同步调用链异步化重构，风险不成比例，维持现状（已有 InterruptedException 处理）。
 - 验收：`FailureClassificationW3Test` 8 例全绿 + 既有 `ForcedReviewReasonDetailTest`/`HitDefectAuditStreamTimeoutKindTest`/`AiAuditBatchJobServiceCreateTest`/`AgentConversationLogService*` 全绿。
 - 依赖：166/167。
 
@@ -2566,6 +2585,7 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
 ## 提交记录
 
 | 日期 | 提交号 | 任务编号 | 本次完成内容 | 验证结果 | 下一步 |
+| 2026-12-09 | 待提交 | TODO-249 | SAST 同任务重复链路无损折叠：新增 `SastSinkDedupGate`，接入 9 个通道（CPG 污点 / 附加检测器跨通道 / 7 个 worker），默认 `shadow`；被折叠行只在保留行确实落库后才丢弃 | 新增单测 127 例全绿；backend-common 118、backend-scan-orch 1694 通过；backend 4234 例 0 失败、2 个报错为连不上 MySQL 的完整上下文测试（环境依赖） | 待真实环境影子对拍后切 on；未提交 |
 | 2026-12-04 | bac67562（代码）+ 本提交（台账补记） | TODO-248 | 「查看模型原答案」死按钮整改：审计全文（aiAuditResult）缺失时按钮禁用 + Tooltip 说明恢复途径（重选漏洞/刷新重试拉取）；fullTextMissing 提示文案改准；回归测试 2 例 | 前端 vitest 65 文件 604 条全绿（含新增 2 例）、eslint 无新增；浏览器实测三路径（正常展开 19KB 原文 / 故障注入禁用+提示 / 恢复重试可用） | 残留登记：audit-detail 拉取失败仍被静默吞掉、无失败感知与显式重试入口，卡片侧已可见缺失；需要时另立小项 |
 | 2026-12-03 | 本提交（代码与台账同一次提交，分支 `monthly/2026.11`，未推送） | TODO-233~241 | 整批收口：233 Word 报告导出端到端验收收口 [x]；234 代码仓库下线提交并在本地环境核对（数据与磁盘清理待确认）[~]；235 生命周期闭环 [x]（对比接口 D1 登录态复测 `regressed`）；236 安装程序发布改造提交、CI npm audit 门禁转绿（rc 标签干跑 / Linux 宿主 / 版本号待确认）[~]；237 速赢 11 项 [x]；238 台账补记 [x]；240 v2 收口 [x]；241 运维整改代码随批提交 [x]；同批带入：字节码调用图断链修复、架构边界规则重新冻结、后端全量清零、队列抽屉主按钮与通报状态显示口径修正、前端依赖安全修复；新立 TODO-242～247 | 后端全量 5895 条 0 失败 0 错误（另跳过 131 条）；前端 tsc 19 条既有（逐条同前）/ vitest 56 文件 539 条全绿 / eslint 221 基线不变 / build 通过；`npm audit --omit=dev --audit-level=high` 退出码 0 | 待用户确认：234 数据与磁盘清理、236 版本号与 rc 标签推送、Linux 宿主验证；推送与 PR 另行指示；跟进 TODO-242～247 |
 | 2026-11-02 | 7abc3602（修复）+ 本提交（台账） | TODO-071/161/125/153 | 真机验收窗口第二批：**TODO-071 收口 [x]**（INV-4 预演三项目三引擎达成：91/PHP 批次 job84 51 观察 missing=0 完美子集，115/116 前批证据）；**TODO-161 收口 [x]**（STRUCTURED 六源试点：项目 91 plan3 COMPLETED、SAST 51/51 mandatory 全 AUDITED=INV-1 100%、SAST+ENTRYPOINT 两源=INV-2 ✓、成本 639,925in/138,860out/43.5min）；**TODO-125 端到端挖出生产缺陷并修复**（AST-instruction 生成器从不记录调用点行号——源码项目 CALLS 边 rel.line 恒空，7abc3602 四类边+分派目标边补 recordCallSite + 免扫描包锁定用例）；新缺口登记：调用图缓存指纹不含分析器版本（升级后存量图永不重建）；TODO-153 运行面勘误（job80 实为正常完成；误杀 81 教训入档） | 批次 84 success 51/51 零失败；SHADOW 91 missing=0；plan3 INV-1/INV-2 达标；修复用例 3/3 + 邻接回归 5/5 绿 | ①125 E2E 复验（驱逐 68 图+重扫）待部署窗口（job85 在跑，不再杀批）；②STRUCTURED env 回退决策；③缓存指纹加分析器版本另立小项；④ENFORCE 演练押后 |

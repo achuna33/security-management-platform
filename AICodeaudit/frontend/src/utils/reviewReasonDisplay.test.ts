@@ -66,3 +66,24 @@ describe('splitReasonSegments', () => {
     expect(splitReasonSegments('缺少 PoC，方法 validateFile').every((s) => !s.isCode)).toBe(true);
   });
 });
+
+describe('2026-12 暂停续跑：预算熔断分桶', () => {
+  it('AI_BUDGET_EXCEEDED 原文/桶码都归 infra 桶（不落证据缺失兜底）', async () => {
+    const { reviewBucketOf } = await import('./reviewReason');
+    expect(reviewBucketOf('AI_BUDGET_EXCEEDED')).toBe('infra');
+    expect(reviewBucketOf('批次 token 预算耗尽，本轮未审计（AI_BUDGET_EXCEEDED）')).toBe('infra');
+    expect(reviewBucketOf('BUDGET_EXCEEDED')).toBe('infra');
+  });
+
+  it('桶码已映射为中文解释（不再裸显内部码）', async () => {
+    const display = describeReviewReason('BUDGET_EXCEEDED');
+    expect(plain(display!)).toBe('批次 token 预算熔断（未审计，可续跑）');
+    expect(display?.bucketLabel).toBe('审计失败');
+  });
+
+  it('既有桶不受影响（证据缺口仍归证据缺失）', async () => {
+    const { reviewBucketOf } = await import('./reviewReason');
+    expect(reviewBucketOf('证据不完整')).toBe('evidence');
+    expect(reviewBucketOf('EVIDENCE_GAP')).toBe('evidence');
+  });
+});

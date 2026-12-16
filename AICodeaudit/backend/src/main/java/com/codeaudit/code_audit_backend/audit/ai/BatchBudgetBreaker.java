@@ -14,8 +14,12 @@ import java.util.concurrent.atomic.AtomicLong;
 public final class BatchBudgetBreaker {
 
     public static final String TRIP_CODE = "AI_BUDGET_EXCEEDED";
+    /**
+     * 2026-12 暂停续跑改版：未审目标落 paused 挂起（非终态、不进复核台账、批次可续跑）；
+     * 仅在放弃续跑/取消时才转人工复核（BUDGET_EXCEEDED 桶）。
+     */
     public static final String TRIP_MESSAGE =
-            "批次 token 预算耗尽，本轮未审计的缺陷已转人工复核（费用熔断）";
+            "批次 token 预算耗尽，本轮未审计的缺陷已挂起待续跑（费用熔断）";
 
     private final long maxTotalTokens;
     private final AtomicLong used = new AtomicLong();
@@ -50,5 +54,24 @@ public final class BatchBudgetBreaker {
 
     public long maxTokens() {
         return maxTotalTokens;
+    }
+
+    /**
+     * 按批次规模算实际预算。固定值 ≤0（熔断禁用）、每目标预算未配置（≤0）或目标数为 0 时就是固定值；
+     * 否则在「固定值 ~ 上限」之间取「每目标预算 × 目标数」。只放宽、不收紧：固定值仍是下限，
+     * 上限兜住异常制品（目标数极多时不会无限放大）。
+     */
+    public static long resolveLimit(long fixedTokens, long perTargetTokens, int targets, long ceilingTokens) {
+        if (fixedTokens <= 0 || perTargetTokens <= 0 || targets <= 0) {
+            return fixedTokens;
+        }
+        long scaled;
+        try {
+            scaled = Math.multiplyExact(perTargetTokens, (long) targets);
+        } catch (ArithmeticException overflow) {
+            scaled = Long.MAX_VALUE;
+        }
+        long ceiling = Math.max(ceilingTokens, fixedTokens);
+        return Math.max(fixedTokens, Math.min(ceiling, scaled));
     }
 }

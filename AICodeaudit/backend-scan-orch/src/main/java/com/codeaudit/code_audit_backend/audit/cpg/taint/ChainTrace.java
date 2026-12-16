@@ -20,8 +20,10 @@ public final class ChainTrace {
     private boolean sinkConfirmed;
     private boolean entryAssumed;
     private String sourceKind;
-    /** TODO-138：链首 Web 输入源细档类别（SourceType 名称）。 */
+    /** TODO-138：链首 Web 源细档类别（SourceType 名称）。 */
     private java.util.List<String> sourceCategories = java.util.Collections.emptyList();
+    /** 全链源 API 证据并集（逐跳累计，见 addSourceApiEvidence）。 */
+    private java.util.Set<String> sourceApiEvidence = java.util.Collections.emptySet();
     private FindingVerdict verdict = FindingVerdict.INCONCLUSIVE;
     /** Phase A：逐跳绑定失败原因（去重，按发生顺序）。 */
     private final java.util.List<String> bindingCauses = new java.util.ArrayList<String>();
@@ -136,6 +138,25 @@ public final class ChainTrace {
         this.sourceCategories = sourceCategories == null
                 ? java.util.Collections.<String>emptyList()
                 : java.util.Collections.unmodifiableList(new java.util.ArrayList<String>(sourceCategories));
+    }
+
+    /**
+     * 全链源 API 证据并集（@RequestParam / getHeader / ZipEntry.getName …，逐跳累计）：
+     * sourceRequired 规则（如 Zip Slip）落库前按规则 sourcePattern 匹配——
+     * 规则声明的源语义（sourcePattern）在链上没有任何源 API 命中时不落漏洞行。
+     */
+    public java.util.Set<String> getSourceApiEvidence() {
+        return sourceApiEvidence;
+    }
+
+    public void addSourceApiEvidence(java.util.Set<String> hopEvidence) {
+        if (hopEvidence == null || hopEvidence.isEmpty()) {
+            return;
+        }
+        if (sourceApiEvidence.isEmpty()) {
+            sourceApiEvidence = new java.util.LinkedHashSet<String>();
+        }
+        sourceApiEvidence.addAll(hopEvidence);
     }
 
     public FindingVerdict getVerdict() {

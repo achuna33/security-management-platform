@@ -11,6 +11,7 @@ import org.mockito.ArgumentCaptor;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import java.util.Arrays;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -123,5 +124,125 @@ class AgentConversationLogServiceTest {
     void nullMessageOrRepositoryIsSafeNoOp() {
         service.logMessage("run", 7L, 9L, "sess", 1, null, null, null);
         verify(repository, never()).save(any());
+    }
+
+    // ── W3/TODO-168：断点续跑种子重建 ──
+
+    private static AgentConversationLogEntity row(long id, String runId, int turn, String role, String content) {
+        AgentConversationLogEntity entity = new AgentConversationLogEntity();
+        entity.setId(Long.valueOf(id));
+        entity.setRunId(runId);
+        entity.setDefectId(9L);
+        entity.setTurnNumber(Integer.valueOf(turn));
+        entity.setRole(role);
+        entity.setContent(content);
+        return entity;
+    }
+
+    /** 一次失败 run 的留痕：开场 → 工具组 → 就地恢复指令 → 工具组（末轮失败无消息）。 */
+    private List<AgentConversationLogEntity> failedRunRows() {
+        return Arrays.asList(
+                row(1, "run-A", 0, "user", "首轮审计 prompt"),
+                row(2, "run-A", 1, "assistant", ""),
+                row(3, "run-A", 1, "tool", "code-1"),
+                row(4, "run-A", 2, "user", "上一轮模型调用失败（HTTP 502）…"),
+                row(5, "run-A", 2, "assistant", ""),
+                row(6, "run-A", 2, "tool", "code-2"));
+    }
+
+    @Test
+    void rebuildSeedMessages_按指定runId取留痕_还原toolCalls与工具回执() {
+        List<AgentConversationLogEntity> rows = failedRunRows();
+        AgentConversationLogEntity assistant = rows.get(4);
+        assistant.setToolArgs("[{\"id\":\"c2\",\"name\":\"supplement_methods\",\"arguments\":\"{\\\"methods\\\":[\\\"a.B.c\\\"]}\"}]");
+        AgentConversationLogEntity tool = rows.get(5);
+        tool.setToolCallId("c2");
+        tool.setToolName("supplement_methods");
+        when(repository.findByDefectIdAndRunIdOrderByTurnNumberAscIdAsc(9L, "run-A")).thenReturn(rows);
+
+        List<AuditLlmMessage> seeds = service.rebuildSeedMessages(9L, "run-A", 60);
+
+        assertEquals(6, seeds.size());
+        assertEquals(Arrays.asList("user", "assistant", "tool", "user", "assistant", "tool"),
+                Arrays.asList(seeds.get(0).getRole(), seeds.get(1).getRole(), seeds.get(2).getRole(),
+                        seeds.get(3).getRole(), seeds.get(4).getRole(), seeds.get(5).getRole()));
+        assertTrue(seeds.get(4).hasToolCalls(), "assistant 的 toolArgs 反序列化回 toolCalls——tool 消息不悬空");
+        assertEquals(1, seeds.get(4).getToolCalls().size());
+        assertEquals("c2", seeds.get(4).getToolCalls().get(0).getId());
+        assertEquals("supplement_methods", seeds.get(4).getToolCalls().get(0).getName());
+        assertEquals("{\"methods\":[\"a.B.c\"]}", seeds.get(4).getToolCalls().get(0).getArguments());
+        assertEquals("c2", seeds.get(5).getToolCallId());
+        assertEquals("supplement_methods", seeds.get(5).getName());
+        assertEquals("code-2", seeds.get(5).getContent());
+        verify(repository, never()).findTopByDefectIdOrderByIdDesc(any());
+    }
+
+    @Test
+    void rebuildSeedMessages_尾部截断不得从tool或assistant起_回退到user边界() {
+        when(repository.findByDefectIdAndRunIdOrderByTurnNumberAscIdAsc(9L, "run-A"))
+                .thenReturn(failedRunRows());
+
+        // 上限 2：尾部 [assistant, tool] 都不是 user/system → 起点回退到第 2 轮的 user 指令
+        List<AuditLlmMessage> two = service.rebuildSeedMessages(9L, "run-A", 2);
+        assertEquals(3, two.size());
+        assertEquals("上一轮模型调用失败（HTTP 502）…", two.get(0).getContent());
+
+        // 上限 1：同样回退到最近的 user 边界，而不是留下悬空 tool
+        List<AuditLlmMessage> one = service.rebuildSeedMessages(9L, "run-A", 1);
+        assertEquals(3, one.size());
+        assertEquals("tool", one.get(2).getRole());
+
+        // 上限 3：起点正好落在 user 上
+        assertEquals(3, service.rebuildSeedMessages(9L, "run-A", 3).size());
+
+        // 上限 4：起点落在 tool 上，一路回退到留痕开头——等于全量回放（体积由调用方的上下文治理兜底）
+        assertEquals(6, service.rebuildSeedMessages(9L, "run-A", 4).size());
+        assertEquals(6, service.rebuildSeedMessages(9L, "run-A", 60).size());
+    }
+
+    @Test
+    void rebuildSeedMessages_两参重载_取最新消息所在run并委托指定runId版() {
+        AgentConversationLogEntity latest = new AgentConversationLogEntity();
+        latest.setRunId("run-B");
+        when(repository.findTopByDefectIdOrderByIdDesc(9L)).thenReturn(latest);
+        when(repository.findByDefectIdAndRunIdOrderByTurnNumberAscIdAsc(9L, "run-B"))
+                .thenReturn(Arrays.asList(row(7, "run-B", 0, "user", "prompt")));
+
+        List<AuditLlmMessage> seeds = service.rebuildSeedMessages(9L, 60);
+
+        assertEquals(1, seeds.size());
+        assertEquals("prompt", seeds.get(0).getContent());
+        verify(repository).findByDefectIdAndRunIdOrderByTurnNumberAscIdAsc(9L, "run-B");
+    }
+
+    @Test
+    void rebuildSeedMessages_无可用留痕_返回空列表() {
+        // 最新消息是 v1 存量（run_id 为 null）
+        when(repository.findTopByDefectIdOrderByIdDesc(9L)).thenReturn(new AgentConversationLogEntity());
+        assertTrue(service.rebuildSeedMessages(9L, 60).isEmpty());
+        when(repository.findTopByDefectIdOrderByIdDesc(9L)).thenReturn(null);
+        assertTrue(service.rebuildSeedMessages(9L, 60).isEmpty());
+
+        assertTrue(service.rebuildSeedMessages(null, "run-A", 60).isEmpty());
+        assertTrue(service.rebuildSeedMessages(9L, " ", 60).isEmpty());
+        assertTrue(service.rebuildSeedMessages(9L, null, 60).isEmpty());
+        verify(repository, never()).findByDefectIdAndRunIdOrderByTurnNumberAscIdAsc(any(), any());
+
+        when(repository.findByDefectIdAndRunIdOrderByTurnNumberAscIdAsc(9L, "run-empty"))
+                .thenReturn(java.util.Collections.<AgentConversationLogEntity>emptyList());
+        assertTrue(service.rebuildSeedMessages(9L, "run-empty", 60).isEmpty());
+    }
+
+    @Test
+    void rebuildSeedMessages_坏toolArgs_按无工具调用的assistant降级() {
+        AgentConversationLogEntity broken = row(2, "run-A", 1, "assistant", "");
+        broken.setToolArgs("not-json");
+        when(repository.findByDefectIdAndRunIdOrderByTurnNumberAscIdAsc(9L, "run-A"))
+                .thenReturn(Arrays.asList(row(1, "run-A", 0, "user", "prompt"), broken));
+
+        List<AuditLlmMessage> seeds = service.rebuildSeedMessages(9L, "run-A", 60);
+
+        assertEquals(2, seeds.size());
+        assertFalse(seeds.get(1).hasToolCalls());
     }
 }

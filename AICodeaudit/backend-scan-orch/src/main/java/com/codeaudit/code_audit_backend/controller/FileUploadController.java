@@ -59,6 +59,7 @@ import com.codeaudit.code_audit_backend.dto.ProjectDTO;
 import com.codeaudit.code_audit_backend.entity.FileInfo;
 import com.codeaudit.code_audit_backend.model.ProjectConfig;
 import com.codeaudit.code_audit_backend.service.ClassDecompileCacheService;
+import com.codeaudit.code_audit_backend.service.ArtifactIngestService;
 import com.codeaudit.code_audit_backend.service.FileInfoService;
 import com.codeaudit.code_audit_backend.service.ProjectConfigService;
 import com.codeaudit.code_audit_backend.service.ProjectService;
@@ -71,6 +72,7 @@ import com.codeaudit.code_audit_backend.utils.SourceTextDecoder;
 import com.codeaudit.code_audit_backend.utils.UploadPathSecurity;
 import com.codeaudit.code_audit_backend.utils.archive.ArchiveClassContext;
 import com.codeaudit.code_audit_backend.utils.archive.ArchiveEntryUtils;
+import com.codeaudit.code_audit_backend.utils.archive.ArchiveFormat;
 import com.codeaudit.code_audit_backend.utils.archive.ArchiveReadHandle;
 import com.codeaudit.code_audit_backend.utils.archive.ArchiveResolver;
 import com.codeaudit.code_audit_backend.utils.archive.ArchiveTypeUtil;
@@ -111,6 +113,8 @@ public class FileUploadController {
     @Value("${uploadFilePath:${user.dir}/uploads/}")
     private String uploadFilePath;
 
+    private final ArtifactIngestService artifactIngestService;
+
     @Autowired
     public FileUploadController(FileInfoService fileInfoService,
             ProjectConfigService projectConfigService,
@@ -120,7 +124,8 @@ public class FileUploadController {
             com.codeaudit.code_audit_backend.service.ArtifactClassIndexService artifactClassIndexService,
             ArtifactStore artifactStore,
             GoDeepWorkerClient goDeepWorkerClient,
-            UploadPathHealingService uploadPathHealingService) {
+            UploadPathHealingService uploadPathHealingService,
+            ArtifactIngestService artifactIngestService) {
         this.fileInfoService = fileInfoService;
         this.projectConfigService = projectConfigService;
         this.projectConfigRepository = projectConfigRepository;
@@ -130,149 +135,56 @@ public class FileUploadController {
         this.artifactStore = artifactStore;
         this.goDeepWorkerClient = goDeepWorkerClient;
         this.uploadPathHealingService = uploadPathHealingService;
+        this.artifactIngestService = artifactIngestService;
     }
 
     @PostMapping("/upload")
     public ResponseEntity<?> uploadFile(@RequestParam("file") MultipartFile file,
             @RequestParam(value = "projectId", required = false) Long projectId,
             @RequestParam(value = "expectedSha256", required = false) String expectedSha256) {
-        Path filePath = null;
         try {
             log.info("开始上传文件: {} size={} projectId={}", file.getOriginalFilename(), file.getSize(), projectId);
-
-            Path uploadDirPath = Paths.get(uploadFilePath);
-            if (!Files.exists(uploadDirPath)) {
-                Files.createDirectories(uploadDirPath);
-            }
-
             String originalFilename = file.getOriginalFilename();
-            String fileExtension = originalFilename != null
-                    ? (originalFilename.lastIndexOf(".") != -1
-                            ? originalFilename.substring(originalFilename.lastIndexOf("."))
-                            : ".jar")
-                    : ".jar";
-            String uniqueFilename = UUID.randomUUID().toString() + fileExtension;
-            filePath = Paths.get(uploadFilePath, uniqueFilename);
 
-            MessageDigest digest = FileContentHashUtil.newDigest();
-            long totalBytesRead = 0;
-            // M0：上传制品写入经 ArtifactStore 抽象（当前为本地实现，路径布局与原逻辑一致；
-            // M1 拆 scan-orchestrator 时切换 S3/MinIO 实现，本处代码不变）
-            try (InputStream inputStream = file.getInputStream();
-                    OutputStream outputStream = artifactStore.openOutputStream(uniqueFilename)) {
-                byte[] buffer = new byte[8192];
-                int bytesRead;
-                while ((bytesRead = inputStream.read(buffer)) != -1) {
-                    outputStream.write(buffer, 0, bytesRead);
-                    FileContentHashUtil.updateDigest(digest, buffer, 0, bytesRead);
-                    totalBytesRead += bytesRead;
-                }
-            }
-
-            String contentSha256 = FileContentHashUtil.toHex(digest.digest());
-            if (file.getSize() >= 0 && totalBytesRead != file.getSize()) {
-                deleteUploadedFileQuietly(uniqueFilename);
-                return integrityError("上传流大小与声明不一致（期望 "
-                        + file.getSize() + " 字节，实际写入 " + totalBytesRead + " 字节），请重试");
-            }
-            if (StringUtils.hasText(expectedSha256)
-                    && !FileContentHashUtil.matches(expectedSha256, contentSha256)) {
-                deleteUploadedFileQuietly(uniqueFilename);
-                return integrityError("客户端 SHA-256 与服务端计算结果不一致，文件可能在传输中损坏，请重试");
-            }
-
-            uploadArtifactIntegrityService.assertIntact(filePath,
-                    buildProbeFileInfo(contentSha256, totalBytesRead));
-
-            FileInfo fileInfo = buildFileInfoRecord(projectId, originalFilename, file.getContentType(),
-                    filePath, uniqueFilename, totalBytesRead, contentSha256);
-            fileInfoService.saveFileInfo(fileInfo);
+            // 白名单/魔数校验/非 zip 容器归一化/FileInfo 落库统一走 ArtifactIngestService
+            // （本地上传与 URL 直链导入共用同一套防护，逻辑不双写）
+            ArtifactIngestService.IngestResult ingested = artifactIngestService.ingest(
+                    file.getInputStream(), originalFilename, projectId, expectedSha256, file.getSize());
 
             Map<String, Object> response = new HashMap<>();
-            response.put("filename", uniqueFilename);
-            response.put("originalFilename", originalFilename);
-            response.put("filePath", filePath.toString());
-            response.put("size", totalBytesRead);
-            response.put("contentSha256", contentSha256);
-            response.put("fileUuid", fileInfo.getFileUuid());
+            response.put("filename", ingested.getFilename());
+            response.put("originalFilename", ingested.getOriginalFilename());
+            response.put("filePath", ingested.getFilePath().toString());
+            response.put("size", ingested.getSize());
+            response.put("contentSha256", ingested.getContentSha256());
+            response.put("fileUuid", ingested.getFileUuid());
             response.put("projectId", projectId);
-            log.info("文件上传完成: uuid={} sha256={} size={}", fileInfo.getFileUuid(), contentSha256, totalBytesRead);
-            LogUtils.logFileUpload(log, LogUtils.resolveUsername(), originalFilename, totalBytesRead, projectId, null);
-            LogUtils.logAudit("FILE_UPLOAD", "file=" + originalFilename + " uuid=" + fileInfo.getFileUuid()
-                    + " projectId=" + projectId + " size=" + totalBytesRead);
+            log.info("文件上传完成: uuid={} sha256={} size={}",
+                    ingested.getFileUuid(), ingested.getContentSha256(), ingested.getSize());
+            LogUtils.logFileUpload(log, LogUtils.resolveUsername(), originalFilename,
+                    ingested.getSize(), projectId, null);
+            LogUtils.logAudit("FILE_UPLOAD", "file=" + originalFilename + " uuid=" + ingested.getFileUuid()
+                    + " projectId=" + projectId + " size=" + ingested.getSize());
             return ResponseEntity.ok(response);
-        } catch (AppException e) {
-            deleteUploadedFileQuietly(buildUploadKey(filePath));
-            throw e;
+        } catch (ArtifactIngestService.IntegrityMismatchException e) {
+            return integrityError(e.getMessage());
+        } catch (ArtifactIngestService.FormatMismatchException
+                | ArtifactIngestService.NormalizeFailedException e) {
+            return ResponseEntity.badRequest().body(errorBody(ErrorCode.BAD_REQUEST, e.getMessage()));
+        } catch (IllegalArgumentException e) {
+            throw new AppException(ErrorCode.BAD_REQUEST, e.getMessage(), null);
         } catch (IOException e) {
-            deleteUploadedFileQuietly(buildUploadKey(filePath));
             log.error("文件上传失败: {}", e.getMessage(), e);
             throw new AppException(ErrorCode.UPLOAD_FAILED, e.getMessage(), null, e);
         } catch (Exception e) {
-            deleteUploadedFileQuietly(buildUploadKey(filePath));
             log.error("文件上传异常: {}", e.getMessage(), e);
             throw new AppException(ErrorCode.UPLOAD_FAILED, e.getMessage(), null, e);
         }
     }
 
-    private FileInfo buildFileInfoRecord(Long projectId, String originalFilename, String contentType,
-            Path filePath, String uniqueFilename, long totalBytesRead, String contentSha256) {
-        String fileUuid = uniqueFilename.substring(0, uniqueFilename.lastIndexOf('.'));
-        FileInfo fileInfo;
-        if (projectId != null) {
-            Optional<FileInfo> existingFileInfo = fileInfoService.getFileInfoByProjectId(projectId);
-            if (existingFileInfo.isPresent()) {
-                fileInfo = existingFileInfo.get();
-                if (StringUtils.hasText(fileInfo.getFilePath())
-                        && !Paths.get(fileInfo.getFilePath()).equals(filePath)) {
-                    log.debug("保留历史上传制品供增量基线使用: {}", fileInfo.getFilePath());
-                }
-            } else {
-                fileInfo = new FileInfo();
-                fileInfo.setProjectId(projectId);
-            }
-        } else {
-            fileInfo = new FileInfo();
-        }
-        fileInfo.setFileUuid(fileUuid);
-        fileInfo.setOriginalFilename(originalFilename);
-        fileInfo.setFileSize(totalBytesRead);
-        fileInfo.setFileType(contentType);
-        fileInfo.setFilePath(filePath.toString());
-        fileInfo.setContentSha256(contentSha256);
-        return fileInfo;
-    }
-
-    private static FileInfo buildProbeFileInfo(String contentSha256, long size) {
-        FileInfo probe = new FileInfo();
-        probe.setContentSha256(contentSha256);
-        probe.setFileSize(size);
-        return probe;
-    }
-
     private static ResponseEntity<?> integrityError(String message) {
         return ResponseEntity.badRequest()
                 .body(errorBody(ErrorCode.FILE_INTEGRITY_MISMATCH, message));
-    }
-
-    /** 上传制品键（uploads 根下平铺文件名）；与 ArtifactStore 两实现的键布局一致。 */
-    private static String buildUploadKey(Path filePath) {
-        return filePath == null || filePath.getFileName() == null
-                ? null
-                : filePath.getFileName().toString();
-    }
-
-    /**
-     * 上传失败清理：经 ArtifactStore 删除（local=本地；s3=对象存储与本地缓存双向清理）。
-     */
-    private void deleteUploadedFileQuietly(String key) {
-        if (key == null || key.isEmpty()) {
-            return;
-        }
-        try {
-            artifactStore.delete(key);
-        } catch (Exception ignored) {
-        }
     }
 
     @GetMapping("/verify")
@@ -808,7 +720,7 @@ public class FileUploadController {
             }
             SourceProjectSearchPolicy searchPolicy = projectConfigDTO != null
                     ? new SourceProjectSearchPolicy(
-                            "Git拉取".equals(projectConfigDTO.getDetectionMethod()),
+                            isSourceProjectMethod(projectConfigDTO.getDetectionMethod()),
                             Boolean.TRUE.equals(projectConfigDTO.getSdkSourceSearchEnabled()))
                     : resolveSourceProjectSearchPolicy(projectId, filename);
             boolean sourceProjectMode = sourceProject || searchPolicy.sourceProject;
@@ -1687,7 +1599,7 @@ public class FileUploadController {
         }
         if (projectConfigDTO != null) {
             return new SourceProjectSearchPolicy(
-                    "Git拉取".equals(projectConfigDTO.getDetectionMethod()),
+                    isSourceProjectMethod(projectConfigDTO.getDetectionMethod()),
                     Boolean.TRUE.equals(projectConfigDTO.getSdkSourceSearchEnabled()));
         }
 
@@ -1695,11 +1607,16 @@ public class FileUploadController {
             ProjectConfig projectConfig = projectConfigRepository.findByFileUuid(filename);
             if (projectConfig != null) {
                 return new SourceProjectSearchPolicy(
-                        "Git拉取".equals(projectConfig.getDetectionMethod()),
+                        isSourceProjectMethod(projectConfig.getDetectionMethod()),
                         Boolean.TRUE.equals(projectConfig.getSdkSourceSearchEnabled()));
             }
         }
         return new SourceProjectSearchPolicy(false, false);
+    }
+
+    /** 源码项目模式（源码包而非二进制制品）：Git 拉取与 SVN 拉取均按源码项目检索。 */
+    private static boolean isSourceProjectMethod(String detectionMethod) {
+        return "Git拉取".equals(detectionMethod) || "SVN拉取".equals(detectionMethod);
     }
 
     private static final class SourceProjectSearchPolicy {

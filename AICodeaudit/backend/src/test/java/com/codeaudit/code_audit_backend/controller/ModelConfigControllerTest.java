@@ -1,6 +1,7 @@
 package com.codeaudit.code_audit_backend.controller;
 
 import com.codeaudit.code_audit_backend.dto.ProjectConfigDTO;
+import com.codeaudit.code_audit_backend.entity.AiProviderEntry;
 import com.codeaudit.code_audit_backend.entity.EnvVariable;
 import com.codeaudit.code_audit_backend.repository.AiProviderEntryRepository;
 import com.codeaudit.code_audit_backend.repository.EnvVariableRepository;
@@ -8,17 +9,27 @@ import com.codeaudit.code_audit_backend.service.ProjectConfigService;
 import com.codeaudit.code_audit_backend.service.aiprovider.AiModelRegistryCompatService;
 import com.codeaudit.code_audit_backend.service.aiprovider.AiModelRouter;
 import com.codeaudit.code_audit_backend.service.aiprovider.AiProviderRegistryService;
+import com.codeaudit.code_audit_backend.service.aiprovider.AiPurpose;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class ModelConfigControllerTest {
@@ -26,6 +37,7 @@ class ModelConfigControllerTest {
     private ModelConfigController controller;
     private AiModelRouter router;
     private ProjectConfigService projectConfigService;
+    private AiProviderRegistryService registryService;
 
     @BeforeEach
     void setUp() {
@@ -40,13 +52,13 @@ class ModelConfigControllerTest {
         // 真实兼容层 + mock 依赖（registryActive=false）：走旧 env 读路径，验证契约不变
         router = mock(AiModelRouter.class);
         when(router.resolveQuietly(any())).thenReturn(null);
-        AiProviderRegistryService registryService = mock(AiProviderRegistryService.class);
+        registryService = mock(AiProviderRegistryService.class);
         when(registryService.hasAnyEntry()).thenReturn(false);
         AiProviderEntryRepository entryRepo = mock(AiProviderEntryRepository.class);
         AiModelRegistryCompatService compat =
                 new AiModelRegistryCompatService(router, registryService, entryRepo, envRepo);
         projectConfigService = mock(ProjectConfigService.class);
-        controller = new ModelConfigController(envRepo, compat, router, projectConfigService);
+        controller = new ModelConfigController(envRepo, compat, router, projectConfigService, registryService);
     }
 
     @Test
@@ -92,6 +104,91 @@ class ModelConfigControllerTest {
         // 无 endpoint/key 字段（脱敏）
         assertEquals(false, rows.get(0).containsKey("endpoint"));
         assertEquals(false, rows.get(0).containsKey("apiKey"));
+    }
+
+    @Test
+    void getLiveModelOptionsRejectsUnknownSlot() {
+        ResponseEntity<Map<String, Object>> response = controller.getLiveModelOptions("chat");
+        assertEquals(HttpStatus.BAD_REQUEST, response.getStatusCode());
+        assertEquals(false, response.getBody().get("success"));
+        verify(registryService, never()).listEntryModels(any());
+    }
+
+    @Test
+    void getLiveModelOptionsReportsMissingBindingWithoutCallingProvider() {
+        ResponseEntity<Map<String, Object>> response = controller.getLiveModelOptions("embedding");
+        assertEquals(HttpStatus.OK, response.getStatusCode());
+        assertEquals(false, response.getBody().get("success"));
+        assertTrue(String.valueOf(response.getBody().get("message")).contains("RAG 嵌入模型"));
+        verify(registryService, never()).listEntryModels(any());
+    }
+
+    @Test
+    void getLiveModelOptionsMapsSlotsToTheirBoundEntries() {
+        when(router.resolveQuietly(AiPurpose.AUDIT_LLM)).thenReturn(resolvedEntry(1L, "GLM"));
+        when(router.resolveQuietly(AiPurpose.RAG_LLM)).thenReturn(resolvedEntry(2L, "DeepSeek"));
+        when(router.resolveQuietly(AiPurpose.RAG_EMBEDDING)).thenReturn(resolvedEntry(3L, "Ollama"));
+        when(registryService.listEntryModels(any())).thenReturn(fetched(Collections.singletonList("m")));
+
+        controller.getLiveModelOptions("audit");
+        controller.getLiveModelOptions("rag");
+        controller.getLiveModelOptions(" embedding ");
+
+        verify(registryService).listEntryModels(1L);
+        verify(registryService).listEntryModels(2L);
+        verify(registryService).listEntryModels(3L);
+    }
+
+    @Test
+    void getLiveModelOptionsReturnsModelsFromBoundEntryWithoutSensitiveFields() {
+        when(router.resolveQuietly(AiPurpose.AUDIT_LLM)).thenReturn(resolvedEntry(3L, "GLM"));
+        when(registryService.listEntryModels(3L)).thenReturn(fetched(Arrays.asList("glm-4.5", "glm-5.3")));
+
+        Map<String, Object> body = controller.getLiveModelOptions("audit").getBody();
+
+        assertEquals(true, body.get("success"));
+        assertEquals(Arrays.asList("glm-4.5", "glm-5.3"), body.get("models"));
+        assertEquals(2, body.get("count"));
+        assertEquals("GLM", body.get("entryName"));
+        // 仅模型名与条目名：不下发条目 id / endpoint / API Key
+        assertFalse(body.containsKey("entryId"));
+        assertFalse(body.containsKey("endpoint"));
+        assertFalse(body.containsKey("apiKey"));
+    }
+
+    @Test
+    void getLiveModelOptionsPropagatesProviderFailure() {
+        when(router.resolveQuietly(AiPurpose.RAG_LLM)).thenReturn(resolvedEntry(2L, "Ollama"));
+        Map<String, Object> failed = new LinkedHashMap<>();
+        failed.put("success", false);
+        failed.put("message", "拉取模型列表失败：连接超时");
+        when(registryService.listEntryModels(2L)).thenReturn(failed);
+
+        Map<String, Object> body = controller.getLiveModelOptions("rag").getBody();
+
+        assertEquals(false, body.get("success"));
+        assertEquals("拉取模型列表失败：连接超时", body.get("message"));
+        assertEquals(Collections.emptyList(), body.get("models"));
+    }
+
+    private static AiModelRouter.Resolution resolvedEntry(Long id, String entryName) {
+        AiProviderEntry entry = new AiProviderEntry();
+        entry.setId(id);
+        entry.setEntryName(entryName);
+        entry.setEndpoint("https://example.invalid/v1");
+        entry.setApiKeyEncrypted("enc");
+        AiModelRouter.Resolution resolution = new AiModelRouter.Resolution();
+        resolution.setOk(true);
+        resolution.setEntry(entry);
+        return resolution;
+    }
+
+    private static Map<String, Object> fetched(List<String> models) {
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("success", true);
+        result.put("models", models);
+        result.put("count", models.size());
+        return result;
     }
 
     private static EnvVariable env(String name, String value) {

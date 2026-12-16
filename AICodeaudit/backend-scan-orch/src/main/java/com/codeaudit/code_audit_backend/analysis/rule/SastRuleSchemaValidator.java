@@ -2,6 +2,7 @@ package com.codeaudit.code_audit_backend.analysis.rule;
 
 import com.codeaudit.code_audit_backend.analysis.LanguageCodes;
 import com.codeaudit.code_audit_backend.entity.SastRule;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 
@@ -9,6 +10,7 @@ import java.util.Locale;
 import java.util.regex.Pattern;
 import java.util.regex.PatternSyntaxException;
 
+@Slf4j
 @Component
 public class SastRuleSchemaValidator {
 
@@ -42,10 +44,15 @@ public class SastRuleSchemaValidator {
         validateOptionalRegex("Source", rule.getSourcePattern());
         validateOptionalRegex("Sanitizer", rule.getSanitizerPattern());
         validateOptionalRegex("源码文本", rule.getSourceCodePattern());
+        warnOnSourcePatternSinkLeak(rule);
 
         if (rule.isEnabled() && !StringUtils.hasText(rule.getMethodSinkPattern())) {
             throw new IllegalArgumentException(
                     "启用的Java默认引擎规则必须配置 methodSinkPattern；源码文本正则请放入 sourceCodePattern，不能作为方法Sink执行");
+        }
+        if (Boolean.TRUE.equals(rule.getSourceRequired()) && !StringUtils.hasText(rule.getSourcePattern())) {
+            throw new IllegalArgumentException(
+                    "sourceRequired 规则必须配置 sourcePattern（源语义强制的匹配依据）");
         }
         if (StringUtils.hasText(rule.getMethodSinkPattern())) {
             rule.setPattern(rule.getMethodSinkPattern());
@@ -54,6 +61,39 @@ public class SastRuleSchemaValidator {
                     ? rule.getSourceCodePattern() : "^$");
         }
         rule.setRuleSchemaVersion(DefaultSastRuleCatalog.SCHEMA_VERSION);
+    }
+
+    /**
+     * 防呆告警（finding 22816 双报的病灶形态）：sourcePattern 的备选分支同时出现在
+     * sinkPattern 里——源 API 混进汇正则会让「链尾是源调用」的链也按汇命中（反向错配），
+     * 且源语义从未被执行（宽匹配）。只告警不阻断：历史上确实有规则靠这种写法工作。
+     */
+    static String detectSourcePatternSinkLeak(String sourcePattern, String sinkPattern) {
+        if (!StringUtils.hasText(sourcePattern) || !StringUtils.hasText(sinkPattern)) {
+            return null;
+        }
+        String sink = sinkPattern.replace("\\.", ".");
+        for (String branch : sourcePattern.replace("(?:", "").replace(")", "").split("\\|")) {
+            String token = branch.trim();
+            if (token.isEmpty()) {
+                continue;
+            }
+            String readable = token.replace("\\.", ".");
+            if (sink.contains(readable)) {
+                return "sourcePattern 备选 [" + token + "] 同时出现在 sinkPattern 中："
+                        + "源 API 混进汇正则会造成链尾是源调用的链被当作 Sink 命中（反向错配），"
+                        + "且该源语义从未被执行；建议 sink 收窄并把源约束交给 sourcePattern"
+                        + "（必要时开启 sourceRequired）";
+            }
+        }
+        return null;
+    }
+
+    private void warnOnSourcePatternSinkLeak(SastRule rule) {
+        String warning = detectSourcePatternSinkLeak(rule.getSourcePattern(), rule.getMethodSinkPattern());
+        if (warning != null) {
+            log.warn("规则 [{}] {}", safeName(rule), warning);
+        }
     }
 
     public String resolveMethodSinkPattern(SastRule rule) {
@@ -143,6 +183,11 @@ public class SastRuleSchemaValidator {
         rule.setSourcePattern(trimToNull(rule.getSourcePattern()));
         rule.setSanitizerPattern(trimToNull(rule.getSanitizerPattern()));
         rule.setSourceCodePattern(trimToNull(rule.getSourceCodePattern()));
+        // 库中 NULL（存量行新列）与显式 FALSE 统一为 FALSE；更新路径的「null=保留原值」
+        // 在拷贝阶段处理（SastRuleServiceImpl#updateRule），此处只会看到最终值
+        if (rule.getSourceRequired() == null) {
+            rule.setSourceRequired(Boolean.FALSE);
+        }
     }
 
     private boolean isJavaExecutableRule(SastRule rule) {

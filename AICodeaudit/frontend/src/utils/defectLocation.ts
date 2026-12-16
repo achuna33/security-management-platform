@@ -1,3 +1,5 @@
+import { normalizeChainNodeIdentity } from './callGraphPaths';
+
 export type DefectLocationRecord = {
   className?: string;
   file?: string;
@@ -157,7 +159,9 @@ const parseCallGraph = (value?: string): Record<string, unknown> | null => {
 };
 
 /**
- * 调用链路径 key：relationship 各段的 logicalId/id 串联。
+ * 调用链路径 key：relationship 各段的 logicalId/id 归一后串联
+ * （归一规则见 callGraphPaths.normalizeChainNodeIdentity：去返回类型尾巴、折叠末位变长参数——
+ * 存量图同一方法的双登记形态不能算两条路径）。
  * 侧栏路径列表与后端 audit path 行的 callGraphJson 都可用此函数计算，作为两端路径身份对齐的匹配键。
  */
 export const callGraphPathKey = (graph: Record<string, unknown>): string => {
@@ -172,7 +176,9 @@ export const callGraphPathKey = (graph: Record<string, unknown>): string => {
         record.properties && typeof record.properties === 'object'
           ? (record.properties as Record<string, unknown>)
           : {};
-      return String(properties.logicalId || properties.id || record.id || key);
+      return normalizeChainNodeIdentity(
+        String(properties.logicalId || properties.id || record.id || key)
+      );
     })
     .join('->');
 };

@@ -6,6 +6,7 @@ import com.codeaudit.code_audit_backend.repository.EnvVariableRepository;
 import com.codeaudit.code_audit_backend.service.ProjectConfigService;
 import com.codeaudit.code_audit_backend.service.aiprovider.AiModelRegistryCompatService;
 import com.codeaudit.code_audit_backend.service.aiprovider.AiModelRouter;
+import com.codeaudit.code_audit_backend.service.aiprovider.AiProviderRegistryService;
 import com.codeaudit.code_audit_backend.service.aiprovider.AiPurpose;
 import com.codeaudit.code_audit_backend.service.impl.ProjectConfigServiceImpl;
 import lombok.RequiredArgsConstructor;
@@ -22,8 +23,10 @@ import org.springframework.web.bind.annotation.RestController;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -46,6 +49,7 @@ public class ModelConfigController {
     private final AiModelRegistryCompatService registryCompat;
     private final AiModelRouter aiModelRouter;
     private final ProjectConfigService projectConfigService;
+    private final AiProviderRegistryService registryService;
 
     /**
      * 模型选择读接口。带 projectId 时返回该项目的<b>生效值</b>（项目覆盖 ?? 系统绑定），
@@ -144,6 +148,54 @@ public class ModelConfigController {
                 Arrays.asList("DIFY_EMBEDDING_MODEL"),
                 registryCompat.boundModelOrEnv(AiPurpose.RAG_EMBEDDING, "DIFY_EMBEDDING_MODEL")));
         return ResponseEntity.ok(result);
+    }
+
+    /**
+     * 项目级模型覆盖的实时候选（扫描配置页「获取列表」，口径对齐 AI 配置总览的用途绑定弹窗）：
+     * 按槽位取该用途的系统绑定条目，用其协议/Endpoint/密钥实时拉取供应商模型列表。
+     * 项目覆盖只存模型名、凭据沿用系统绑定条目，故候选必须来自该条目。
+     * 仅返回模型名与条目名，不下发条目 id/endpoint/API Key；未绑定或协议不支持拉取时 success=false + 原因。
+     */
+    @GetMapping("/model-options/live")
+    public ResponseEntity<Map<String, Object>> getLiveModelOptions(@RequestParam String slot) {
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("slot", slot);
+        AiPurpose purpose = slotPurpose(slot);
+        if (purpose == null) {
+            result.put("success", false);
+            result.put("message", "未知模型槽位：" + slot + "（可选：audit / rag / embedding）");
+            return ResponseEntity.badRequest().body(result);
+        }
+        AiModelRouter.Resolution resolution = aiModelRouter.resolveQuietly(purpose);
+        if (resolution == null || resolution.getEntry() == null) {
+            result.put("success", false);
+            result.put("message", purpose.getLabel() + " 未绑定可用的模型条目，请先到 "
+                    + AiModelRouter.NEW_SETTINGS_PAGE_HINT + " 完成用途分配");
+            return ResponseEntity.ok(result);
+        }
+        Map<String, Object> fetched = registryService.listEntryModels(resolution.getEntry().getId());
+        result.put("success", Boolean.TRUE.equals(fetched.get("success")));
+        result.put("models", fetched.getOrDefault("models", Collections.emptyList()));
+        result.put("count", fetched.getOrDefault("count", 0));
+        result.put("entryName", resolution.getEntry().getEntryName());
+        if (fetched.get("message") != null) {
+            result.put("message", fetched.get("message"));
+        }
+        return ResponseEntity.ok(result);
+    }
+
+    /** 槽位标识 → 用途绑定；未知槽位返回 null。 */
+    private static AiPurpose slotPurpose(String slot) {
+        switch (slot == null ? "" : slot.trim().toLowerCase(Locale.ROOT)) {
+            case "audit":
+                return AiPurpose.AUDIT_LLM;
+            case "rag":
+                return AiPurpose.RAG_LLM;
+            case "embedding":
+                return AiPurpose.RAG_EMBEDDING;
+            default:
+                return null;
+        }
     }
 
     private Map<String, Object> slotOptions(List<AiPurpose> purposes, List<String> legacyEnvKeys,

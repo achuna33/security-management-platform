@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import type { FindingActivity } from '../../../types/finding';
 import { resolveNextStep } from '../../../utils/nextStep';
+import { FALSE_POSITIVE_PRESET_REASONS } from '../dispositionPresets';
 import {
   ACTIVITY_ACTION_LABELS,
   DIVERGENT_HINT,
   NEEDS_HUMAN_HINT,
-  FALSE_POSITIVE_REASON_PRESETS,
   activityActionLabel,
   activityStatusChange,
   addDaysIsoDate,
@@ -210,8 +210,8 @@ describe('误报理由守门', () => {
   });
 
   it('预设理由里没有任何一条拿「未发现输入源」当依据', () => {
-    expect(FALSE_POSITIVE_REASON_PRESETS.length).toBeGreaterThan(0);
-    for (const preset of FALSE_POSITIVE_REASON_PRESETS) {
+    expect(FALSE_POSITIVE_PRESET_REASONS.length).toBeGreaterThan(0);
+    for (const preset of FALSE_POSITIVE_PRESET_REASONS) {
       expect(isInputSourceClosureReason(preset)).toBe(false);
     }
   });

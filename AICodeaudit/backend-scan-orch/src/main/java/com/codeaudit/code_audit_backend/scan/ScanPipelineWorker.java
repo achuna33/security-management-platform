@@ -11,11 +11,13 @@ import com.codeaudit.code_audit_backend.analysis.AnalysisWarning;
 import com.codeaudit.code_audit_backend.analysis.FindingEvidencePersistenceService;
 import com.codeaudit.code_audit_backend.analysis.FindingVerdict;
 import com.codeaudit.code_audit_backend.analysis.LanguageCodes;
+import com.codeaudit.code_audit_backend.analysis.SastSinkDedupGate;
 import com.codeaudit.code_audit_backend.analysis.StaticAnalysisEngine;
 import com.codeaudit.code_audit_backend.analysis.StaticAnalysisEngineRegistry;
 import com.codeaudit.code_audit_backend.analysis.UnifiedFinding;
 import com.codeaudit.code_audit_backend.analysis.worker.JavaDeepWorkerProperties;
 import com.codeaudit.code_audit_backend.audit.DefaultEngineFindingFactory;
+import com.codeaudit.code_audit_backend.audit.SastCallChainQueryService;
 import com.codeaudit.code_audit_backend.audit.SastRuleNeo4jEngine;
 import com.codeaudit.code_audit_backend.audit.cpg.taint.PrivateMethodReachabilityProver;
 import com.codeaudit.code_audit_backend.audit.cpg.taint.TaintConfidencePolicy;
@@ -151,6 +153,10 @@ public class ScanPipelineWorker {
      *  快速失败的重试退避只有秒级，而一次扫描长达分钟级，失败即浪费一次重试。 */
     @Value("${scan.graph-mutation-wait-seconds:600}")
     private long graphMutationWaitSeconds;
+
+    /** TODO-249：同任务重复链路的无损折叠闸门（检测器通道跨通道折叠）；未装配时等价于 off。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private SastSinkDedupGate sinkDedupGate;
 
     public ScanPipelineResult run(ScanExecutionContext ctx) throws Exception {
         try (ProjectGraphMutationGuard.Lease ignored =
@@ -378,7 +384,8 @@ public class ScanPipelineWorker {
             result = analysisResult.getLegacyRuleResults();
             if (analysisEngine.capabilities().isLegacyNeo4jTaint()) {
                 ArtifactDetectorStageResult detectorResult = persistArtifactDetectorFindings(
-                        executionCtx, artifactPath, incrementalPlan, analysisResult.getAnalysisRunId());
+                        executionCtx, artifactPath, incrementalPlan, analysisResult.getAnalysisRunId(),
+                        analysisResult.getSinkRetainedIndex());
                 pipelineWarnings.addAll(detectorResult.warnings);
                 mergeArtifactDetectorMetrics(analysisResult, detectorResult);
                 ArtifactDetectorCoverageMerge.Decision coverage = ArtifactDetectorCoverageMerge.merge(
@@ -1013,7 +1020,8 @@ public class ScanPipelineWorker {
     private ArtifactDetectorStageResult persistArtifactDetectorFindings(ScanExecutionContext ctx,
                                                                         Path artifactPath,
                                                                         IncrementalScanPlan incrementalPlan,
-                                                                        String analysisRunId)
+                                                                        String analysisRunId,
+                                                                        SastSinkDedupGate.RetainedIndex cpgRetainedIndex)
             throws IOException {
         ScanProgressReporter reporter = ctx.getProgressReporter();
         if (reporter != null) {
@@ -1045,34 +1053,12 @@ public class ScanPipelineWorker {
         if (taintOutcome.warning != null) {
             warnings.add(taintOutcome.warning);
         }
-        int persistedCount = 0;
-        int persistenceFailureCount = 0;
-        int evidencePersistedCount = 0;
-        int evidenceFailureCount = 0;
-        for (VulnerabilityDTO dto : findings) {
-            try {
-                // TODO-089：制品检测器通道统一位置指纹（v3）——消除该通道 finding_fingerprint NULL
-                if (!org.springframework.util.StringUtils.hasText(dto.getFindingFingerprint())) {
-                    dto.setFindingFingerprint(findingFingerprintService.sastFingerprintV3(ctx.getProjectId(), dto));
-                }
-                aiConclusionBackupService.restoreInto(ctx.getProjectId(), dto.getFindingFingerprint(), dto);
-                Long vulnerabilityId = vulnerabilityService.addVulnerabilityReturnId(dto, ctx.getTaskId());
-                persistedCount++;
-                try {
-                    persistArtifactFindingEvidence(ctx, analysisRunId, dto, vulnerabilityId, taintOutcome);
-                    evidencePersistedCount++;
-                } catch (Exception evidenceError) {
-                    // 证据落库失败不影响漏洞行本身，只降级为"无证据可回放"
-                    evidenceFailureCount++;
-                    log.warn("[ScanPipeline] Artifact detector evidence persistence failed projectId={} taskId={}: {}",
-                            ctx.getProjectId(), ctx.getTaskId(), evidenceError.getMessage(), evidenceError);
-                }
-            } catch (Exception persistenceError) {
-                persistenceFailureCount++;
-                log.error("[ScanPipeline] Artifact detector finding persistence failed projectId={} taskId={}: {}",
-                        ctx.getProjectId(), ctx.getTaskId(), persistenceError.getMessage(), persistenceError);
-            }
-        }
+        ArtifactPersistOutcome outcome = persistArtifactFindings(
+                ctx, analysisRunId, findings, taintOutcome, cpgRetainedIndex);
+        int persistedCount = outcome.persistedCount;
+        int persistenceFailureCount = outcome.persistenceFailureCount;
+        int evidencePersistedCount = outcome.evidencePersistedCount;
+        int evidenceFailureCount = outcome.evidenceFailureCount;
         if (evidenceFailureCount > 0) {
             warnings.add(AnalysisWarning.builder()
                     .code("ARTIFACT_EVIDENCE_PERSIST_FAILED")
@@ -1094,11 +1080,88 @@ public class ScanPipelineWorker {
         if (reporter != null) {
             reporter.update(80, ScanStage.SAST_SCAN, "附加安全规则扫描完成");
         }
-        log.info("[ScanPipeline] Artifact detector findings persisted projectId={} taskId={} candidates={} persisted={} failed={} evidence={} evidenceFailed={} scanElapsedMs={} persistElapsedMs={}",
+        log.info("[ScanPipeline] Artifact detector findings persisted projectId={} taskId={} candidates={} persisted={} failed={} evidence={} evidenceFailed={} sinkDedupMode={} sinkDedupFolded={} scanElapsedMs={} persistElapsedMs={}",
                 ctx.getProjectId(), ctx.getTaskId(), count, persistedCount, persistenceFailureCount,
                 evidencePersistedCount, evidenceFailureCount,
+                outcome.sinkDedupMode, outcome.sinkDedupFolded,
                 detectorElapsed, System.currentTimeMillis() - persistStart);
         return new ArtifactDetectorStageResult(count, persistedCount, warnings, scanMetrics);
+    }
+
+    /** {@link #persistArtifactFindings} 的计数产物。 */
+    static final class ArtifactPersistOutcome {
+        int persistedCount;
+        int persistenceFailureCount;
+        int evidencePersistedCount;
+        int evidenceFailureCount;
+        SastSinkDedupGate.Mode sinkDedupMode = SastSinkDedupGate.Mode.OFF;
+        int sinkDedupFolded;
+    }
+
+    /**
+     * 检测器行的折叠选择与落库（从 {@link #persistArtifactDetectorFindings} 拆出，包内可见便于单测直接驱动）。
+     * TODO-249：预评估 → 折叠选择 → 落库。证据 finding 先构建（纯计算），折叠判定用它的证据层判定；
+     * 构建失败的行照旧落漏洞行，证据失败照旧在落库阶段按原口径计数。
+     */
+    ArtifactPersistOutcome persistArtifactFindings(ScanExecutionContext ctx,
+                                                   String analysisRunId,
+                                                   List<VulnerabilityDTO> findings,
+                                                   ArtifactTaintTrackingOutcome taintOutcome,
+                                                   SastSinkDedupGate.RetainedIndex cpgRetainedIndex) {
+        ArtifactPersistOutcome outcome = new ArtifactPersistOutcome();
+        List<ArtifactCandidate> candidates = evaluateArtifactCandidates(
+                ctx, analysisRunId, findings, taintOutcome);
+        SastSinkDedupGate.ChannelPlan<ArtifactCandidate> dedupPlan =
+                planArtifactSinkDedup(candidates, cpgRetainedIndex);
+        outcome.sinkDedupMode = dedupPlan.mode();
+        // 被折叠的行只有在其保留行确实落库成功后才丢弃；保留行落库失败时它们回退为各自落库
+        SastSinkDedupGate.persistAll(dedupPlan, candidates, candidate -> {
+            VulnerabilityDTO dto = candidate.dto;
+            applyArtifactSeverityFloor(dedupPlan, candidate);
+            boolean vulnerabilityRowLanded = false;
+            try {
+                // TODO-089：制品检测器通道统一位置指纹（v3）——消除该通道 finding_fingerprint NULL
+                if (!org.springframework.util.StringUtils.hasText(dto.getFindingFingerprint())) {
+                    dto.setFindingFingerprint(findingFingerprintService.sastFingerprintV3(ctx.getProjectId(), dto));
+                }
+                aiConclusionBackupService.restoreInto(ctx.getProjectId(), dto.getFindingFingerprint(), dto);
+                Long vulnerabilityId = vulnerabilityService.addVulnerabilityReturnId(dto, ctx.getTaskId());
+                vulnerabilityRowLanded = vulnerabilityId != null;
+                outcome.persistedCount++;
+                try {
+                    persistArtifactCandidateEvidence(ctx, candidate, vulnerabilityId);
+                    outcome.evidencePersistedCount++;
+                } catch (Exception evidenceError) {
+                    // 证据落库失败不影响漏洞行本身，只降级为"无证据可回放"
+                    outcome.evidenceFailureCount++;
+                    log.warn("[ScanPipeline] Artifact detector evidence persistence failed projectId={} taskId={}: {}",
+                            ctx.getProjectId(), ctx.getTaskId(), evidenceError.getMessage(), evidenceError);
+                }
+            } catch (Exception persistenceError) {
+                outcome.persistenceFailureCount++;
+                log.error("[ScanPipeline] Artifact detector finding persistence failed projectId={} taskId={}: {}",
+                        ctx.getProjectId(), ctx.getTaskId(), persistenceError.getMessage(), persistenceError);
+            }
+            return vulnerabilityRowLanded;
+        });
+        // 与其它通道同一口径：判定为折叠的条数（shadow 下即「若开启会折叠多少」，对拍用）
+        outcome.sinkDedupFolded = dedupPlan.stats().getFolded();
+        return outcome;
+    }
+
+    /** 同 sink 多条检测器行只留一条时，保留行的严重度不低于被折叠行；漏洞行与证据行同步。 */
+    private static void applyArtifactSeverityFloor(SastSinkDedupGate.ChannelPlan<ArtifactCandidate> dedupPlan,
+                                                   ArtifactCandidate candidate) {
+        String floor = dedupPlan.severityFloor(candidate);
+        if (floor == null) {
+            return;
+        }
+        if (candidate.dto != null) {
+            candidate.dto.setSeverity(floor);
+        }
+        if (candidate.finding != null) {
+            candidate.finding.setSeverity(floor);
+        }
     }
 
     private void decorateArtifactFinding(ScanExecutionContext ctx, VulnerabilityDTO dto, String artifactFilename) {
@@ -1211,12 +1274,37 @@ public class ScanPipelineWorker {
      * 附加检测器发现的污点证据落库：把检测器结果（含解析出的调用链）包装为 UnifiedFinding
      * 走统一证据表，令 AVUL 编号能按指纹回放调用链与逐跳判定。
      * 指纹必须对齐 triage 体系（project_findings.fingerprint 同源），否则编号→证据连接结构性失败。
+     *
+     * <p>TODO-249 起拆成两步：{@link #buildArtifactFindingEvidence}（纯计算，落库前对全部检测器行
+     * 先做一遍，折叠判定用它的证据层判定）与 {@link #persistArtifactCandidateEvidence}（落库）。
+     * 两步之间只隔折叠选择，计算内容与拆分前逐行相同。</p>
      */
-    private void persistArtifactFindingEvidence(ScanExecutionContext ctx,
-                                                String analysisRunId,
-                                                VulnerabilityDTO dto,
-                                                Long vulnerabilityId,
-                                                ArtifactTaintTrackingOutcome taintOutcome) {
+    private List<ArtifactCandidate> evaluateArtifactCandidates(ScanExecutionContext ctx,
+                                                               String analysisRunId,
+                                                               List<VulnerabilityDTO> findings,
+                                                               ArtifactTaintTrackingOutcome taintOutcome) {
+        List<ArtifactCandidate> candidates = new ArrayList<ArtifactCandidate>(findings.size());
+        for (VulnerabilityDTO dto : findings) {
+            ArtifactCandidate candidate = new ArtifactCandidate(dto);
+            try {
+                buildArtifactFindingEvidence(ctx, analysisRunId, dto, taintOutcome, candidate);
+            } catch (Exception buildError) {
+                // 与拆分前同一口径：证据构建/落库失败不影响漏洞行本身，只降级为"无证据可回放"，
+                // 留到落库阶段按证据失败计数
+                candidate.evidenceError = buildError instanceof RuntimeException
+                        ? (RuntimeException) buildError
+                        : new IllegalStateException(buildError);
+            }
+            candidates.add(candidate);
+        }
+        return candidates;
+    }
+
+    private void buildArtifactFindingEvidence(ScanExecutionContext ctx,
+                                              String analysisRunId,
+                                              VulnerabilityDTO dto,
+                                              ArtifactTaintTrackingOutcome taintOutcome,
+                                              ArtifactCandidate candidate) {
         if (dto == null) {
             return;
         }
@@ -1224,6 +1312,7 @@ public class ScanPipelineWorker {
         if (row == null) {
             row = parseCallGraphAsHashMap(buildArtifactFindingCallGraph(dto));
         }
+        candidate.row = row;
         String vulnKey = buildTaintVulnKey(row);
         TaintTrackingReport report = taintOutcome != null ? taintOutcome.report : null;
         FindingVerdict verdict = null;
@@ -1266,7 +1355,6 @@ public class ScanPipelineWorker {
         finding.setFile(dto.getFile());
         finding.setLine(parseIntegerOrNull(dto.getLine()));
         finding.setMethodName(dto.getMethodName());
-        finding.setVulnerabilityId(vulnerabilityId);
         finding.setFindingKey(findingFingerprintService.sastFingerprintV3(ctx.getProjectId(), dto));
         // 逐链污点轨迹：与主通道（SastRuleNeo4jEngine）同口径落库，
         // 修复检测器通道 chains 缺失导致前端路径卡片无状态/置信度徽章的问题
@@ -1283,12 +1371,22 @@ public class ScanPipelineWorker {
                     report.lookupReachabilityProof(ARTIFACT_SQL_TAINT_RULE_ID,
                             Collections.singletonList(vulnKey)));
         }
-        String runId = StringUtils.hasText(analysisRunId) ? analysisRunId : "scan-task-" + ctx.getTaskId();
+        candidate.runId = StringUtils.hasText(analysisRunId) ? analysisRunId : "scan-task-" + ctx.getTaskId();
         String boundedCallGraphJson = buildBoundedArtifactCallGraphJson(row);
+        candidate.callGraphJson = boundedCallGraphJson != null ? boundedCallGraphJson : dto.getCallGraph();
+        candidate.finding = finding;
+    }
+
+    private void persistArtifactCandidateEvidence(ScanExecutionContext ctx,
+                                                  ArtifactCandidate candidate,
+                                                  Long vulnerabilityId) {
+        if (candidate.evidenceError != null) {
+            throw candidate.evidenceError;
+        }
+        UnifiedFinding finding = candidate.finding;
+        finding.setVulnerabilityId(vulnerabilityId);
         findingEvidencePersistenceService.persist(
-                runId, finding,
-                boundedCallGraphJson != null ? boundedCallGraphJson : dto.getCallGraph(),
-                false);
+                candidate.runId, finding, candidate.callGraphJson, false);
         // 断链整改A：证据层判定回写漏洞行——工件通道落行时只有 legacy hit（默认 PROVEN），
         // 跨方法污点的精细判定（CANDIDATE/INCONCLUSIVE/NOT_REACHABLE 终局）必须同步回
         // 台账口径，否则出现"漏洞行 PROVEN 而证据行 INCONCLUSIVE+降级原因"的分叉
@@ -1296,6 +1394,76 @@ public class ScanPipelineWorker {
                 finding.getProofStatus() != null ? finding.getProofStatus().name() : null,
                 finding.getProofStatus() != null ? finding.getProofStatus().toLegacyHit() : null,
                 finding.getConfidenceScore());
+    }
+
+    /**
+     * 检测器通道的折叠选择（TODO-249）。检测器行没有 {@link FindingVerdictGate}，每条都会落漏洞行，
+     * 所以每条都是候选。类身份歧义守卫：多个源文件推出同一个类身份时，这些行不按 sink 折叠
+     * （只会少折叠，不会把两个文件的 sink 误并）。
+     */
+    SastSinkDedupGate.ChannelPlan<ArtifactCandidate> planArtifactSinkDedup(List<ArtifactCandidate> candidates,
+                                                                            SastSinkDedupGate.RetainedIndex cpgRetainedIndex) {
+        if (sinkDedupGate == null) {
+            return SastSinkDedupGate.ChannelPlan.<ArtifactCandidate>inert();
+        }
+        Map<String, Set<String>> filesByClass = new HashMap<String, Set<String>>();
+        for (ArtifactCandidate candidate : candidates) {
+            String file = candidate.dto != null ? candidate.dto.getFile() : null;
+            String classIdentity = SastSinkDedupGate.classIdentity(null, file);
+            if (classIdentity == null || !StringUtils.hasText(file)) {
+                continue;
+            }
+            Set<String> files = filesByClass.get(classIdentity);
+            if (files == null) {
+                files = new HashSet<String>();
+                filesByClass.put(classIdentity, files);
+            }
+            files.add(file.trim().replace('\\', '/'));
+        }
+        return sinkDedupGate.plan(SastSinkDedupGate.CHANNEL_ARTIFACT_DETECTOR, candidates,
+                candidate -> artifactDedupCandidate(candidate, filesByClass), cpgRetainedIndex);
+    }
+
+    private SastSinkDedupGate.Candidate artifactDedupCandidate(ArtifactCandidate candidate,
+                                                                Map<String, Set<String>> filesByClass) {
+        VulnerabilityDTO dto = candidate.dto;
+        UnifiedFinding finding = candidate.finding;
+        // 证据 finding 没构建出来的行拿不到证据层判定：不参与折叠
+        if (dto == null || finding == null) {
+            return null;
+        }
+        String type = finding.getType();
+        String file = dto.getFile();
+        String classIdentity = SastSinkDedupGate.classIdentity(null, file);
+        Set<String> files = classIdentity != null ? filesByClass.get(classIdentity) : null;
+        boolean ambiguousClass = files != null && files.size() > 1;
+        String sinkKey = ambiguousClass ? null
+                : SastSinkDedupGate.sinkKey(type, null, file, finding.getLine());
+        String chainKey = null;
+        if (candidate.row != null && isMultiHopCallGraph(candidate.row)) {
+            chainKey = SastCallChainQueryService.chainKeyOfRow(primaryCallGraphRow(candidate.row));
+            if (!StringUtils.hasText(chainKey)) {
+                // 多跳但链身份读不出：无法证明与 CPG 行是同一条链，不参与折叠
+                chainKey = null;
+                sinkKey = null;
+            }
+        }
+        return SastSinkDedupGate.Candidate.of(type, sinkKey, chainKey, dto.getSlink(),
+                finding.getProofStatus(), finding.getConfidenceScore(), finding.getSeverity());
+    }
+
+    /** 一条检测器行的预评估产物：证据 finding、调用图行与落库所需上下文。 */
+    private static final class ArtifactCandidate {
+        private final VulnerabilityDTO dto;
+        private Map<String, Object> row;
+        private UnifiedFinding finding;
+        private String callGraphJson;
+        private String runId;
+        private RuntimeException evidenceError;
+
+        ArtifactCandidate(VulnerabilityDTO dto) {
+            this.dto = dto;
+        }
     }
 
     /** 证据 envelope 内 callGraph 的备选链数上限：主链必须完整（finding.evidence 已承载），

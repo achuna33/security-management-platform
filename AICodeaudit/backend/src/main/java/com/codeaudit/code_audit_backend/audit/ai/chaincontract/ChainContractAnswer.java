@@ -24,9 +24,25 @@ public class ChainContractAnswer {
     /** S5/TODO-073：GRAPH 模式 verdicts-only 判定数组（同 chains 元素形态，免回填边序列）。 */
     private java.util.List<ChainDisposition> verdicts = new java.util.ArrayList<>();
 
+    /**
+     * TODO-250 Tier A：模型声明的全局性零命中证据（可选）——仅当本轮已用工具实际验证过
+     * 「pattern 在项目制品内零命中」时输出；服务端经 {@link GlobalRefutationVerifier}
+     * 独立复验，全部通过才允许继承写落到未判定链，任一失败整组放弃。
+     */
+    private java.util.List<GlobalRefutation> globalRefutations = new java.util.ArrayList<>();
+
     /** 判定源优先级：verdicts（GRAPH）→ chains（INJECT/兼容）。 */
     public java.util.List<ChainDisposition> effectiveDispositions() {
         return verdicts != null && !verdicts.isEmpty() ? verdicts : chains;
+    }
+
+    /** TODO-250 Tier A：全局零命中断言（kind=PATTERN_ABSENT / corpus=project；服务端独立复验）。 */
+    @Data
+    public static class GlobalRefutation {
+        private String kind;
+        private String pattern;
+        private String corpus;
+        private String claim;
     }
 
     @Data

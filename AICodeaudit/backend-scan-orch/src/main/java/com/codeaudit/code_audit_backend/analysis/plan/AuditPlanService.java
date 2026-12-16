@@ -266,6 +266,36 @@ public class AuditPlanService {
         return missing;
     }
 
+    /**
+     * 2026-12-04（批次 #229 实例）：未完结计划中滞留非终态的 mandatory SAST 缺陷 ID
+     * （INV-1 债务清单）。批次候选筛选前查询——这些缺陷的行内结论多为失败路径聚合出的
+     * 「需要人工复核」，skipAudited=true 的常规入口会永久排除它们，导致计划无法收口
+     * （守门毒丸）。查找口径与 {@link #beginOrMerge} 的 loadOrMerge 一致（同项目+场景
+     * 最新 RUNNING 计划）；无运行中计划返回空表。
+     */
+    public List<Long> pendingMandatoryVulnDefectIds(Long projectId, String scene) {
+        if (projectId == null || !StringUtils.hasText(scene)) {
+            return Collections.emptyList();
+        }
+        AuditPlanEntity plan = planRepository
+                .findFirstByProjectIdAndSceneAndStatusOrderByIdDesc(projectId, scene, STATUS_RUNNING)
+                .orElse(null);
+        if (plan == null) {
+            return Collections.emptyList();
+        }
+        List<Long> defectIds = new ArrayList<Long>();
+        for (String unitKey : mandatoryMissing(plan.getId())) {
+            if (unitKey != null && unitKey.startsWith("vuln:")) {
+                try {
+                    defectIds.add(Long.parseLong(unitKey.substring("vuln:".length())));
+                } catch (NumberFormatException ignored) {
+                    // 非 defect 型 unitKey（scope 通道）不参与候选补录
+                }
+            }
+        }
+        return defectIds;
+    }
+
     public double mandatoryDispositionRate(Long planId) {
         List<String> missing = mandatoryMissing(planId);
         if (missing.isEmpty()) {

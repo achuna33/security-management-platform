@@ -310,14 +310,7 @@ export const FALSE_POSITIVE_INPUT_SOURCE_HINT =
 export const isInputSourceClosureReason = (reason: string): boolean =>
   /未发现输入源|未发现输入/.test(reason);
 
-/** 误报理由的预设选项：都指向可核对的证据，没有任何一条是「未发现输入源」。 */
-export const FALSE_POSITIVE_REASON_PRESETS: readonly string[] = [
-  '污点在到达危险函数前已被有效净化',
-  '数据来源可信，不受外部输入控制',
-  '危险函数的参数为常量或硬编码字面量',
-  '框架或中间件已在该路径上统一校验',
-  '已核对路由与鉴权，该入口业务上不可达',
-];
+/** 误报理由的预设词表移至 ../dispositionPresets（与工作队列弹窗共用一份）。 */
 
 export const MANUAL_CLOSE_WARNING = '未经扫描验证，建议改为发起复测。';
 

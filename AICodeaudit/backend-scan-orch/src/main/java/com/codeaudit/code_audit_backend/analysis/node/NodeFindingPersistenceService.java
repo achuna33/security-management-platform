@@ -6,6 +6,7 @@ import com.codeaudit.code_audit_backend.analysis.AnalysisResult;
 import com.codeaudit.code_audit_backend.analysis.FindingEvidencePersistenceService;
 import com.codeaudit.code_audit_backend.analysis.FindingVerdict;
 import com.codeaudit.code_audit_backend.analysis.FindingVerdictGate;
+import com.codeaudit.code_audit_backend.analysis.SastSinkDedupGate;
 import com.codeaudit.code_audit_backend.analysis.UnifiedFinding;
 import com.codeaudit.code_audit_backend.analysis.UnifiedFindingFingerprint;
 import com.fasterxml.jackson.core.JsonProcessingException;
@@ -40,28 +41,42 @@ public class NodeFindingPersistenceService {
     @Value("${analysis.node-chain-evidence.enabled:true}")
     private boolean nodeChainEvidenceEnabled = false;
 
+    /** TODO-249：同任务重复链路的无损折叠闸门；未装配时等价于 off。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private SastSinkDedupGate sinkDedupGate;
+
     public int persist(AnalysisRequest request, AnalysisResult result) {
         if (request == null || result == null || result.getFindings() == null) {
             return 0;
         }
-        int saved = 0;
-        for (UnifiedFinding finding : result.getFindings()) {
-            if (finding == null) {
-                continue;
-            }
+        List<UnifiedFinding> findings = result.getFindings();
+        // TODO-249：通道内同 type 同链的无损折叠——先对全部 finding 定保留行，再逐行落库。
+        // 折叠判定只读类型/位置/证据/判定，不依赖 applyDefaults 补的默认值：默认值仍在原位（逐行、try 之外）
+        // 填充，某条填默认值抛异常时「前面的行已落、其后不再处理」与接入前一致
+        SastSinkDedupGate.ChannelPlan<UnifiedFinding> dedupPlan = SastSinkDedupGate.planFindingsIfPresent(
+                sinkDedupGate, SastSinkDedupGate.CHANNEL_NODE, findings,
+                NodeFindingPersistenceService::persistVulnerabilityRow);
+        // 被折叠的行只有在其保留行确实落库成功后才丢弃；保留行落库失败时它们回退为各自落库
+        final int[] saved = new int[1];
+        SastSinkDedupGate.persistAll(dedupPlan, findings, finding -> {
             applyDefaults(request, result, finding);
+            SastSinkDedupGate.applySeverityFloor(dedupPlan, finding);
             try {
-                findingEvidencePersistenceService.persist(
+                boolean vulnerabilityRow = persistVulnerabilityRow(finding);
+                Long vulnerabilityId = findingEvidencePersistenceService.persist(
                         request.getAnalysisRunId(), finding,
                         toFindingCallGraphJson(result.getCallGraph(), finding),
-                        persistVulnerabilityRow(finding));
-                saved++;
+                        vulnerabilityRow);
+                saved[0]++;
+                return vulnerabilityRow && vulnerabilityId != null;
             } catch (Exception e) {
                 log.warn("[NODE_SAST] persist failed ruleCode={} reason={}",
                         finding.getRuleCode(), e.getMessage());
+                return false;
             }
-        }
-        return saved;
+        });
+        SastSinkDedupGate.recordStageMetrics(result, dedupPlan);
+        return saved[0];
     }
 
     /** worker-call-graph/v2 信封组装（开关开启时；失败回落 null，finding 主流程不受影响）。 */

@@ -149,7 +149,16 @@ final class BatchAuditSummaryBuilder {
 
     /** 收尾首行（与改造前的批次结束事件行同文；总结生成失败时记录器退化为只写这一行）。 */
     static String finishLine(HitDefectAuditBatchResult result) {
-        String status = "cancelled".equals(result.getStatus()) ? "（已取消）" : "";
+        // 2026-12 暂停续跑：预算熔断挂起不是「结束」——首行明示暂停与挂起数，续跑入口在批次进度卡
+        if ("paused".equals(result.getStatus())) {
+            return "⏸ 批次暂停（token 预算熔断）：完成 " + result.getProcessed()
+                    + " / 跳过 " + result.getSkippedCount()
+                    + " / 失败 " + result.getFailedCount()
+                    + " / 挂起待续跑 " + result.getPausedCount()
+                    + " / 总数 " + result.getTotal();
+        }
+        String status = "cancelled".equals(result.getStatus()) ? "（已取消）"
+                : "failed".equals(result.getStatus()) ? "（未完成）" : "";
         return "🏁 批次结束" + status + "：完成 " + result.getProcessed()
                 + " / 跳过 " + result.getSkippedCount()
                 + " / 失败 " + result.getFailedCount()
@@ -227,6 +236,12 @@ final class BatchAuditSummaryBuilder {
         targets.put("processed", result.getProcessed());
         targets.put("skipped", result.getSkippedCount());
         targets.put("failed", result.getFailedCount());
+        // 2026-12 暂停续跑：挂起数与预算用量（status=paused 时前端据此给续跑提示）
+        targets.put("paused", result.getPausedCount());
+        if ("paused".equals(result.getStatus())) {
+            targets.put("budgetMaxTokens", result.getBudgetMaxTokens());
+            targets.put("budgetUsedTokens", result.getBudgetUsedTokens());
+        }
 
         Map<String, Object> truncated = new LinkedHashMap<>();
         truncated.put("confirmed", Math.max(0, confirmed.size() - MAX_FINDINGS_LISTED));
@@ -247,7 +262,9 @@ final class BatchAuditSummaryBuilder {
         Map<String, Object> summary = new LinkedHashMap<>();
         summary.put("schema", SCHEMA);
         summary.put("projectId", projectId);
-        summary.put("status", "cancelled".equals(result.getStatus()) ? "cancelled" : "done");
+        summary.put("status", "cancelled".equals(result.getStatus()) ? "cancelled"
+                : "failed".equals(result.getStatus()) ? "failed"
+                : "paused".equals(result.getStatus()) ? "paused" : "done");
         summary.put("finishedAt", finishedAtMillis);
         summary.put("durationMs", durationMs);
         summary.put("model", model);
@@ -299,6 +316,11 @@ final class BatchAuditSummaryBuilder {
         if (!failed.isEmpty()) {
             sb.append("\n审计失败：");
             appendInline(sb, failed);
+        }
+        // 2026-12 暂停续跑：挂起清单提示（未审计目标不进复核台账，续跑批次只重派挂起项）
+        if ("paused".equals(result.getStatus()) && result.getPausedCount() > 0) {
+            sb.append("\n预算熔断挂起 ").append(result.getPausedCount())
+                    .append(" 项待续跑（批次进度卡可一键续跑，预算窗口重新起算）。");
         }
         if (durationMs != null) {
             sb.append("\n耗时 ").append(formatDuration(durationMs));

@@ -4,8 +4,12 @@ import com.codeaudit.code_audit_backend.analysis.FindingEvidencePersistenceServi
 import com.codeaudit.code_audit_backend.analysis.UnifiedFinding;
 import com.codeaudit.code_audit_backend.audit.ai.EntryPatrolAnswerParser;
 import com.codeaudit.code_audit_backend.audit.ai.ProjectArchiveSession;
+import com.codeaudit.code_audit_backend.audit.ai.engine.AuditLlmMessage;
+import com.codeaudit.code_audit_backend.audit.ai.engine.AuditLlmResult;
 import com.codeaudit.code_audit_backend.audit.ai.engine.SkillEngineInvoker;
 import com.codeaudit.code_audit_backend.audit.parser.DefaultCodeParser;
+import com.codeaudit.code_audit_backend.dto.ProjectConfigDTO;
+import com.codeaudit.code_audit_backend.model.EntryPatrolResult;
 import com.codeaudit.code_audit_backend.repository.EntryPatrolResultRepository;
 import com.codeaudit.code_audit_backend.repository.VulnerabilityRepository;
 import com.codeaudit.code_audit_backend.scan.inventory.EntryInventoryService;
@@ -21,109 +25,232 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.atLeast;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.when;
 import static org.mockito.Mockito.verify;
 
 /**
- * round2 修复（2026-11-17，miss-analysis 杠杆 4）单测：巡检 finding 拆分的二级文件提示提取。
+ * 巡检确认后的「关联层」行拆分：只对缺陷组件（defect_components[].code_ref）点到的文件追加关联行，
+ * 不按 risk_evidence 论证文字里出现的文件名拆。
  *
- * <p>背景：xxljob /jobinfo/update 的 confirmed 论证已覆盖 childJobId 服务层语义，但行锚在
- * JobInfoController.java——台账按文件对账时服务层锚点错位判 FN。修复从 riskEvidence 提取
- * 显式文件名与 类.方法( 调用形态（按入口扩展名合成文件名），供关联行拆分。</p>
+ * <p>背景（2026-12-16 深链 Java 实跑 + 主平台真实数据）：模型论证时常点名 safe 的同类入口作正面对照
+ * （「同库对照组 X.java:23 实现 owner 比对，本链缺失」），也会引用本来正确的控制（「登录拦截有效
+ * （LoginTokenInterceptor.java:L60）」）。按文字拆行会把这两类文件挂上漏洞行。</p>
  */
 class EntryPatrolSecondaryHintsTest {
+
+    private static final String ENTRY = "Beta/OrderController.java";
+
+    /** 论证文字：点名了对照范例和一个正确的控制，缺陷链上的文件反而没点全。 */
+    private static final String PROSE = "同库对照组 Alpha/OrderService.java:23 实现了属主比对，本链缺失；"
+            + "登录拦截有效（LoginTokenInterceptor.java:L60 未登录抛 NOT_LOGIN），身份由令牌派生；"
+            + "仓储层无属主过滤，任意登录用户可按 id 读取他人订单。";
+
+    private static final String ENTRY_COMPONENT =
+            "{\"title\":\"入口直传客户端 id\",\"code_ref\":\"Beta/OrderController.java:18\",\"layer\":\"entry\"}";
+    private static final String SERVICE_COMPONENT =
+            "{\"title\":\"Service 无属主比对\",\"code_ref\":\"Beta/OrderService.java:15\",\"layer\":\"entry\"}";
 
     @TempDir
     Path directory;
 
-    @Test
-    void explicitFileNameAndClassMethodCallBothExtracted() {
-        String evidence = "登录门有效；但 /jobinfo/update 全链无属主/授权校验：Controller 不调用已存在的 "
-                + "validPermission，XxlJobServiceImpl.update(XxlJobInfo) 签名无用户上下文，"
-                + "loadById 后按主键整字段覆盖写回（见 JobInfoController.java:118）。"
-                + "普通用户提交任意 id/jobGroup 即可修改 childJobId，升级为对执行器侧执行的操控。";
-        List<String> hints = EntryPatrolOrchestrator.secondaryFileHints(evidence,
-                "xxl-job-admin/src/main/java/com/xxl/job/admin/controller/JobInfoController.java", 8);
-        assertTrue(hints.contains("JobInfoController.java") == false,
-                "入口自身文件应被排除: " + hints);
-        assertTrue(hints.contains("XxlJobServiceImpl.java"),
-                "类.方法( 形态应按入口扩展名合成: " + hints);
+    private static String components(String... items) {
+        return "[" + String.join(",", items) + "]";
     }
 
-    @Test
-    void explicitPathHintKeptAsIs() {
-        String evidence = "追踪到服务层 ruoyi-quartz/src/main/java/com/ruoyi/quartz/util/ScheduleUtils.java "
-                + "的白名单校验逻辑。";
-        List<String> hints = EntryPatrolOrchestrator.secondaryFileHints(evidence,
-                "ruoyi-admin/src/main/java/com/ruoyi/web/controller/monitor/SysJobController.java", 8);
-        assertEquals(1, hints.size());
-        assertEquals("ruoyi-quartz/src/main/java/com/ruoyi/quartz/util/ScheduleUtils.java", hints.get(0));
+    private static EntryPatrolAnswerParser.Parsed answer(String componentsJson, String evidenceRefsJson,
+                                                          String prose) {
+        return EntryPatrolAnswerParser.parse("{\"verdict\":\"存在漏洞\",\"vuln_category\":\"IDOR\","
+                + "\"risk_evidence\":\"" + prose + "\",\"defect_components\":" + componentsJson
+                + ",\"evidence_refs\":" + evidenceRefsJson + "}");
     }
 
-    @Test
-    void noHintYieldsEmptyAndCapped() {
-        assertTrue(EntryPatrolOrchestrator.secondaryFileHints(null, "a/B.java", 8).isEmpty());
-        assertTrue(EntryPatrolOrchestrator.secondaryFileHints("普通文本无文件引用", "a/B.java", 8).isEmpty());
-        StringBuilder many = new StringBuilder();
-        for (int i = 0; i < 20; i++) {
-            many.append("引用 FooService").append(i).append(".doSomething(x); ");
+    /** 归档：入口 + 各样例文件（OrderService 超过 256 字节——存在性校验须用窗口化读取）。 */
+    private void archive(String... extraEntries) throws IOException {
+        Map<String, byte[]> entries = new LinkedHashMap<String, byte[]>();
+        entries.put(ENTRY, "class OrderController { Order detail(Long id) { return service.find(id); } }"
+                .getBytes(StandardCharsets.UTF_8));
+        byte[] service = new byte[900];
+        Arrays.fill(service, (byte) 'a');
+        entries.put("Beta/OrderService.java", service);
+        entries.put("Alpha/OrderService.java", "class AlphaOrderService {}".getBytes(StandardCharsets.UTF_8));
+        entries.put("LoginTokenInterceptor.java", "class LoginTokenInterceptor {}".getBytes(StandardCharsets.UTF_8));
+        for (String entry : extraEntries) {
+            entries.put(entry, "class X {}".getBytes(StandardCharsets.UTF_8));
         }
-        assertTrue(EntryPatrolOrchestrator.secondaryFileHints(many.toString(), "a/B.java", 8).size() <= 8,
-                "提示数受上限约束");
-    }
-
-    /**
-     * 关联行拆分从未生效：存在性校验用 256 字节上限整读源码文件，真实源码都超限而恒判「不存在」
-     * （日志：读取文本条目失败 … class entry exceeds max size: 256）。制品内存在的文件应落关联行，
-     * 论证里点名但制品内不存在的文件仍丢弃。
-     */
-    @Test
-    void existingSourceFileLargerThan256BytesGetsARelatedRowAndMissingFileIsDropped() throws IOException {
         try (ZipOutputStream output = new ZipOutputStream(Files.newOutputStream(directory.resolve("source.zip")))) {
-            output.putNextEntry(new ZipEntry("src/main/java/com/acme/shop/order/OrderController.java"));
-            output.write("class OrderController { void detail() {} }".getBytes(StandardCharsets.UTF_8));
-            output.closeEntry();
-            output.putNextEntry(new ZipEntry("src/main/java/com/acme/shop/order/OrderService.java"));
-            byte[] service = new byte[900];
-            Arrays.fill(service, (byte) 'a');
-            output.write(service);
-            output.closeEntry();
+            for (Map.Entry<String, byte[]> e : entries.entrySet()) {
+                output.putNextEntry(new ZipEntry(e.getKey()));
+                output.write(e.getValue());
+                output.closeEntry();
+            }
         }
+    }
+
+    /** 直接调 persistSecondaryRefs，回传落库的关联行文件（按落库顺序）。 */
+    private List<String> relatedFiles(EntryPatrolAnswerParser.Parsed parsed) throws IOException {
         FindingEvidencePersistenceService persistence = mock(FindingEvidencePersistenceService.class);
         EntryPatrolOrchestrator orchestrator = new EntryPatrolOrchestrator(mock(EntryInventoryService.class),
                 mock(ProjectConfigService.class), persistence, mock(SkillEngineInvoker.class),
                 mock(EntryPatrolResultRepository.class), mock(VulnerabilityRepository.class),
                 mock(VulnIntelQueryService.class));
         EntryRecord entry = new EntryRecord();
-        entry.setLogicalId("src/main/java/com/acme/shop/order/OrderController.java#detail#42");
-        entry.setFilePath("src/main/java/com/acme/shop/order/OrderController.java");
+        entry.setLogicalId(ENTRY + "#detail#18");
+        entry.setFilePath(ENTRY);
         entry.setMethodName("detail");
-        entry.setLine(42);
-        EntryPatrolAnswerParser.Parsed parsed = EntryPatrolAnswerParser.parse("{\"verdict\":\"存在漏洞\","
-                + "\"vuln_category\":\"IDOR\",\"risk_evidence\":\"detail 直接调用 OrderService.java 的主键查询，"
-                + "归属比对只在 GhostService.java 的注释里提及；入口整单返回他人订单。\"}");
-
+        entry.setLine(18);
         try (ProjectArchiveSession session = ProjectArchiveSession.open(
                 directory.toString(), "source", new DefaultCodeParser())) {
             ReflectionTestUtils.invokeMethod(orchestrator, "persistSecondaryRefs", session, 7L, entry, parsed, 1L);
         }
-
         ArgumentCaptor<UnifiedFinding> related = ArgumentCaptor.forClass(UnifiedFinding.class);
-        verify(persistence, times(1)).persist(eq("entry-patrol"), related.capture(), isNull(), eq(true));
-        assertEquals("OrderService.java", related.getValue().getFile(), "制品内存在的文件落关联行");
-        assertEquals("ai-patrol|" + entry.getLogicalId() + "|IDOR|ref:OrderService.java",
-                related.getValue().getFindingKey());
-        assertEquals("detail", related.getValue().getMethodName());
+        verify(persistence, atLeast(0)).persist(anyString(), related.capture(), isNull(), eq(true));
+        List<String> files = new ArrayList<String>();
+        for (UnifiedFinding finding : related.getAllValues()) {
+            files.add(finding.getFile());
+        }
+        return files;
+    }
+
+    @Test
+    void 对照引用和正确的控制不落关联行() throws IOException {
+        archive();
+        EntryPatrolAnswerParser.Parsed parsed = answer(
+                components(ENTRY_COMPONENT, SERVICE_COMPONENT),
+                "[{\"kind\":\"code_ref\",\"ref\":\"Beta/OrderService.java:15-16\",\"quote\":\"findById(id)\",\"note\":\"无属主比对\"},"
+                        + "{\"kind\":\"contrast_ref\",\"ref\":\"Alpha/OrderService.java:23\",\"quote\":\"if (!owner.equals(uid)) throw …\","
+                        + "\"note\":\"对照组实现了属主比对\"}]",
+                PROSE);
+
+        assertEquals(Arrays.asList("Beta/OrderService.java"), relatedFiles(parsed),
+                "只落缺陷组件点到的 Service；对照范例 Alpha/OrderService.java 与正确的 LoginTokenInterceptor.java 不得挂漏洞行");
+    }
+
+    @Test
+    void 只在代码证据里点到的文件不落关联行() throws IOException {
+        archive("Beta/OrderRepository.java");
+        EntryPatrolAnswerParser.Parsed parsed = answer(
+                components(ENTRY_COMPONENT, SERVICE_COMPONENT),
+                "[{\"kind\":\"code_ref\",\"ref\":\"Beta/OrderRepository.java:12\",\"quote\":\"WHERE id = #{id} AND uid = #{uid}\","
+                        + "\"note\":\"属主绑定实现正确（非漏洞点）\"}]",
+                "仓储层属主绑定实现正确，缺陷在 Service 层；任意登录用户可按 id 读取他人订单。");
+
+        assertEquals(Arrays.asList("Beta/OrderService.java"), relatedFiles(parsed),
+                "code_ref 证据也会引用正确的控制，不是缺陷组件就不落行");
+    }
+
+    @Test
+    void 论证文字没点名的缺陷组件也落关联行() throws IOException {
+        archive("Beta/OrderRepository.java");
+        EntryPatrolAnswerParser.Parsed parsed = answer(
+                components(ENTRY_COMPONENT, SERVICE_COMPONENT,
+                        "{\"title\":\"仓储无属主过滤\",\"code_ref\":\"Beta/OrderRepository.java:12\",\"layer\":\"entry\"}"),
+                "[]",
+                "仓储层无属主过滤，任意登录用户可按 id 读取他人订单。");
+
+        assertEquals(Arrays.asList("Beta/OrderService.java", "Beta/OrderRepository.java"), relatedFiles(parsed),
+                "缺陷组件就是缺陷链，论证文字没写文件名也要落锚点行");
+    }
+
+    @Test
+    void 制品里不存在的组件文件丢弃() throws IOException {
+        archive();
+        EntryPatrolAnswerParser.Parsed parsed = answer(
+                components(ENTRY_COMPONENT, SERVICE_COMPONENT,
+                        "{\"title\":\"幻影\",\"code_ref\":\"Ghost/OrderRepository.java:12\",\"layer\":\"entry\"}"),
+                "[]", PROSE);
+
+        assertEquals(Arrays.asList("Beta/OrderService.java"), relatedFiles(parsed),
+                "制品里读不到的文件不落行（防台账幻影行）");
+    }
+
+    /** 走完整巡检流程（patrolBatch → 守门 → 落库），回传以 entry-patrol 引擎落库的全部 finding。 */
+    private List<UnifiedFinding> patrolFindings(String answerJson) {
+        EntryInventoryService inventory = mock(EntryInventoryService.class);
+        ProjectConfigService configurations = mock(ProjectConfigService.class);
+        SkillEngineInvoker invoker = mock(SkillEngineInvoker.class);
+        ProjectConfigDTO config = new ProjectConfigDTO();
+        config.setFileUuid("source.zip");
+        when(configurations.getProjectConfigByProjectId(7L)).thenReturn(config);
+        EntryRecord entry = new EntryRecord();
+        entry.setLogicalId(ENTRY + "#detail#18");
+        entry.setFilePath(ENTRY);
+        entry.setClassName("OrderController");
+        entry.setMethodName("detail");
+        entry.setLine(18);
+        entry.setPriorityScore(5);
+        when(inventory.loadEntries(7L)).thenReturn(Arrays.asList(entry));
+        EntryPatrolResultRepository results = mock(EntryPatrolResultRepository.class);
+        when(results.save(any(EntryPatrolResult.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        when(invoker.completeTurn(anyList(), any(), isNull(), eq(false), isNull(), isNull(), isNull()))
+                .thenAnswer(invocation -> {
+                    AuditLlmResult reply = new AuditLlmResult();
+                    reply.setFullAnswer(answerJson);
+                    return reply;
+                });
+        FindingEvidencePersistenceService persistence = mock(FindingEvidencePersistenceService.class);
+        when(persistence.persist(anyString(), any(UnifiedFinding.class), isNull(), eq(true))).thenReturn(900L);
+        EntryPatrolOrchestrator orchestrator = new EntryPatrolOrchestrator(inventory, configurations, persistence,
+                invoker, results, mock(VulnerabilityRepository.class), mock(VulnIntelQueryService.class));
+        ReflectionTestUtils.setField(orchestrator, "uploadFilePath", directory.toString());
+        ReflectionTestUtils.setField(orchestrator, "enabled", true);
+        ReflectionTestUtils.setField(orchestrator, "intelPassEnabled", false);
+        ReflectionTestUtils.setField(orchestrator, "maxTurns", 1);
+        orchestrator.patrolBatch(EntryPatrolOrchestrator.EntryPatrolOptions.builder()
+                .projectId(7L).jobId(11L).concurrency(1).priorityFloor(0).maxEntries(10).build(),
+                mock(EntryPatrolOrchestrator.ProgressReporter.class));
+        ArgumentCaptor<UnifiedFinding> persisted = ArgumentCaptor.forClass(UnifiedFinding.class);
+        verify(persistence, atLeast(0)).persist(anyString(), persisted.capture(), isNull(), eq(true));
+        return persisted.getAllValues();
+    }
+
+    @Test
+    void 巡检全流程只给缺陷组件落关联行() throws IOException {
+        archive();
+        String answer = "{\"verdict\":\"存在漏洞\",\"vuln_category\":\"IDOR\",\"authz_present\":\"是\","
+                + "\"object_binding\":\"owner_missing\",\"risk_evidence\":\"" + PROSE + "\","
+                + "\"defect_components\":" + components(ENTRY_COMPONENT, SERVICE_COMPONENT) + ","
+                + "\"evidence_refs\":[{\"kind\":\"contrast_ref\",\"ref\":\"Alpha/OrderService.java:23\","
+                + "\"quote\":\"if (!owner.equals(uid)) throw …\",\"note\":\"对照组实现了属主比对\"}],"
+                + "\"fix_suggestions\":\"按会话身份过滤\"}";
+
+        List<String> files = new ArrayList<String>();
+        for (UnifiedFinding finding : patrolFindings(answer)) {
+            files.add(finding.getFile());
+        }
+
+        assertEquals(Arrays.asList(ENTRY, "Beta/OrderService.java"), files,
+                "主行锚在入口；关联行只落在缺陷组件点到的 Service，对照范例与正确的控制不落行");
+    }
+
+    @Test
+    void 关联行按组件顺序至多三条且入口自身不重复落行() throws IOException {
+        archive("Beta/OrderRepository.java", "Beta/OrderMapper.java", "Beta/OrderEntity.java", "Beta/Fifth.java");
+        EntryPatrolAnswerParser.Parsed parsed = answer(
+                components(ENTRY_COMPONENT, SERVICE_COMPONENT,
+                        "{\"code_ref\":\"Beta/OrderRepository.java:12\",\"layer\":\"entry\"}",
+                        "{\"code_ref\":\"Beta/OrderMapper.java:20\",\"layer\":\"entry\"}",
+                        "{\"code_ref\":\"Beta/OrderEntity.java:3\",\"layer\":\"entry\"}",
+                        "{\"code_ref\":\"Beta/Fifth.java:1\",\"layer\":\"entry\"}"),
+                "[]", PROSE);
+
+        // 组件 6 个：入口自身不重复落行，其余按顺序取前 3 个
+        assertEquals(Arrays.asList("Beta/OrderService.java", "Beta/OrderRepository.java", "Beta/OrderMapper.java"),
+                relatedFiles(parsed));
     }
 }

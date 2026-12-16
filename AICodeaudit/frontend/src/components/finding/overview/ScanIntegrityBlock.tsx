@@ -6,12 +6,10 @@ import { useOverviewStyles } from './overviewStyles';
 import {
   INTEGRITY_MISSING_TEXT,
   INTEGRITY_PRINCIPLE,
-  humanizeTechnicalText,
   scanTaskState,
   type IntegrityCategory,
   type IntegrityItem,
   type IntegrityModel,
-  type ScanWarning,
 } from './overviewModel';
 
 export type ScanIntegrityTask = {
@@ -41,30 +39,6 @@ const SUMMARY_ITEM_CAP = 4;
 
 const itemText = (item: IntegrityItem): string =>
   item.count != null && item.unit ? `${item.label}，${item.count} ${item.unit}` : item.label;
-
-const SEVERITY_TEXT: Record<string, string> = { ERROR: '错误', WARNING: '警示', WARN: '警示', INFO: '参考', MEDIUM: '警示' };
-
-const mono = { fontFamily: 'var(--font-mono, ui-monospace, monospace)' };
-
-const WarningLine = ({ warning, index }: { warning: ScanWarning; index: number }): React.JSX.Element => (
-  <div key={`${warning.code ?? 'warning'}-${index}`} style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'baseline', gap: 8, padding: '3px 0' }}>
-    <span style={{ ...mono, fontSize: 11 }}>{warning.code || '（无告警码）'}</span>
-    {warning.stage && <Tag style={{ margin: 0, fontSize: 11, lineHeight: '16px' }}>{warning.stage}</Tag>}
-    {warning.severity && (
-      <Tag style={{ margin: 0, fontSize: 11, lineHeight: '16px' }}>
-        {SEVERITY_TEXT[String(warning.severity).toUpperCase()] ?? warning.severity}
-      </Tag>
-    )}
-    <Typography.Text type="secondary" style={{ fontSize: 12, wordBreak: 'break-word', flex: '1 1 240px' }}>
-      {warning.message ? humanizeTechnicalText(warning.message) : '（引擎没有给出说明）'}
-    </Typography.Text>
-    {warning.count != null && warning.count > 1 && (
-      <Typography.Text type="secondary" style={{ fontSize: 12, flex: 'none' }}>
-        共 {warning.count} 项
-      </Typography.Text>
-    )}
-  </div>
-);
 
 const TooltipTag = ({ title, children }: { title: string; children: React.ReactNode }): React.JSX.Element => {
   const styles = useOverviewStyles();
@@ -100,7 +74,8 @@ const CategoryDetail = ({ category }: { category: IntegrityCategory }): React.JS
 };
 
 /**
- * ① 扫描完整性：回答"扫全了吗"。告警归并成用户能理解的几类，每类给计数；
+ * ① 扫描完整性：回答"扫全了吗"。默认一行结论；「查看明细」只展开归并后的未完成项（每类给计数），
+ * 带告警码的原始告警不再面向用户；
  * 固定一句"未分析的范围不能当作没有漏洞。"不折叠；引擎不产出"已分析文件数"，所以不显示文件比例。
  */
 export default function ScanIntegrityBlock(props: ScanIntegrityBlockProps): React.JSX.Element {
@@ -204,7 +179,7 @@ export default function ScanIntegrityBlock(props: ScanIntegrityBlockProps): Reac
           <Collapse
             ghost
             size="small"
-            activeKey={expanded ? ['categories', 'technical'] : []}
+            activeKey={expanded ? ['categories'] : []}
             onChange={(keys) => setExpanded(Array.isArray(keys) ? keys.length > 0 : Boolean(keys))}
             items={[
               {
@@ -222,35 +197,6 @@ export default function ScanIntegrityBlock(props: ScanIntegrityBlockProps): Reac
                       {integrity.subline ?? '引擎标记为部分完成，但没有给出具体是哪一部分没有完成。'}
                     </Typography.Text>
                   ),
-              },
-              {
-                key: 'technical',
-                label: (
-                  <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                    技术细节{integrity.warnings.length > 0 ? `（${integrity.warnings.length} 条）` : ''}
-                  </Typography.Text>
-                ),
-                children: (
-                  <>
-                    {integrity.warnings.length === 0 ? (
-                      <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                        引擎没有留下告警明细。
-                      </Typography.Text>
-                    ) : (
-                      integrity.warnings.map((warning, index) => <WarningLine key={`${warning.code ?? 'w'}-${index}`} warning={warning} index={index} />)
-                    )}
-                    {integrity.warningsMayBeTrimmed && (
-                      <Typography.Text type="secondary" style={{ ...styles.tertiary, display: 'block', paddingTop: 4 }}>
-                        告警明细最多保留 20 条，超出部分没有列出。
-                      </Typography.Text>
-                    )}
-                    {integrity.infoWarnings.length > 0 && (
-                      <Typography.Text type="secondary" style={{ ...styles.tertiary, display: 'block', paddingTop: 4 }}>
-                        其中参考信息（不影响完整性判断）{integrity.infoWarnings.length} 条。
-                      </Typography.Text>
-                    )}
-                  </>
-                ),
               },
             ]}
           />

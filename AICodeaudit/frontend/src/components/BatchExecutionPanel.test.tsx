@@ -149,4 +149,10 @@ describe('BatchExecutionPanel 发起防重', () => {
     }));
     expect(mockedPoll.mock.invocationCallOrder[0]).toBeLessThan(mockedPost.mock.invocationCallOrder[0]);
   });
+
+  it('入口巡检勾选文案不含内部任务号（评审 A3）：用户可见文案为「同时发起入口巡检」', async () => {
+    renderPanel(vi.fn());
+    expect(await screen.findByText('同时发起入口巡检')).toBeInTheDocument();
+    expect(screen.queryByText(/TODO-191/)).not.toBeInTheDocument();
+  });
 });

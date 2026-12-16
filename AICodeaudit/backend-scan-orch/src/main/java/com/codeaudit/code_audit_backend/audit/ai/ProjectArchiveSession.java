@@ -2351,6 +2351,12 @@ public class ProjectArchiveSession implements AutoCloseable {
                     byte[] bytes = readEntryBytes(in, (int) Math.min(maxBytes, Integer.MAX_VALUE));
                     return new String(bytes, StandardCharsets.UTF_8);
                 }
+            } catch (EntryTooLargeException e) {
+                // 超限是调用方预期内的结果（返回 null，由调用方决定窗口化读取或跳过），不是故障：
+                // 不打 WARN。巡检入口源码超 24KB 时每次开审都先走到这里再窗口化读取，
+                // 一夜数千条告警会把限流、超时这类真实信号淹没（2026-12-16 实测 8214 行日志里 7342 行）
+                log.debug("文本条目超过读取上限 entry={} fileUuid={} maxBytes={}", entryName, fileUuid, e.maxBytes);
+                return null;
             } catch (Exception e) {
                 log.warn("读取文本条目失败 entry={} fileUuid={}: {}", entryName, fileUuid, e.getMessage());
                 return null;
@@ -2944,11 +2950,21 @@ public class ProjectArchiveSession implements AutoCloseable {
         while ((read = inputStream.read(buffer)) != -1) {
             total += read;
             if (total > maxBytes) {
-                throw new IOException("class entry exceeds max size: " + maxBytes);
+                throw new EntryTooLargeException(maxBytes);
             }
             output.write(buffer, 0, read);
         }
         return output.toByteArray();
+    }
+
+    /** 条目超过调用方给的读取上限。消息沿用「entry exceeds max size」——源码条目同样会走到这里，不再写 class。 */
+    private static final class EntryTooLargeException extends IOException {
+        private final int maxBytes;
+
+        EntryTooLargeException(int maxBytes) {
+            super("entry exceeds max size: " + maxBytes);
+            this.maxBytes = maxBytes;
+        }
     }
 
     private static java.util.List<String> paramTypesFromMethod(CodeParser.MethodInfo methodinfo) {

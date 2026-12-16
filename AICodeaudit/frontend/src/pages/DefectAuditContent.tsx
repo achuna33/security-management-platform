@@ -69,6 +69,7 @@ import {
 import { findSnippetLine } from '../components/finding/detail/snippetLocate';
 import TaskDetectionLine from '../components/finding/overview/TaskDetectionLine';
 import { describeSubmitError } from '../components/finding/detail/submitError';
+import { UPDATE_STATUS_PERMISSION_NAME } from '../utils/permissionDisplay';
 import {
   hasLinkedFinding,
   normalizeStatus,
@@ -82,7 +83,7 @@ import DefectSidebarVirtualList, {
   type DefectSidebarPath,
   type DefectSidebarPathCoverage,
 } from '../components/DefectSidebarVirtualList';
-import { buildPathList } from '../components/finding/detail/pathListModel';
+import { buildPathList, parseAiPathUnits } from '../components/finding/detail/pathListModel';
 import VirtualizedCodeViewer from '../components/VirtualizedCodeViewer';
 import { get } from '../utils/api';
 import { hasPermission } from '../utils/authz';
@@ -319,8 +320,16 @@ type DefectAuditContentProps = {
   onStartAiAudit?: (record: DefectAuditRecord) => void;
   /** 打开选中漏洞单条调用链路径的 AI 审计抽屉（仅审计该路径） */
   onStartPathAiAudit?: (record: DefectAuditRecord, pathKey: string, displayIndex: number) => void;
-  /** 处置成功后通知父组件刷新其它页签（处理状态 / 指派 / 修复方式 / AI 建议变化时调用；只记流水的动作不调） */
-  onDispositionChanged?: (findingId: number) => void;
+  /**
+   * 处置成功后通知父组件（处理状态 / 指派 / 修复方式 / AI 建议变化时调用；只记流水的动作不调）。
+   * 父组件据此刷新「漏洞」页的队列，并在证据面板里自动打开下一条。
+   */
+  onDispositionChanged?: (findingId: number, kind: DispositionKind) => void;
+  /**
+   * `evidence`（缺省）：证据面板——只看当前这一条（代码、调用链、AI 结论、处置），没有左栏、摘要页签和底部列表；
+   * `workbench`：完整工作台，保留给需要同时看列表的场合。
+   */
+  variant?: 'evidence' | 'workbench';
   /** 发起复测后：切到发起扫描 */
   onRequestScan?: () => void;
   /** 深链定位：父组件给出目标快照行；nonce 变化即触发一次选中并展开详情 */
@@ -386,7 +395,7 @@ type PendingHighlight = {
 
 /**
  * 快捷芯片的筛选条件。芯片与「筛选配置」面板同源：配置面板有哪些项（DEFECT_QUICK_FILTER_OPTIONS），
- * 这里就有哪些条件。此前本地只列了 7 项，配置里能勾上的「有 Web 输入源」勾了也不出现。
+ * 这里就有哪些条件。此前本地只列了 7 项，配置里能勾上的「外部可达」勾了也不出现。
  */
 const QUICK_FILTER_FILTERS: Record<DefectQuickFilterKey, Partial<DefectFilterState>> = {
   'high-pending': {
@@ -2117,7 +2126,7 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
       }
       void disposition.snapshotDirect(record, target).catch((error: unknown) => {
         // 403 一律是「没有处置权限」；其余显示后端 message
-        message.error(describeSubmitError(error, '更新漏洞状态失败'));
+        message.error(describeSubmitError(error, `${UPDATE_STATUS_PERMISSION_NAME}失败`));
       });
       return;
     }
@@ -2289,11 +2298,18 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
     ? sidebarPathIndex.coverageByDefectId.get(selectedVulnerability.id) ?? null
     : null;
 
-  /** 选中漏洞的调用图路径（与详情页路径清单同一排序）；链处置汇总用它数出「对应得上」的链数 */
+  /** 选中漏洞的调用图路径（与详情页路径清单同一排序）；链处置汇总用它数出「对应得上」的链数。
+   *  AI 通道数据源：链处置优先，缺判定时回退 AI 审计单元（pathResults）——链契约通道
+   *  未启用的部署里逐路径结论只在审计单元里，不回退会与右栏 AI 结论卡互相矛盾。 */
   const selectedCallGraphPaths = useMemo(
     () =>
       selectedVulnerability
-        ? buildPathList(selectedVulnerability.callGraph, selectedVulnerability.pathChains, selectedChainDispositions)
+        ? buildPathList(
+            selectedVulnerability.callGraph,
+            selectedVulnerability.pathChains,
+            selectedChainDispositions,
+            parseAiPathUnits(selectedVulnerability.aiAuditResult)
+          )
         : [],
     [selectedVulnerability, selectedChainDispositions]
   );
@@ -2715,11 +2731,13 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
 
   // card styles from theme
   const cardStyle = s.card;
+  const isEvidence = (props.variant ?? 'evidence') === 'evidence';
 
   return (
     <>
     <Row className="defect-audit-workbench" gutter={[20, 20]}>
-      {/* 左侧：缺陷审计视图 */}
+      {/* 左侧：缺陷审计视图（搜索、快捷范围、类型清单）——证据面板里由「漏洞」页的队列负责导航，不再重复一份 */}
+      {!isEvidence && (
       <Col xs={24} xl={8}>
         <Card
           style={cardStyle}
@@ -2802,7 +2820,7 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
                     已审 {reviewReaudit.progress.current} / {reviewReaudit.progress.total}
                   </Text>
                 ) : null}
-                <Tooltip title="对本项目全部「需人工复核」的漏洞按复核分桶定向重审（含「审计失败」桶兜底；服务端只筛复核行，不影响其他结论）">
+                <Tooltip title="对本项目全部「需人工复核」的漏洞按复核分桶定向重审（含「审计失败」「预算熔断」桶兜底；服务端只筛复核行，不影响其他结论）">
                   <Button
                     size="small"
                     loading={reviewReauditing || reviewReaudit.running}
@@ -2820,6 +2838,8 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
                           'CONCLUSION_UNPARSEABLE',
                           'PATH_AUDIT_FAILED',
                           'PATH_AUDIT_SKIPPED',
+                          // 2026-12 暂停续跑：存量预算熔断行（懒修正归桶）一并定向重审捞回
+                          'BUDGET_EXCEEDED',
                         ],
                       });
                     }}
@@ -2912,7 +2932,7 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
                   )}
                   {showAdvancedFilter('hits') && (
                     <div className="defect-filter-field">
-                      <span className="defect-filter-field__label">分析判定</span>
+                      <span className="defect-filter-field__label">引擎判定</span>
                       <Select
                         mode="multiple"
                         allowClear
@@ -2955,10 +2975,10 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
                       />
                     </div>
                   )}
-                  {/* 「Web 输入源」在筛选配置里可以勾选，此前抽屉里却没有对应控件：勾了也无处可选 */}
+                  {/* 「可达性」（输入源标记）在筛选配置里可以勾选，此前抽屉里却没有对应控件：勾了也无处可选 */}
                   {showAdvancedFilter('inputSourceMark') && (
                     <div className="defect-filter-field">
-                      <span className="defect-filter-field__label">Web 输入源</span>
+                      <span className="defect-filter-field__label">可达性</span>
                       <Select
                         mode="multiple"
                         allowClear
@@ -3161,7 +3181,7 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
                     <Tag color={CHAIN_VERDICT_META.CONFIRMED.color} style={{ margin: 0 }}>确认 {summary.CONFIRMED}</Tag>
                     <Tag color={CHAIN_VERDICT_META.REFUTED.color} style={{ margin: 0 }}>已否决 {summary.REFUTED}</Tag>
                     <Tag color={CHAIN_VERDICT_META.INCONCLUSIVE.color} style={{ margin: 0 }}>存疑 {summary.INCONCLUSIVE}</Tag>
-                    <Tag style={{ margin: 0 }}>待处理 {summary.undisposed}</Tag>
+                    <Tag style={{ margin: 0 }}>AI 未判定 {summary.undisposed}</Tag>
                     {/* 链处置按后端保存的调用链逐条计数，左侧路径清单来自调用图：两边按节点序列对应，对不上的不强行匹配 */}
                     <Tooltip
                       title={
@@ -3228,14 +3248,16 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
           </section>
         </Card>
       </Col>
+      )}
 
       {/* 右侧：检测结果和审计情况 */}
-      <Col xs={24} xl={16}>
-        <Tabs
-          activeKey={rightTabKey}
-          onChange={setRightTabKey}
-          style={{ marginBottom: 0 }}
-          items={[
+      <Col xs={24} xl={isEvidence ? 24 : 16}>
+        {(() => {
+          // 证据面板只有详情：「检测结果摘要」与扫描概览重复，不再作为内页签
+          const tabs = [
+            ...(isEvidence
+              ? []
+              : [
             {
               key: 'summary',
               label: '检测结果摘要',
@@ -3432,6 +3454,7 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
             </Card>
               ),
             },
+                ]),
             {
               key: 'vulnerability-detail',
               label: '漏洞详情',
@@ -3748,7 +3771,7 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
                     }}
                   >
                     <FileTextOutlined style={{ fontSize: 32, marginBottom: 12, display: 'block', color: s.emptyIconColor }} />
-                    请在左侧选择一个漏洞查看详情
+                    {isEvidence ? '没有打开的漏洞' : '请在左侧选择一个漏洞查看详情'}
                   </div>
                 )
               ) : (
@@ -3775,10 +3798,17 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
                 </>
               ),
             },
-          ]}
-        />
+          ];
+          return isEvidence ? (
+            <>{tabs[tabs.length - 1].children}</>
+          ) : (
+            <Tabs activeKey={rightTabKey} onChange={setRightTabKey} style={{ marginBottom: 0 }} items={tabs} />
+          );
+        })()}
       </Col>
     </Row>
+    {/* 底部漏洞列表：与左栏、队列是同一份的三处列表，证据面板里不再有 */}
+    {!isEvidence && (
     <Card
       className="defect-audit-table-card"
       style={cardStyle}
@@ -3802,6 +3832,7 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
         style={{ fontSize: 12 }}
       />
     </Card>
+    )}
     </>
   );
 };

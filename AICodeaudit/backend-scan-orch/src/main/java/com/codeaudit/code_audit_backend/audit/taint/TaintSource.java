@@ -83,6 +83,11 @@ public class TaintSource {
          */
         FILE_INPUT,
         /**
+         * 压缩包条目（ZipEntry/JarEntry.getName、getNextEntry 读出的条目名；
+         * Zip Slip 类规则的特定污点源——接收者类型门控，见 WebFrameworkTaintSourceCollector）
+         */
+        ZIP_ENTRY,
+        /**
          * 其他来源
          */
         OTHER

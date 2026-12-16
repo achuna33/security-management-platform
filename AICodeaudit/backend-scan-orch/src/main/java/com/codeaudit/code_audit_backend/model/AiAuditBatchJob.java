@@ -72,6 +72,11 @@ public class AiAuditBatchJob {
     }
 
     public enum JobStatus {
-        pending, running, success, failed, cancelled
+        pending, running, success, failed, cancelled,
+        /**
+         * 2026-12 暂停续跑：批次 token 预算熔断挂起（可续跑：POST /hit-defects/jobs/{id}/resume，
+         * 对齐巡检 EntryPatrolJob.paused 模型）。挂起行见 vulnerability_audit_paths.status=paused。
+         */
+        paused
     }
 }

@@ -142,8 +142,6 @@ export type NextStepCounts = {
   groups?: Partial<Record<string, number>>;
   /** 「需人工判断」按复核原因再分。 */
   reasonBuckets?: Partial<Record<string, number>>;
-  /** 判定矩阵：`<aiVerdict>|<engineVerdict>` → 条数。 */
-  matrix?: Record<string, number>;
   /**
    * 跨项目计数（`GET /api/finding-ledger/next-step-counts`）另有：
    * 未关闭（待处理 / 已确认 / 疑似已修复）按严重程度分桶。

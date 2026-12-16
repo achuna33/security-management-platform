@@ -67,6 +67,19 @@ public class SastRule {
     private String sourcePattern;
 
     /**
+     * 源语义强制（Schema v3）：TRUE 时 sourcePattern 不再只是记档——落库前校验
+     * 链上污点源 API 证据（{@code @RequestParam}/{@code ZipEntry.getName} 等）必须命中
+     * sourcePattern，无一命中即不落漏洞行（证据照常可查，扫描摘要计数）。
+     * 典型场景：Zip Slip 规则的源必须是压缩包条目 API，普通文件上传链（MultipartFile
+     * → Files.copy）不该命中（finding 22816 双报整改）。默认 FALSE——存量规则的
+     * sourcePattern 是「典型源」而非「完备源集合」，硬闸门全开会造成漏报。
+     * <p>用包装类型：规则中心 UI 编辑回传不含本字段时保持 null，更新路径据此
+     * 保留库中原值（见 SastRuleServiceImpl#updateRule），不会把 TRUE 冲回 FALSE。</p>
+     */
+    @Column(name = "source_required")
+    private Boolean sourceRequired;
+
+    /**
      * 规则级 Sanitizer 正则，为后续统一污点判定保留明确语义。
      */
     @Column(name = "sanitizer_pattern", length = 2000)

@@ -28,6 +28,22 @@ const pathResult = (pathId: number, conclusion: string, extra: Record<string, un
   ...extra,
 });
 
+/** finding 22816 实测形态：路径行为等价类组会话派生回填，依据留在代表路径（另一条漏洞行）上。 */
+const derivedPathResult = () => ({
+  pathId: 14654,
+  status: 'saved',
+  auditTaskId: 710,
+  updatedAt: '2026-11-28T12:12:03.973022',
+  aiAuditConclusion: '不是漏洞！',
+  aiAuditResult: JSON.stringify({
+    derived: true,
+    derivedFrom: { pathId: 14618, defectId: 161543, groupKey: 'b5f52a2bb0aa', groupSize: 2 },
+    conclusion: '不是漏洞！',
+    representativeResultPreview: '{ "is_vulnerable": "不是漏洞！", …(截断，全文见派生来源路径)',
+    note: '本路径与代表路径同语义组（同入口/sink/判定），结论由组会话派生回填',
+  }),
+});
+
 describe('AI 结论卡的 9 种状态', () => {
   it('未审计：phase=unaudited', () => {
     expect(build({ status: 'open', proofStatus: 'PROVEN' }).phase).toBe('unaudited');
@@ -141,6 +157,47 @@ describe('AI 结论卡的 9 种状态', () => {
 
   it('第三方代码豁免：exempt 标记', () => {
     expect(build({ status: 'open', aiAuditConclusion: '不适用（第三方代码豁免）' }).exempt).toBe(true);
+  });
+
+  it('派生回填（finding 22816 实测）：三段为空时给出继承来源，不算「AI 未给出判断依据」', () => {
+    const model = build({
+      status: 'open',
+      proofStatus: 'PROVEN',
+      aiAuditResult: JSON.stringify({
+        is_vulnerable: '不是漏洞！',
+        decision: 'ALL_PATHS_NOT_VULNERABLE',
+        pathResults: [derivedPathResult()],
+      }),
+    });
+    expect(model.phase).toBe('concluded');
+    expect(model.derived).toEqual({
+      fromPathId: 14618,
+      fromDefectId: 161543,
+      groupSize: 2,
+      note: '本路径与代表路径同语义组（同入口/sink/判定），结论由组会话派生回填',
+    });
+    // 三段确实为空（依据在代表路径上，本行未复制）——由卡片侧改写为继承说明
+    expect(model.reason).toBeNull();
+    expect(model.evidence).toEqual([]);
+    expect(model.paths[0].derived).toBe(true);
+    expect(model.paths[0].derivedFromPathId).toBe(14618);
+  });
+
+  it('代表路径就在 pathResults 里时三段取代表内容，不再标派生', () => {
+    const model = build({
+      status: 'open',
+      proofStatus: 'PROVEN',
+      aiAuditResult: JSON.stringify({
+        decision: 'ANY_PATH_VULNERABLE',
+        pathResults: [
+          pathResult(1, '存在漏洞'),
+          derivedPathResult(),
+        ],
+      }),
+    });
+    expect(model.derived).toBeNull();
+    expect(model.reason).toBe('路径 1 的判断');
+    expect(model.paths[1].derived).toBe(true);
   });
 
   it('结论可能过期：结论基于任务 #488，漏洞在任务 #500 再次报出；任务相同或未知都不判', () => {

@@ -1,25 +1,18 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Button, Collapse, Dropdown, Typography } from 'antd';
-import { DownOutlined } from '@ant-design/icons';
+import { Alert, Button, Typography } from 'antd';
 import { useFindingScope } from '../hooks/useFindingScope';
 import { trackUsageEvent } from '../api/findings';
 import { severityLabel } from '../utils/severityDisplay';
-import { NEXT_STEP_DESCRIPTIONS, NEXT_STEP_LABELS } from '../utils/nextStep';
+import { aiConclusionStale } from '../components/finding/queue/queueModel';
 import VersionCompareDrawer from '../components/finding/overview/VersionCompareDrawer';
 import ScanIntegrityBlock from '../components/finding/overview/ScanIntegrityBlock';
 import ScanScaleBlock from '../components/finding/overview/ScanScaleBlock';
+import ScanStartPanel from '../components/finding/overview/ScanStartPanel';
 import StartHereBlock from '../components/finding/overview/StartHereBlock';
 import RetestBlock from '../components/finding/overview/RetestBlock';
 import RetestConclusionDrawer from '../components/finding/overview/RetestConclusionDrawer';
-import DispositionProgressLine from '../components/finding/overview/DispositionProgressLine';
 import type { RetestSummary } from '../types/finding';
-import {
-  callStartScan,
-  useOpsMetrics,
-  usePatrolJobs,
-  useScanTasks,
-  type StartScanMode,
-} from '../components/finding/overview/overviewData';
+import { useOpsMetrics, usePatrolJobs, useScanTasks } from '../components/finding/overview/overviewData';
 import {
   buildGroupCards,
   buildIntegrity,
@@ -28,14 +21,15 @@ import {
   describeLoadError,
   describeScanChange,
   ledgerOverflowText,
-  OVERVIEW_GROUPS,
   parseScanSummary,
   patrolCoverageOf,
   patrolExcludedOf,
   pickBaselineTasks,
   pickPatrolJob,
+  SCAN_STALE_DAYS,
+  scanAgeDays,
+  scanFreshnessText,
   scanTaskState,
-  sumActionable,
 } from '../components/finding/overview/overviewModel';
 import { useOverviewStyles } from '../components/finding/overview/overviewStyles';
 
@@ -45,100 +39,65 @@ export type ScanOverviewProps = {
   engine?: string | null;
   projectName?: string;
   systemName?: string;
+  /** 最近一次成功扫描的完成时间；任务记录里没有时用它算「距上次扫描」。 */
   scanFinishedAt?: string | null;
   componentSummary?: { totalComponents?: number; totalComponentVulns?: number };
-  active?: boolean;               // 页签是否激活；false 时不加载
-  onOpenGroup?: (group: string) => void;    // 切到工作队列并定位到该"下一步"分组（'priority_confirm' 等）
-  onOpenLedger?: () => void;                // 打开全部台账（工作队列 all 范围）
+  /** 项目是否开启 AI 审计：首扫空状态据此决定是去工作台发起，还是在这里上传。缺省按开启。 */
+  aiAuditEnabled?: boolean;
+  /** 页签是否激活；false 时不加载。 */
+  active?: boolean;
+  /** 切到「漏洞」页并定位到该"下一步"分组。 */
+  onOpenGroup?: (group: string) => void;
+  /** 打开全部台账（「漏洞」页 all 范围）。 */
+  onOpenLedger?: () => void;
   onOpenAudit?: (target: { findingId: number; snapshotId?: number | null }) => void;
-  onStartScan?: () => void;                  // 可选：页头"发起扫描"
-  onExportReport?: () => void;               // 可选：页头"导出报告"
-  onOpenStaleReview?: () => void;            // 可选：「结论可能过期 · 重审」切到工作队列的过期筛选
+  /** 重新扫描 / 开始第一次扫描：开了 AI 审计的项目去工作台，否则打开扫描面板。 */
+  onStartScan?: () => void;
+  /** 首扫空状态上传成功后：把制品交给扫描面板。 */
+  onArtifactUploaded?: (filename: string) => void;
+  /** 「结论可能过期 · 重审」切到「漏洞」页的过期筛选。 */
+  onOpenStaleReview?: () => void;
+  /** 打开组件清单面板。 */
+  onOpenComponents?: () => void;
+  /** 打开巡检覆盖面板。 */
+  onOpenPatrol?: () => void;
 };
 
 const SCAN_TYPE_LABELS: Record<string, string> = { full: '全量', incremental: '增量' };
-
-type HeaderProps = {
-  /** 扫描类型（全量 / 增量）；页头已有项目、引擎、时间与任务号，这里不重复 */
-  scanType?: string | null;
-  onStartScan?: () => void;
-  onExportReport?: () => void;
-};
-
-function OverviewHeader({ scanType, onStartScan, onExportReport }: HeaderProps): React.JSX.Element {
-  const styles = useOverviewStyles();
-  if (!scanType && !onStartScan && !onExportReport) return <></>;
-  return (
-    <header
-      style={{
-        ...styles.section,
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-        flexWrap: 'wrap',
-        gap: 12,
-        paddingTop: 0,
-        borderBottom: 'none',
-        marginBottom: 0,
-      }}
-    >
-      <div style={styles.inline}>
-        {scanType && <Typography.Text type="secondary" style={styles.muted}>本次为{scanType}</Typography.Text>}
-      </div>
-      {(onStartScan || onExportReport) && (
-        <div style={styles.inline}>
-          {onStartScan && (
-            <Dropdown
-              menu={{
-                items: [
-                  { key: 'full', label: '发起扫描（全量）' },
-                  { key: 'incremental', label: '发起扫描（增量）' },
-                ],
-                onClick: ({ key }) => callStartScan(onStartScan, key as StartScanMode),
-              }}
-            >
-              <Button>
-                发起扫描 <DownOutlined />
-              </Button>
-            </Dropdown>
-          )}
-          {onExportReport && <Button onClick={onExportReport}>导出报告</Button>}
-        </div>
-      )}
-    </header>
-  );
-}
 
 type PatrolText = {
   /** 最近一批的确认数及其说明；还在加载或取不到时为 null。 */
   confirmed: { count: number | null; note: string } | null;
   /** 入口巡检覆盖情况一句话。 */
   coverageText: string | null;
-  /** 本批未纳入巡检的入口数；取不到为 null。 */
-  excluded: number | null;
 };
 
 /**
- * 扫描概览：扫描完成后的结果首屏。5 秒知道"扫全了吗、多少、先看哪组"，30 秒内进入第一组。
- * 四个区块各自加载、各自出错；每个数都带口径；取不到的写"取不到及原因"，不显示无说明的 0。
+ * 扫描概览：扫描完成后的结果首屏。四个区块回答四个问题——
+ * ① 扫全了吗（没有扫描时这里是起点）② 多少、比上次多了什么 ③ 先处理哪一组 ④ 复测结果。
+ * 每个数取不到就写"取不到及原因"，不显示无说明的 0。
  */
 export default function ScanOverview(props: ScanOverviewProps): React.JSX.Element {
   const {
     projectId,
     taskId = null,
     engine = null,
-    // projectName / systemName / scanFinishedAt 属于对外契约：页头已展示这些信息，这里不再使用
+    scanFinishedAt = null,
     componentSummary,
+    aiAuditEnabled = true,
     active = true,
     onOpenGroup,
     onOpenLedger,
     onOpenAudit,
     onStartScan,
-    onExportReport,
+    onArtifactUploaded,
     onOpenStaleReview,
+    onOpenComponents,
+    onOpenPatrol,
   } = props;
   const styles = useOverviewStyles();
   const [compareOpen, setCompareOpen] = useState(false);
+  const [compareSection, setCompareSection] = useState<'added' | null>(null);
   const [retestOpen, setRetestOpen] = useState(false);
   const [retestSummary, setRetestSummary] = useState<RetestSummary | null>(null);
 
@@ -203,8 +162,6 @@ export default function ScanOverview(props: ScanOverviewProps): React.JSX.Elemen
     [hasResult, metrics.data, previousTaskId]
   );
 
-  const anyDueDate = scope.rows.some((row) => row.dueDate) ? true : serverMode ? null : false;
-
   // ③ 八组计数：客户端模式来自行派生，服务端模式来自服务端统计（同一份计数，与工作队列一致）
   const groupCounts = serverMode ? scope.serverCounts?.groups ?? null : scope.counts;
   const reasonCounts = serverMode ? scope.serverCounts?.reasonBuckets ?? null : scope.reasonCounts;
@@ -212,24 +169,29 @@ export default function ScanOverview(props: ScanOverviewProps): React.JSX.Elemen
     () => (countsReady && groupCounts ? buildGroupCards({ counts: groupCounts, reasonCounts, rows: scope.rows, exact: !serverMode }) : null),
     [countsReady, groupCounts, reasonCounts, scope.rows, serverMode]
   );
-  const actionable = countsReady ? sumActionable(groupCounts) : null;
   const followUpCount = countsReady && groupCounts ? groupCounts.follow_up ?? 0 : null;
   const disposedCount = countsReady && groupCounts ? groupCounts.disposed ?? 0 : null;
+
+  // 逾期：项目台账里过了截止日期还没处理的条数
+  const overdue = hasResult && metrics.data?.triage ? metrics.data.sla?.overdue ?? null : null;
 
   const overflow = useMemo(
     () => (hasResult && countsReady ? computeLedgerOverflow({ triageOpen: metrics.data?.triage?.open, counts: groupCounts }) : null),
     [hasResult, countsReady, metrics.data, groupCounts]
   );
 
+  // 结论可能过期：客户端模式行覆盖了全部范围，可以精确数；服务端模式只有部分行，不冒充精确值
+  const staleCount = serverMode ? null : scope.rows.filter((row) => aiConclusionStale(row)).length;
+
   const patrolText = useMemo<PatrolText>(() => {
     if (patrol.loading && !patrol.data) {
-      return { confirmed: { count: null, note: '入口巡检批次还在加载' }, coverageText: null, excluded: null };
+      return { confirmed: { count: null, note: '入口巡检批次还在加载' }, coverageText: null };
     }
     if (patrol.error != null && !patrol.data) {
-      return { confirmed: null, coverageText: `入口巡检覆盖情况取不到：${describeErrorReason(patrol.error)}`, excluded: null };
+      return { confirmed: null, coverageText: `入口巡检覆盖情况取不到：${describeErrorReason(patrol.error)}` };
     }
     const job = patrol.data ? pickPatrolJob(patrol.data) : null;
-    if (!job) return { confirmed: null, coverageText: null, excluded: null };
+    if (!job) return { confirmed: null, coverageText: null };
     const coverage = patrolCoverageOf(job.job);
     const batch = `入口巡检（批次 #${job.job.jobId}）`;
     let coverageText: string;
@@ -242,7 +204,7 @@ export default function ScanOverview(props: ScanOverviewProps): React.JSX.Elemen
     const notes = ['最近一批入口巡检里 Agent 判定成立的入口数，尚未经人工确认'];
     if (coverage?.running) notes.push('批次进行中，为截至目前的数');
     if (job.latestAttempt) notes.push(`最新一次尝试 #${job.latestAttempt.jobId} 没有结果，这里显示最近一次有结果的批次`);
-    return { confirmed: { count: coverage?.confirmed ?? null, note: notes.join('；') }, coverageText, excluded: coverage?.coverage?.excluded ?? null };
+    return { confirmed: { count: coverage?.confirmed ?? null, note: notes.join('；') }, coverageText };
   }, [patrol.data, patrol.error, patrol.loading]);
 
   const patrolError = patrol.error != null && !patrol.data ? patrol.errorReason : null;
@@ -256,22 +218,13 @@ export default function ScanOverview(props: ScanOverviewProps): React.JSX.Elemen
         : null
     : null;
 
-  // 扫描类型（全量 / 增量）：页头没有这一项，在概览的动作行里补上
-  const scanTypeLabel = task?.scanType ? SCAN_TYPE_LABELS[String(task.scanType).toLowerCase()] ?? null : null;
+  // 首扫空状态：任务列表取到了、确实没有任务、也不是取不到——这里是起点，不是"未找到 + 重试"
+  const noTask = tasks.data != null && !tasks.loading && task == null && taskLoadError == null;
 
-  const bullets = [
-    '本次扫描检出：按漏洞计数，一个漏洞可有多条路径；只统计在本次任务里报出的台账条目（含已有处理状态的）。',
-    `待你处理：优先确认、有分歧、需人工判断、待通报、待复测、待 AI 审计、待复核修复、疑似误报八组之和（各分组逐组说明见"从这里开始"的折叠区）。`,
-    '处置进度的"台账里待处理"是项目全部台账口径（含以前扫描报出的），与"待你处理"不是同一个数。',
-    '组件风险与入口巡检发现单列，不计入"本次扫描检出"。',
-  ];
-  if (patrolText.coverageText) bullets.push(patrolText.coverageText);
-  if (scope.aiAuditEnabled === false) {
-    bullets.push('项目未开启 AI 审计：未审计的条目不会进入"待 AI 审计"，而是按引擎判定归入优先确认或需人工判断。');
-  }
-  if (serverMode) {
-    bullets.push('当前范围较大，已切换为分页模式：分组计数来自服务端统计；严重程度分布、修复点等明细只统计已加载的部分。');
-  }
+  // 扫描类型（全量 / 增量）与新鲜度：页头有扫描时间，这里说清"离今天多久"
+  const scanTypeLabel = task?.scanType ? SCAN_TYPE_LABELS[String(task.scanType).toLowerCase()] ?? null : null;
+  const scanAge = hasResult ? scanAgeDays(task?.endTime ?? scanFinishedAt) : null;
+  const scanStale = scanAge != null && scanAge > SCAN_STALE_DAYS;
 
   const retryScope = (): void => {
     void scope.reload();
@@ -280,24 +233,56 @@ export default function ScanOverview(props: ScanOverviewProps): React.JSX.Elemen
     void scope.reload();
     metrics.reload();
   };
+  const openCompare = (section?: 'added'): void => {
+    setCompareSection(section ?? null);
+    setCompareOpen(true);
+  };
 
   return (
     <div style={styles.page}>
-      <OverviewHeader
-        scanType={scanTypeLabel ? `${scanTypeLabel}扫描` : null}
-        onStartScan={onStartScan}
-        onExportReport={onExportReport}
-      />
+      <div style={{ ...styles.inline, justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+        <span>
+          {scanTypeLabel ? `本次为${scanTypeLabel}扫描` : ''}
+          {scanTypeLabel && scanAge != null ? ' · ' : ''}
+          {hasResult && (
+            <Typography.Text type="secondary" style={styles.muted} data-testid="scan-freshness">
+              {scanFreshnessText(scanAge)}
+            </Typography.Text>
+          )}
+        </span>
+      </div>
 
-      <ScanIntegrityBlock
-        loading={active && tasks.loading && !tasks.data}
-        loadError={taskLoadError}
-        task={task}
-        integrity={integrity}
-        patrolError={patrolError}
-        onRetry={tasks.reload}
-        onRetryPatrol={patrol.reload}
-      />
+      {/* 结果太旧：对着两个月前的代码做判断而不自知，比没有结果更糟 */}
+      {scanStale && (
+        <div data-testid="scan-stale" style={{ marginBottom: 12 }}>
+          <Alert
+            type="warning"
+            showIcon
+            title={`这份结果扫于 ${scanAge} 天前，代码可能已经变了`}
+            action={
+              onStartScan && (
+                <Button size="small" onClick={onStartScan}>
+                  重新扫描
+                </Button>
+              )
+            }
+          />
+        </div>
+      )}
+
+      {noTask ? (
+        <ScanStartPanel aiAuditEnabled={aiAuditEnabled} onStartScan={onStartScan} onArtifactUploaded={onArtifactUploaded} />
+      ) : (
+        <ScanIntegrityBlock
+          loading={active && tasks.loading && !tasks.data}
+          loadError={taskLoadError}
+          task={task}
+          integrity={integrity}
+          patrolError={patrolError}
+          onRetry={tasks.reload}
+          onRetryPatrol={patrol.reload}
+        />
+      )}
 
       {hasResult && (
         <>
@@ -314,11 +299,12 @@ export default function ScanOverview(props: ScanOverviewProps): React.JSX.Elemen
             metricsLoading={metricsPending}
             metricsError={metrics.errorReason}
             onRetryMetrics={metrics.reload}
-            onCompare={() => setCompareOpen(true)}
+            onCompare={openCompare}
             componentSummary={componentSummary ?? summary?.componentScan ?? null}
+            onOpenComponents={onOpenComponents}
             patrolConfirmed={patrolText.confirmed}
             patrolCoverageText={patrolText.coverageText}
-            anyDueDate={anyDueDate}
+            onOpenPatrol={onOpenPatrol}
           />
 
           <StartHereBlock
@@ -326,9 +312,8 @@ export default function ScanOverview(props: ScanOverviewProps): React.JSX.Elemen
             progress={scope.progress}
             error={scopeError}
             onRetry={retryScope}
-            serverMode={serverMode}
             cards={cards}
-            actionable={actionable}
+            overdue={overdue}
             followUpCount={followUpCount}
             disposedCount={disposedCount}
             onOpenGroup={onOpenGroup}
@@ -344,6 +329,7 @@ export default function ScanOverview(props: ScanOverviewProps): React.JSX.Elemen
                   }
                 : undefined
             }
+            stale={{ count: staleCount, serverMode, onReview: onOpenStaleReview }}
           />
 
           <RetestBlock
@@ -355,65 +341,33 @@ export default function ScanOverview(props: ScanOverviewProps): React.JSX.Elemen
             severityLabelOf={severityLabel}
             onSummary={setRetestSummary}
           />
-
-          <DispositionProgressLine
-            progress={metrics.data?.progress ?? null}
-            loading={metricsPending}
-            counts={countsReady ? groupCounts : null}
-            rows={scope.rows}
-            serverMode={serverMode}
-            onOpenGroup={onOpenGroup}
-            onOpenStaleReview={onOpenStaleReview}
-          />
         </>
       )}
 
-      <section style={{ ...styles.section, borderBottom: 'none' }}>
-        {overflow != null && overflow.otherOpen > 0 && (
-          <div style={{ ...styles.inline, marginBottom: 8 }}>
-            <Typography.Text style={styles.muted}>{ledgerOverflowText(overflow.otherOpen)}</Typography.Text>
-            {onOpenLedger && (
-              <Button size="small" style={styles.link} onClick={onOpenLedger}>
-                查看全部台账
-              </Button>
-            )}
-          </div>
-        )}
-        <Collapse
-          ghost
-          size="small"
-          items={[
-            {
-              key: 'notes',
-              label: <Typography.Text type="secondary" style={{ fontSize: 12 }}>未展示与口径明细</Typography.Text>,
-              children: (
-                <ul style={{ margin: 0, paddingLeft: 18, display: 'flex', flexDirection: 'column', gap: 4 }}>
-                  {bullets.map((item) => (
-                    <li key={item}>
-                      <Typography.Text type="secondary" style={{ ...styles.muted, ...styles.mono }}>{item}</Typography.Text>
-                    </li>
-                  ))}
-                  <li>
-                    <Typography.Text type="secondary" style={{ ...styles.muted, ...styles.mono }}>
-                      八组口径：{OVERVIEW_GROUPS.map((step) => `${NEXT_STEP_LABELS[step]}（${NEXT_STEP_DESCRIPTIONS[step]}）`).join('；')}
-                    </Typography.Text>
-                  </li>
-                </ul>
-              ),
-            },
-          ]}
-        />
-      </section>
+      {overflow != null && overflow.otherOpen > 0 && (
+        <div style={{ ...styles.inline, marginBottom: 8 }} data-testid="ledger-overflow">
+          <Typography.Text style={styles.muted}>{ledgerOverflowText(overflow.otherOpen)}</Typography.Text>
+          {onOpenLedger && (
+            <Button size="small" style={styles.link} onClick={onOpenLedger}>
+              查看全部
+            </Button>
+          )}
+        </div>
+      )}
 
       <VersionCompareDrawer
         open={compareOpen}
-        onClose={() => setCompareOpen(false)}
+        onClose={() => {
+          setCompareOpen(false);
+          setCompareSection(null);
+        }}
         projectId={projectId}
         targetTask={hasResult && task ? { id: task.id, endTime: task.endTime ?? null, engine: task.engine ?? engine } : null}
         onOpenAudit={onOpenAudit}
         onPendingChanged={refreshAfterPendingChange}
         retestSummary={retestSummary}
         onOpenRetest={() => setRetestOpen(true)}
+        focusSection={compareSection}
       />
 
       <RetestConclusionDrawer

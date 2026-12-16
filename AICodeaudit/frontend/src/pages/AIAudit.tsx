@@ -735,7 +735,7 @@ const AIAudit: React.FC = () => {
         }
         if (d.event === 'skill_ingest') {
           // 对话 SCA 快照已同步组件风险（taskId/components/vulns）
-          antdMessage.success(`扫描快照已同步「组件风险」：${d.components ?? '?'} 个组件 / ${d.vulns ?? '?'} 条漏洞`);
+          antdMessage.success(`扫描快照已同步「组件漏洞」：${d.components ?? '?'} 个组件 / ${d.vulns ?? '?'} 条漏洞`);
           return;
         }
         if (d.event === 'skill_hit') {
@@ -1527,6 +1527,8 @@ const AIAudit: React.FC = () => {
                   }
                   // 批次跑完：刷新左侧会话列表（此前转圈/百分比/消息数会一直停在跑完前的旧值）
                   onTerminal={() => { void fetchChatSessions(); }}
+                  // 2026-12 暂停续跑：续跑成功后切到新批次会话（与发起交棒同一动线）
+                  onResumed={(_newJobId, chatSessionId) => { handleBatchStarted(chatSessionId); }}
                 />
               ) : (
                 <>

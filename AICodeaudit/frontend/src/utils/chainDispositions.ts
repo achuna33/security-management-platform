@@ -6,6 +6,7 @@
  * 引擎判定回答「污点是否贯通」，链级处置回答「模型对该条调用链的审计结论」。
  * 改语义时两端同步。
  */
+import { normalizeChainNodeIdentity } from './callGraphPaths';
 
 export type ChainVerdictKey = 'CONFIRMED' | 'REFUTED' | 'INCONCLUSIVE';
 
@@ -72,6 +73,10 @@ export interface ChainDispositionView {
   evidenceRefs?: ChainEvidenceRefView[] | null;
   note?: string | null;
   model?: string | null;
+  /** TODO-250：判定是否继承（等价类代表/全局证据），非模型直接判定 */
+  verdictInherited?: boolean | null;
+  /** TODO-250：继承来源（等价类代表元的 chainId；全局证据继承时为空） */
+  representativeOf?: string | null;
 }
 
 export interface ChainDispositionResponse {
@@ -115,10 +120,12 @@ export function parseViolationMarker(
 }
 
 function normalizeNodeKey(key: unknown): string {
-  return String(key ?? '')
-    .trim()
-    .replace(/\\/g, '/')
-    .replace(/\s+/g, '');
+  return normalizeChainNodeIdentity(
+    String(key ?? '')
+      .trim()
+      .replace(/\\/g, '/')
+      .replace(/\s+/g, '')
+  );
 }
 
 /**
@@ -216,7 +223,8 @@ export function summarizeChainDispositions(
  * pathNoun 说明路径清单在哪（如「左侧路径列表」）；不给时只写总数。
  */
 export function chainDispositionSummaryText(summary: ChainDispositionSummary, pathNoun?: string | null): string {
-  const head = `链处置：确认 ${summary.CONFIRMED} · 已否决 ${summary.REFUTED} · 存疑 ${summary.INCONCLUSIVE} · 待处理 ${summary.undisposed}`;
+  // TODO-250：「待处理」→「AI 未判定」——与人工通道的「待处理/需人工复核」措辞彻底区分
+  const head = `链处置：确认 ${summary.CONFIRMED} · 已否决 ${summary.REFUTED} · 存疑 ${summary.INCONCLUSIVE} · AI 未判定 ${summary.undisposed}`;
   const tail = pathNoun
     ? `（共 ${summary.total} 条链，其中 ${summary.matched} 条对应${pathNoun}）`
     : `（共 ${summary.total} 条链）`;

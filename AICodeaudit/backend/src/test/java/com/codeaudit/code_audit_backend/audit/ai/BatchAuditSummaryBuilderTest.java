@@ -144,6 +144,19 @@ class BatchAuditSummaryBuilderTest {
         assertTrue(built.text.contains("耗时 12 分 30 秒"));
     }
 
+    /** 2026-12-04（批次 #229 实例）：INV-1 守门失败 onDone(status=failed) 的会话总结——首行带「（未完成）」、metadata status=failed。 */
+    @Test
+    void failedStatusMarksSummaryUnfinished() {
+        BatchAuditSummaryBuilder.Built built = build(
+                result("failed", 21, 16, 0, 5, new ArrayList<Map<String, Object>>()),
+                new BatchAuditSummaryBuilder.OutcomeTally());
+        assertEquals("failed", built.summary.get("status"));
+        assertTrue(built.text.startsWith("🏁 批次结束（未完成）：完成 16 / 跳过 0 / 失败 5 / 总数 21"),
+                "首行应带未完成标记，实际：" + built.text.split("\n")[0]);
+        assertEquals("🏁 批次结束（未完成）：完成 16 / 跳过 0 / 失败 5 / 总数 21",
+                BatchAuditSummaryBuilder.finishLine(result("failed", 21, 16, 0, 5, null)));
+    }
+
     @Test
     void 分桶与报告同口径() {
         assertEquals("CONFIRMED", com.codeaudit.code_audit_backend.audit.ai.report.BatchAuditReportService

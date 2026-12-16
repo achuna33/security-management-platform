@@ -78,8 +78,12 @@ const readSidebarNoteExpanded = (): boolean => {
 /**
  * 不在侧栏里的页面（仅作路由权限，见 appMenuConfig 头注）：面包屑显示页面自己的标题。
  * 标题取各页面现行名称；这里只影响显示，不改 menuKey 与路由。
+ * 从上到下匹配：更具体的路径写在前面。
  */
 const ROUTE_ONLY_PAGE_TITLES: Array<{ match: RegExp; title: string }> = [
+  { match: /^\/system\/[^/]+\/projects\/new\/config(\/|$)/, title: '新建扫描' },
+  { match: /^\/system\/[^/]+\/projects\/[^/]+\/config(\/|$)/, title: '扫描配置' },
+  { match: /^\/system\/[^/]+\/projects(\/|$)/, title: '项目列表' },
   { match: /^\/defect-audit(\/|$)/, title: '漏洞审计' },
   { match: /^\/audit-tasks(\/|$)/, title: '扫描任务' },
   { match: /^\/projects\/[^/]+\/vulnerabilities(\/|$)/, title: '扫描结果' },

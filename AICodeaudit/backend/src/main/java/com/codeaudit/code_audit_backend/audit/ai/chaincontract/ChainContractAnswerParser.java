@@ -46,6 +46,7 @@ public final class ChainContractAnswerParser {
         }
         parseDispositionsInto(root.getJSONArray("verdicts"), answer.getVerdicts());
         parseProposedEdges(root, answer);
+        parseGlobalRefutations(root, answer);
         return answer;
     }
 
@@ -79,6 +80,28 @@ public final class ChainContractAnswerParser {
                 }
             }
             target.add(disposition);
+        }
+    }
+
+    /** TODO-250 Tier A：globalRefutations[]（全局零命中断言；四字段齐才采信，服务端复验为准）。 */
+    private static void parseGlobalRefutations(JSONObject root, ChainContractAnswer answer) {
+        JSONArray claims = root.getJSONArray("globalRefutations");
+        if (claims == null) {
+            return;
+        }
+        for (int i = 0; i < claims.size(); i++) {
+            JSONObject item = claims.getJSONObject(i);
+            if (item == null) {
+                continue;
+            }
+            ChainContractAnswer.GlobalRefutation claim = new ChainContractAnswer.GlobalRefutation();
+            claim.setKind(trimToNull(item.getString("kind")));
+            claim.setPattern(trimToNull(item.getString("pattern")));
+            claim.setCorpus(trimToNull(item.getString("corpus")));
+            claim.setClaim(trimToNull(item.getString("claim")));
+            if (claim.getKind() != null && claim.getPattern() != null && claim.getClaim() != null) {
+                answer.getGlobalRefutations().add(claim);
+            }
         }
     }
 

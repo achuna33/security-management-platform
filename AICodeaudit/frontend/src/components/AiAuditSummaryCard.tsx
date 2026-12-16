@@ -524,7 +524,9 @@ const AiAuditSummaryCard: React.FC<{ aiAuditResult?: string | null }> = ({ aiAud
                   ? exempt
                     ? '第三方豁免'
                     : '已跳过'
-                  : '未出结论';
+                  : status === 'paused'
+                    ? '预算熔断挂起（未审计）'
+                    : '未出结论';
             const conclusionColor = conclusion
               ? conclusion.includes('存在漏洞')
                 ? 'error'

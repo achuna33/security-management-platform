@@ -877,7 +877,7 @@ const SystemManagement: React.FC = () => {
       (sum, item) => sum + (item.aiAuditConclusionCount || 0), 0);
     const isFullScan = batchTemplate.defaultScanMode === 'full';
     const resetDescription = isFullScan
-      ? '本次为全量扫描：将删除上述项目旧漏洞快照、组件依赖与组件风险快照后重建，已写入漏洞台账的 AI 审计结论与人工处置状态会全部丢失。'
+      ? '本次为全量扫描：将删除上述项目旧漏洞快照、组件依赖与组件漏洞快照后重建，已写入漏洞台账的 AI 审计结论与人工处置状态会全部丢失。'
       : '本次为增量扫描：将重建上述项目的漏洞台账，变更影响区内的漏洞 AI 审计结论与处置状态会丢失（未变更区结论保留）。';
     Modal.confirm({
       title: `重复扫描会重置 ${resetTargets.length} 个项目的漏洞信息，是否继续？`,

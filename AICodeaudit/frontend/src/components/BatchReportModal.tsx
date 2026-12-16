@@ -9,7 +9,7 @@
  * - 已判非漏洞的行严重度灰显（保留规则严重度供对照，不再用红色误导）；
  * - 展开行优先渲染链处置画布，无链数据时呈现逐路径证据（污点源/汇点/净化/传播路径）。
  */
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Alert, Button, Modal, Spin, Table, Tag, Tooltip, Typography } from 'antd';
 import HoverExpandAlert from './HoverExpandAlert';
 import PatrolReportSection from './entryPatrol/PatrolReportSection';
@@ -337,6 +337,17 @@ const BatchReportModal: React.FC<BatchReportModalProps> = ({
 }) => {
   const [internalOpen, setInternalOpen] = useState(false);
   const actualOpen = open ?? internalOpen;
+  // 受控模式没有内置按钮：外部把 open 置真时在这里取报告（内置按钮的入口在自己的 onClick 里取）
+  const autoFetchedRef = useRef(false);
+  useEffect(() => {
+    if (!hideTrigger || !open || autoFetchedRef.current) return;
+    autoFetchedRef.current = true;
+    fetchReport();
+    return () => {
+      autoFetchedRef.current = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hideTrigger, open]);
   const [loading, setLoading] = useState(false);
   const [report, setReport] = useState<ReportModel | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -525,7 +536,7 @@ const BatchReportModal: React.FC<BatchReportModalProps> = ({
         s ? (
           <Text style={{ fontSize: 11 }}>
             确认 {s.CONFIRMED ?? 0} / 已否决 {s.REFUTED ?? 0} / 存疑 {s.INCONCLUSIVE ?? 0}
-            {(s.undisposed ?? 0) > 0 && <Text type="secondary"> / 待处理 {s.undisposed}</Text>}
+            {(s.undisposed ?? 0) > 0 && <Text type="secondary"> / AI 未判定 {s.undisposed}</Text>}
           </Text>
         ) : (
           '—'

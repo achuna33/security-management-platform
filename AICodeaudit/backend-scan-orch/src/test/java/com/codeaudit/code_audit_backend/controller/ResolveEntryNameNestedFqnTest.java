@@ -27,7 +27,7 @@ class ResolveEntryNameNestedFqnTest {
     Path tempDir;
 
     private FileUploadController newController() {
-        return new FileUploadController(null, null, null, null, null, null, null, null, null);
+        return new FileUploadController(null, null, null, null, null, null, null, null, null, null);
     }
 
     private Path buildPackage() throws IOException {

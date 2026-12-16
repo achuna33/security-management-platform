@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   EMPTY_DEFECT_FILTERS,
   HUMAN_SCREENING_LABELS,
+  INPUT_SOURCE_MARK_OPTIONS,
   SEVERITY_FILTER_OPTIONS,
   STAGED_AI_CONCLUSION_FILTERS,
   countHiddenByScreening,
@@ -12,6 +13,7 @@ import {
   screeningOf,
   type DefectFilterable,
 } from './defectFilters';
+import { REACH_LABELS } from '../components/finding/primitives/labels';
 
 type Row = DefectFilterable & Record<string, unknown>;
 
@@ -97,6 +99,20 @@ describe('严重度筛选项用统一词表', () => {
   it('四个档位的标签是 严重/高危/中危/低危，不再是 严重/高/中/低', () => {
     expect(SEVERITY_FILTER_OPTIONS.map((option) => option.label)).toEqual(['严重', '高危', '中危', '低危']);
     expect(SEVERITY_FILTER_OPTIONS.map((option) => option.value)).toEqual(['CRITICAL', 'HIGH', 'MEDIUM', 'LOW']);
+  });
+});
+
+describe('可达性筛选项用统一词表', () => {
+  it('筛选选项与工作队列的 REACH_LABELS 同词表（同一个 inputSourceMark 值只有一个叫法）', () => {
+    expect(INPUT_SOURCE_MARK_OPTIONS.map((option) => option.value)).toEqual(Object.keys(REACH_LABELS));
+    for (const option of INPUT_SOURCE_MARK_OPTIONS) {
+      expect(option.label, `${option.value} 的叫法应与队列一致`).toBe(REACH_LABELS[option.value]);
+    }
+  });
+
+  it('不再是「Web 输入源 / 未发现输入源」的旧措辞', () => {
+    const labels = INPUT_SOURCE_MARK_OPTIONS.map((option) => option.label);
+    expect(labels).toEqual(['外部可达', '有输入源', '可达性未知', '不适用']);
   });
 });
 

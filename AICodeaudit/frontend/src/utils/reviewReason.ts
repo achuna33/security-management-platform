@@ -28,6 +28,9 @@ export const REVIEW_REASON_LABELS: Record<string, string> = {
   PATH_AUDIT_FAILED: '路径审计失败（基础设施故障，重审可解）',
   PATH_AUDIT_SKIPPED: '路径审计被跳过（非豁免，重审可解）',
   EXEMPT_CODE_ZONE: '代码豁免区（第三方/依赖代码，不适用 AI 审计）',
+  // 2026-12 暂停续跑：批次 token 预算熔断——未审计即挂起/转人工，续跑（重审）可解
+  AI_BUDGET_EXCEEDED: '批次 token 预算熔断（未审计，可续跑）',
+  BUDGET_EXCEEDED: '批次 token 预算熔断（未审计，可续跑）',
   // PoC 一致性守门（批次 #156 路径 7937 整改）：确认终局缺利用步骤 → 降级复核
   CONFIRMED_WITHOUT_POC: '确认漏洞缺少可复现利用步骤（PoC），已降级复核',
   POC_MISSING: '确认漏洞缺少可复现利用步骤（PoC），已降级复核',
@@ -37,6 +40,10 @@ export const REVIEW_REASON_LABELS: Record<string, string> = {
   // PoC-入口参数一致性守门（参数级校准）：参数名与入口形参完全不相交 → 降级复核
   CONFIRMED_WITH_POC_PARAM_MISMATCH: 'PoC 参数名与入口形参不一致（无法绑定生效），已降级复核',
   POC_PARAM_MISMATCH: 'PoC 参数名与入口形参不一致（无法绑定生效），已降级复核',
+  // TODO-250 链闭环门（Tier A/C 预算护栏与复验失败；来源 ai_audit_logs 事件码，附码表防裸显）
+  CHAIN_CLOSURE_FRAME_BUDGET: '链证据补齐受限（帧注入预算）',
+  CHAIN_CLOSURE_ROUND_BUDGET: '链证据补齐受限（补码轮预算）',
+  GLOBAL_EVIDENCE_VERIFY_FAILED: '全局证据服务端复验未通过（未继承）',
 };
 
 const SUPPLEMENT_UNRESOLVED_PREFIX = 'SUPPLEMENT_UNRESOLVED[';
@@ -96,6 +103,11 @@ const REVIEW_BUCKET_LABELS: Record<ReviewBucket, string> = {
 export function reviewBucketOf(reason?: string | null): ReviewBucket {
   if (!reason || !reason.trim()) {
     return 'uncertain';
+  }
+  // 2026-12 暂停续跑：预算熔断优先归 infra 桶（存量行 review_reason 原文携带
+  // AI_BUDGET_EXCEEDED，桶码懒修正前的兜底口径——与后端 resolveReviewReasonCode 同步）
+  if (reason.includes('AI_BUDGET_EXCEEDED') || reason.includes('BUDGET_EXCEEDED')) {
+    return 'infra';
   }
   if (reason.includes('EXEMPT_CODE_ZONE')) {
     return 'evidence'; // 豁免态只出现在非复核行（结论已是「不适用」），此处仅为码表兜底

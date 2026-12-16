@@ -119,11 +119,27 @@ public final class AuditExecutionEventRecorder {
     }
 
     public void runEnd(boolean success, int turns, long tokensIn, long tokensOut) {
+        runEnd(success, turns, tokensIn, tokensOut, 0, false);
+    }
+
+    /**
+     * 带失败恢复留痕的 run_end（W3/TODO-168）：recoveryAttempts=就地恢复次数（>0 才记），
+     * resumed=本 run 是否发生过跨 run 续跑。续跑段与失败段同 runId、只在最后写一次 run_end，
+     * 这两个字段是从库里区分「一次跑完」与「救回来」的唯一口径。
+     */
+    public void runEnd(boolean success, int turns, long tokensIn, long tokensOut,
+                       int recoveryAttempts, boolean resumed) {
         Map<String, Object> payload = new HashMap<String, Object>();
         payload.put("turns", Integer.valueOf(turns));
         payload.put("tokensIn", Long.valueOf(tokensIn));
         payload.put("tokensOut", Long.valueOf(tokensOut));
         payload.put("toolCalls", Integer.valueOf(toolCalls.get()));
+        if (recoveryAttempts > 0) {
+            payload.put("recoveryAttempts", Integer.valueOf(recoveryAttempts));
+        }
+        if (resumed) {
+            payload.put("resumed", Boolean.TRUE);
+        }
         record(EV_RUN_END, success ? "SUCCESS" : "FAILED", null, null,
                 Long.valueOf(System.currentTimeMillis() - startedAt), payload);
         Map<String, Object> event = new HashMap<String, Object>(payload);

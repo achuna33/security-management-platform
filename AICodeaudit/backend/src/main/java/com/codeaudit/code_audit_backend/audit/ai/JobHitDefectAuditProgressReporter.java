@@ -164,6 +164,12 @@ public class JobHitDefectAuditProgressReporter implements HitDefectAuditProgress
 
     @Override
     public void onSkipped(HitDefectAuditIssuePayload payload) {
+        // 2026-12 暂停续跑：熔断挂起行经 onSkipped 通道透传（SSE 时间线展示），但不计入
+        // skipped 计数——未审计非跳过，计数守恒由 pausedCount 承载
+        if (payload != null && "paused".equals(payload.getStatus())) {
+            broadcast(r -> r.onSkipped(payload));
+            return;
+        }
         updateJob(j -> j.setSkippedCount(safe(j.getSkippedCount()) + 1));
         broadcast(r -> r.onSkipped(payload));
     }
@@ -179,10 +185,20 @@ public class JobHitDefectAuditProgressReporter implements HitDefectAuditProgress
         updateJob(j -> {
             if ("cancelled".equals(result.getStatus())) {
                 j.setStatus(AiAuditBatchJob.JobStatus.cancelled);
+            } else if ("failed".equals(result.getStatus())) {
+                // INV-1 守门失败等非异常收尾：计数/进度对齐终态，状态 failed
+                // （errorMessage 由随后的 onError 落库，此处不覆写）
+                j.setStatus(AiAuditBatchJob.JobStatus.failed);
+            } else if ("paused".equals(result.getStatus())) {
+                // 2026-12 暂停续跑：熔断挂起收批——可续跑终态，进度停在断点（不置 100），
+                // pausedDefectIds/budget 明细经 resultSummary 持久化供续跑解析
+                j.setStatus(AiAuditBatchJob.JobStatus.paused);
             } else {
                 j.setStatus(AiAuditBatchJob.JobStatus.success);
             }
-            j.setProgressPercent(100);
+            if (!"paused".equals(result.getStatus())) {
+                j.setProgressPercent(100);
+            }
             j.setTotalCount(result.getTotal());
             j.setProcessedCount(result.getProcessed());
             j.setSkippedCount(result.getSkippedCount());
@@ -239,6 +255,10 @@ public class JobHitDefectAuditProgressReporter implements HitDefectAuditProgress
                 .processed(result.getProcessed())
                 .skippedCount(result.getSkippedCount())
                 .failedCount(result.getFailedCount())
+                .pausedCount(result.getPausedCount())
+                .pausedDefectIds(result.getPausedDefectIds())
+                .budgetMaxTokens(result.getBudgetMaxTokens())
+                .budgetUsedTokens(result.getBudgetUsedTokens())
                 .chainNodesProcessed(result.getChainNodesProcessed())
                 .reauditRounds(result.getReauditRounds())
                 .rateLimitRecovered(result.getRateLimitRecovered())

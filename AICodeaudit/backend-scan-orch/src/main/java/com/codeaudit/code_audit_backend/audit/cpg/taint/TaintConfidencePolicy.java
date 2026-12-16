@@ -381,6 +381,8 @@ public final class TaintConfidencePolicy {
         private Double minEntryBasePercent;
         /** Phase A：绑定失败原因 → 出现该原因的链数（供扫描级断因分布）。 */
         private final java.util.Map<String, Integer> bindingCauseCounts = new java.util.LinkedHashMap<String, Integer>();
+        /** 全链源 API 证据并集（sourceRequired 规则的落库闸门匹配用）。 */
+        private final java.util.Set<String> sourceApiEvidence = new java.util.LinkedHashSet<String>();
         /** 逐链明细快照（有界，按记录顺序），供逐路径展示与落库。 */
         private final java.util.List<ChainSnapshot> chainSnapshots = new java.util.ArrayList<ChainSnapshot>();
 
@@ -420,11 +422,20 @@ public final class TaintConfidencePolicy {
                 target.bindingCauseCounts.put(cause, previous == null ? Integer.valueOf(1)
                         : Integer.valueOf(previous.intValue() + 1));
             }
+            // 源 API 证据并集：sourceRequired 规则闸门按「任一链命中规则源语义」放行
+            if (trace.getSourceApiEvidence() != null && !trace.getSourceApiEvidence().isEmpty()) {
+                target.sourceApiEvidence.addAll(trace.getSourceApiEvidence());
+            }
             // 逐链快照：recordTrace 在链收尾（finally）时调用，verdict/断点等字段已最终化
             if (target.chainSnapshots.size() < MAX_CHAIN_SNAPSHOTS) {
                 target.chainSnapshots.add(ChainSnapshot.from(trace, fraction));
             }
             return target;
+        }
+
+        /** 全链源 API 证据并集（不可变，空集表示未识别到任何源 API）。 */
+        public java.util.Set<String> getSourceApiEvidence() {
+            return java.util.Collections.unmodifiableSet(sourceApiEvidence);
         }
 
         /** 逐链明细快照（不可变视图，最多 {@link #MAX_CHAIN_SNAPSHOTS} 条）。 */
@@ -493,6 +504,8 @@ public final class TaintConfidencePolicy {
         private final String sourceKind;
         /** TODO-138：链首 Web 源细档类别（SourceType 名称，空列表不落 JSON）。 */
         private final java.util.List<String> sourceCategories;
+        /** 全链源 API 证据并集（空集不落 JSON）。 */
+        private final java.util.Set<String> sourceApiEvidence;
         private final int totalHops;
         private final int propagatedHops;
         private final Integer brokenHopIndex;
@@ -512,6 +525,10 @@ public final class TaintConfidencePolicy {
                     ? java.util.Collections.<String>emptyList()
                     : java.util.Collections.unmodifiableList(
                             new java.util.ArrayList<String>(trace.getSourceCategories()));
+            this.sourceApiEvidence = trace.getSourceApiEvidence() == null
+                    ? java.util.Collections.<String>emptySet()
+                    : java.util.Collections.unmodifiableSet(
+                            new java.util.LinkedHashSet<String>(trace.getSourceApiEvidence()));
             this.totalHops = trace.getTotalHops();
             this.propagatedHops = trace.getPropagatedHops();
             this.brokenHopIndex = trace.getBrokenHopIndex();
@@ -537,6 +554,9 @@ public final class TaintConfidencePolicy {
             }
             if (sourceCategories != null && !sourceCategories.isEmpty()) {
                 map.put("sourceCategories", sourceCategories);
+            }
+            if (sourceApiEvidence != null && !sourceApiEvidence.isEmpty()) {
+                map.put("sourceApiEvidence", sourceApiEvidence);
             }
             map.put("totalHops", totalHops);
             map.put("propagatedHops", propagatedHops);

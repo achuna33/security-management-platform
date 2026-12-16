@@ -24,11 +24,13 @@ import {
   InfoCircleOutlined,
   LinkOutlined,
   ReloadOutlined,
-  SafetyOutlined,
   SwapOutlined,
 } from '@ant-design/icons';
 import { getAiConclusionTagPropsFromRecord } from '../hooks/useHitDefectsAudit';
 import { get, getToken, post } from '../utils/api';
+import { updateFindingStatus } from '../api/findings';
+import { UNDO_REMARK } from '../components/finding/queue/queueVocabulary';
+import type { FindingStatus } from '../types/finding';
 import { useThemeTokens } from '../hooks/useThemeTokens';
 import { useVulnIntelSync } from '../contexts/VulnIntelSyncContext';
 import {
@@ -37,8 +39,9 @@ import {
 } from '../utils/vulnerabilityStatus';
 import { severityLabel } from '../utils/severityDisplay';
 import { analysisEngineLabel, normalizeAnalysisEngine } from '../utils/analysisEngine';
+import { componentDataSourceLabel, componentResolutionSourceLabel } from '../utils/componentDataSource';
 
-const { Title, Text } = Typography;
+const { Text } = Typography;
 const { Panel } = Collapse;
 
 type ComponentFinding = {
@@ -160,7 +163,8 @@ const ProjectComponentVulnList: React.FC<ProjectComponentVulnListProps> = ({ tas
 
   const [loading, setLoading] = useState(false);
   const [data, setData] = useState<ComponentsApiResponse | null>(null);
-  const [showVulnerableOnly, setShowVulnerableOnly] = useState(false);
+  // 默认只看有漏洞的组件（2026-12 产品评审 F3）：全量列表是排查场景，点「显示全部」切换
+  const [showVulnerableOnly, setShowVulnerableOnly] = useState(true);
   const [ecosystemFilter, setEcosystemFilter] = useState<string>('all');
   const [auditTasks, setAuditTasks] = useState<AuditTaskOption[]>([]);
   const [baseTaskId, setBaseTaskId] = useState<number | undefined>();
@@ -302,14 +306,57 @@ const ProjectComponentVulnList: React.FC<ProjectComponentVulnListProps> = ({ tas
     return `/components?${params.toString()}`;
   };
 
-  const acceptAiSuggestion = async (registryFindingId: number) => {
+  /** 正在接受 AI 建议的台账 id：请求期间禁用该行的「一键确认」，防止重复提交 */
+  const [acceptingFindingId, setAcceptingFindingId] = useState<number | null>(null);
+
+  /**
+   * 一键确认：接受 AI 建议状态。接受前的处理状态记进撤销动作——成功后 toast 提供「撤销」，
+   * 与工作队列「已确认」的撤销同链路（PATCH /findings/{id}/status 改回原状态，备注「撤销误操作」留痕）。
+   */
+  const acceptAiSuggestion = async (registryFindingId: number, previousStatus?: string) => {
     if (!projectId) return;
+    setAcceptingFindingId(registryFindingId);
+    const messageKey = `accept-ai-${registryFindingId}`;
     try {
       await post(`/api/projects/${projectId}/findings/${registryFindingId}/accept-ai-suggestion`, {});
-      message.success('已接受 AI 建议状态');
+      message.open({
+        key: messageKey,
+        type: 'success',
+        duration: 6,
+        content: (
+          <span>
+            已接受 AI 建议状态
+            <Button
+              type="link"
+              size="small"
+              style={{ height: 20, padding: '0 4px' }}
+              onClick={() => {
+                message.destroy(messageKey);
+                void (async () => {
+                  try {
+                    await updateFindingStatus(projectId, registryFindingId, {
+                      status: (previousStatus || 'open') as FindingStatus,
+                      remark: UNDO_REMARK,
+                    });
+                    message.info('已撤销这次确认');
+                    fetchComponents();
+                  } catch (err) {
+                    message.error(err instanceof Error ? err.message : '撤销失败，请稍后重试');
+                    fetchComponents();
+                  }
+                })();
+              }}
+            >
+              撤销
+            </Button>
+          </span>
+        ),
+      });
       fetchComponents();
     } catch (err) {
       message.error(err instanceof Error ? err.message : '接受 AI 建议失败');
+    } finally {
+      setAcceptingFindingId(null);
     }
   };
 
@@ -435,7 +482,15 @@ const ProjectComponentVulnList: React.FC<ProjectComponentVulnListProps> = ({ tas
       dataIndex: 'dataSource',
       key: 'dataSource',
       width: 90,
-      render: (src?: string) => src || '—',
+      // 统一词表：内部枚举（local/online/hybrid）不再当正文；未知取值正文固定「其他来源」，原文进悬浮提示
+      render: (src?: string) => {
+        const label = componentDataSourceLabel(src);
+        return (
+          <Tooltip title={label.tooltip}>
+            <span>{label.text}</span>
+          </Tooltip>
+        );
+      },
     },
     {
       title: '处理状态',
@@ -466,7 +521,8 @@ const ProjectComponentVulnList: React.FC<ProjectComponentVulnListProps> = ({ tas
                 size="small"
                 type="link"
                 style={{ padding: 0, height: 'auto', fontSize: 11 }}
-                onClick={() => acceptAiSuggestion(record.findingId!)}
+                disabled={acceptingFindingId === record.findingId}
+                onClick={() => acceptAiSuggestion(record.findingId!, record.status)}
               >
                 一键确认
               </Button>
@@ -529,7 +585,7 @@ const ProjectComponentVulnList: React.FC<ProjectComponentVulnListProps> = ({ tas
       render: (name: string, record) => (
         <Space size={4}>
           <Text style={{ fontFamily: 'monospace', fontSize: 12 }}>{name}</Text>
-          <Link to={buildComponentRiskLink(record)} title="在组件风险页查看">
+          <Link to={buildComponentRiskLink(record)} title="在组件漏洞页查看">
             <LinkOutlined style={{ fontSize: 11 }} />
           </Link>
         </Space>
@@ -555,28 +611,22 @@ const ProjectComponentVulnList: React.FC<ProjectComponentVulnListProps> = ({ tas
       title: '来源',
       dataIndex: 'resolutionSource',
       key: 'resolutionSource',
-      width: 90,
+      width: 100,
+      // 版本来源同样走词表：manifest / lock 这类内部取值不当正文
       render: (src?: string) => {
-        const label =
-          src === 'lock'
-            ? 'lock'
-            : src === 'installed'
-              ? '已安装'
-              : src === 'runtime-lib'
-                ? '运行时'
-                : src === 'manifest'
-                  ? 'manifest'
-                  : src === 'sbom'
-                    ? 'SBOM'
-                    : src || '—';
-        return <Tag style={{ fontSize: 11 }}>{label}</Tag>;
+        const label = componentResolutionSourceLabel(src);
+        return (
+          <Tooltip title={label.tooltip}>
+            <Tag style={{ fontSize: 11, margin: 0 }}>{label.text}</Tag>
+          </Tooltip>
+        );
       },
     },
     {
       title: '直接依赖',
       dataIndex: 'direct',
       key: 'direct',
-      width: 80,
+      width: 96,
       render: (direct?: boolean) => (direct ? '是' : '否'),
     },
     {
@@ -624,11 +674,8 @@ const ProjectComponentVulnList: React.FC<ProjectComponentVulnListProps> = ({ tas
   return (
     <div>
       <div style={{ marginBottom: 16, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+        {/* 标题由抽屉给（「组件漏洞」），这里只留口径说明与引擎 */}
         <div>
-          <Title level={5} style={{ margin: 0 }}>
-            <SafetyOutlined style={{ marginRight: 8, color: tokens.color.primary }} />
-            组件漏洞
-          </Title>
           <Text type="secondary" style={{ fontSize: 12 }}>
             基于最新成功扫描任务的 SCA 结果
             {data?.taskId ? `（任务 #${data.taskId}${currentTaskIsSnapshot ? ' · 对话快照' : ''}）` : ''}
@@ -747,7 +794,7 @@ const ProjectComponentVulnList: React.FC<ProjectComponentVulnListProps> = ({ tas
             ) : (
               <Text type="secondary">暂无已知漏洞</Text>
             ),
-          rowExpandable: (record) => true,
+          rowExpandable: () => true,
         }}
         locale={{ emptyText: loading ? '加载中…' : '暂无组件扫描结果，请先完成项目扫描' }}
       />

@@ -446,13 +446,27 @@ describe('处置弹窗', () => {
     renderModal({ kind: 'false_positive', record: record({ findingId: 9, status: 'open' }), nonce: 1 }, onSubmit);
     expect(screen.getByText(/如理由是「未发现输入源」/)).toBeTruthy();
     fireEvent.change(screen.getByPlaceholderText(/写明可核对的依据/), { target: { value: '未发现输入源，判定不可达' } });
-    fireEvent.click(screen.getByRole('button', { name: '标记为误报' }));
+    fireEvent.click(screen.getByRole('button', { name: '标为误报' }));
     expect(await screen.findByText(/不能作为误报理由/)).toBeTruthy();
     expect(onSubmit).not.toHaveBeenCalled();
     fireEvent.change(screen.getByPlaceholderText(/写明可核对的依据/), { target: { value: '污点在到达危险函数前已被有效净化' } });
-    fireEvent.click(screen.getByRole('button', { name: '标记为误报' }));
+    fireEvent.click(screen.getByRole('button', { name: '标为误报' }));
     await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
     expect(onSubmit.mock.calls[0][1]).toMatchObject({ remark: '污点在到达危险函数前已被有效净化' });
+  });
+
+  it('已忽略：标题与确认按钮都是「标为已忽略」（与工作队列弹窗同名），备注可选并带到期日', async () => {
+    const onSubmit = vi.fn().mockResolvedValue(undefined);
+    renderModal({ kind: 'ignored', record: record({ findingId: 9, status: 'open' }), nonce: 1 }, onSubmit);
+    const dialog = screen.getByRole('dialog');
+    expect(dialog).toHaveTextContent('标为已忽略');
+    expect(dialog).toHaveTextContent('处理状态 → 已忽略');
+    fireEvent.change(dialog.querySelector('textarea') as HTMLTextAreaElement, {
+      target: { value: '仅在离线环境使用的工具类，暂不处理' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: '标为已忽略' }));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+    expect(onSubmit.mock.calls[0][1]).toMatchObject({ remark: '仅在离线环境使用的工具类，暂不处理' });
   });
 
   it('后端 403：弹窗保留并显示「没有处置权限」', async () => {

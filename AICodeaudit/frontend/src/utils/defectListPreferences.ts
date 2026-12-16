@@ -50,8 +50,8 @@ export const DEFECT_COLUMN_OPTIONS: Array<{ key: DefectColumnKey; label: string 
   { key: 'aiAudit', label: 'AI 结论' },
   { key: 'aiSuggestedStatus', label: '建议状态' },
   { key: 'status', label: '处理状态' },
-  { key: 'hit', label: '分析判定' },
-  { key: 'inputSource', label: '输入源' },
+  { key: 'hit', label: '引擎判定' },
+  { key: 'inputSource', label: '可达性' },
   { key: 'discoverySource', label: '发现来源' },
 ];
 
@@ -63,9 +63,9 @@ export const DEFECT_ADVANCED_FILTER_OPTIONS: Array<{
   { key: 'severities', label: '严重程度' },
   { key: 'statuses', label: '处理状态' },
   { key: 'aiConclusions', label: 'AI 结论' },
-  { key: 'hits', label: '分析判定（污点）' },
+  { key: 'hits', label: '引擎判定' },
   { key: 'suggestionMismatch', label: '建议状态不一致' },
-  { key: 'inputSourceMark', label: 'Web 输入源' },
+  { key: 'inputSourceMark', label: '可达性' },
   { key: 'discoverySources', label: '发现来源' },
 ];
 
@@ -80,7 +80,7 @@ export const DEFECT_QUICK_FILTER_OPTIONS: Array<{
   { key: 'suggestion-mismatch', label: '建议状态待确认' },
   { key: 'multi-path', label: '多路径漏洞' },
   { key: 'partial-path', label: '部分路径走通' },
-  { key: 'web-source', label: '有 Web 输入源' },
+  { key: 'web-source', label: '外部可达' },
 ];
 
 export const DEFAULT_DEFECT_COLUMN_KEYS: DefectColumnKey[] =

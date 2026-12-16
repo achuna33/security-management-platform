@@ -3,7 +3,7 @@ import { Button, Skeleton, Tag, Tooltip, Typography } from 'antd';
 import type { OpsMetrics } from '../../../types/finding';
 import { SeverityTag } from '../primitives';
 import { useOverviewStyles } from './overviewStyles';
-import { overdueTooltip, severitySplitOf, type ScanChange } from './overviewModel';
+import { severitySplitOf, type ScanChange } from './overviewModel';
 
 export type ScanScaleBlockProps = {
   /** 本次扫描检出的轻量行；服务端模式下只是已加载的一部分。 */
@@ -20,14 +20,17 @@ export type ScanScaleBlockProps = {
   metricsLoading: boolean;
   metricsError: string | null;
   onRetryMetrics: () => void;
-  onCompare: () => void;
+  /** 「版本对比」；带上 section 时直接展开对应段落（「+N 新增」点进来就看新增清单）。 */
+  onCompare: (section?: 'added') => void;
   componentSummary: { totalComponents?: number | null; totalComponentVulns?: number | null } | null;
+  /** 打开组件清单面板；不传时组件数字只是文字。 */
+  onOpenComponents?: () => void;
   /** 最近一批入口巡检的确认数及其说明。 */
   patrolConfirmed: { count: number | null; note: string } | null;
   /** 入口巡检覆盖情况一句话（零漏洞时与"未发现不代表不存在"并列显示）。 */
   patrolCoverageText: string | null;
-  /** 范围内是否有台账设置过截止日期；取不到为 null。 */
-  anyDueDate: boolean | null;
+  /** 打开巡检覆盖面板；不传时巡检数字只是文字。 */
+  onOpenPatrol?: () => void;
 };
 
 const DASH = '—';
@@ -39,9 +42,39 @@ const UnknownCount = ({ reason }: { reason: string }): React.JSX.Element => (
   </Tooltip>
 );
 
+/** 概览里的次级入口：一段文字加一个数字，点得开时整段是链接按钮。 */
+const EntryLink = ({
+  label,
+  count,
+  tip,
+  onClick,
+  testId,
+}: {
+  label: string;
+  count: React.ReactNode;
+  tip?: string;
+  onClick?: () => void;
+  testId: string;
+}): React.JSX.Element => {
+  const styles = useOverviewStyles();
+  const body = (
+    <span style={styles.inline}>
+      <span style={styles.muted}>{label}</span>
+      {count}
+    </span>
+  );
+  const content = tip ? <Tooltip title={tip}>{body}</Tooltip> : body;
+  if (!onClick) return <span data-testid={testId}>{content}</span>;
+  return (
+    <Button size="small" type="link" style={{ ...styles.link, padding: 0, height: 'auto' }} onClick={onClick} data-testid={testId}>
+      {content}
+    </Button>
+  );
+};
+
 /**
- * ② 规模与变化：本次扫描检出多少、四档分布、较上次的变化、台账一行。
- * "本次扫描检出"只数在本次任务里报出的台账条目；组件风险与入口巡检发现单列，不计入。
+ * ② 规模与变化：本次扫描检出多少、四档分布、较上次的变化。
+ * "本次扫描检出"只数在本次任务里报出的台账条目；组件漏洞与入口巡检发现单列，不计入，各自可以点开清单。
  */
 export default function ScanScaleBlock(props: ScanScaleBlockProps): React.JSX.Element {
   const styles = useOverviewStyles();
@@ -60,9 +93,10 @@ export default function ScanScaleBlock(props: ScanScaleBlockProps): React.JSX.El
     onRetryMetrics,
     onCompare,
     componentSummary,
+    onOpenComponents,
     patrolConfirmed,
     patrolCoverageText,
-    anyDueDate,
+    onOpenPatrol,
   } = props;
 
   const hasScope = detectedTotal != null && !scopeError;
@@ -74,11 +108,7 @@ export default function ScanScaleBlock(props: ScanScaleBlockProps): React.JSX.El
   } else if (scopeError) {
     countNode = <UnknownCount reason={scopeError} />;
   } else {
-    countNode = (
-      <span style={{ ...styles.num, ...styles.numLarge }}>
-        {detectedTotal == null ? DASH : detectedTotal}
-      </span>
-    );
+    countNode = <span style={{ ...styles.num, ...styles.numLarge }}>{detectedTotal == null ? DASH : detectedTotal}</span>;
   }
 
   let changeNode: React.ReactNode = null;
@@ -97,7 +127,20 @@ export default function ScanScaleBlock(props: ScanScaleBlockProps): React.JSX.El
       changeNode = (
         <span style={styles.muted}>
           较上次{change.previousTaskId != null ? `（#${change.previousTaskId}）` : ''}
-          <span style={{ ...styles.num, ...styles.numSmall, marginLeft: 6 }}>+{change.added} 新增</span>
+          {change.added > 0 ? (
+            // 新扫描后用户第一个问题是「多了什么」：新增数直接点开新增清单
+            <Button
+              size="small"
+              type="link"
+              style={{ ...styles.link, padding: '0 0 0 6px', height: 'auto' }}
+              onClick={() => onCompare('added')}
+              data-testid="change-added"
+            >
+              <span style={{ ...styles.num, ...styles.numSmall }}>+{change.added} 新增</span>
+            </Button>
+          ) : (
+            <span style={{ ...styles.num, ...styles.numSmall, marginLeft: 6 }}>+{change.added} 新增</span>
+          )}
           <span style={{ ...styles.num, ...styles.numSmall, marginLeft: 6 }}>{change.fixed} 已修复</span>
           <span style={{ ...styles.num, ...styles.numSmall, marginLeft: 6, ...(change.regressed > 0 ? styles.warn : {}) }}>
             {change.regressed} 重开
@@ -123,44 +166,6 @@ export default function ScanScaleBlock(props: ScanScaleBlockProps): React.JSX.El
   const componentVulns = componentSummary?.totalComponentVulns;
   const patrolCount = patrolConfirmed?.count;
 
-  const triage = metrics?.triage;
-  const overdue = triage ? (metrics?.sla?.overdue ?? null) : null;
-
-  let ledgerNode: React.ReactNode;
-  if (metricsLoading && !metrics) {
-    ledgerNode = <Skeleton.Input active size="small" style={{ width: 420 }} />;
-  } else if (!triage) {
-    ledgerNode = (
-      <Typography.Text style={styles.muted}>
-        台账指标取不到{metricsError ? `：${metricsError}` : ''}
-      </Typography.Text>
-    );
-  } else {
-    ledgerNode = (
-      <span style={styles.inline}>
-        <Typography.Text style={styles.muted}>台账（含历史）</Typography.Text>
-        <span>待处理 <span style={{ ...styles.num, ...styles.numSmall }}>{triage.open ?? DASH}</span></span>
-        <span style={styles.bar} />
-        <span>
-          已确认 <span style={{ ...styles.num, ...styles.numSmall }}>{triage.confirmed ?? DASH}</span>
-        </span>
-        <span style={styles.bar} />
-        <Tooltip title={overdueTooltip(overdue, anyDueDate)}>
-          <span style={{ cursor: 'help' }}>
-            逾期{' '}
-            <span style={{ ...styles.num, ...styles.numSmall, ...(overdue != null && overdue > 0 ? styles.warn : {}) }}>
-              {overdue == null ? DASH : overdue}
-            </span>
-          </span>
-        </Tooltip>
-        <span style={styles.bar} />
-        <span>
-          风险接受 <span style={{ ...styles.num, ...styles.numSmall }}>{triage.riskAccepted ?? DASH}</span>
-        </span>
-      </span>
-    );
-  }
-
   return (
     <section style={styles.section}>
       <div style={styles.sectionHead}>
@@ -169,9 +174,7 @@ export default function ScanScaleBlock(props: ScanScaleBlockProps): React.JSX.El
       </div>
 
       <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
-        <span>
-          本次扫描检出 {countNode} 个漏洞
-        </span>
+        <span>本次扫描检出 {countNode} 个漏洞</span>
         {serverMode && hasScope && (
           <Tooltip title="当前范围较大，已切换为分页模式：总数来自服务端，明细只统计已加载的部分">
             <Tag style={styles.tag}>分页模式</Tag>
@@ -184,7 +187,7 @@ export default function ScanScaleBlock(props: ScanScaleBlockProps): React.JSX.El
         )}
         {changeNode}
         {hasScope && (
-          <Button size="small" style={styles.link} onClick={onCompare}>
+          <Button size="small" style={styles.link} onClick={() => onCompare()}>
             版本对比
           </Button>
         )}
@@ -224,32 +227,40 @@ export default function ScanScaleBlock(props: ScanScaleBlockProps): React.JSX.El
               )
             )}
             <span style={styles.bar} />
-            <span style={styles.inline}>
-              <span style={styles.muted}>组件风险</span>
-              {typeof componentVulns === 'number' ? (
-                <Tooltip title={componentSummary?.totalComponents != null ? `扫描到组件 ${componentSummary.totalComponents} 个` : undefined}>
+            <EntryLink
+              testId="entry-components"
+              label="组件漏洞"
+              onClick={onOpenComponents}
+              tip={
+                componentSummary?.totalComponents != null
+                  ? `扫描到组件 ${componentSummary.totalComponents} 个`
+                  : undefined
+              }
+              count={
+                typeof componentVulns === 'number' ? (
                   <span style={{ ...styles.num, ...styles.numSmall }}>{componentVulns}</span>
-                </Tooltip>
-              ) : (
-                <UnknownCount reason="本次扫描没有可用的组件风险数据（未开启组件扫描，或任务摘要未提供）" />
-              )}
-            </span>
+                ) : (
+                  <UnknownCount reason="本次扫描没有可用的组件漏洞数据（未开启组件扫描，或任务摘要未提供）" />
+                )
+              }
+            />
             <span style={styles.bar} />
-            <span style={styles.inline}>
-              <span style={styles.muted}>入口巡检发现</span>
-              {typeof patrolCount === 'number' ? (
-                <Tooltip title={patrolConfirmed?.note}>
+            <EntryLink
+              testId="entry-patrol"
+              label="入口巡检发现"
+              onClick={onOpenPatrol}
+              tip={patrolConfirmed?.note}
+              count={
+                typeof patrolCount === 'number' ? (
                   <span style={{ ...styles.num, ...styles.numSmall }}>{patrolCount}</span>
-                </Tooltip>
-              ) : (
-                <UnknownCount reason={patrolConfirmed?.note ?? '入口巡检批次取不到'} />
-              )}
-            </span>
+                ) : (
+                  <UnknownCount reason={patrolConfirmed?.note ?? '入口巡检批次取不到'} />
+                )
+              }
+            />
           </div>
         )
       )}
-
-      <div style={{ marginTop: 8 }}>{ledgerNode}</div>
     </section>
   );
 }

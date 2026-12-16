@@ -151,9 +151,8 @@ public class CPGFlowController {
                 CodeParser parser = new DefaultCodeParser();
                 CodeParser.ParseResult parseResult;
 
-                // 检查文件是否为归档文件（jar/zip/rar 等）
-                if (ArchiveTypeUtil.isZipContainer(ArchiveTypeUtil.detectByFilename(filename))
-                        || ArchiveTypeUtil.detectByFilename(filename) == com.codeaudit.code_audit_backend.utils.archive.ArchiveFormat.RAR) {
+                // 检查文件是否为归档文件（jar/zip/rar/tar 系/7z 等）
+                if (ArchiveTypeUtil.isResolvableArchive(ArchiveTypeUtil.detectByFilename(filename))) {
                     // 从JAR文件中提取指定类文件
                     log.info("Extracting class {} from JAR file {}", entryName, filename);
                     try (ArchiveReadHandle handle = ArchiveResolver.resolveForRead(Paths.get(filePath));

@@ -71,7 +71,8 @@ public final class V2TaintSourceInitializer {
             Set<String> sourceCategories = webSources.isEmpty()
                     ? java.util.Collections.<String>emptySet()
                     : parser.collectWebInputTaintSourceCategories(method, fullCode);
-            return new InitialSourceResult(assumed, false, sourceKind, sourceCategories);
+            return new InitialSourceResult(assumed, false, sourceKind, sourceCategories,
+                    parser.collectSourceApiEvidence(method, fullCode));
         }
         CrossHopTaintState hop = crossHopState != null ? crossHopState : CrossHopTaintState.empty();
         Set<Integer> effectiveIncoming = buildEffectiveIncomingIndices(incomingTaintedParamIndices, hop);
@@ -89,6 +90,12 @@ public final class V2TaintSourceInitializer {
         for (Map.Entry<String, String> web : webSources.entrySet()) {
             pollutionSourceMap.put(web.getKey(), web.getValue());
         }
+        // 非链首跳也可能带规则源语义（如解压方法在第二跳才出现 getNextEntry）：
+        // 源 API 证据逐跳透出，由链轨迹累计——sourceRequired 规则的闸门看全链并集。
+        // webSources 为空说明本跳没识别到任何源（含 zip），跳过证据收集省一次 AST 走查。
+        Set<String> hopEvidence = webSources.isEmpty()
+                ? java.util.Collections.<String>emptySet()
+                : parser.collectSourceApiEvidence(method, fullCode);
         for (Map.Entry<Integer, String> binding : hop.getTaintedArgVarNames().entrySet()) {
             int idx = binding.getKey();
             if (idx >= 0 && idx < paramList.size()) {
@@ -125,7 +132,8 @@ public final class V2TaintSourceInitializer {
                 nameMatchedOnlyBinding = true;
             }
         }
-        return new InitialSourceResult(false, nameMatchedOnlyBinding, null);
+        return new InitialSourceResult(false, nameMatchedOnlyBinding, null,
+                java.util.Collections.<String>emptySet(), hopEvidence);
     }
 
     /**
@@ -161,6 +169,8 @@ public final class V2TaintSourceInitializer {
         private final SourceClassifier.SourceKind sourceKind;
         /** TODO-138：链首 Web 源细档类别（SourceType 名称，非链首跳或无 Web 源为空集）。 */
         private final Set<String> sourceCategories;
+        /** 本跳源 API 证据（@RequestParam / getHeader / ZipEntry.getName …），链轨迹累计后供 sourceRequired 闸门。 */
+        private final Set<String> sourceApiEvidence;
 
         InitialSourceResult(boolean assumedSource, boolean nameMatchedOnlyBinding,
                             SourceClassifier.SourceKind sourceKind) {
@@ -170,6 +180,13 @@ public final class V2TaintSourceInitializer {
 
         InitialSourceResult(boolean assumedSource, boolean nameMatchedOnlyBinding,
                             SourceClassifier.SourceKind sourceKind, Set<String> sourceCategories) {
+            this(assumedSource, nameMatchedOnlyBinding, sourceKind, sourceCategories,
+                    java.util.Collections.<String>emptySet());
+        }
+
+        InitialSourceResult(boolean assumedSource, boolean nameMatchedOnlyBinding,
+                            SourceClassifier.SourceKind sourceKind, Set<String> sourceCategories,
+                            Set<String> sourceApiEvidence) {
             this.assumedSource = assumedSource;
             this.nameMatchedOnlyBinding = nameMatchedOnlyBinding;
             this.sourceKind = sourceKind;
@@ -177,6 +194,10 @@ public final class V2TaintSourceInitializer {
                     ? java.util.Collections.<String>emptySet()
                     : java.util.Collections.unmodifiableSet(
                             new LinkedHashSet<String>(sourceCategories));
+            this.sourceApiEvidence = sourceApiEvidence == null
+                    ? java.util.Collections.<String>emptySet()
+                    : java.util.Collections.unmodifiableSet(
+                            new LinkedHashSet<String>(sourceApiEvidence));
         }
 
         public boolean isAssumedSource() {
@@ -196,6 +217,11 @@ public final class V2TaintSourceInitializer {
         /** TODO-138：链首 Web 源细档类别（不可变，空集表示未识别到 Web 源）。 */
         public Set<String> getSourceCategories() {
             return sourceCategories;
+        }
+
+        /** 本跳源 API 证据（不可变，空集表示本跳无识别源）。 */
+        public Set<String> getSourceApiEvidence() {
+            return sourceApiEvidence;
         }
     }
 

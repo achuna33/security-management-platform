@@ -208,3 +208,7 @@ csharp-analysis-worker/obj/
 csharp-analysis-worker/tests/bin/
 csharp-analysis-worker/tests/obj/
 csharp-analysis-worker/publish*/
+
+# ProGuard 发行包 examples 自带的 Android debug.keystore（公开调试密钥库，三方制品可重取；
+# 命中 secrets guardrails 名单，不入库）
+tools/proguard/*/examples/*/debug.keystore

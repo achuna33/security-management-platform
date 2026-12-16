@@ -5,6 +5,8 @@ import { useThemeTokens } from '../../../hooks/useThemeTokens';
 import { formatDateTime } from '../../../utils/dateTime';
 import { VERDICT_META } from '../../../utils/verdictDisplay';
 import type { ChainDispositionSummary } from '../../../utils/chainDispositions';
+import { get } from '../../../utils/api';
+import { fetchAuditDetail } from '../../../utils/auditDetailCache';
 import { AiConclusionTag, ReasonBucketTag, VerdictTag } from '../primitives';
 import AiAuditSummaryCard from '../../AiAuditSummaryCard';
 import {
@@ -112,6 +114,32 @@ const AiConclusionCard: React.FC<AiConclusionCardProps> = ({
   const tokens = useThemeTokens();
   const [rawOpen, setRawOpen] = useState(false);
   const [fullOpen, setFullOpen] = useState(false);
+  // 代表路径审计全文（派生回填行的依据所在，同 finding 兄弟行，按需经 /audit-detail 拉取）
+  const [repState, setRepState] = useState<{ status: 'idle' | 'loading' | 'done' | 'error'; result: string | null }>({
+    status: 'idle',
+    result: null,
+  });
+  const [repOpen, setRepOpen] = useState(false);
+
+  const handleRepresentative = () => {
+    if (repState.status === 'done') {
+      setRepOpen((open) => !open);
+      return;
+    }
+    const defectId = model.derived?.fromDefectId;
+    if (defectId == null) return;
+    setRepState({ status: 'loading', result: null });
+    fetchAuditDetail(defectId, get)
+      .then((payload) => {
+        if (payload?.aiAuditResult) {
+          setRepState({ status: 'done', result: payload.aiAuditResult });
+          setRepOpen(true);
+        } else {
+          setRepState({ status: 'error', result: null });
+        }
+      })
+      .catch(() => setRepState({ status: 'error', result: null }));
+  };
 
   const evidenceRefs = useMemo(
     () => [...model.evidenceRefs, ...(chainEvidence ?? [])],
@@ -162,7 +190,14 @@ const AiConclusionCard: React.FC<AiConclusionCardProps> = ({
           ? '第三方/依赖代码，AI 未审计'
           : model.stale
             ? `此结论基于任务 #${model.stale.auditedTaskId} 的代码，该漏洞在任务 #${model.stale.currentTaskId} 再次报出`
-            : (model.reason ?? (model.ai === 'failed' ? '审计失败，重审可解' : model.ai === 'pending' ? 'AI 结论无法解析' : 'AI 未给出判断依据'));
+            : (model.reason
+              ?? (model.ai === 'failed'
+                ? '审计失败，重审可解'
+                : model.ai === 'pending'
+                  ? 'AI 结论无法解析'
+                  : model.derived
+                    ? '结论继承自同语义组代表路径，依据与证据见代表路径'
+                    : 'AI 未给出判断依据'));
 
   if (compact) {
     return (
@@ -309,7 +344,9 @@ const AiConclusionCard: React.FC<AiConclusionCardProps> = ({
             <div style={{ color: tokens.color.text.tertiary, marginBottom: 2 }}>AI 结论</div>
             <AiConclusionTag verdict={model.ai} />
             <div style={{ color: tokens.color.text.secondary, whiteSpace: 'normal' }}>
-              {model.reason ?? model.evidence[0]?.text ?? 'AI 未给出判断依据'}
+              {model.reason
+                ?? model.evidence[0]?.text
+                ?? (model.derived ? '结论继承自同语义组代表路径，依据与证据见代表路径全文' : 'AI 未给出判断依据')}
             </div>
           </div>
         </div>
@@ -358,13 +395,59 @@ const AiConclusionCard: React.FC<AiConclusionCardProps> = ({
 
       {model.phase === 'concluded' && !model.exempt && (
         <>
+          {model.derived && (
+            <div style={{ ...boxStyle, ...divider, marginTop: 8 }}>
+              <Space size={6} wrap>
+                <Tag color="purple" style={{ margin: 0 }}>结论继承</Tag>
+                <span>
+                  本行结论由同语义组代表路径派生回填
+                  {model.derived.groupSize ? `（组内 ${model.derived.groupSize} 条同入口/sink/判定）` : ''}
+                  {model.derived.fromPathId ? `，代表路径 #${model.derived.fromPathId}` : ''}
+                  ；判断依据与完整证据记录在代表路径上，本行未复制。
+                </span>
+                {model.derived.fromDefectId != null && (
+                  <Button size="small" loading={repState.status === 'loading'} onClick={handleRepresentative}>
+                    {repState.status === 'done' && repOpen ? '收起代表路径全文' : '查看代表路径审计全文'}
+                  </Button>
+                )}
+              </Space>
+              {repState.status === 'error' && (
+                <div style={{ color: tokens.color.status.warning, marginTop: 4 }}>
+                  拉取代表路径审计全文失败，可稍后重试。
+                </div>
+              )}
+            </div>
+          )}
+
+          {repOpen && repState.result && (
+            <Collapse
+              size="small"
+              style={{ marginTop: 8 }}
+              activeKey={['rep']}
+              onChange={() => setRepOpen(false)}
+              items={[
+                {
+                  key: 'rep',
+                  label: '代表路径审计原始结构（同漏洞编号的兄弟链路行）',
+                  children: <AiAuditSummaryCard aiAuditResult={repState.result} />,
+                },
+              ]}
+            />
+          )}
+
           <div style={{ ...divider, marginTop: 8 }}>
             <Section label="判断">
-              {model.reason ? <div style={{ whiteSpace: 'pre-wrap' }}>{model.reason}</div> : <Muted>AI 未给出判断依据</Muted>}
+              {model.reason ? (
+                <div style={{ whiteSpace: 'pre-wrap' }}>{model.reason}</div>
+              ) : model.derived ? (
+                <Muted>结论由代表路径{model.derived.fromPathId ? ` #${model.derived.fromPathId}` : ''} 派生回填，判断依据在代表路径上（本行未复制）</Muted>
+              ) : (
+                <Muted>AI 未给出判断依据</Muted>
+              )}
             </Section>
             <Section label="证据">
               {!hasEvidence ? (
-                <Muted>AI 未列出可定位的证据</Muted>
+                model.derived ? <Muted>证据记录在代表路径上，本行为派生回填未复制</Muted> : <Muted>AI 未列出可定位的证据</Muted>
               ) : (
                 <>
                   {model.evidence.map((item, index) => (
@@ -416,6 +499,8 @@ const AiConclusionCard: React.FC<AiConclusionCardProps> = ({
             <Section label="不确定">
               {model.uncertainties.length > 0 ? (
                 model.uncertainties.map((item, index) => <div key={`un-${index}`}>{item}</div>)
+              ) : model.derived ? (
+                <Muted>不确定项随代表路径记录，本行未复制</Muted>
               ) : (
                 <Muted>AI 未声明不确定项</Muted>
               )}
@@ -429,7 +514,7 @@ const AiConclusionCard: React.FC<AiConclusionCardProps> = ({
               </span>
               <div style={{ flex: 1, minWidth: 0, fontSize: 12, lineHeight: '20px', fontVariantNumeric: 'tabular-nums' }}>
                 <div style={{ color: tokens.color.text.primary }}>
-                  确认 {chainSummary.CONFIRMED} · 已否决 {chainSummary.REFUTED} · 存疑 {chainSummary.INCONCLUSIVE} · 待处理 {chainSummary.undisposed}
+                  确认 {chainSummary.CONFIRMED} · 已否决 {chainSummary.REFUTED} · 存疑 {chainSummary.INCONCLUSIVE} · AI 未判定 {chainSummary.undisposed}
                 </div>
                 <div style={{ color: tokens.color.text.secondary }}>
                   共 {chainSummary.total} 条链，其中 {chainSummary.matched} 条对应路径清单
@@ -463,6 +548,16 @@ const AiConclusionCard: React.FC<AiConclusionCardProps> = ({
                   <Tag color={PATH_DISPOSITION_COLOR[path.disposition]} style={{ margin: 0, flex: 'none' }}>
                     {AI_PATH_DISPOSITION_LABELS[path.disposition]}
                   </Tag>
+                  {path.derived && (
+                    <Tooltip
+                      title={
+                        model.derived?.note
+                        ?? '结论由等价类组会话派生回填（同入口/sink/判定），非模型对本路径直接判定'
+                      }
+                    >
+                      <Tag style={{ margin: 0, flex: 'none' }}>继承</Tag>
+                    </Tooltip>
+                  )}
                   <span
                     style={{
                       flex: 1,

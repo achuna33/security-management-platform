@@ -4,6 +4,7 @@ import com.codeaudit.code_audit_backend.analysis.AnalysisCompleteness;
 import com.codeaudit.code_audit_backend.analysis.AnalysisWarning;
 import com.codeaudit.code_audit_backend.analysis.LanguageCodes;
 import com.codeaudit.code_audit_backend.analysis.FindingVerdict;
+import com.codeaudit.code_audit_backend.analysis.SastSinkDedupGate;
 import com.codeaudit.code_audit_backend.analysis.UnifiedFinding;
 import com.codeaudit.code_audit_backend.entity.SastRule;
 
@@ -30,6 +31,8 @@ public final class SastRuleExecutionResult {
     private final int timedOutStageCount;
     private final int persistenceFailureCount;
     private final int truncatedResultCount;
+    /** TODO-249：CPG 通道保留行索引，供后续附加检测器阶段做跨通道折叠；未启用时为空索引。 */
+    private final SastSinkDedupGate.RetainedIndex sinkRetainedIndex;
 
     private SastRuleExecutionResult(Map<Long, List<Map<String, Object>>> ruleResults,
                                     Map<String, Object> stageMetrics,
@@ -42,6 +45,25 @@ public final class SastRuleExecutionResult {
                                     int timedOutStageCount,
                                     int persistenceFailureCount,
                                     int truncatedResultCount) {
+        this(ruleResults, stageMetrics, completeness, warnings, findings, candidateFindingCount,
+                persistedFindingCount, failedRuleCount, timedOutStageCount, persistenceFailureCount,
+                truncatedResultCount,
+                SastSinkDedupGate.RetainedIndex.empty());
+    }
+
+    private SastRuleExecutionResult(Map<Long, List<Map<String, Object>>> ruleResults,
+                                    Map<String, Object> stageMetrics,
+                                    AnalysisCompleteness completeness,
+                                    List<AnalysisWarning> warnings,
+                                    List<UnifiedFinding> findings,
+                                    int candidateFindingCount,
+                                    int persistedFindingCount,
+                                    int failedRuleCount,
+                                    int timedOutStageCount,
+                                    int persistenceFailureCount,
+                                    int truncatedResultCount,
+                                    SastSinkDedupGate.RetainedIndex
+                                            sinkRetainedIndex) {
         this.ruleResults = ruleResults;
         this.stageMetrics = stageMetrics;
         this.completeness = completeness;
@@ -53,6 +75,8 @@ public final class SastRuleExecutionResult {
         this.timedOutStageCount = timedOutStageCount;
         this.persistenceFailureCount = persistenceFailureCount;
         this.truncatedResultCount = truncatedResultCount;
+        this.sinkRetainedIndex = sinkRetainedIndex != null
+                ? sinkRetainedIndex : SastSinkDedupGate.RetainedIndex.empty();
     }
 
     public static SastRuleExecutionResult of(String projectLanguage,
@@ -134,6 +158,29 @@ public final class SastRuleExecutionResult {
                                                    int persistedEvidenceCount,
                                                    int deduplicatedFindingCount,
                                                    Map<String, Object> extraStageMetrics) {
+        return detailed(projectLanguage, selectedRules, executedRuleCount, ruleResults,
+                persistedFindingCount, failedRuleCount, timedOutStageCount,
+                taintTrackingFailureCount, persistenceFailureCount, truncatedResultCount,
+                warnings, findings, persistedEvidenceCount, deduplicatedFindingCount, extraStageMetrics,
+                SastSinkDedupGate.RetainedIndex.empty());
+    }
+
+    public static SastRuleExecutionResult detailed(String projectLanguage,
+                                                   List<SastRule> selectedRules,
+                                                   int executedRuleCount,
+                                                   Map<Long, List<Map<String, Object>>> ruleResults,
+                                                   int persistedFindingCount,
+                                                   int failedRuleCount,
+                                                   int timedOutStageCount,
+                                                   int taintTrackingFailureCount,
+                                                   int persistenceFailureCount,
+                                                   int truncatedResultCount,
+                                                   List<AnalysisWarning> warnings,
+                                                   List<UnifiedFinding> findings,
+                                                   int persistedEvidenceCount,
+                                                   int deduplicatedFindingCount,
+                                                   Map<String, Object> extraStageMetrics,
+                                                   SastSinkDedupGate.RetainedIndex sinkRetainedIndex) {
         List<SastRule> stableRules = selectedRules == null
                 ? new ArrayList<SastRule>()
                 : new ArrayList<SastRule>(selectedRules);
@@ -201,7 +248,12 @@ public final class SastRuleExecutionResult {
                 Math.max(0, failedRuleCount),
                 Math.max(0, timedOutStageCount),
                 Math.max(0, persistenceFailureCount),
-                Math.max(0, truncatedResultCount));
+                Math.max(0, truncatedResultCount),
+                sinkRetainedIndex);
+    }
+
+    public SastSinkDedupGate.RetainedIndex getSinkRetainedIndex() {
+        return sinkRetainedIndex;
     }
 
     public Map<Long, List<Map<String, Object>>> getRuleResults() {

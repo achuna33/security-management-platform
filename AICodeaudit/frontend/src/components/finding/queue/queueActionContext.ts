@@ -20,7 +20,7 @@ export type ActionKind =
   | 'assign'
   /** 已忽略… */
   | 'ignore'
-  /** 批量已忽略…：理由必填 + 二次确认（批量条通用组） */
+  /** 批量标为已忽略…：理由必填 + 二次确认（批量条通用组） */
   | 'batch_ignore'
   /** 风险接受…：到期日必填 */
   | 'risk_accept'

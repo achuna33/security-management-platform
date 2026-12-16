@@ -77,6 +77,16 @@ public interface CodeParser {
     default java.util.Set<String> collectWebInputTaintSourceCategories(MethodInfo method, String fullCode) {
         return Collections.emptySet();
     }
+
+    /**
+     * 收集本方法识别到的源 API 证据形态串（规则级源闸门用）：绑定注解（@RequestParam）、
+     * Web 读取方法（getHeader / MultipartFile.getOriginalFilename）、压缩包条目读取
+     * （ZipEntry.getName / ZipInputStream.getNextEntry，接收者类型门控）。
+     * 供 sourceRequired 规则的落库前源匹配校验（SastRuleNeo4jEngine）。
+     */
+    default java.util.Set<String> collectSourceApiEvidence(MethodInfo method, String fullCode) {
+        return Collections.emptySet();
+    }
     
     /**
      * 数据流关系类

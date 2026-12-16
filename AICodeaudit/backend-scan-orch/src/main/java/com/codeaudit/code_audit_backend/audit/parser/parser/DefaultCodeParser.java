@@ -705,6 +705,20 @@ public class DefaultCodeParser implements CodeParser {
         }
         return WebFrameworkTaintSourceCollector.collectCategories(method, fullCode);
     }
+
+    @Override
+    public java.util.Set<String> collectSourceApiEvidence(MethodInfo method, String fullCode) {
+        // 源 API 证据（sourceRequired 规则闸门用）：与污点源识别同一 AST 缓存上下文
+        if (fullCode == null || method == null) {
+            return new java.util.LinkedHashSet<>();
+        }
+        ClassAnalysisContext context = analysisContextCache.get(
+                sha256Hex(fullCode), key -> buildAnalysisContext(fullCode));
+        if (context == null || context.cu == null) {
+            return new java.util.LinkedHashSet<>();
+        }
+        return WebFrameworkTaintSourceCollector.collectSourceApiEvidence(method, context.cu);
+    }
     
     /**
      * 从完整代码中提取导入信息。

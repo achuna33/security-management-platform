@@ -62,6 +62,57 @@ export type CallGraphPathItem = {
   isLongest: boolean;
 };
 
+const JVM_PRIMITIVE_PARAMS = new Set(['Z', 'B', 'C', 'D', 'F', 'I', 'J', 'S']);
+
+/** JVM 参数描述符段 → 归一参数数组（保留各参数原始描述符文本）；非 JVM 描述符（解析失败）返回 null。 */
+const parseJvmParamDescriptors = (desc: string): string[] | null => {
+  if (!desc) return [];
+  const params: string[] = [];
+  let i = 0;
+  while (i < desc.length) {
+    const start = i;
+    while (desc[i] === '[') {
+      i += 1;
+    }
+    const c = desc[i];
+    if (c === 'L') {
+      const semi = desc.indexOf(';', i);
+      if (semi < 0) return null;
+      i = semi + 1;
+    } else if (c && JVM_PRIMITIVE_PARAMS.has(c)) {
+      i += 1;
+    } else {
+      return null;
+    }
+    params.push(desc.slice(start, i));
+  }
+  return params;
+};
+
+/**
+ * 链节点 JVM 逻辑键归一（只用于展示侧路径身份，不回写任何数据）：
+ * - 去返回类型尾巴：`m(La;)V` ≡ `m(La;)`——存量图对同一方法存在「字节码声明（含返回类型）」
+ *   与「源码调用点（不含返回类型）」两种登记形态（JvmMethodIds 统一前的数据，如 finding 22816）；
+ * - 折叠末位数组参数：`copy(In;Path;[Opt;)` ≡ `copy(In;Path;)`——invoke 描述符含变长参数一维，
+ *   源码调用点形态在空实参时不落该维，同一 sink 由此裂成两个节点身份、链路翻倍；
+ * - 去 projectId 存储前缀（`62\u001f…`）。
+ * 非 JVM 形态（`path/to/C.java#m`、PHP/Go 键）与解析失败的键原样返回，不做猜测。
+ */
+export const normalizeChainNodeIdentity = (rawId: string): string => {
+  const raw = (rawId || '').trim();
+  if (!raw) return raw;
+  const sep = raw.indexOf('\u001f');
+  const id = sep >= 0 ? raw.slice(sep + 1) : raw;
+  const open = id.indexOf('(');
+  if (open < 0) return id;
+  const close = id.lastIndexOf(')');
+  if (close <= open) return id;
+  const params = parseJvmParamDescriptors(id.slice(open + 1, close));
+  if (params == null) return id;
+  if (params.length > 0 && params[params.length - 1].startsWith('[')) params.pop();
+  return `${id.slice(0, open)}(${params.join('')})`;
+};
+
 export const callGraphPathKey = (callGraph: CallGraphRecord): string => {
   if (!callGraph.relationship) return '';
   return callGraph.relationship
@@ -72,7 +123,9 @@ export const callGraphPathKey = (callGraph: CallGraphRecord): string => {
         id?: string | number;
       } | undefined;
       const properties = node?.properties || {};
-      return String(properties.logicalId || properties.id || node?.id || nodeKey);
+      return normalizeChainNodeIdentity(
+        String(properties.logicalId || properties.id || node?.id || nodeKey)
+      );
     })
     .join('->');
 };

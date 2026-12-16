@@ -3,6 +3,7 @@ import { Button, Dropdown, Space, Tag, Tooltip, Typography } from 'antd';
 import { DownOutlined } from '@ant-design/icons';
 import type { FindingStatus } from '../../../types/finding';
 import { vulnerabilityStatusLabel } from '../../../utils/vulnerabilityStatus';
+import { UPDATE_STATUS_PERMISSION_NAME } from '../../../utils/permissionDisplay';
 import type { NextStepResult } from '../../../utils/nextStep';
 import {
   DISPOSITION_LABELS,
@@ -205,7 +206,7 @@ const FindingActionBar: React.FC<FindingActionBarProps> = ({
           )}
         </>
       ) : (
-        <Tooltip title="处置动作需要「漏洞状态修改」权限">
+        <Tooltip title={`处置动作需要「${UPDATE_STATUS_PERMISSION_NAME}」权限`}>
           <Text type="secondary" style={{ fontSize: 12 }}>
             没有处置权限
           </Text>

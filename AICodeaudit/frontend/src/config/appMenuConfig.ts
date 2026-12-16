@@ -69,7 +69,7 @@ export const APP_MENU_SECTIONS: AppMenuSection[] = [
         icon: 'FileProtectOutlined',
         children: VULN_OPS_MENU_CHILDREN,
       },
-      { path: '/components', menuKey: 'component_risk', label: '组件风险', icon: 'BlockOutlined' },
+      { path: '/components', menuKey: 'component_risk', label: '组件漏洞', icon: 'BlockOutlined' },
     ],
   },
   {

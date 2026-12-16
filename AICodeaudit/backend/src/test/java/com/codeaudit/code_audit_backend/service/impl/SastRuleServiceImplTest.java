@@ -313,7 +313,7 @@ class SastRuleServiceImplTest {
         assertEquals(DefaultSastRuleCatalog.definitions().size(), savedRules.size());
         for (SastRule rule : savedRules) {
             assertEquals("java", rule.getLanguage());
-            assertEquals(Integer.valueOf(2), rule.getRuleSchemaVersion());
+            assertEquals(Integer.valueOf(3), rule.getRuleSchemaVersion());
             assertEquals(rule.getMethodSinkPattern(), rule.getPattern());
             assertTrue(rule.getSourceCodePattern() != null && !rule.getSourceCodePattern().isEmpty());
             Pattern.compile(rule.getMethodSinkPattern());

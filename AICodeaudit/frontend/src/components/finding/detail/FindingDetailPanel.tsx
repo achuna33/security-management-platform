@@ -39,6 +39,7 @@ import {
 import {
   buildPathList,
   engineOverallText,
+  parseAiPathUnits,
   summarizePathList,
   type PathListSummary,
 } from './pathListModel';
@@ -248,8 +249,15 @@ const FindingDetailPanel: React.FC<FindingDetailPanelProps> = ({
   );
 
   const pathItems = useMemo(
-    () => buildPathList(record.callGraph, record.pathChains, chainDispositions),
-    [record.callGraph, record.pathChains, chainDispositions]
+    () =>
+      buildPathList(
+        record.callGraph,
+        record.pathChains,
+        chainDispositions,
+        // AI 通道回退：链处置没有判定时取 AI 审计单元（pathResults）的逐路径结论
+        parseAiPathUnits(record.aiAuditResult)
+      ),
+    [record.callGraph, record.pathChains, chainDispositions, record.aiAuditResult]
   );
   // 路径清单是否被截断：只认接口的 truncated 标志（同级链超过上限）
   const pathCoverage = useMemo(

@@ -2,6 +2,8 @@
  * 入口巡检「采信 / 驳回」的纯逻辑：权限键、理由校验、接口错误码 → 用户可读文案。
  * 接口按后端契约编码；后端未上线时（404/405）给出可读提示，不用假数据兜底。
  */
+import { UPDATE_STATUS_PERMISSION_NAME } from '../../utils/permissionDisplay';
+
 
 /** 处置入口巡检发现所需的权限键（与漏洞状态变更同一权限） */
 export const PATROL_DISPOSITION_PERMISSION = 'vulnerability:update_status';
@@ -42,7 +44,7 @@ export function describePatrolDispositionError(error: unknown): string {
   const status = (error as HttpLikeError | null)?.status;
   const serverMessage = (error as HttpLikeError | null)?.message?.trim();
   if (status === 403) {
-    return '没有处置权限：需要「更新漏洞状态」权限';
+    return `没有处置权限：需要「${UPDATE_STATUS_PERMISSION_NAME}」权限`;
   }
   if (status === 409) {
     return '该入口的结论已不是「Agent 确认」或「需人工复核」，无需再处置；请刷新后查看最新结论';
@@ -53,27 +55,19 @@ export function describePatrolDispositionError(error: unknown): string {
   return `处置失败：${serverMessage || '请稍后重试'}`;
 }
 
-/** 本地处置记录的键：批次 + 结果行，切换批次不串 */
-export function dispositionKey(jobId: number | null | undefined, resultId: number): string {
-  return `${jobId ?? 'latest'}:${resultId}`;
-}
-
 /**
- * 本地处置记录与后端最新结论取一致（重新拉取结果后以后端为准）：
- * 采信只对「Agent 确认」行有意义；驳回只对已判定行有意义。后端结论已变（失败 / 跳过 / 改判）时
- * 不再显示本地徽标。
+ * 服务端结果行的处置状态（dispositionStatus，后端 EntryPatrolTriageService#enrichDispositionStatus
+ * 按关联台账/快照行的当前状态回显）→ 采信 / 驳回徽标口径：
+ * confirmed=已采信（采信后台账/快照为已确认）、false_positive=已驳回；
+ * open / 空 / 其他处置（风险接受、忽略、修复中…）不转成采信/驳回徽标。
  */
-export function effectiveDisposition(
-  local: PatrolDisposition | null | undefined,
-  verdict: string,
-): PatrolDisposition | null {
-  if (!local) {
-    return null;
+export function dispositionFromServerStatus(status: string | null | undefined): PatrolDisposition | null {
+  const normalized = (status ?? '').trim().toLowerCase();
+  if (normalized === 'confirmed') {
+    return 'adopted';
   }
-  if (local === 'adopted') {
-    return verdict === 'confirmed' ? 'adopted' : null;
+  if (normalized === 'false_positive') {
+    return 'rejected';
   }
-  return verdict === 'confirmed' || verdict === 'review' || verdict === 'rejected'
-    ? 'rejected'
-    : null;
+  return null;
 }

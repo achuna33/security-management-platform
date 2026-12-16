@@ -2,6 +2,7 @@
  * 逐链污点轨迹（pathChains）：与 callGraph 路径的匹配 + 状态徽章口径。
  * 数据来自 finding_evidence.finding.chains（引擎按 ChainTrace 快照落库）。
  */
+import { normalizeChainNodeIdentity } from './callGraphPaths';
 
 export type TaintPathChain = {
   /** 端到端稳定路径键（GO-008：引擎按节点序列 + 参数位派生） */
@@ -31,9 +32,11 @@ export type PathTaintStatus = {
   title?: string;
 };
 
-/** 链节点序列 key：与 callGraphPaths.callGraphPathKey 同构（logicalId 以 -> 连接）。 */
+/** 链节点序列 key：与 callGraphPaths.callGraphPathKey 同构（logicalId 归一后以 -> 连接）。 */
 const chainNodesKey = (chain: TaintPathChain): string | null =>
-  Array.isArray(chain.nodes) && chain.nodes.length > 0 ? chain.nodes.join('->') : null;
+  Array.isArray(chain.nodes) && chain.nodes.length > 0
+    ? chain.nodes.map((node) => normalizeChainNodeIdentity(node)).join('->')
+    : null;
 
 /**
  * 把污点链匹配到 callGraph 路径（GO-008）：按链节点序列与路径 key 精确匹配，

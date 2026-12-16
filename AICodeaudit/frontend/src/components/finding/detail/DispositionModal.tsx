@@ -4,13 +4,13 @@ import dayjs, { type Dayjs } from 'dayjs';
 import { getAssignableUsers } from '../../../api/findings';
 import type { AssignableUser } from '../../../types/finding';
 import {
-  FALSE_POSITIVE_REASON_PRESETS,
   REASON_MAX_LENGTH,
   addDaysIsoDate,
   hasLinkedFinding,
   isInputSourceClosureReason,
   type DispositionKind,
 } from './dispositionModel';
+import { FALSE_POSITIVE_PRESET_REASONS } from '../dispositionPresets';
 import { INPUT_SOURCE_CLOSURE_ERROR, dispositionFormConfig } from './dispositionForm';
 import { describeSubmitError } from './submitError';
 import type { DispositionFormValues, DispositionRequest } from './useFindingDisposition';
@@ -161,8 +161,9 @@ const DispositionFormBody: React.FC<BodyProps> = ({
         <Form.Item label="预设理由" style={{ marginBottom: 8 }}>
           <Select
             allowClear
+            aria-label="预设理由"
             placeholder="选择一条预设理由填入下方，或直接自行填写"
-            options={FALSE_POSITIVE_REASON_PRESETS.map((preset) => ({ value: preset, label: preset }))}
+            options={FALSE_POSITIVE_PRESET_REASONS.map((preset) => ({ value: preset, label: preset }))}
             onChange={(value?: string) => {
               if (value) form.setFieldValue('remark', value);
             }}
