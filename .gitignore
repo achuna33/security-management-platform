@@ -147,3 +147,206 @@ docs/node_modules/
 
 # 本地 Go 漏洞扫描样例目标（勿入库）
 go_vuln_scan_target/
+
+# -----------------------------------------------------------------------------
+# AI 会话工作记录类文档——仅保留本地，不入库（2026-12 清理：TODO.md 台账回引在本地仍有效）
+# 权威/正式文档（docs/自建Agent体系设计开发方案.md、docs/dify整改/、api/、README 等）不受影响
+# -----------------------------------------------------------------------------
+/AICodeaudit/AI技能引擎与验证服务分离落地方案.md
+/AICodeaudit/Flyway-P2-存量库验证清单.md
+/AICodeaudit/P2告警接线落地方案.md
+/AICodeaudit/Source分类过宽-前期调研.md
+/AICodeaudit/benchmark-precision-recall-基线实施方案.md
+/AICodeaudit/ddl-auto版本化迁移方案.md
+/AICodeaudit/docs/AI审计工作台产品评审-2026-12-11.md
+/AICodeaudit/docs/AI审计驾驶舱三层重构设计方案-2026-12-11.md
+/AICodeaudit/docs/LOCALF07A693-25-vuln-lab-scan.md
+/AICodeaudit/docs/TODO-222-硬编码凭证秘密存在性审计范式.md
+/AICodeaudit/docs/TODO-250-链级证据闭环与早停条件整改.md
+/AICodeaudit/docs/Web输入源标记方案.md
+/AICodeaudit/docs/ai-audit-bug-check.md
+/AICodeaudit/docs/ai-audit-current-flow.md
+/AICodeaudit/docs/ai-audit-supplement-closed-loop-dev-plan.md
+/AICodeaudit/docs/ai-skill-framework-design.md
+/AICodeaudit/docs/artifact-store-s3-minio-switch.md
+/AICodeaudit/docs/ast-callgraph-duplicate-method-rootcause-analysis.md
+/AICodeaudit/docs/audit-prompt-template.md
+/AICodeaudit/docs/audit-ux-inconsistency-review.md
+/AICodeaudit/docs/bug-taint-source-first-hop-only.md
+/AICodeaudit/docs/ci-cd-design.md
+/AICodeaudit/docs/ci-integration.md
+/AICodeaudit/docs/code-audit-full-flow.md
+/AICodeaudit/docs/codeql-failure-analysis.md
+/AICodeaudit/docs/codeql-install.md
+/AICodeaudit/docs/codeql-integration-status.md
+/AICodeaudit/docs/codeql-runner-dual-mode-design.md
+/AICodeaudit/docs/component-multi-language-capability-report.md
+/AICodeaudit/docs/component-scan-integration-design.md
+/AICodeaudit/docs/controller-service-interface-impl-callgraph-fix.md
+/AICodeaudit/docs/cpp-sast-e2e-report.md
+/AICodeaudit/docs/csharp-sast-engine-design.md
+/AICodeaudit/docs/csharp-sast-sota-design.md
+/AICodeaudit/docs/default-engine-hardening-todo.md
+/AICodeaudit/docs/default-engine-quality-baseline.md
+/AICodeaudit/docs/defect-audit-code-highlight-plan.md
+/AICodeaudit/docs/defect-audit-directory-tree-ux-optimization-plan.md
+/AICodeaudit/docs/development-goals.md
+/AICodeaudit/docs/development-plan.md
+/AICodeaudit/docs/docker.md
+/AICodeaudit/docs/engine-sourced-language-prompt-design.md
+/AICodeaudit/docs/github-releases-design.md
+/AICodeaudit/docs/go-code-audit-tabs-design.md
+/AICodeaudit/docs/go-deep-custom-rule-management-design.md
+/AICodeaudit/docs/go-deep-taint-tracking-v2-design.md
+/AICodeaudit/docs/go-dify-audit-workflow-design.md
+/AICodeaudit/docs/go-language-support-design.md
+/AICodeaudit/docs/gui-automation-playbook.md
+/AICodeaudit/docs/incident-audit-tasks-list-oom-2026-09-21.md
+/AICodeaudit/docs/install-native-bare-metal.md
+/AICodeaudit/docs/install-native.md
+/AICodeaudit/docs/installation.md
+/AICodeaudit/docs/java-default-engine-interprocedural-taint-ai-audit-solution.md
+/AICodeaudit/docs/java-high-precision-static-analysis-architecture.md
+/AICodeaudit/docs/java-source-callgraph-algorithm-switch-plan.md
+/AICodeaudit/docs/language-analysis-inspect-spi-design.md
+/AICodeaudit/docs/neo4j-method-node-multitenancy-fix.md
+/AICodeaudit/docs/neo4j-调用图断链治理计划.md
+/AICodeaudit/docs/node-sast-engine-design.md
+/AICodeaudit/docs/node-sast-m1-plus-execution-plan.md
+/AICodeaudit/docs/php-commercial-grade-sast-execution-guide.md
+/AICodeaudit/docs/php-engine-open-issues.md
+/AICodeaudit/docs/php-sast-callchain-residual-closure-plan.md
+/AICodeaudit/docs/php-sast-contextual-call-chain-design.md
+/AICodeaudit/docs/php-sast-include-scope-inline-design.md
+/AICodeaudit/docs/php-sast-mr2a-calls-edge-enhancement.md
+/AICodeaudit/docs/php-sast-neo4j-graph-iteration-plan.md
+/AICodeaudit/docs/php-sast-phase2-execution-plan.md
+/AICodeaudit/docs/php-sast-phase3-execution-plan.md
+/AICodeaudit/docs/php-sast-sota-neo4j-design.md
+/AICodeaudit/docs/php-sast-taint-precision-enhancement-design.md
+/AICodeaudit/docs/rag-kb-missing-capabilities.md
+/AICodeaudit/docs/relation-graph-parse-failures.md
+/AICodeaudit/docs/sast-chain-break-architecture-redesign.md
+/AICodeaudit/docs/sast-chain-break-remediation-todo.md
+/AICodeaudit/docs/sca-sast-fusion-design-and-review.md
+/AICodeaudit/docs/scan-async-architecture.md
+/AICodeaudit/docs/scan-engine-capability-enhancement-issues.md
+/AICodeaudit/docs/security-agent-integration.md
+/AICodeaudit/docs/simple-audit-sql-injection-detector.md
+/AICodeaudit/docs/skill-engine-model-config-design.md
+/AICodeaudit/docs/solution-taint-source-multi-hop.md
+/AICodeaudit/docs/supplement-code-store-design.md
+/AICodeaudit/docs/taint-tracking-algorithm-analysis.md
+/AICodeaudit/docs/taint-tracking-current-issues-audit.md
+/AICodeaudit/docs/taint-tracking-scheme-v2.md
+/AICodeaudit/docs/taint-tracking-v2-defects.md
+/AICodeaudit/docs/upload-root-drift-healing.md
+/AICodeaudit/docs/vuln-ops-subsystem-integration.md
+/AICodeaudit/docs/vuln-ops-sync-audit-report.md
+/AICodeaudit/docs/vulnerability-ops-closed-loop-design.md
+/AICodeaudit/docs/vulnerability-result-experience-redesign.md
+/AICodeaudit/docs/vulnerability-result-experience-v2-design.md
+/AICodeaudit/docs/worker-http-factory-defaults.md
+/AICodeaudit/docs/非SAST漏洞审计能力增强设计方案.md
+/AICodeaudit/docs/污点阶段AST解析并行化方案.md
+/AICodeaudit/docs/项目知识自动沉淀整改方案-2026-12-13.md
+/AICodeaudit/docs/批量审计熔断暂停与续跑机制.md
+/AICodeaudit/各语言Web输入源判定-调研.md
+/AICodeaudit/会议记录-扫描引擎存活监控评审.md
+/AICodeaudit/扫描引擎与Server分离落地方案.md
+/AICodeaudit/开发设计方案-AI模型配置收敛.md
+/AICodeaudit/开发设计方案-AI能力六项问题整改.md
+/AICodeaudit/开发设计方案-Agent扫描能力通用性整改.md
+/AICodeaudit/开发设计方案-Agent运行时韧性与收敛整改.md
+/AICodeaudit/开发设计方案-污点链SINK调用点定位整改.md
+/AICodeaudit/开发设计方案-系统设置AI配置总览.md
+/AICodeaudit/开发设计方案-入口巡检发现丢失整改.md
+/AICodeaudit/开发设计方案-前端大内容内存崩溃整改.md
+/AICodeaudit/开发设计方案-黑板项目总览大数据量卡死整改.md
+/AICodeaudit/内存优化方案.md
+/AICodeaudit/代码仓库功能开发计划.md
+/AICodeaudit/代码仓库功能开发计划2.md
+/AICodeaudit/内容库导入连通性修复方案.md
+/AICodeaudit/扫描引擎存活监控落地方案.md
+/AICodeaudit/链路入口类型多语言泛化方案.md
+/AICodeaudit/引擎安装命令与动态路由落地方案.md
+/docs/Agent N5对象实例与政策义务闭环设计-2026-11-19.md
+/docs/Agent N6跨入口业务不变量与实际效果闭环设计-2026-11-19.md
+/docs/Agent N7语言覆盖与执行器差距核对-2026-11-19.md
+/docs/Agent Python独立AST写入核验设计与实施-2026-11-19.md
+/docs/Agent Python异步调用与直接Await关系设计与实施-2026-11-19.md
+/docs/Agent Python跨文件入口发现实施设计-2026-11-19.md
+/docs/Agent Python依赖到对象查询来源整改设计-2026-11-18.md
+/docs/Agent Python同根装配与覆盖状态设计实施-2026-11-19.md
+/docs/Agent Python身份依赖与拒绝路径接线设计-2026-11-19.md
+/docs/Agent Python逐字段写入与值来源接线设计-2026-11-19.md
+/docs/Agent Python冻结源码跨文件依赖设计与实施-2026-11-19.md
+/docs/Agent Python有界初始化事件关系设计与实施-2026-11-19.md
+/docs/Agent Python跨文件应用装配候选设计与实施-2026-11-19.md
+/docs/Agent Python冻结发现全集与缺项调查实施设计-2026-11-19.md
+/docs/Agent Python签名依赖声明与条件绑定设计实施-2026-11-19.md
+/docs/Agent Python依赖覆盖字典与配置来源设计与实施-2026-11-19.md
+/docs/Agent Python异常控制流与逐路径输入设计与实施-2026-11-19.md
+/docs/Agent Python独立控制与检查使用关系设计与实施-2026-11-19.md
+/docs/Agent Python操作输入与请求依赖语义关联设计实施-2026-11-19.md
+/docs/Agent Python请求依赖条件选择与覆盖子图设计实施-2026-11-19.md
+/docs/Agent权限绕过-越权与业务逻辑漏洞检出能力审查报告-2026-11-17.md
+/docs/Agent权限审计v2数据库升级说明.md
+/docs/Agent水平越权开发审查报告-2026-11-20.md
+/docs/Agent水平越权检出能力不足分析-2026-11-20.md
+/docs/Agent权限与业务逻辑审计整改开发进度-2026-11-17.md
+/docs/Agent多语言值来源与授权语义闭环设计-2026-11-18.md
+/docs/Agent历史诊断评测指标与未决分母整改-2026-11-19.md
+/docs/Agent快照入口读取与自动调查接线设计-2026-11-19.md
+/docs/Agent资源与业务约束关系图实施细化设计-2026-11-18.md
+/docs/Agent水平越权审计能力提升详细开发方案-2026-11-20.md
+/docs/Agent权限与业务逻辑审计能力整改设计方案-2026-11-17.md
+/docs/Agent应用装配与有效授权证据闭环详细设计-2026-11-19.md
+/docs/Agent无上下文分片源码送达闭环设计与验证-2026-11-19.md
+/docs/Agent旧轨辅助事实身份与同源守门设计实施-2026-11-19.md
+/docs/Agent权限与业务逻辑审计下一阶段实施设计-2026-11-19.md
+/docs/Agent覆盖事实同源绑定与逐入口聚合实施记录-2026-11-19.md
+/docs/Agent多语言授权与业务逻辑审计剩余整改实施方案-2026-11-18.md
+/docs/Agent覆盖事实快照绑定与多语言语义闭环整改设计-2026-11-19.md
+/docs/SAST与LLM一体化审计引擎目标方案.md
+/docs/go引擎/Go版自建Agent审计流程设计方案.md
+/docs/go引擎/Go代码审计污点分析与SAST缺陷清单.md
+/docs/go引擎/扫描差异分析与引擎改进报告.md
+/docs/same-machine-integration.md
+/docs/巡检token熔断阈值设置设计-2026-11-07.md
+/docs/污点追踪/mapper链逐条污点追踪影响面评估.md
+/docs/污点追踪/多路径污点分析展示设计方案.md
+/docs/污点追踪/污点追踪体系审查与能力加强方案.md
+/docs/请求防护链AI识别与可视化设计方案.md
+/docs/复核批量排查-2026-11-04.md
+/docs/历史文档索引.md
+/docs/一个引擎分方案/00-总览与拆分.md
+/docs/一个引擎分方案/01-链级数据模型与链身份Schema.md
+/docs/一个引擎分方案/02-链级审计输出与超集校验器.md
+/docs/一个引擎分方案/03-SAST边落图与图枚举.md
+/docs/一个引擎分方案/04-修边工具与边级证据守门.md
+/docs/一个引擎分方案/05-图枚举替代模型枚举与等价类折叠.md
+/docs/一个引擎分方案/06-审计计划器.md
+/docs/一个引擎分方案/07-覆盖台账与成本分层.md
+/docs/一个引擎分方案/08-自由巡检Agent化与基准Harness.md
+/docs/一个引擎分方案/09-Agent运行时统一-PiAgent取代NativeAgent.md
+/docs/一个引擎分方案/10-PIAgent对话日志.md
+/docs/一个引擎分方案/11-跨缺陷上下文与复盘Agent.md
+/docs/一个引擎分方案/12-批次审计报告.md
+/docs/一个引擎分方案/13-污点链画布.md
+/docs/一个引擎分方案/14-修复验证闭环.md
+/docs/分支命名整改方案-2026-09-21.md
+/docs/多文件窄通道设计-TODO-211.md
+/docs/安全综合管理平台-系统设计说明书.md
+/docs/增量扫描落地方案.md
+/docs/多语言引擎基准设计.md
+/docs/代码审计系统缺口待办-2026-09-10.md
+/docs/复核残行信息供给总结-2026-11-05.md
+/docs/字段跨跳污点传递设计-TODO-210.md
+/docs/审计节点集群部署方案.md
+/docs/容器跨方法污点传递设计-TODO-209.md
+/docs/微服务改造总体设计方案.md
+/docs/扫描配置页整改与测试清单-2026-12-15.md
+/docs/各语言引擎污点分析增强方案.md
+/docs/容器污点账本设计与逐例预测.md
+/docs/漏洞审计页减法整改与测试清单-2026-12-16.md
