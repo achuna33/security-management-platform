@@ -1,1 +1,0 @@
-SELECT count(*) FROM onl_drag_page odp

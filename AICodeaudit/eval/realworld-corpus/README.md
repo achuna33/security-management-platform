@@ -57,8 +57,8 @@ realworld-corpus/
 
 ## 真值与许可口径
 
-- **jimureport**：反编译自 `jimureport-spring-boot3-starter-2.1.3.jar`（商业产品），样本仅供内部评测，不入对外发布物；原始反编译树 `audit-jimureport/decomp/`。
-- **lilishop**：开源项目（遵循其上游许可证）；首批为报告内嵌代码的真实项目裁剪（逐字引用，头注标明原始路径与行号），源报告 `lilishop-安全审计报告.md`。
+- **jimureport**：反编译自 `jimureport-spring-boot3-starter-2.1.3.jar`（商业产品），样本仅供内部评测，不入对外发布物；原始反编译树 `audit-jimureport/decomp/`（仅本地保留，不入库）。
+- **lilishop**：开源项目（遵循其上游许可证）；首批为报告内嵌代码的真实项目裁剪（逐字引用，头注标明原始路径与行号），源报告 `lilishop-安全审计报告.md`（仅本地保留，不入库）。
 - 标注可追溯：每例 `reportFile + findingId` 指回报告具体小节；`verification` 区分 CONFIRMED 与本地复现。
 
 ## 口径纪律

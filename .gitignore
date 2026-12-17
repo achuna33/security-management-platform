@@ -354,6 +354,7 @@ go_vuln_scan_target/
 # -----------------------------------------------------------------------------
 # 2026-12-17 补充清理：仓库根目录、audit-*/、GUI 测试目录下残留的开发记录类文档
 # （第三方项目审计报告、ZCode 与平台对比分析、工具调用流程记录、测试报告与草稿）——仅本地保留
+# 同日追加：audit-jimureport/（商业 jar 解包树与反编译源码）、gui-test-screenshots/ 两处 GUI 测试截图整目录不入库
 # -----------------------------------------------------------------------------
 /ai_mem-skill-workflow-analysis.md
 /harness-工具调用流程-jimureport审计.md
@@ -363,8 +364,8 @@ go_vuln_scan_target/
 /lilishop-dep-vuln-report-*.csv
 /skill对比分析-zcode-vs-审计平台-dependency-vuln-scan.md
 /GROK_AI_MEM_DEVELOPMENT_PLAN.md
-/audit-jimureport/*.md
+/audit-jimureport/
 /audit-lilishop/
-/gui-test-screenshots/**/*.md
-/AICodeaudit/frontend/gui-test-screenshots/**/*.md
+/gui-test-screenshots/
+/AICodeaudit/frontend/gui-test-screenshots/
 /code-audit-report-system/docs/漏洞管理平台权限功能真实账号测试记录.md

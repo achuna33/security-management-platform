@@ -1,1 +1,0 @@
-SELECT count(*) FROM jimu_report_data_source jrds where jrds.type = 'drag'
