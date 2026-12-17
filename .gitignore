@@ -350,3 +350,21 @@ go_vuln_scan_target/
 /docs/各语言引擎污点分析增强方案.md
 /docs/容器污点账本设计与逐例预测.md
 /docs/漏洞审计页减法整改与测试清单-2026-12-16.md
+
+# -----------------------------------------------------------------------------
+# 2026-12-17 补充清理：仓库根目录、audit-*/、GUI 测试目录下残留的开发记录类文档
+# （第三方项目审计报告、ZCode 与平台对比分析、工具调用流程记录、测试报告与草稿）——仅本地保留
+# -----------------------------------------------------------------------------
+/ai_mem-skill-workflow-analysis.md
+/harness-工具调用流程-jimureport审计.md
+/jimureport-2.1.3-接口安全审计报告.md
+/jshERP审计对比分析-zcode-vs-平台Agent-20261113.md
+/lilishop-安全审计报告.md
+/lilishop-dep-vuln-report-*.csv
+/skill对比分析-zcode-vs-审计平台-dependency-vuln-scan.md
+/GROK_AI_MEM_DEVELOPMENT_PLAN.md
+/audit-jimureport/*.md
+/audit-lilishop/
+/gui-test-screenshots/**/*.md
+/AICodeaudit/frontend/gui-test-screenshots/**/*.md
+/code-audit-report-system/docs/漏洞管理平台权限功能真实账号测试记录.md
