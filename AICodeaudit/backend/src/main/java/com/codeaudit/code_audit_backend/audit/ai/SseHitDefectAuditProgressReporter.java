@@ -74,6 +74,15 @@ public class SseHitDefectAuditProgressReporter implements HitDefectAuditProgress
         send("processing", data);
     }
 
+    /** 结算进度（完成数口径）：前端进度条以此为准，processing.current 只是派发序号。 */
+    @Override
+    public void onCompleted(int completed, int total) {
+        Map<String, Object> data = new java.util.HashMap<>();
+        data.put("completed", completed);
+        data.put("total", total);
+        send("completed", data);
+    }
+
     @Override
     public void onStreamEvent(Long activeDefectId, String event, String thinking, String answer) {
         Map<String, Object> data = new java.util.HashMap<>();

@@ -85,26 +85,29 @@ public class JobHitDefectAuditProgressReporter implements HitDefectAuditProgress
 
     @Override
     public void onProcessing(int defectCurrent, int defectTotal, Long defectId, String phase) {
-        updateJob(j -> {
-            if (defectTotal > 0) {
-                int pct = Math.min(95, (int) Math.round((defectCurrent * 90.0) / defectTotal) + 5);
-                j.setProgressPercent(pct);
-            }
-        });
+        // 不写进度：defectCurrent 是派发序号（并发目标交错上报、补审轮沿用主轮原序号），
+        // 按它覆写 progressPercent 会来回跳（进度回退）。百分比统一由 onCompleted 推进。
         broadcast(r -> r.onProcessing(defectCurrent, defectTotal, defectId, phase));
     }
 
     @Override
     public void onPathProcessing(int defectCurrent, int defectTotal, Long defectId, String phase,
                                  Long pathId, Integer pathIndex, Integer pathCount, String pathKeyHash) {
+        broadcast(r -> r.onPathProcessing(defectCurrent, defectTotal, defectId, phase,
+                pathId, pathIndex, pathCount, pathKeyHash));
+    }
+
+    @Override
+    public void onCompleted(int completed, int total) {
         updateJob(j -> {
-            if (defectTotal > 0) {
-                int pct = Math.min(95, (int) Math.round((defectCurrent * 90.0) / defectTotal) + 5);
+            int denom = total > 0 ? total : safe(j.getTotalCount());
+            int pct = completedPercent(Math.min(completed, denom), denom);
+            // 只增不减：同一批次内进度条不允许回退
+            if (pct > safe(j.getProgressPercent())) {
                 j.setProgressPercent(pct);
             }
         });
-        broadcast(r -> r.onPathProcessing(defectCurrent, defectTotal, defectId, phase,
-                pathId, pathIndex, pathCount, pathKeyHash));
+        broadcast(r -> r.onCompleted(completed, total));
     }
 
     @Override
@@ -227,7 +230,22 @@ public class JobHitDefectAuditProgressReporter implements HitDefectAuditProgress
                 .orElse(false);
     }
 
-    private void updateJob(java.util.function.Consumer<AiAuditBatchJob> updater) {
+    /**
+     * 完成数口径百分比：onStats 后 5% 起步，按 已完成/总量 线性推进，95% 封顶——
+     * 100% 只由 onDone 终态写入（paused 收批停在断点）。
+     */
+    static int completedPercent(int completed, int total) {
+        if (total <= 0) {
+            return 0;
+        }
+        return (int) Math.min(95, Math.round(completed * 90.0 / total) + 5);
+    }
+
+    /**
+     * 串行化任务行的读-改-写：并发工作线程各自 findById→改→save 整行覆盖，计数会丢更新、
+     * 旧值会把新进度盖回去。按 reporter 实例加锁（事件量远小于流式帧，开销可忽略）。
+     */
+    private synchronized void updateJob(java.util.function.Consumer<AiAuditBatchJob> updater) {
         jobRepository.findById(jobId).ifPresent(j -> {
             updater.accept(j);
             jobRepository.save(j);

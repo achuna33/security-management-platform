@@ -3,6 +3,7 @@ import { Button, Tag, Typography } from 'antd';
 import { ArrowRightOutlined } from '@ant-design/icons';
 import { get } from '../../utils/api';
 import { getPatrolJobs } from './api';
+import { batchTrackSummary, patrolTrackSummary } from './dualTrackSummary';
 import { patrolJobStatusLabel } from './patrolJobStatus';
 import type { PatrolJobBrief } from './types';
 
@@ -34,9 +35,15 @@ type Props = {
   onViewReviewList?: () => void;
   /** 时间线点击：切到批次会话（scene = entry_patrol:{jobId} / batch_audit:{jobId}） */
   onSelectSession?: (scene: string) => void;
+  /** 重新拉取的触发器：批次刚结束 / 出现新批次时 +1（否则停在进入页面那一刻的快照） */
+  refreshKey?: number;
+  /** 进行中巡检的实时进度（来自会话列表轮询）；与已加载的批次一致时覆盖其过期的百分比 */
+  livePatrol?: { jobId: number; progressPercent: number } | null;
 };
 
-const DualTrackSummaryStrip: React.FC<Props> = ({ projectId, onLaunchBatchAudit, onViewReviewList, onSelectSession }) => {
+const DualTrackSummaryStrip: React.FC<Props> = ({
+  projectId, onLaunchBatchAudit, onViewReviewList, onSelectSession, refreshKey = 0, livePatrol = null,
+}) => {
   const [stats, setStats] = useState<TrackStats | null>(null);
 
   useEffect(() => {
@@ -90,10 +97,14 @@ const DualTrackSummaryStrip: React.FC<Props> = ({ projectId, onLaunchBatchAudit,
       } catch { /* 静默：摘要带失败不阻塞工作台 */ }
     })();
     return () => { alive = false; };
-  }, [projectId]);
+  }, [projectId, refreshKey]);
 
   if (stats == null) return null;
-  const { track1: t1, track2: t2 } = stats;
+  const { track1: t1 } = stats;
+  // 进行中的批次：用会话列表轮询到的实时进度覆盖（摘要行只在批次结束时刷新）
+  const t2 = livePatrol != null && stats.track2 != null && stats.track2.jobId === livePatrol.jobId
+    ? { ...stats.track2, status: 'running', progressPercent: livePatrol.progressPercent }
+    : (stats.track2 ?? null);
   const hasT1 = t1.total != null || t1.processed != null;
   /** 引擎报出 0：候选为空 → 无 AI 复核任务（区别于"未发起"） */
   const t1Zero = hasT1 && (t1.total ?? t1.processed ?? 0) === 0;
@@ -113,13 +124,7 @@ const DualTrackSummaryStrip: React.FC<Props> = ({ projectId, onLaunchBatchAudit,
             ? '尚未发起'
             : t1Zero
               ? '本批引擎未报出候选漏洞——候选为空，无 AI 复核任务'
-              : [
-                t1.total != null ? `引擎报出 ${t1.total}` : null,
-                t1.processed != null ? `处理 ${t1.processed}` : null,
-                t1.confirmed != null ? `确认 ${t1.confirmed}` : null,
-                t1.review != null ? `需人工复核 ${t1.review}` : null,
-                t1.falsePositive != null ? `误报 ${t1.falsePositive}` : null,
-              ].filter(Boolean).join(' · ')}
+              : batchTrackSummary(t1)}
         </Typography.Text>
         {!hasT1 && onLaunchBatchAudit && (
           <Button size="small" type="link" style={{ padding: 0, fontSize: 12 }} onClick={onLaunchBatchAudit}>
@@ -130,18 +135,10 @@ const DualTrackSummaryStrip: React.FC<Props> = ({ projectId, onLaunchBatchAudit,
       <div style={{ flex: '1 1 320px', display: 'flex', gap: 10, alignItems: 'center', padding: '7px 13px', minWidth: 0, borderLeft: '1px solid rgba(128,128,128,0.3)' }}>
         <Tag color="purple" style={{ marginInlineEnd: 0, borderRadius: 6 }}>②</Tag>
         <span style={{ fontSize: 13, fontWeight: 500 }}>入口巡检</span>
-        <Typography.Text type="secondary" style={{ fontSize: 12, flex: 1, minWidth: 0 }}>
-          {t2 != null
-            ? [
-              t2.totalCount != null ? `入口 ${t2.totalCount}` : null,
-              t2.confirmedCount != null ? `确认 ${t2.confirmedCount}` : null,
-              t2.reviewCount != null ? `需人工复核 ${t2.reviewCount}` : null,
-              t2.rejectedCount != null ? `控制完备 ${t2.rejectedCount}` : null,
-              `批次 #${t2.jobId}${t2.status ? ` · ${patrolJobStatusLabel(t2.status)}` : ''}`,
-            ].filter(Boolean).join(' · ')
-            : '尚未发起'}
+        <Typography.Text type="secondary" style={{ fontSize: 12, flex: 1, minWidth: 0 }} data-testid="strip-patrol">
+          {patrolTrackSummary(t2)}
         </Typography.Text>
-        {t2 != null && (t2.reviewCount ?? 0) > 0 && onViewReviewList && (
+        {t2 != null && t2.reviewCount != null && (t2.reviewCount ?? 0) > 0 && onViewReviewList && (
           <Button
             size="small"
             type="link"

@@ -6,6 +6,7 @@ import {
   AuditOutlined,
   ClusterOutlined,
   DesktopOutlined,
+  FileTextOutlined,
   FundOutlined,
   RadarChartOutlined,
 } from '@ant-design/icons';
@@ -16,9 +17,10 @@ import ConnectionStatusMonitor from './ConnectionStatusMonitor';
 import EngineStatusMonitor from './EngineStatusMonitor';
 import AlertPanel from './AlertPanel';
 import TokenUsagePanel from './TokenUsagePanel';
-import { hasMenu } from '../utils/authz';
+import AiAuditLogsPanel from './settings/AiAuditLogsPanel';
+import { canViewAiAuditLogs, hasMenu } from '../utils/authz';
 
-const OPS_TAB_KEYS = ['tasks', 'service', 'host', 'links', 'engines', 'tokens'] as const;
+const OPS_TAB_KEYS = ['tasks', 'service', 'host', 'links', 'engines', 'tokens', 'ai-logs'] as const;
 export type OpsTabKey = (typeof OPS_TAB_KEYS)[number];
 
 const OPS_TABS: {
@@ -28,6 +30,8 @@ const OPS_TABS: {
   menuKey: string;
   hint: string;
   icon: React.ReactNode;
+  /** 通道级可见性（缺省按 menuKey / system_monitor）；AI 日志沿用日志查看权限 */
+  visible?: () => boolean;
 }[] = [
   { key: 'tasks', index: '01', label: '任务', menuKey: 'system_monitor_task', hint: '扫描队列', icon: <AuditOutlined /> },
   { key: 'service', index: '02', label: '服务', menuKey: 'system_monitor_resource', hint: '并发与阶段', icon: <ClusterOutlined /> },
@@ -35,7 +39,12 @@ const OPS_TABS: {
   { key: 'links', index: '04', label: '连接', menuKey: 'system_monitor_connection', hint: '依赖探活', icon: <ApiOutlined /> },
   { key: 'engines', index: '05', label: '扫描引擎', menuKey: 'system_monitor_connection', hint: '心跳存活', icon: <RadarChartOutlined /> },
   { key: 'tokens', index: '06', label: 'Token 用量', menuKey: 'system_monitor_resource', hint: 'AI 调用消耗', icon: <FundOutlined /> },
+  // 2026-12-17 工作台整改 D4：AI 审计事件轨迹从 AI 审计工作台顶栏移到运维监控（排障用途）
+  { key: 'ai-logs', index: '07', label: 'AI 审计日志', menuKey: 'system_monitor', hint: '技能命中 / 模型解析 / 审计事件', icon: <FileTextOutlined />, visible: canViewAiAuditLogs },
 ];
+
+const isTabVisible = (tab: (typeof OPS_TABS)[number]): boolean =>
+  tab.visible ? tab.visible() : hasMenu(tab.menuKey) || hasMenu('system_monitor');
 
 /**
  * 运维监控 — 遥测工作台。
@@ -45,7 +54,7 @@ const OpsMonitor: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
 
   const visibleTabs = useMemo(
-    () => OPS_TABS.filter((tab) => hasMenu(tab.menuKey) || hasMenu('system_monitor')),
+    () => OPS_TABS.filter(isTabVisible),
     []
   );
 
@@ -62,7 +71,10 @@ const OpsMonitor: React.FC = () => {
   if (visibleTabs.length === 0) return null;
 
   const selectTab = (nextTab: OpsTabKey) => {
-    setSearchParams(nextTab === visibleTabs[0]?.key ? {} : { tab: nextTab }, { replace: true });
+    // 保留 projectId 等既有参数：AI 审计日志通道按项目过滤时，来回切换通道不丢项目
+    const next = new URLSearchParams(searchParams);
+    if (nextTab === visibleTabs[0]?.key) next.delete('tab'); else next.set('tab', nextTab);
+    setSearchParams(next, { replace: true });
   };
 
   const onTabListKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
@@ -104,7 +116,7 @@ const OpsMonitor: React.FC = () => {
             </span>
           </Tooltip>
         </div>
-        <p className="ops-monitor__lede">扫描队列、服务并发、主机负载、依赖探活、扫描引擎存活与 AI 用量</p>
+        <p className="ops-monitor__lede">扫描队列、服务并发、主机负载、依赖探活、扫描引擎存活、AI 用量与 AI 审计日志</p>
       </header>
 
       <AlertPanel />
@@ -158,6 +170,7 @@ const OpsMonitor: React.FC = () => {
           {activeTab === 'links' && <ConnectionStatusMonitor embedded />}
           {activeTab === 'engines' && <EngineStatusMonitor embedded />}
           {activeTab === 'tokens' && <TokenUsagePanel embedded />}
+          {activeTab === 'ai-logs' && <AiAuditLogsPanel />}
         </div>
       </div>
     </div>

@@ -26,6 +26,7 @@ import {
   groupKeyOf,
   groupLabel,
   hiddenOpenCount,
+  initialQueueScope,
   isFilterActive,
   matchesFilters,
   nextGroupWithCount,
@@ -94,8 +95,6 @@ type AiRun = { findingIds: number[]; snapshotIds: number[]; total: number; done:
 type DrawerState = { id: number; zIndex?: number; sampleIndex?: number };
 type EmptyVariant = 'first_scan' | 'scope' | 'group' | 'filtered';
 
-const readScope = (value: string | null): QueueScopeKind | null => (value === 'task' || value === 'all' ? value : null);
-
 /** 分组键是否成立（项目未开启 AI 审计时没有「待 AI 审计」组）。 */
 const groupKeyIsValid = (key: string | null | undefined, aiAuditEnabled: boolean): boolean => {
   const parsed = parseGroupKey(key);
@@ -147,8 +146,10 @@ const WorkQueue: React.FC<WorkQueueProps> = ({
   }, []);
 
   // ---------------- 范围 / 分组 / 排序 / 视图（props 的 initial* 优先于 URL） ----------------
+  // 默认「本次扫描检出」：当前任务号是异步加载来的，挂载时多半还没到，不能拿它定默认范围
+  // （否则直接用地址进来的都落到了全部台账）；没有任务时由下面的 effectiveScope 退回全部台账
   const [scopeKind, setScopeKind] = useState<QueueScopeKind>(
-    () => initialScope ?? readScope(searchParams.get('scope')) ?? (taskIdValue != null ? 'task' : 'all')
+    () => initialQueueScope(initialScope, searchParams.get('scope'))
   );
   const [groupKey, setGroupKey] = useState<string>(() => {
     const fromProps = groupKeyIsValid(initialGroup, true) ? String(initialGroup) : null;

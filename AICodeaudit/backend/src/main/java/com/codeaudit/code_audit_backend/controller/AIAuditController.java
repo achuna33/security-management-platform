@@ -119,6 +119,28 @@ public class AIAuditController {
                     new java.util.concurrent.LinkedBlockingQueue<Runnable>(120),
                     new java.util.concurrent.ThreadPoolExecutor.CallerRunsPolicy()
             );
+    /**
+     * 批次进度订阅专用线程池。一条订阅在批次结束前一直占着一个线程（被动观看，不代表有人在等审计结果），
+     * 此前与单条重审、对话流共用 defectAuditExecutor（核心 2 线程）：两条订阅就能把单条重审堵在队列里，
+     * 页面却显示「AI审计进行中」（2026-12-17 项目 64 实测：排队 12 分 19 秒，直到批次结束才启动）。
+     * 按需建线程、空闲 60 秒回收；上限防连接泄漏，超出的订阅直接回「繁忙」而不是排队。
+     */
+    static final int JOB_SUBSCRIBE_MAX_THREADS = 32;
+    private final java.util.concurrent.atomic.AtomicInteger jobSubscribeThreadSeq =
+            new java.util.concurrent.atomic.AtomicInteger();
+    private final java.util.concurrent.ExecutorService jobSubscribeExecutor =
+            new java.util.concurrent.ThreadPoolExecutor(
+                    0,
+                    JOB_SUBSCRIBE_MAX_THREADS,
+                    60L,
+                    java.util.concurrent.TimeUnit.SECONDS,
+                    new java.util.concurrent.SynchronousQueue<Runnable>(),
+                    r -> {
+                        Thread t = new Thread(r, "hit-defects-subscribe-" + jobSubscribeThreadSeq.incrementAndGet());
+                        t.setDaemon(true);
+                        return t;
+                    }
+            );
     private final ScheduledExecutorService heartbeatScheduler =
             java.util.concurrent.Executors.newScheduledThreadPool(2);
 
@@ -506,24 +528,52 @@ public class AIAuditController {
 
     private void runHitDefectsJobSubscribe(Long jobId, SseEmitter emitter, String sessionId,
                                            java.util.concurrent.atomic.AtomicBoolean cancelled) {
-        defectAuditExecutor.submit(() -> {
-            try {
-                aiAuditBatchJobService.subscribeProgress(jobId, emitter, cancelled);
-            } catch (Exception e) {
-                logger.error("job subscribe failed jobId={}: {}", jobId, e.getMessage());
+        try {
+            jobSubscribeExecutor.submit(() -> {
                 try {
-                    Map<String, Object> errorData = ErrorResponses.toHttpBody(
-                            ErrorCode.INTERNAL_ERROR, e.getMessage(), null);
-                    emitter.send(SseEmitter.event().name("error").data(errorData));
-                    emitter.complete();
-                } catch (Exception ignored) {
+                    aiAuditBatchJobService.subscribeProgress(jobId, emitter, cancelled);
+                } catch (InterruptedException e) {
+                    // 停机时的中断：不算错误
+                    Thread.currentThread().interrupt();
+                } catch (java.io.IOException e) {
+                    // 客户端早已断开（刷新 / 关页），推送或收尾时才写失败：正常情况，不再记 ERROR
+                    logger.info("job subscribe closed jobId={}: 客户端已断开（{}）", jobId, e.getMessage());
+                    try {
+                        emitter.complete();
+                    } catch (Exception ignored) {
+                    }
+                } catch (Exception e) {
+                    logger.error("job subscribe failed jobId={}: {}", jobId, e.getMessage());
+                    try {
+                        Map<String, Object> errorData = ErrorResponses.toHttpBody(
+                                ErrorCode.INTERNAL_ERROR, e.getMessage(), null);
+                        emitter.send(SseEmitter.event().name("error").data(errorData));
+                        emitter.complete();
+                    } catch (Exception ignored) {
+                    }
+                } finally {
+                    releaseHitDefectsSession(sessionId);
                 }
+            });
+        } catch (java.util.concurrent.RejectedExecutionException rex) {
+            logger.warn("批次进度订阅被拒绝 jobId={}：{}", jobId, rex.getMessage());
+            try {
+                Map<String, Object> errorData = ErrorResponses.toHttpBody(
+                        ErrorCode.SERVICE_UNAVAILABLE, "查看该批次进度的页面过多，请稍后刷新重试", null);
+                emitter.send(SseEmitter.event().name("error").data(errorData));
+                emitter.complete();
+            } catch (Exception ignored) {
             } finally {
-                runtimeCache.getProcessingFlags().remove(sessionId);
-                runtimeCache.evictSessionQueues(java.util.Collections.singletonList(sessionId));
-                runtimeCache.getResponseQueue().remove(sessionId);
+                releaseHitDefectsSession(sessionId);
             }
-        });
+        }
+    }
+
+    /** 订阅结束（正常收尾 / 出错 / 被拒绝）后清掉这次 SSE 会话的运行时记录。 */
+    private void releaseHitDefectsSession(String sessionId) {
+        runtimeCache.getProcessingFlags().remove(sessionId);
+        runtimeCache.evictSessionQueues(java.util.Collections.singletonList(sessionId));
+        runtimeCache.getResponseQueue().remove(sessionId);
     }
 
     private String trimToNull(String value) {
@@ -2681,6 +2731,8 @@ public class AIAuditController {
     @PreDestroy
     public void shutdownExecutors() {
         defectAuditExecutor.shutdown();
+        // 订阅在批次结束前会一直等着：停机时直接中断，不等批次
+        jobSubscribeExecutor.shutdownNow();
         heartbeatScheduler.shutdown();
     }
 

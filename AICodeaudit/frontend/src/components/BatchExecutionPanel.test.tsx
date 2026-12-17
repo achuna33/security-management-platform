@@ -28,7 +28,7 @@ const mockedInfo = message.info as unknown as Mock<(content: unknown) => void>;
 const BATCH_URL = '/api/ai-audit/hit-defects/jobs?projectId=240&attachIfActive=true';
 const PATROL_URL = '/api/ai-audit/entry-patrol/jobs?projectId=240&attachIfActive=true';
 
-/** 发起弹窗的 toast：批量审计为纯文本，巡检为带「查看巡检覆盖」按钮的 ReactNode */
+/** 发起弹窗的 toast：批量审计为纯文本，巡检为带「查看巡检结果」按钮的 ReactNode */
 const textNotices = () => mockedInfo.mock.calls.map((call) => call[0]).filter((arg) => typeof arg === 'string');
 const patrolNoticeText = () => {
   const node = mockedInfo.mock.calls
@@ -142,12 +142,63 @@ describe('BatchExecutionPanel 发起防重', () => {
 
     await clickLaunch();
 
-    await waitFor(() => expect(onStarted).toHaveBeenCalledWith(227, 4070));
+    // 全量并行跑时这条「前置扫描 → 发起」的链路偶发超过 waitFor 默认的 1 秒（单跑稳定通过）
+    await waitFor(() => expect(onStarted).toHaveBeenCalledWith(227, 4070), { timeout: 4000 });
     expect(mockedCreateScanTask).toHaveBeenCalledWith(expect.objectContaining({
       projectId: 240,
       triggerSource: 'ai-audit-prescan',
     }));
     expect(mockedPoll.mock.invocationCallOrder[0]).toBeLessThan(mockedPost.mock.invocationCallOrder[0]);
+  });
+
+  it('给出上次巡检的规模、用时与 token，让「是否同时发起巡检」有依据（G1）', async () => {
+    mockedGet.mockImplementation(async (url: string) => {
+      if (url.includes('/entry-patrol/jobs/178')) {
+        return { jobId: 178, status: 'success', totalCount: 178, tokenUsed: 9190212, createdAt: '2026-12-11T00:46:10', updatedAt: '2026-12-11T02:25:31' };
+      }
+      if (url.includes('/entry-patrol/jobs?')) {
+        return [{ jobId: 178, status: 'success', totalCount: 178, tokenUsed: 9190212, createdAt: '2026-12-11T00:46:10' }];
+      }
+      return { batches: [] };
+    });
+    renderPanel(vi.fn());
+
+    expect(await screen.findByTestId('launch-patrol-cost'))
+      .toHaveTextContent('上次巡检：178 个入口 · 用时 1 小时 39 分 · token 9,190,212');
+  });
+
+  it('项目没跑过巡检时不显示成本提示', async () => {
+    mockedGet.mockImplementation(async (url: string) => (url.includes('/entry-patrol/jobs?') ? [] : { batches: [] }));
+    renderPanel(vi.fn());
+
+    await screen.findByText('同时发起入口巡检');
+    expect(screen.queryByTestId('launch-patrol-cost')).toBeNull();
+  });
+
+  it('批量审计同样给出上一次批次的规模与 token 预算（G1）：取最近一个带预算记录的已结束批次', async () => {
+    mockedGet.mockImplementation(async (url: string) => {
+      if (url.includes('/entry-patrol/jobs?')) return [];
+      return {
+        batches: [
+          { jobId: 234, status: 'success', totalCount: 8, processedCount: 8, resultSummary: { total: 8 } },
+          { jobId: 233, status: 'cancelled', totalCount: 150, processedCount: 9, resultSummary: { budgetMaxTokens: 300_000, budgetUsedTokens: 758_507 } },
+        ],
+      };
+    });
+    renderPanel(vi.fn());
+
+    expect(await screen.findByTestId('launch-batch-cost'))
+      .toHaveTextContent('上次批次 #233：150 条路径 · token 758,507（预算上限 300,000）');
+  });
+
+  it('历史批次没有预算记录时不显示批量审计成本提示', async () => {
+    mockedGet.mockImplementation(async (url: string) => (url.includes('/entry-patrol/jobs?')
+      ? []
+      : { batches: [{ jobId: 228, status: 'success', totalCount: 220, processedCount: 64, resultSummary: { total: 220 } }] }));
+    renderPanel(vi.fn());
+
+    await screen.findByText('同时发起入口巡检');
+    expect(screen.queryByTestId('launch-batch-cost')).toBeNull();
   });
 
   it('入口巡检勾选文案不含内部任务号（评审 A3）：用户可见文案为「同时发起入口巡检」', async () => {

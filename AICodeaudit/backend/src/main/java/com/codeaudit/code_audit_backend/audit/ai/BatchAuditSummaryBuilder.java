@@ -2,9 +2,15 @@ package com.codeaudit.code_audit_backend.audit.ai;
 
 import com.codeaudit.code_audit_backend.audit.ai.report.BatchAuditReportService;
 import com.codeaudit.code_audit_backend.dto.VulnerabilityDTO;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -83,6 +89,8 @@ final class BatchAuditSummaryBuilder {
                 if (defectLevel) {
                     outcome.defect = payload.getDefect();
                     outcome.conclusion = payload.getAiAuditConclusion();
+                    outcome.result = payload.getAiAuditResult() != null
+                            ? payload.getAiAuditResult() : payload.getDefect().getAiAuditResult();
                     outcome.verdictSeen = true;
                 }
                 return outcome;
@@ -137,6 +145,8 @@ final class BatchAuditSummaryBuilder {
     private static final class DefectOutcome {
         VulnerabilityDTO defect;
         String conclusion;
+        /** 缺陷级回答原文（聚合 JSON），误报理由从这里取 */
+        String result;
         boolean verdictSeen;
         HitDefectAuditModelSnapshot modelSnapshot;
         int failed;
@@ -197,12 +207,21 @@ final class BatchAuditSummaryBuilder {
                     entry.put("defectId", id);
                     entry.put("name", displayName(id, outcome.defect, candidate));
                     entry.put("severity", rawSeverity(outcome.defect, candidate));
+                    // 误报也要给理由：只列名字的「误报 5 条」让人无法判断能不能信。
+                    // conclusion 是归一化后的结论标签（恒为「不是漏洞！」），真正的理由在 reason：
+                    // 模型回答里第一处答「否」的问句的证据首句；旧消息没有 reason，前端退回显示标签
+                    entry.put("conclusion", snippet(outcome.conclusion));
+                    String reason = notVulnerableReason(outcome.result);
+                    if (reason != null) {
+                        entry.put("reason", reason);
+                    }
                     falsePositive.add(entry);
                 } else if (BUCKET_CONFIRMED.equals(bucket)) {
-                    confirmed.add(findingEntry(id, outcome, candidate));
+                    // 确认与复核同样给理由：只列名字的清单让人无法判断这条结论凭什么
+                    confirmed.add(findingEntry(id, outcome, candidate, confirmedReason(outcome.result)));
                 } else {
                     // NEEDS_REVIEW，或已审计但结论为空（保守交人工）
-                    review.add(findingEntry(id, outcome, candidate));
+                    review.add(findingEntry(id, outcome, candidate, reviewReason(outcome.result)));
                 }
             } else if (outcome != null && outcome.failed > 0) {
                 failed.add(issueEntry(id, outcome, candidate, true));
@@ -392,6 +411,12 @@ final class BatchAuditSummaryBuilder {
     // ── 条目与分档 ───────────────────────────────────────────────────────
 
     private static Map<String, Object> findingEntry(Long id, DefectOutcome outcome, Map<String, Object> candidate) {
+        return findingEntry(id, outcome, candidate, null);
+    }
+
+    /** reason：这条结论的依据（后端从模型回答里截成一句；旧消息没有该字段，前端不显示）。 */
+    private static Map<String, Object> findingEntry(Long id, DefectOutcome outcome, Map<String, Object> candidate,
+                                                    String reason) {
         Map<String, Object> entry = new LinkedHashMap<>();
         entry.put("defectId", id);
         entry.put("name", displayName(id, outcome.defect, candidate));
@@ -402,6 +427,9 @@ final class BatchAuditSummaryBuilder {
         entry.put("line", outcome.defect != null && outcome.defect.getLine() != null ? outcome.defect.getLine()
                 : candidate == null ? null : candidate.get("lineNumber"));
         entry.put("conclusion", snippet(outcome.conclusion));
+        if (reason != null) {
+            entry.put("reason", reason);
+        }
         return entry;
     }
 
@@ -493,6 +521,492 @@ final class BatchAuditSummaryBuilder {
             sb.append(SEVERITY_LABELS[i]).append(' ').append(n);
         }
         return sb.toString();
+    }
+
+    // ── 结论理由（误报 / 确认 / 需复核）───────────────────────────────────
+
+    /** 三段论三问及各自的证据字段：按「污点源 → Sink 可达 → 无有效净化」的顺序，第一处答「否」的即不成立的那一环。 */
+    private static final String[][] TRIAD_GATES = {
+            {"taint_source_ok", "taint_source_evidence"},
+            {"reaches_sink_ok", "reaches_sink_evidence"},
+            {"no_effective_sanitizer_ok", "sanitizer_evidence"}};
+    /** 确认漏洞的成立依据：依次取「到达 Sink」「污点源」「无净化」的证据首句。 */
+    private static final String[] CONFIRMED_EVIDENCE_FIELDS = {
+            "reaches_sink_evidence", "taint_source_evidence", "sanitizer_evidence"};
+    /** 首句太短（如「类型—语义错配。」）时续取下一句的长度门槛。 */
+    private static final int REASON_MIN_LEAD_CHARS = 16;
+    /** 单条理由的长度上限（模型的否决原因常在 200 字上下，上限要容得下一整句）。 */
+    private static final int REASON_CHARS = 240;
+    /** 多条理由合并后的长度上限。 */
+    private static final int REASON_MAX_CHARS = REASON_CHARS * 2;
+    /**
+     * 两条理由的字符二元组 Jaccard 相似度达到该值视为同义重复、只留先出现的。实测（项目 64 批次 #250）：
+     * 同一缺陷两条不同链的理由相似度 0.2–0.36，只是措辞相近的同义改写 0.6 以上——阈值取在两者之间偏保守的一侧。
+     */
+    static final double NEAR_DUPLICATE_SIMILARITY = 0.65;
+    /** 分句开头的编号：「(2)」「（3）」「1)」「①」「4.」「5、」（「4.」后面不能紧跟数字，避免误伤版本号）。 */
+    private static final java.util.regex.Pattern LEADING_ENUMERATOR = java.util.regex.Pattern.compile(
+            "^\\s*(?:\\(\\d{1,2}\\)|（\\d{1,2}）|\\d{1,2}\\)|[①-⑳]|\\d{1,2}[.、](?![0-9]))\\s*");
+    /** 秘密存在型等非污点类型的证据开头的问句标签：「第2问 credential_usage（…）：」。 */
+    private static final java.util.regex.Pattern LEADING_QUESTION_LABEL = java.util.regex.Pattern.compile(
+            "^第[一二三四五六七八九十\\d]+问\\s*[A-Za-z_]+\\s*(?:（[^）]*）)?\\s*[:：]\\s*");
+    private static final ObjectMapper JSON_MAPPER = new ObjectMapper();
+
+    /**
+     * 误报理由。优先取模型对每条注入链写下的否决原因（路径回答里的 chains[].refuteReason，verdict=REFUTED，
+     * 按链去重、同一条链取先出现的）；回答里没有逐链原因时，退回取第一处答「否」的问句的证据首句。
+     * 多条理由用「；」连接，相同或近义重复的只留一条。回答有两种形态——聚合形态（pathResults[] 里各带一份路径回答）
+     * 与单路径形态（问句字段就在根上）。读不出 JSON、或两种来源都取不到时返回 null，调用方不写该字段。
+     */
+    static String notVulnerableReason(String aiAuditResult) {
+        JsonNode root = parseAnswer(aiAuditResult);
+        if (root == null) {
+            return null;
+        }
+        Map<String, String> refuted = new LinkedHashMap<>();
+        Set<String> gateReasons = new LinkedHashSet<>();
+        for (JsonNode answer : pathAnswers(root)) {
+            int before = refuted.size();
+            for (JsonNode chain : answer.path("chains")) {
+                String reason = chain == null ? null : leadSentences(chain.path("refuteReason").asText(null));
+                if (reason == null || !"REFUTED".equalsIgnoreCase(chain.path("verdict").asText(null))) {
+                    continue;
+                }
+                String chainId = chain.path("chainId").asText("");
+                refuted.putIfAbsent(chainId.isEmpty() ? reason : chainId, reason);
+            }
+            if (refuted.size() == before) {
+                String reason = gateReason(answer);
+                if (reason != null) {
+                    gateReasons.add(reason);
+                }
+            }
+        }
+        return joinReasons(refuted.isEmpty() ? gateReasons : refuted.values());
+    }
+
+    /**
+     * 确认漏洞的成立依据：代表路径（聚合回答的 representativePathId；没有就取第一条判「存在漏洞」的）的回答里
+     * 「污点到达 Sink」那一问的证据首句，没有时依次退回污点源、净化的证据，再没有才看其他路径。
+     */
+    static String confirmedReason(String aiAuditResult) {
+        JsonNode root = parseAnswer(aiAuditResult);
+        if (root == null) {
+            return null;
+        }
+        JsonNode representative = representativeAnswer(root);
+        if (representative != null) {
+            String reason = evidenceLead(representative);
+            if (reason != null) {
+                return reason;
+            }
+        }
+        for (JsonNode answer : pathAnswers(root)) {
+            if (answer == representative) {
+                continue;
+            }
+            String reason = evidenceLead(answer);
+            if (reason != null) {
+                return reason;
+            }
+        }
+        return null;
+    }
+
+    private static String evidenceLead(JsonNode answer) {
+        for (String field : CONFIRMED_EVIDENCE_FIELDS) {
+            String reason = leadSentences(answer.path(field).asText(null));
+            if (reason != null) {
+                return reason;
+            }
+        }
+        return null;
+    }
+
+    private static JsonNode representativeAnswer(JsonNode root) {
+        JsonNode pathResults = root.get("pathResults");
+        if (pathResults == null || !pathResults.isArray()) {
+            return root;
+        }
+        String representativeId = root.path("representativePathId").asText(null);
+        JsonNode fallback = null;
+        for (JsonNode row : pathResults) {
+            JsonNode answer = pathAnswer(row);
+            if (answer == null) {
+                continue;
+            }
+            if (representativeId != null && representativeId.equals(row.path("id").asText(""))) {
+                return answer;
+            }
+            if (fallback == null && answer.path("is_vulnerable").asText("").contains("存在漏洞")) {
+                fallback = answer;
+            }
+        }
+        return fallback;
+    }
+
+    /**
+     * 需人工复核的原因：路径回答里的复核原因码译成中文（码表与前端 reviewReason.ts 同文案；码表没收录的码原样给出，
+     * 不吞掉）。模型原判「存在漏洞」、被守门降级复核的回答里留有 original_model_answer——把它的依据首句接在后面，
+     * 复核的人才知道模型当初看到了什么。没有原因码时退回第一处答「未知」的问句的证据首句。
+     */
+    static String reviewReason(String aiAuditResult) {
+        JsonNode root = parseAnswer(aiAuditResult);
+        if (root == null) {
+            return null;
+        }
+        List<String> parts = new ArrayList<>();
+        for (JsonNode answer : pathAnswers(root)) {
+            String code = firstNonEmpty(answer.path("review_reason").asText(null),
+                    answer.path("review_reason_code").asText(null));
+            String label = code == null ? null : reviewReasonLabel(code);
+            String evidence = originalModelEvidence(answer);
+            if (label == null && evidence == null) {
+                evidence = unknownGateReason(answer);
+            }
+            if (label == null && evidence == null) {
+                continue;
+            }
+            parts.add(label == null ? evidence : evidence == null ? label : label + "；模型原判「存在漏洞」：" + evidence);
+        }
+        if (parts.isEmpty()) {
+            // 结论为空、只有聚合层写了复核原因码的回答
+            String rootCode = firstNonEmpty(root.path("review_reason").asText(null),
+                    root.path("review_reason_code").asText(null));
+            if (rootCode != null) {
+                parts.add(reviewReasonLabel(rootCode));
+            }
+        }
+        return joinReasons(parts);
+    }
+
+    /** 复核原因码 → 中文。码形如「主码」「主码[错误码]」「主码;后缀归因」：只译主码，方括号里的错误码附在后面。 */
+    static String reviewReasonLabel(String code) {
+        String trimmed = code.trim();
+        String main = trimmed;
+        int semicolon = main.indexOf(';');
+        if (semicolon >= 0) {
+            main = main.substring(0, semicolon).trim();
+        }
+        String detail = null;
+        int bracket = main.indexOf('[');
+        if (bracket >= 0 && main.endsWith("]")) {
+            detail = main.substring(bracket + 1, main.length() - 1);
+            main = main.substring(0, bracket).trim();
+        }
+        String label = REVIEW_REASON_LABELS.get(main);
+        if (label == null) {
+            return trimmed;
+        }
+        return detail == null || detail.isEmpty() ? label : label + "（" + detail + "）";
+    }
+
+    /** 模型原判的依据首句（原判不是「存在漏洞」时不取——那不是「看到了什么」而是没看出来）。 */
+    private static String originalModelEvidence(JsonNode answer) {
+        JsonNode original = answer.path("original_model_answer").isTextual()
+                ? parseAnswer(answer.path("original_model_answer").asText()) : null;
+        if (original == null || !original.path("is_vulnerable").asText("").contains("存在漏洞")) {
+            return null;
+        }
+        return evidenceLead(original);
+    }
+
+    private static String firstNonEmpty(String first, String second) {
+        if (first != null && !first.trim().isEmpty()) {
+            return first;
+        }
+        return second != null && !second.trim().isEmpty() ? second : null;
+    }
+
+    /** 第一处答「未知」的问句的证据首句。 */
+    private static String unknownGateReason(JsonNode answer) {
+        for (String[] gate : TRIAD_GATES) {
+            String verdict = answer.path(gate[0]).asText(null);
+            if (verdict != null && "未知".equals(verdict.trim())) {
+                String reason = leadSentences(answer.path(gate[1]).asText(null));
+                if (reason != null) {
+                    return reason;
+                }
+            }
+        }
+        return null;
+    }
+
+    /** 复核原因码的中文说明。与前端 utils/reviewReason.ts 的码表同文案（总结是后端生成的纯文本，不查前端）；后端新增码须两处同步。 */
+    private static final Map<String, String> REVIEW_REASON_LABELS;
+    static {
+        Map<String, String> labels = new HashMap<String, String>();
+        labels.put("SUPPLEMENT_UNRESOLVED", "送码未解析");
+        labels.put("SUPPLEMENT_EXHAUSTED", "补码用尽");
+        labels.put("EVIDENCE_GAP", "证据缺口");
+        labels.put("MODEL_UNCERTAIN", "模型未决");
+        labels.put("MODEL_UNCERTAIN_NOT_TERMINAL", "模型未给出终局结论");
+        labels.put("CONCLUSION_UNPARSEABLE", "模型结论无法解析");
+        labels.put("EVIDENCE_INCOMPLETE", "证据不完整");
+        labels.put("CONTEXT_TRUNCATED", "上下文被截断");
+        labels.put("FINDING_EVIDENCE_MISSING", "漏洞证据缺失");
+        labels.put("PLAN_MANDATORY_INCOMPLETE", "必检计划未完成");
+        labels.put("RELATED_METHOD_UNRESOLVED", "关联方法体缺失");
+        labels.put("REQUIRED_PROJECT_CODE_MISSING", "项目源码缺失");
+        labels.put("PATH_AUDIT_FAILED", "路径审计失败（基础设施故障，重审可解）");
+        labels.put("PATH_AUDIT_SKIPPED", "路径审计被跳过（非豁免，重审可解）");
+        labels.put("EXEMPT_CODE_ZONE", "代码豁免区（第三方/依赖代码，不适用 AI 审计）");
+        labels.put("AI_BUDGET_EXCEEDED", "批次 token 预算熔断（未审计，可续跑）");
+        labels.put("BUDGET_EXCEEDED", "批次 token 预算熔断（未审计，可续跑）");
+        labels.put("CONFIRMED_WITHOUT_POC", "确认漏洞缺少可复现利用步骤（PoC），已降级复核");
+        labels.put("POC_MISSING", "确认漏洞缺少可复现利用步骤（PoC），已降级复核");
+        labels.put("CONFIRMED_WITH_POC_ROUTE_MISMATCH", "PoC 请求行与入口权威路由不一致（打不存在接口），已降级复核");
+        labels.put("POC_ROUTE_MISMATCH", "PoC 请求行与入口权威路由不一致（打不存在接口），已降级复核");
+        labels.put("CONFIRMED_WITH_POC_PARAM_MISMATCH", "PoC 参数名与入口形参不一致（无法绑定生效），已降级复核");
+        labels.put("POC_PARAM_MISMATCH", "PoC 参数名与入口形参不一致（无法绑定生效），已降级复核");
+        labels.put("CHAIN_CLOSURE_FRAME_BUDGET", "链证据补齐受限（帧注入预算）");
+        labels.put("CHAIN_CLOSURE_ROUND_BUDGET", "链证据补齐受限（补码轮预算）");
+        labels.put("GLOBAL_EVIDENCE_VERIFY_FAILED", "全局证据服务端复验未通过（未继承）");
+        REVIEW_REASON_LABELS = Collections.unmodifiableMap(labels);
+    }
+
+    /** 模型回答里的路径回答（聚合形态逐路径二次解码；单路径形态就是根节点本身）。 */
+    private static List<JsonNode> pathAnswers(JsonNode root) {
+        List<JsonNode> answers = new ArrayList<>();
+        JsonNode pathResults = root.get("pathResults");
+        if (pathResults != null && pathResults.isArray()) {
+            for (JsonNode path : pathResults) {
+                JsonNode answer = pathAnswer(path);
+                if (answer != null) {
+                    answers.add(answer);
+                }
+            }
+        } else {
+            answers.add(root);
+        }
+        return answers;
+    }
+
+    /** 聚合里的路径行把路径回答原样放在 aiAuditResult 字符串里（二次编码）；单路径形态的节点本身就是回答。 */
+    private static JsonNode pathAnswer(JsonNode node) {
+        if (node == null || !node.isObject()) {
+            return null;
+        }
+        if (node.has(TRIAD_GATES[0][0]) || node.has("chains")) {
+            return node;
+        }
+        return node.path("aiAuditResult").isTextual() ? parseAnswer(node.path("aiAuditResult").asText()) : null;
+    }
+
+    /** 第一处答「否」的问句的证据首句。 */
+    private static String gateReason(JsonNode answer) {
+        for (String[] gate : TRIAD_GATES) {
+            if (isNo(answer.path(gate[0]).asText(null))) {
+                String reason = leadSentences(answer.path(gate[1]).asText(null));
+                if (reason != null) {
+                    return reason;
+                }
+            }
+        }
+        return null;
+    }
+
+    /**
+     * 多条理由各自以句号收尾，连接时去掉前面几条末尾的句号。与已保留的某条近义重复的理由不再加入
+     * （同一缺陷的两条链常把同一个否决点各写一遍）。
+     */
+    private static String joinReasons(Iterable<String> reasons) {
+        List<String> kept = new ArrayList<String>();
+        for (String reason : reasons) {
+            boolean duplicate = false;
+            for (String existing : kept) {
+                if (bigramSimilarity(existing, reason) >= NEAR_DUPLICATE_SIMILARITY) {
+                    duplicate = true;
+                    break;
+                }
+            }
+            if (!duplicate) {
+                kept.add(reason);
+            }
+        }
+        Iterator<String> it = kept.iterator();
+        if (!it.hasNext()) {
+            return null;
+        }
+        StringBuilder joined = new StringBuilder();
+        boolean more;
+        do {
+            joined.append(it.next());
+            more = it.hasNext();
+            if (more) {
+                int last = joined.length() - 1;
+                if (joined.charAt(last) == '。') {
+                    joined.setLength(last);
+                }
+                joined.append('；');
+            }
+        } while (more);
+        return joined.length() > REASON_MAX_CHARS ? joined.substring(0, REASON_MAX_CHARS) + "…" : joined.toString();
+    }
+
+    /** 字符二元组的 Jaccard 相似度（不计空白与标点）：衡量两段中文说的是不是同一件事。 */
+    static double bigramSimilarity(String left, String right) {
+        Set<String> leftGrams = bigrams(left);
+        Set<String> rightGrams = bigrams(right);
+        if (leftGrams.isEmpty() || rightGrams.isEmpty()) {
+            return 0;
+        }
+        int common = 0;
+        for (String gram : leftGrams) {
+            if (rightGrams.contains(gram)) {
+                common++;
+            }
+        }
+        return (double) common / (leftGrams.size() + rightGrams.size() - common);
+    }
+
+    private static Set<String> bigrams(String text) {
+        String cleaned = text.replaceAll("[\\s，。；：、（）()「」'\"…·]", "");
+        Set<String> grams = new HashSet<String>();
+        for (int i = 0; i + 1 < cleaned.length(); i++) {
+            grams.add(cleaned.substring(i, i + 2));
+        }
+        return grams;
+    }
+
+    private static boolean isNo(String value) {
+        if (value == null) {
+            return false;
+        }
+        String v = value.trim();
+        return "否".equals(v) || "no".equalsIgnoreCase(v) || "false".equalsIgnoreCase(v);
+    }
+
+    /**
+     * 一段文字的首句（去掉行内代码反引号、去掉开头的编号）；首句过短时续到第二句。
+     * 超过 {@link #REASON_CHARS} 时不按长度硬截——模型的否决原因常是一长句，结论在句尾，
+     * 截前半句会读成相反的意思。按全角分号切成分句后分两种写法：
+     * 末分句以转折词开头（「…确为可控污点；但 Sink 的路径参数为常量…不成立」）——结论在末分句，保留末分句，
+     * 首分句放得下才带上；其余（「命令注入不成立：(1)…；(2)…；(3)…。」）——总述在首分句，保留首分句，
+     * 再接模型自己的收尾句（首句之后的那一句），末分句放得下才带。都没有可切的边界才硬截。
+     */
+    private static String leadSentences(String text0) {
+        if (text0 == null || text0.trim().isEmpty()) {
+            return null;
+        }
+        String text = text0.replace("`", "").replaceAll("\\s+", " ").trim();
+        int first = text.indexOf('。');
+        int end = first < 0 ? text.length() : first + 1;
+        if (first >= 0 && end < REASON_MIN_LEAD_CHARS) {
+            int second = text.indexOf('。', end);
+            end = second < 0 ? text.length() : second + 1;
+        }
+        String lead = text.substring(0, end);
+        if (lead.length() <= REASON_CHARS) {
+            return stripLeadingLabel(lead);
+        }
+        boolean closed = lead.charAt(lead.length() - 1) == '。';
+        String body = closed ? lead.substring(0, lead.length() - 1) : lead;
+        // 只认全角分号 / 逗号：代码片段里的半角逗号不是句子边界
+        List<String> parts = clauses(body);
+        if (parts.size() < 2) {
+            return cutAtClauseEnd(lead, closed);
+        }
+        String head = stripLeadingLabel(parts.get(0));
+        String rawTail = parts.get(parts.size() - 1);
+        String tail = stripLeadingAdversative(rawTail);
+        String headTail = head + "…" + tail + "。";
+        if (headTail.length() <= REASON_CHARS) {
+            return headTail;
+        }
+        if (tail.length() != rawTail.length()) {
+            // 结论在末分句：只留末分句
+            if (tail.length() + 1 > REASON_CHARS) {
+                tail = cutAtClauseEnd(tail, false);
+                return tail.endsWith("…") ? tail : tail + "。";
+            }
+            return tail + "。";
+        }
+        // 总述在首分句：首分句…收尾句（首分句之后、首句之外的那一句是模型自己的结论）
+        String closing = closingSentence(text, end);
+        if (closing != null && head.length() + 1 + closing.length() <= REASON_CHARS) {
+            return head + "…" + closing;
+        }
+        if (tail.length() + 1 > REASON_CHARS) {
+            tail = cutAtClauseEnd(tail, false);
+            return tail.endsWith("…") ? tail : tail + "。";
+        }
+        return tail + "。";
+    }
+
+    /** 首句之后的一句（到下一个句号为止；没有句号就到末尾）；首句已是全文时返回 null。 */
+    private static String closingSentence(String text, int leadEnd) {
+        if (leadEnd >= text.length()) {
+            return null;
+        }
+        String rest = text.substring(leadEnd).trim();
+        int next = rest.indexOf('。');
+        String closing = stripLeadingLabel(next < 0 ? rest : rest.substring(0, next + 1)).trim();
+        return closing.isEmpty() ? null : closing;
+    }
+
+    /**
+     * 按全角分号切分句；分句开头的编号去掉（「(2) 唯一进入命令串的…」→「唯一进入命令串的…」），
+     * 总述冒号后面紧跟的编号也去掉（「命令注入不成立：(1) proc_open 执行的…」）。
+     */
+    private static List<String> clauses(String body) {
+        List<String> parts = new ArrayList<String>();
+        for (String clause : body.split("；")) {
+            String part = stripLeadingEnumerator(clause.trim())
+                    .replaceFirst("(?<=[：:])\\s*\\(\\d{1,2}\\)\\s*", "");
+            if (!part.isEmpty()) {
+                parts.add(part);
+            }
+        }
+        return parts;
+    }
+
+    static String stripLeadingEnumerator(String text) {
+        return LEADING_ENUMERATOR.matcher(text).replaceFirst("");
+    }
+
+    /** 理由开头的装饰：编号、问句标签（「第2问 credential_usage：」）。 */
+    private static String stripLeadingLabel(String text) {
+        return LEADING_QUESTION_LABEL.matcher(stripLeadingEnumerator(text)).replaceFirst("");
+    }
+
+    /** 末分句单独成句时去掉开头的转折词（「但 Sink 的路径参数…」→「Sink 的路径参数…」）。 */
+    private static String stripLeadingAdversative(String clause) {
+        return stripLeadingLabel(clause).replaceFirst("^(但是|但|然而|不过)是?", "").trim();
+    }
+
+    /** 退到上限内最后一个全角逗号处截断并加省略号；退无可退才按长度硬截。 */
+    private static String cutAtClauseEnd(String text, boolean dropTrailingPeriod) {
+        String body = dropTrailingPeriod && text.endsWith("。") ? text.substring(0, text.length() - 1) : text;
+        for (int i = Math.min(REASON_CHARS, body.length()) - 1; i >= REASON_MIN_LEAD_CHARS; i--) {
+            char c = body.charAt(i);
+            if (c == '，' || c == '；') {
+                return body.substring(0, i) + "…";
+            }
+        }
+        return body.substring(0, Math.min(REASON_CHARS, body.length())) + "…";
+    }
+
+    /** 模型回答按 JSON 读：去掉思考段与代码围栏，取最外层花括号；读不了或不是对象返回 null。 */
+    private static JsonNode parseAnswer(String raw) {
+        if (raw == null || raw.trim().isEmpty()) {
+            return null;
+        }
+        String body = raw.replaceAll("(?is)<think(?:ing)?\\b[^>]*>.*?</think(?:ing)?>", "")
+                .replaceAll("(?is)^```[a-zA-Z]*\\s*", "")
+                .replaceAll("(?is)```$", "")
+                .trim();
+        int start = body.indexOf('{');
+        int end = body.lastIndexOf('}');
+        if (start < 0 || end <= start) {
+            return null;
+        }
+        try {
+            JsonNode node = JSON_MAPPER.readTree(body.substring(start, end + 1));
+            return node != null && node.isObject() ? node : null;
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     // ── 通用 ─────────────────────────────────────────────────────────────

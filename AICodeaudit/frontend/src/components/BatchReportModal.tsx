@@ -22,6 +22,7 @@ import { severityLabel } from '../utils/severityDisplay';
 import TaintChainCanvas from './TaintChainCanvas';
 import { toTaintChainModel } from '../utils/taintChain';
 import type { ChainDispositionView } from '../utils/chainDispositions';
+import { findUnreportedBatch, type ReportBatchLike, type UnreportedBatch } from './batchAudit/batchReportFreshness';
 
 const { Text, Paragraph } = Typography;
 
@@ -319,6 +320,10 @@ function EvidencePanel({ record }: { record: DefectRow }) {
   );
 }
 
+const BATCH_STATUS_ZH: Record<string, string> = {
+  success: '已完成', partial: '部分完成', cancelled: '已取消', paused: '已暂停', failed: '失败',
+};
+
 export interface BatchReportModalProps {
   projectId: string | null;
   size?: 'small' | 'middle' | 'large';
@@ -351,6 +356,8 @@ const BatchReportModal: React.FC<BatchReportModalProps> = ({
   const [loading, setLoading] = useState(false);
   const [report, setReport] = useState<ReportModel | null>(null);
   const [error, setError] = useState<string | null>(null);
+  /** 报告基于的批次之后又跑过、但没进报告的批次（H1：报告口径与批次列表口径不同，可能落后） */
+  const [newerBatch, setNewerBatch] = useState<UnreportedBatch | null>(null);
   // 两段式加载：事实段秒出，复盘段独立请求（指纹缓存命中秒出，否则 LLM 推理后补）
   const [debriefLoading, setDebriefLoading] = useState(false);
   const [debriefSnippet, setDebriefSnippet] = useState<string | null>(null);
@@ -363,6 +370,7 @@ const BatchReportModal: React.FC<BatchReportModalProps> = ({
     setReport(null);
     setDebriefSnippet(null);
     setDebriefCached(null);
+    setNewerBatch(null);
     get<ReportModel>(`/api/ai-audit/projects/${projectId}/report?withDebrief=false`)
       .then((data) => {
         if (data?.success === false) {
@@ -370,6 +378,10 @@ const BatchReportModal: React.FC<BatchReportModalProps> = ({
         } else {
           setReport(data);
           fetchDebrief(false);
+          // 对照最新批次：报告完成后又跑过的批次没进报告时要说明（取不到批次列表就不提示）
+          get<{ batches?: ReportBatchLike[] }>(`/api/ai-audit/projects/${projectId}/batch-jobs?limit=3`)
+            .then((jobs) => setNewerBatch(findUnreportedBatch(data.header?.batch?.completedAt, jobs?.batches ?? null)))
+            .catch(() => setNewerBatch(null));
         }
       })
       .catch((e) => setError(String(e?.message ?? e)))
@@ -612,6 +624,17 @@ const BatchReportModal: React.FC<BatchReportModalProps> = ({
                   已审 {report.header.auditedCount ?? '—'} / 项目发现 {report.header.projectTotal ?? '—'} 条
                   {report.header.conflictCount ? ` · 含同点结论冲突 ${report.header.conflictCount} 组` : ''}
                 </Text>
+                {newerBatch && (
+                  <Alert
+                    type="warning"
+                    showIcon
+                    style={{ marginTop: 8 }}
+                    data-testid="batch-report-stale"
+                    message={newerBatch.running
+                      ? `批次 #${newerBatch.jobId} 正在进行，本报告不包含它的结果`
+                      : `报告基于 ${String(report.header.batch?.completedAt ?? '').replace('T', ' ').slice(0, 16)} 完成的批次；之后又跑了批次 #${newerBatch.jobId}（${BATCH_STATUS_ZH[newerBatch.status ?? ''] ?? newerBatch.status ?? '已结束'}），其结果未计入本报告`}
+                  />
+                )}
                 {(failuresAfterBatch ?? 0) > 0 && (
                   <Alert
                     type="warning"
@@ -679,6 +702,9 @@ const BatchReportModal: React.FC<BatchReportModalProps> = ({
                   「位置」列的行号是扫描记录的原始源码行号。仅上传 class / jar 制品的项目，审计页代码面板展示的是反编译文本，行号不逐行对应，请以审计页代码面板的高亮位置为准。
                 </Text>
               </>
+            ) : newerBatch ? (
+              /* 有更新批次未计入时，「暂无已审计的漏洞」是误导——顶部已说明原因 */
+              null
             ) : (
               <Alert type="info" showIcon message="暂无已审计的漏洞" style={{ marginBottom: 12 }} />
             )}

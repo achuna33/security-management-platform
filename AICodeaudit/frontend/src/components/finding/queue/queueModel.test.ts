@@ -19,6 +19,7 @@ import {
   findingNumber,
   groupCount,
   hiddenOpenCount,
+  initialQueueScope,
   matchesFilters,
   nextGroupWithCount,
   normalizeQueueSort,
@@ -618,5 +619,25 @@ describe('queueVocabulary › 诚实原则', () => {
     expect(unknown.label).toBe('无法判断');
     expect(unknown.text).toContain('无法判断是否修复，请人工确认');
     expect(explainAbsenceEvidence({ absenceEvidenceCode: null, absenceEvidenceLabel: '落点文件已修改' }).level).toBe('medium');
+  });
+});
+
+describe('queueModel › 范围初值（直接用地址进来也落在本次扫描检出）', () => {
+  // 回归：初值以前看「当前任务号在不在」，而任务号是异步加载来的，挂载时还没到——
+  // 应用列表「查看扫描结果」、旧链接 ?tab=defect 都因此落到了全部台账
+  it('地址与 props 都没指定：默认本次扫描检出，不看任务号', () => {
+    expect(initialQueueScope(undefined, null)).toBe('task');
+    expect(initialQueueScope(undefined, '')).toBe('task');
+  });
+
+  it('地址里带了范围就用地址的；认不出的值按没带处理', () => {
+    expect(initialQueueScope(undefined, 'all')).toBe('all');
+    expect(initialQueueScope(undefined, 'task')).toBe('task');
+    expect(initialQueueScope(undefined, 'everything')).toBe('task');
+  });
+
+  it('props 指定的优先于地址', () => {
+    expect(initialQueueScope('all', 'task')).toBe('all');
+    expect(initialQueueScope('task', 'all')).toBe('task');
   });
 });

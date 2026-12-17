@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createAuthEventSource, get } from '../utils/api';
 import BatchAuditSessionView from './BatchAuditSessionView';
@@ -102,6 +102,25 @@ describe('BatchAuditSessionView 收尾总结', () => {
     expect(mockedSubscribe).not.toHaveBeenCalled();
     expect(onTerminal).not.toHaveBeenCalled();
     expect(summaryFetchCount()).toBe(0);
+  });
+
+  it('进度表上下排布：标签与数值各占一行，「2 / 2」不再被长标签挤成两行（E2 回归，1280 宽实测）', async () => {
+    mockedGet.mockImplementation(async (url: string) => {
+      if (url === JOB_URL) return SUCCESS;
+      if (url === REPLAY_URL) return { messages: [START_ROW, SUMMARY_ROW] };
+      return null;
+    });
+
+    renderView();
+
+    const counters = await screen.findByTestId('batch-progress-counters');
+    const label = within(counters).getByText('路径（完成/总数）');
+    const value = within(counters).getByText('2 / 2');
+    // 四等分后每格约 150px：横向排布时标签与数值同格争宽，数值被折成「2 /」+「2」；
+    // 标签放得下却仍会被折成「…/总」+「数）」，所以标签、数值都不换行
+    expect(label.closest('tr')).not.toBe(value.closest('tr'));
+    expect(label).toHaveStyle({ whiteSpace: 'nowrap' });
+    expect(value).toHaveStyle({ whiteSpace: 'nowrap' });
   });
 
   it('冷回放：改动前的历史会话没有总结行时照常回放文本，不出卡片', async () => {

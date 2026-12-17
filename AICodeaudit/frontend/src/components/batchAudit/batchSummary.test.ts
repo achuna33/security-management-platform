@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   BATCH_SUMMARY_CATEGORY,
+  batchCostHint,
   batchFindingLocation,
   batchSummaryCount,
   batchSummaryOmitted,
@@ -93,6 +94,29 @@ describe('formatBatchDuration', () => {
     expect(formatBatchDuration(undefined)).toBeNull();
     expect(formatBatchDuration(-5)).toBeNull();
     expect(formatBatchDuration(Number.NaN)).toBeNull();
+  });
+});
+
+describe('batchCostHint', () => {
+  it('报上一次批次的路径数、token 用量与预算上限；用量超预算也如实写', () => {
+    expect(batchCostHint({
+      jobId: 232,
+      totalCount: 156,
+      resultSummary: { budgetMaxTokens: 300_000, budgetUsedTokens: 692_196 },
+    })).toBe('上次批次 #232：156 条路径 · token 692,196（预算上限 300,000）');
+  });
+
+  it('resultSummary 是 JSON 字符串时同样可读', () => {
+    expect(batchCostHint({ jobId: 7, totalCount: 8, resultSummary: '{"budgetMaxTokens":1000,"budgetUsedTokens":0}' }))
+      .toBe('上次批次 #7：8 条路径 · token 0（预算上限 1,000）');
+  });
+
+  it('预算未配置（0 或缺省）、总结不可读、没有批次时返回 null', () => {
+    expect(batchCostHint({ jobId: 228, totalCount: 220, resultSummary: { total: 220 } })).toBeNull();
+    expect(batchCostHint({ jobId: 1, resultSummary: { budgetMaxTokens: 0, budgetUsedTokens: 0 } })).toBeNull();
+    expect(batchCostHint({ jobId: 1, resultSummary: '{broken' })).toBeNull();
+    expect(batchCostHint({ jobId: 1, resultSummary: null })).toBeNull();
+    expect(batchCostHint(null)).toBeNull();
   });
 });
 

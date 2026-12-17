@@ -31,14 +31,18 @@ public class AuditDebriefService {
     private final com.codeaudit.code_audit_backend.service.VulnerabilityService vulnerabilityService;
     private final AiAuditLogService aiAuditLogService;
     private final NativeAgentRuntime nativeAgentRuntime;
+    /** 项目配置引擎：复盘取数与台账、批次报告同范围；缺省时退回不带引擎的口径 */
+    private final com.codeaudit.code_audit_backend.service.ProjectConfigService projectConfigService;
 
     public AuditDebriefService(
             @Autowired(required = false) com.codeaudit.code_audit_backend.service.VulnerabilityService vulnerabilityService,
             @Autowired(required = false) AiAuditLogService aiAuditLogService,
-            @Autowired(required = false) NativeAgentRuntime nativeAgentRuntime) {
+            @Autowired(required = false) NativeAgentRuntime nativeAgentRuntime,
+            @Autowired(required = false) com.codeaudit.code_audit_backend.service.ProjectConfigService projectConfigService) {
         this.vulnerabilityService = vulnerabilityService;
         this.aiAuditLogService = aiAuditLogService;
         this.nativeAgentRuntime = nativeAgentRuntime;
+        this.projectConfigService = projectConfigService;
     }
 
     /** 执行复盘。无已审结论抛 IllegalArgumentException（400 语义）；LLM 失败抛 IllegalStateException。 */
@@ -91,21 +95,17 @@ public class AuditDebriefService {
         return body;
     }
 
-    /** 项目已审缺陷（结论非空），按 id 倒序取前 50。 */
+    /**
+     * 项目已审缺陷（结论非空），按 id 倒序取前 50。
+     * 取数范围与台账、批次报告一致：项目配置引擎的最近一次成功扫描任务（2026-12-17 H2，
+     * 见 {@link com.codeaudit.code_audit_backend.audit.ai.report.AuditedDefectScope}）。
+     */
     private List<VulnerabilityDTO> collectAudited(Long projectId) {
-        List<VulnerabilityDTO> all = vulnerabilityService.getVulnerabilitiesByProjectId(projectId);
-        List<VulnerabilityDTO> audited = new ArrayList<VulnerabilityDTO>();
-        if (all == null) {
-            return audited;
+        if (vulnerabilityService == null) {
+            return new ArrayList<VulnerabilityDTO>();
         }
-        // 倒序（最新判定优先）
-        for (int i = all.size() - 1; i >= 0 && audited.size() < MAX_DEFECTS; i--) {
-            VulnerabilityDTO v = all.get(i);
-            if (v != null && StringUtils.hasText(v.getAiAuditConclusion())) {
-                audited.add(v);
-            }
-        }
-        return audited;
+        return com.codeaudit.code_audit_backend.audit.ai.report.AuditedDefectScope.audited(
+                vulnerabilityService, projectConfigService, projectId, MAX_DEFECTS);
     }
 
     private String buildPrompt(Long projectId, List<VulnerabilityDTO> audited) {

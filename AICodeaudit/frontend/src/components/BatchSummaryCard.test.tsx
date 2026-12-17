@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import BatchSummaryCard from './BatchSummaryCard';
 import type { BatchSummary } from './batchAudit/batchSummary';
@@ -63,7 +63,7 @@ describe('BatchSummaryCard', () => {
     render(<BatchSummaryCard summary={fullSummary()} />);
 
     expect(screen.getByText('确认漏洞严重级：严重 1 · 高危 1 · 中危 0 · 低危 0')).toBeInTheDocument();
-    expect(screen.getByText('▸ 确认漏洞（2）')).toBeInTheDocument();
+    expect(screen.getByText('▾ 确认漏洞（2）')).toBeInTheDocument();
     expect(screen.getByText('#161076 ToolsController#ping')).toBeInTheDocument();
     expect(screen.getByText('严重')).toBeInTheDocument();
     expect(screen.getByText('src/ToolsController.java:33')).toBeInTheDocument();
@@ -85,7 +85,7 @@ describe('BatchSummaryCard', () => {
     render(<BatchSummaryCard summary={fullSummary({ truncated: { confirmed: 18 } })} />);
 
     expect(screen.getByText('另有 18 条未列出，见漏洞审计页')).toBeInTheDocument();
-    expect(screen.getByText('▸ 确认漏洞（2）')).toBeInTheDocument();
+    expect(screen.getByText('▾ 确认漏洞（2）')).toBeInTheDocument();
   });
 
   it('取消批次：标题为已取消，并显示未到达的缺陷数', () => {
@@ -129,5 +129,62 @@ describe('BatchSummaryCard', () => {
     expect(screen.getByText('▸ 失败（1）')).toBeInTheDocument();
     expect(stat('failed')).toHaveTextContent('1');
     expect(stat('unprocessed')).toHaveTextContent('1');
+  });
+
+  // 线上 conclusion 是归一化标签（误报恒为「不是漏洞！」），不是理由；理由在 reason 里
+  const reasonOf = (id: number) => `模型给的误报理由 #${id}`;
+
+  it('误报条目显示理由 reason，不再重复结论标签；展开后标题箭头变成 ▾', async () => {
+    // 点标题展开折叠区（原生 <details> 的 toggle 事件是异步派发的，惰性挂载要等一等）
+    render(<BatchSummaryCard summary={fullSummary({
+      falsePositive: [{ defectId: 162687, name: 'Install.baseConfig:L502.ARBITRARY_FILE_WRITE', severity: 'HIGH', conclusion: '不是漏洞！', reason: reasonOf(162687) }],
+    })} />);
+    fireEvent.click(screen.getByText('▸ 误报（1）'));
+
+    expect(await screen.findByText(reasonOf(162687))).toBeInTheDocument();
+    expect(screen.queryByText('不是漏洞！')).not.toBeInTheDocument();
+    expect(await screen.findByText('▾ 误报（1）')).toBeInTheDocument();
+    expect(screen.getByTestId('batch-summary-fp-reason')).toHaveAttribute('title', reasonOf(162687));
+  });
+
+  it('只有结论标签的旧消息退回显示标签；既没有理由也没有标签则只列名字', async () => {
+    render(<BatchSummaryCard summary={fullSummary({
+      falsePositive: [{ defectId: 161100, name: 'XssFilter#check', severity: 'LOW', conclusion: '不是漏洞！' }],
+    })} />);
+    fireEvent.click(screen.getByText('▸ 误报（1）'));
+    expect(await screen.findByText('不是漏洞！')).toBeInTheDocument();
+    cleanup();
+
+    render(<BatchSummaryCard summary={fullSummary()} />);
+    fireEvent.click(screen.getByText('▸ 误报（1）'));
+    expect(await screen.findByText('#161100 XssFilter#check')).toBeInTheDocument();
+    expect(screen.getByText('低危')).toBeInTheDocument();
+    expect(screen.queryByTestId('batch-summary-fp-reason')).not.toBeInTheDocument();
+  });
+
+  // 线上 conclusion 是归一化标签（确认恒为「存在漏洞！」），依据在 reason 里；旧消息没有 reason
+  it('确认与需复核的条目带理由时在标签下单独一行显示，结论标签保留；没有理由的条目不出这一行', async () => {
+    const confirmedReason = '该值被真实用作凭证（加密内部数据）。';
+    const reviewReason = 'PoC 请求行与入口权威路由不一致（打不存在接口），已降级复核；模型原判「存在漏洞」：Install.php:465-467 污点值被直接插值进 SQL。';
+    render(<BatchSummaryCard summary={fullSummary({
+      confirmed: [
+        { defectId: 162692, name: 'buildadmin:L45.HARDCODED_SECRET', type: 'HARDCODED_SECRET', severity: 'HIGH', file: 'config/buildadmin.php', line: '45', conclusion: '存在漏洞！', reason: confirmedReason },
+        { defectId: 161080, name: 'OrderService#refund', type: '越权', severity: 'HIGH', file: 'src/OrderService.java', line: 118, conclusion: '退款未校验订单归属' },
+      ],
+      review: [{ defectId: 162686, name: 'Install.baseConfig:L466.SQL_INJECTION', severity: 'MEDIUM', file: 'app/api/controller/Install.php', line: '466', conclusion: '需要人工复核', reason: reviewReason }],
+    })} />);
+
+    // 确认清单默认展开：有理由的出理由行，没有理由的（旧消息）照旧只有标签
+    expect(screen.getByText(confirmedReason)).toBeInTheDocument();
+    expect(screen.getByTestId('batch-summary-finding-reason')).toHaveAttribute('title', confirmedReason);
+    expect(screen.getByText('存在漏洞！')).toBeInTheDocument();
+    expect(screen.getAllByTestId('batch-summary-finding-reason')).toHaveLength(1);
+
+    // 需复核清单折叠：展开后才挂载理由行
+    fireEvent.click(screen.getByText('▸ 需人工复核（1）'));
+    expect(await screen.findByText(reviewReason)).toBeInTheDocument();
+    expect(screen.getAllByTestId('batch-summary-finding-reason')).toHaveLength(2);
+    // 结论标签保留（带 title 的那个 span）
+    expect(screen.getByText('需要人工复核', { selector: 'span[title]' })).toBeInTheDocument();
   });
 });

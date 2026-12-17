@@ -458,6 +458,20 @@ public class HitDefectAuditOrchestrator {
                 core, adaptiveConcurrencyEnabled, defaultAuditConcurrency);
     }
 
+    /** 点名审计独立通道的并发上限。 */
+    static final int INTERACTIVE_LANE_PERMITS = 2;
+    /** 点名审计独立通道承接的目标数上限：更多的（挂起续跑等成批点名）仍走批次通道，见 {@link #isInteractiveLane}。 */
+    static final int INTERACTIVE_LANE_MAX_TARGETS = 4;
+
+    /**
+     * 点名审计专用线程池：用户在页面上对单个/少数几个缺陷点「发起 AI 审计」时不与批次共用 batchExecutor——
+     * 批次的长尾会把池线程占满（在跑的在流式等模型，其余的在等并发许可），点名的目标要排十几分钟才开跑。
+     * core=max：队列无界，core 以外的线程永远不会被创建。
+     */
+    private volatile ExecutorService interactiveExecutor;
+    /** 点名审计专用并发许可：不占批次的全局并发名额（在跑的批次会让名额排到十几分钟后）。 */
+    private final Semaphore interactiveLaneSemaphore = new Semaphore(INTERACTIVE_LANE_PERMITS, true);
+
     /** 直构（单测）不走 @PostConstruct 时的惰性兜底。返回带操作人传递的视图，见 {@link #carryingOperator}。 */
     private java.util.concurrent.Executor batchExecutor() {
         ExecutorService executor = batchExecutor;
@@ -470,6 +484,59 @@ public class HitDefectAuditOrchestrator {
             }
         }
         return carryingOperator(executor);
+    }
+
+    /**
+     * 是否走点名审计独立通道（专用线程池 + 专用并发许可，见 {@link #interactiveLaneSemaphore}）：
+     * 显式点名了缺陷、不是挂起续跑，且目标数不多。成批的点名（挂起续跑）仍走批次通道——
+     * 否则两线程的独立通道会被一个大清单占满，别的点名审计又得排队。
+     */
+    static boolean isInteractiveLane(HitDefectAuditOptions options, int targetCount) {
+        if (options == null || options.getDefectIds() == null || options.getDefectIds().isEmpty()
+                || options.isPausedPathsOnly() || targetCount <= 0) {
+            return false;
+        }
+        return targetCount <= INTERACTIVE_LANE_MAX_TARGETS;
+    }
+
+    private synchronized ExecutorService interactiveLaneExecutor() {
+        if (interactiveExecutor == null) {
+            final AtomicInteger threadSeq = new AtomicInteger();
+            interactiveExecutor = new ThreadPoolExecutor(
+                    INTERACTIVE_LANE_PERMITS,
+                    INTERACTIVE_LANE_PERMITS,
+                    60L,
+                    TimeUnit.SECONDS,
+                    new LinkedBlockingQueue<Runnable>(),
+                    r -> new Thread(r, "ai-audit-interactive-" + threadSeq.incrementAndGet()));
+        }
+        return interactiveExecutor;
+    }
+
+    /** 目标派发执行器：点名审计独立通道用专用池，其余走 {@link #batchExecutor()}。两者都带操作人传递。 */
+    java.util.concurrent.Executor targetExecutor(boolean interactiveLane) {
+        return interactiveLane ? carryingOperator(interactiveLaneExecutor()) : batchExecutor();
+    }
+
+    /**
+     * 登记进计划的缺陷：去掉被同缺陷互斥跳过的。它们另有审计在处理，不是本批要处置的单元——登记了却没处置，
+     * 会在进行中的计划里留下一个没人负责的未完成单元，批末门禁由最后结束的一方替它挨判
+     * （2026-12-17 项目 64 实测：被互斥跳过的点名审计把 vuln:162693 并进了批次 #252 的计划 68，
+     * #252 两个目标都审成功仍被判 PLAN_GATE_FAILED）。
+     */
+    static List<VulnerabilityDTO> planRegistrationCandidates(List<VulnerabilityDTO> candidates,
+                                                             java.util.Set<Long> skippedInFlight) {
+        if (skippedInFlight == null || skippedInFlight.isEmpty()) {
+            return candidates;
+        }
+        List<VulnerabilityDTO> registered = new ArrayList<VulnerabilityDTO>();
+        for (VulnerabilityDTO candidate : candidates) {
+            if (candidate != null && candidate.getId() != null && skippedInFlight.contains(candidate.getId())) {
+                continue;
+            }
+            registered.add(candidate);
+        }
+        return registered;
     }
 
     /** 池线程上没有登录态：逐漏洞任务在执行线程上沿用提交线程的操作人，批内事件才记得到发起人。 */
@@ -572,10 +639,14 @@ public class HitDefectAuditOrchestrator {
             return;
         }
 
-        List<VulnerabilityDTO> all = vulnerabilityService.getVulnerabilitiesByProjectId(projectId);
-        // 2026-12 暂停续跑：点名的挂起缺陷按 ID 直取补进候选源——候选源只取最近一次成功扫描任务，
-        // 多引擎项目里后结束的引擎任务（polyglot-fanout）会遮蔽原批次的行，续跑派生批次因此 0 目标即「成功」
-        if (options.isPausedPathsOnly()) {
+        // 候选源与台账 / 批次报告 / 复盘同一口径：项目配置引擎的最近一次成功扫描任务（取不到时回退不带引擎）。
+        // 2026-12-17：此前不带引擎，解析到的是「最近一次成功的扫描任务」——多引擎项目里后结束的扇出任务
+        // （polyglot-fanout）会遮蔽主引擎的行：全量重审审不到主引擎的缺陷，显式点名也「未命中候选」
+        List<VulnerabilityDTO> all = loadCandidateSource(projectId);
+        // 点名的缺陷不在候选源里的按 ID 直取补进候选源（挂起续跑与显式点名共用）——候选源只取一个任务，
+        // 别的任务的行点名也应可审；2026-12 暂停续跑先打过这个补丁（否则续跑派生批次 0 目标即「成功」），
+        // 2026-12-17 放开到所有显式点名（否则结果页对被遮蔽的行点「重新审计」会静默无效）
+        if (needsNamedDefectFallback(options, selectedIds)) {
             all = appendNamedDefectsById(all, selectedIds, projectId, vulnerabilityService);
         }
         // inputSourceMark 为运行时从 finding 证据派生的字段（取数默认不带），
@@ -711,7 +782,7 @@ public class HitDefectAuditOrchestrator {
                     .distinct()
                     .collect(Collectors.toList()));
         } else {
-            planCoordinator.begin(candidates);
+            planCoordinator.begin(planRegistrationCandidates(candidates, skippedInFlight));
         }
         if (!skippedInFlight.isEmpty()) {
             log.warn("同缺陷审计互斥跳过 projectId={} skipped={}", projectId, skippedInFlight);
@@ -762,16 +833,25 @@ public class HitDefectAuditOrchestrator {
                     .defects(defectMaps)
                     .status("done")
                     .build());
+            // 空批次到此结束：撤销计划在跑登记（否则别的批次会替这份没派发的清单让位到保活超时）
+            planCoordinator.release();
             return;
         }
+        // 结算进度基线：告知订阅方本批走完成数口径（总量确定、完成 0），后续逐目标结算推进
+        reporter.onCompleted(0, auditTargets.size());
 
         String fileUuid = projectConfig != null ? projectConfig.getFileUuid() : null;
 
         // 并发载体：自适应模式共享全局 ResizableSemaphore（governor 周期按 CPU/堆/429 AIMD 调整许可）；
         // 静态模式沿用原语义（用户值 ×2 钳制 / 默认值）。
-        final boolean adaptiveConcurrency = adaptiveConcurrencyEnabled && concurrencyGovernor != null;
+        // 点名审计走独立通道：线程与并发许可都不与批次共用，也不向 governor 登记（onBatchStart/onBatchEnd 成对，一对都不调）
+        final boolean interactiveLane = isInteractiveLane(options, auditTargets.size());
+        final boolean adaptiveConcurrency = !interactiveLane
+                && adaptiveConcurrencyEnabled && concurrencyGovernor != null;
         final Semaphore auditSemaphore;
-        if (adaptiveConcurrency) {
+        if (interactiveLane) {
+            auditSemaphore = interactiveLaneSemaphore;
+        } else if (adaptiveConcurrency) {
             auditSemaphore = concurrencyGovernor.onBatchStart(projectId, sessionId, options.getConcurrency());
         } else {
             int concurrency = options.getConcurrency() > 0
@@ -779,6 +859,7 @@ public class HitDefectAuditOrchestrator {
                     : defaultAuditConcurrency;
             auditSemaphore = new Semaphore(Math.max(1, concurrency));
         }
+        final java.util.concurrent.Executor targetExecutor = targetExecutor(interactiveLane);
 
         BatchDispatchContext ctx = new BatchDispatchContext(options, reporter, auditSemaphore,
                 operator, projectId, batchSystemId, sessionId, scene, llmUserId,
@@ -866,7 +947,7 @@ public class HitDefectAuditOrchestrator {
                 for (AuditTarget target : dispatchTargets.subList(from, to)) {
                     final int defectIndex = orderCounter.incrementAndGet();
                     futures.add(CompletableFuture.runAsync(
-                            () -> dispatchOneTarget(ctx, target, defectIndex, 0), batchExecutor()));
+                            () -> dispatchOneTarget(ctx, target, defectIndex, 0), targetExecutor));
                 }
                 CompletableFuture.allOf(futures.toArray(new CompletableFuture[0])).join();
                 dispatchedUpTo = to;
@@ -939,14 +1020,14 @@ public class HitDefectAuditOrchestrator {
             // 2026-12 暂停续跑：熔断挂起时预算已尽，补审轮重派只会立即再熔断——
             // failed 行保持原状（PATH_AUDIT_FAILED 桶可定向重审），挂起清单不掺入
             if (!ctx.budget.isTripped()) {
-                runRateLimitReauditRounds(ctx, this::dispatchOneTarget, batchExecutor(),
+                runRateLimitReauditRounds(ctx, this::dispatchOneTarget, targetExecutor,
                         resolveReauditCooldownMs(rateLimitReauditCooldownSeconds),
                         rateLimitReauditEnabled, rateLimitReauditMaxRounds);
 
                 // TODO-126：批末断流补审轮——STREAM_ERROR/瞬态失败短冷却重派（模型流秒级抖动的兜底，
                 // 压低「需要人工复核」的兜底率；限流轮先跑，其 60s 冷却期同时覆盖了断流时间窗）
                 runReauditRounds(ctx, ctx.streamErrorRequeue, REAUDIT_CLASS_STREAM_ERROR,
-                        ctx.streamErrorRecovered, this::dispatchOneTarget, batchExecutor(),
+                        ctx.streamErrorRecovered, this::dispatchOneTarget, targetExecutor,
                         resolveReauditCooldownMs(streamErrorReauditCooldownSeconds),
                         streamErrorReauditEnabled, streamErrorReauditMaxRounds);
             }
@@ -1162,6 +1243,8 @@ public class HitDefectAuditOrchestrator {
                     .error("batch_exception", e.getMessage()));
             reporter.onError(e.getMessage());
         } finally {
+            // 批次到此结束（正常收尾、守门失败、取消、异常都走这里）：撤销计划在跑登记
+            planCoordinator.release();
             if (adaptiveConcurrency) {
                 concurrencyGovernor.onBatchEnd();
             }
@@ -1631,9 +1714,28 @@ public class HitDefectAuditOrchestrator {
         } catch (InterruptedException ie) {
             Thread.currentThread().interrupt();
         } finally {
-            ctx.completed.incrementAndGet();
+            // 结算进度：仅真实到达终态（skipped/failed/saved）的目标计一次完成；
+            // 取消、熔断挂起（paused，未审计）等 null 返回路径不算
+            if (result != null) {
+                emitCompleted(ctx);
+            }
         }
         return result;
+    }
+
+    /**
+     * 目标结算进度上报（完成数口径，前端进度条/任务百分比的唯一推进源）。
+     * 与 onProcessing 的派发序号是两回事：并发下多个目标各自上报序号会交错忽大忽小，
+     * 批末补审轮还沿用主轮原序号——序号当进度用会出现进度回退。
+     * 补审轮重派的目标会再次结算，计数封顶到总量；上报失败不影响审计主流程。
+     */
+    static void emitCompleted(BatchDispatchContext ctx) {
+        try {
+            int completed = Math.min(ctx.completed.incrementAndGet(), ctx.total);
+            ctx.reporter.onCompleted(completed, ctx.total);
+        } catch (Exception e) {
+            log.warn("结算进度上报失败（忽略，不影响审计）：{}", e.getMessage());
+        }
     }
 
     /**
@@ -1793,7 +1895,7 @@ public class HitDefectAuditOrchestrator {
             log.warn("豁免目标计划记账失败 defectId={}：{}", vuln.getId(), e.getMessage(), e);
         }
         ctx.skipped.incrementAndGet();
-        ctx.completed.incrementAndGet();
+        emitCompleted(ctx);
         savePathIssueAndAggregate(path, "skipped", exemptCode,
                 exemptMessage, ctx.modelSnapshot, 0, ctx.reporter);
         ctx.reporter.onSkipped(HitDefectAuditIssuePayload.builder()
@@ -3260,7 +3362,8 @@ public class HitDefectAuditOrchestrator {
             return prompt;
         }
         try {
-            List<VulnerabilityDTO> all = vulnerabilityService.getVulnerabilitiesByProjectId(projectId);
+            // 与批次候选源同一口径（项目配置引擎的任务行）：不带引擎会落到别的引擎任务上，同文件的既有判定就找不全
+            List<VulnerabilityDTO> all = loadCandidateSource(projectId);
             if (all == null || all.isEmpty()) {
                 return prompt;
             }
@@ -5377,8 +5480,26 @@ public class HitDefectAuditOrchestrator {
     }
 
     /**
-     * 2026-12 暂停续跑：点名的缺陷不在候选源里的按 ID 直取补齐（只补本项目的行；已在候选里的不重复）。
-     * 续跑模式专用——普通批次的候选口径不变。
+     * 批次候选源：与台账（DefectController）、批次报告、跨缺陷复盘同一口径——项目配置引擎的最近一次成功扫描任务；
+     * 引擎口径下没有行时回退到不带引擎。包内可见供单测。
+     */
+    List<VulnerabilityDTO> loadCandidateSource(Long projectId) {
+        return com.codeaudit.code_audit_backend.audit.ai.report.AuditedDefectScope.rows(
+                vulnerabilityService, projectConfigService, projectId);
+    }
+
+    /**
+     * 点名的缺陷要不要按 ID 直取补进候选源：挂起续跑（点名的挂起缺陷可能已不在候选源里）与显式点名都补；
+     * 不点名的常规批次保持候选源口径不变。包内可见供单测。
+     */
+    static boolean needsNamedDefectFallback(HitDefectAuditOptions options, Set<Long> selectedIds) {
+        boolean named = selectedIds != null && !selectedIds.isEmpty();
+        return (options != null && options.isPausedPathsOnly()) || named;
+    }
+
+    /**
+     * 点名的缺陷不在候选源里的按 ID 直取补齐（只补本项目的行；已在候选里的不重复）。
+     * 挂起续跑与显式点名共用（何时补见 {@link #needsNamedDefectFallback}）。
      */
     static List<VulnerabilityDTO> appendNamedDefectsById(List<VulnerabilityDTO> candidates,
                                                           Set<Long> selectedIds, Long projectId,

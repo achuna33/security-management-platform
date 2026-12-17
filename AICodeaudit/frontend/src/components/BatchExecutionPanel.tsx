@@ -10,6 +10,9 @@ import { Alert, Button, Checkbox, Modal, Space, Tag, Typography, message } from 
 import { PlayCircleOutlined } from '@ant-design/icons';
 import HoverExpandAlert from './HoverExpandAlert';
 import { get, post } from '../utils/api';
+import { getPatrolJobStatus, getPatrolJobs } from './entryPatrol/api';
+import { patrolCostHint } from './entryPatrol/patrolLiveProgress';
+import { batchCostHint } from './batchAudit/batchSummary';
 import {
   createScanTask,
   fetchScanTaskDefaults,
@@ -23,6 +26,9 @@ interface JobBrief {
   jobId: number;
   status?: string | null;
   progressPercent?: number;
+  /** G1 成本提示的数据源：路径数与收尾总结（内含 token 预算） */
+  totalCount?: number | null;
+  resultSummary?: unknown;
 }
 
 /** 前置 SAST 扫描状态（入口保底：未扫描项目先自动补扫，再进入审计批次） */
@@ -60,23 +66,50 @@ const BatchExecutionPanel: React.FC<BatchExecutionPanelProps> = ({
   const [rescanFirst, setRescanFirst] = useState(false);
   /** TODO-191 双轨道：批量审计发起后并行发起「入口巡检」（Agent 自主发现权限/越权/逻辑类） */
   const [alsoPatrol, setAlsoPatrol] = useState(true);
-  /** 最近一次并行发起的巡检批次 id（到达链路 ②：运行态卡片给「查看巡检覆盖」入口） */
+  /** 最近一次并行发起的巡检批次 id（到达链路 ②：运行态卡片给「查看巡检结果」入口） */
   const [patrolJobId, setPatrolJobId] = useState<number | null>(null);
+  /** G1：上一次巡检的规模 / 用时 / token——「要不要同时发起巡检」不该是盲选；取不到就不显示 */
+  const [lastPatrolHint, setLastPatrolHint] = useState<string | null>(null);
+  /** G1：上一次批次的路径数、token 用量与预算上限——预算按批次计算，没有独立读取接口，只能报「上次批次」 */
+  const [lastBatchHint, setLastBatchHint] = useState<string | null>(null);
   const navigate = useNavigate();
 
   // 打开时检查进行中的批次（防重复发起；进行中的批次在会话列表里有实时会话）
   useEffect(() => {
-    if (!open || projectId == null) { setRunningBatch(null); setRescanFirst(false); return; }
+    if (!open || projectId == null) { setRunningBatch(null); setRescanFirst(false); setLastBatchHint(null); return; }
     let active = true;
     setChecking(true);
     get<{ batches?: JobBrief[] }>(`/api/ai-audit/projects/${projectId}/batch-jobs?limit=5`)
       .then((data) => {
         if (!active) return;
-        const running = (data?.batches ?? []).find((b) => b.jobId != null && !isTerminal(b.status));
+        const briefs = data?.batches ?? [];
+        const running = briefs.find((b) => b.jobId != null && !isTerminal(b.status));
         setRunningBatch(running ?? null);
+        // 取最近一个已结束且带预算记录的批次（进行中的批次还没有收尾数字）
+        const lastDone = briefs.find((b) => isTerminal(b.status) && batchCostHint(b) != null) ?? null;
+        setLastBatchHint(batchCostHint(lastDone));
       })
-      .catch(() => { if (active) setRunningBatch(null); })
+      .catch(() => { if (active) { setRunningBatch(null); setLastBatchHint(null); } })
       .finally(() => { if (active) setChecking(false); });
+    return () => { active = false; };
+  }, [open, projectId]);
+
+  useEffect(() => {
+    if (!open || projectId == null) { setLastPatrolHint(null); return; }
+    let active = true;
+    void (async () => {
+      try {
+        const last = (await getPatrolJobs(projectId, 3))
+          .find((j) => j.status === 'success' || j.status === 'partial') ?? null;
+        if (!active) return;
+        if (last == null) { setLastPatrolHint(null); return; }
+        // 列表行没有结束时间：取一次详情才能算用时
+        const detail = await getPatrolJobStatus(last.jobId).catch(() => null);
+        if (active) setLastPatrolHint(patrolCostHint(detail ?? last));
+      } catch {
+        if (active) setLastPatrolHint(null);
+      }
+    })();
     return () => { active = false; };
   }, [open, projectId]);
 
@@ -125,7 +158,7 @@ const BatchExecutionPanel: React.FC<BatchExecutionPanelProps> = ({
                       style={{ padding: 0, marginLeft: 6 }}
                       onClick={() => navigate(`/defect-audit?projectId=${projectId}&tab=entry-patrol`)}
                     >
-                      查看巡检覆盖 →
+                      查看巡检结果 →
                     </Button>
                   </span>
                 ),
@@ -229,7 +262,7 @@ const BatchExecutionPanel: React.FC<BatchExecutionPanelProps> = ({
                     style={{ padding: 0, marginLeft: 4 }}
                     onClick={() => navigate(`/defect-audit?projectId=${projectId}&tab=entry-patrol`)}
                   >
-                    查看巡检覆盖 →
+                    查看巡检结果 →
                   </Button>
                 </div>
               )}
@@ -270,9 +303,14 @@ const BatchExecutionPanel: React.FC<BatchExecutionPanelProps> = ({
             {configMode === 'full' ? '全量重审' : '增量（跳过已审计）'}
           </Tag>
           <Text type="secondary" style={{ fontSize: 12 }}>
-            模式跟随项目配置 · 并发由系统自动分配
+            跟随项目配置
           </Text>
         </Space>
+        {lastBatchHint && (
+          <Text type="secondary" style={{ fontSize: 12, display: 'block', marginTop: 4 }} data-testid="launch-batch-cost">
+            {lastBatchHint}
+          </Text>
+        )}
         {!neverScanned && !preScan && (
           <div style={{ marginTop: 12 }}>
             <Checkbox
@@ -296,12 +334,16 @@ const BatchExecutionPanel: React.FC<BatchExecutionPanelProps> = ({
             同时发起入口巡检
           </Checkbox>
           <Text type="secondary" style={{ fontSize: 12, display: 'block', marginLeft: 24 }}>
-            Agent 以入口清单为单元自主发现权限绕过/越权/逻辑类漏洞；发现与 SAST 命中自动合并
+            逐个入口检查权限绕过、越权与逻辑漏洞，结论并入漏洞台账
           </Text>
+          {lastPatrolHint && (
+            <Text type="secondary" style={{ fontSize: 12, display: 'block', marginLeft: 24 }} data-testid="launch-patrol-cost">
+              {lastPatrolHint}
+            </Text>
+          )}
         </div>
         <Text type="secondary" style={{ fontSize: 12, display: 'block', marginTop: 8 }}>
-          发起后将自动创建「批量审计会话」：实时展示百分比进度、每条漏洞的 AI 思考过程与工具调用，
-          全程可切换会话或离开页面，任务后台持久化。
+          发起后自动进入批次会话；可随时离开页面，任务在后台继续。
         </Text>
         {preScan?.error ? (
           <Alert

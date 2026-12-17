@@ -9,11 +9,17 @@ import type { PatrolCoverageInfo } from './patrolCoverage';
  * 批次报告巡检段（呈现设计 §4.5/PR-H4）：漏斗 + 同形态聚类 + 逐入口结果表
  * （含复合缺陷构成数）——报告的"复杂漏洞"载体：巡检发现不再缺席于批次报告。
  */
+const REPORT_VERDICT_LABEL: Record<string, string> = {
+  confirmed: 'Agent 确认', review: '需人工复核', rejected: '控制完备', failed: '失败', skipped: '跳过',
+};
+
 const PatrolReportSection: React.FC<{ projectId: number | string }> = ({ projectId }) => {
   const [rows, setRows] = useState<PatrolResultRow[] | null>(null);
   const [groups, setGroups] = useState<Array<{ patternKey: string; category: string; entryCount: number; entries: Array<{ methodName?: string | null }> }>>([]);
   const [state, setState] = useState<'loading' | 'ok' | 'none'>('loading');
   const [coverage, setCoverage] = useState<PatrolCoverageInfo | null>(null);
+  /** 最近批次的运行态：进行中时结果行只落了一部分，标题要说明「还在跑」 */
+  const [latest, setLatest] = useState<{ jobId: number; status?: string | null; progressPercent?: number | null } | null>(null);
 
   useEffect(() => {
     let alive = true;
@@ -28,6 +34,7 @@ const PatrolReportSection: React.FC<{ projectId: number | string }> = ({ project
         setRows(data.results ?? []);
         setGroups((data.patternGroups ?? []) as typeof groups);
         setCoverage(parsePatrolSummary(jobs[0]?.resultSummary)?.coverage ?? null);
+        setLatest(jobs[0] ? { jobId: jobs[0].jobId, status: jobs[0].status, progressPercent: jobs[0].progressPercent } : null);
         setState((data.results ?? []).length > 0 ? 'ok' : 'none');
       } catch {
         if (alive) setState('none');
@@ -56,7 +63,9 @@ const PatrolReportSection: React.FC<{ projectId: number | string }> = ({ project
   return (
     <div style={{ marginTop: 20 }}>
       <Typography.Text strong style={{ display: 'block', margin: '8px 0 4px' }}>
-        入口巡检（最近批次 · {rows.length} 入口）
+        {latest != null && (latest.status === 'running' || latest.status === 'pending')
+          ? `入口巡检（批次 #${latest.jobId} 进行中 ${latest.progressPercent ?? 0}% · 已出结论 ${rows.length} 个入口，数字还会变）`
+          : `入口巡检（最近批次 · ${rows.length} 入口）`}
         {/* TODO-227 / W1：报告同样如实说明未纳入的入口（数量、原因、清单） */}
         <PatrolCoverageNotice coverage={coverage} />
       </Typography.Text>
@@ -116,7 +125,8 @@ const PatrolReportSection: React.FC<{ projectId: number | string }> = ({ project
             width: 110,
             render: (v: string) => (
               <Tag color={v === 'confirmed' ? 'red' : (v === 'review' ? 'orange' : (v === 'rejected' ? 'green' : 'default'))}>
-                {v === 'confirmed' ? 'Agent 确认' : (v === 'review' ? '需人工复核' : (v === 'rejected' ? '控制完备' : v))}
+                {/* 报告口径里模型确认写作「Agent 确认」（区别于人工采信）；失败/跳过不再漏出内部码 */}
+                {REPORT_VERDICT_LABEL[v] ?? v}
               </Tag>
             ),
           },

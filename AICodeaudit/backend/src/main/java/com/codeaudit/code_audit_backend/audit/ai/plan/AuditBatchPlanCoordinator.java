@@ -29,13 +29,35 @@ public class AuditBatchPlanCoordinator {
     private final com.codeaudit.code_audit_backend.analysis.plan.CoverageLedger ledger =
             new com.codeaudit.code_audit_backend.analysis.plan.CoverageLedger();
 
+    /**
+     * 同一计划上在跑的批次（计划 id → 各批协调器）。并发的审计共用一份未完结计划（beginOrMerge 合并单元），
+     * 批末守门据此把「别的批次正在处理、且不在本批清单里」的单元从本批的缺处置清单中排除：先结束的一方
+     * 不替还在跑的一方挨「必检项未完成」，那些单元由所属批次在自己的批末守门；最后结束的一方守的是整份计划。
+     */
+    private static final java.util.concurrent.ConcurrentMap<Long, java.util.Set<AuditBatchPlanCoordinator>> ACTIVE_BATCHES =
+            new java.util.concurrent.ConcurrentHashMap<Long, java.util.Set<AuditBatchPlanCoordinator>>();
+    /** 在跑登记的保活时长：这么久没有任何单元活动（派发/处置）的登记按持有方已异常退出处理，不再替它让位。 */
+    static final long ACTIVE_STALE_NANOS = java.util.concurrent.TimeUnit.MINUTES.toNanos(60);
+
+    /** 本批登记进计划的单元键（begin 的缺陷清单 + 派发的 scope 单元）；读写持 this 锁。 */
+    private final java.util.Set<String> ownedUnits = new java.util.HashSet<String>();
+    private volatile long lastActiveNanos;
+    private final java.util.function.LongSupplier nanoClock;
+
     public AuditBatchPlanCoordinator(AuditPlanService planService, boolean enabled, String mode,
                                      Long projectId, String scene) {
+        this(planService, enabled, mode, projectId, scene, System::nanoTime);
+    }
+
+    /** 时钟可注入（单测推进时间验证登记超时）。 */
+    AuditBatchPlanCoordinator(AuditPlanService planService, boolean enabled, String mode,
+                              Long projectId, String scene, java.util.function.LongSupplier nanoClock) {
         this.planService = planService;
         this.enabled = enabled && planService != null;
         this.mode = mode;
         this.projectId = projectId;
         this.scene = scene;
+        this.nanoClock = nanoClock;
     }
 
     public boolean active() {
@@ -84,10 +106,42 @@ public class AuditBatchPlanCoordinator {
                 }
             }
             this.planId = planService.beginOrMerge(projectId, scene, mode, sastUnits, projectDir, diffFiles);
+            register(defects);
         } catch (Exception e) {
             log.warn("审计计划构建失败（批次退化为无计划模式）projectId={}: {}", projectId, e.getMessage());
             this.planId = null;
         }
+    }
+
+    /** 登记本批在计划上的单元并挂到在跑表（计划构建失败时 planId 为空，不登记）。 */
+    private void register(List<VulnerabilityDTO> defects) {
+        if (planId == null) {
+            return;
+        }
+        java.util.Set<String> units = new java.util.HashSet<String>();
+        if (defects != null) {
+            for (VulnerabilityDTO defect : defects) {
+                if (defect != null && defect.getId() != null) {
+                    units.add("vuln:" + defect.getId());
+                }
+            }
+        }
+        synchronized (this) {
+            ownedUnits.clear();
+            ownedUnits.addAll(units);
+        }
+        touch();
+        java.util.Set<AuditBatchPlanCoordinator> active = ACTIVE_BATCHES.get(planId);
+        if (active == null) {
+            ACTIVE_BATCHES.putIfAbsent(planId, java.util.Collections.newSetFromMap(
+                    new java.util.concurrent.ConcurrentHashMap<AuditBatchPlanCoordinator, Boolean>()));
+            active = ACTIVE_BATCHES.get(planId);
+        }
+        active.add(this);
+    }
+
+    private void touch() {
+        lastActiveNanos = nanoClock.getAsLong();
     }
 
     /** 派发时点（S7 台账三时点之一；开关关闭零记账——现状等价）。 */
@@ -95,6 +149,7 @@ public class AuditBatchPlanCoordinator {
         if (defectId == null || !enabled) {
             return;
         }
+        touch();
         ledger.recordDispatch("vuln:" + defectId, true, AuditPlanUnit.DepthSuggestion.DEEP);
     }
 
@@ -118,6 +173,10 @@ public class AuditBatchPlanCoordinator {
         if (unitKey == null || !active()) {
             return;
         }
+        touch();
+        synchronized (this) {
+            ownedUnits.add(unitKey);
+        }
         ledger.recordDispatch(unitKey, false, AuditPlanUnit.DepthSuggestion.DEEP);
         try {
             planService.markUnit(planId, unitKey, AuditPlanUnit.UnitStatus.DISPATCHED);
@@ -132,6 +191,7 @@ public class AuditBatchPlanCoordinator {
         if (unitKey == null || !enabled) {
             return;
         }
+        touch();
         if (failed) {
             ledger.recordSkippedIfNonMandatory(unitKey, false,
                     com.codeaudit.code_audit_backend.analysis.plan.CoverageLedger.SkipReason.ENGINE_ERROR);
@@ -178,6 +238,7 @@ public class AuditBatchPlanCoordinator {
         if (defectId == null || !enabled) {
             return;
         }
+        touch();
         String unitKey = "vuln:" + defectId;
         if (failed) {
             ledger.recordSkippedIfNonMandatory(unitKey, true,
@@ -218,30 +279,114 @@ public class AuditBatchPlanCoordinator {
 
     /**
      * INV-1 批末守门：mandatory 缺处置清单（空=通过）。SAST_ONLY 下单元与派发清单 1:1，
-     * 全部处置后恒空——兼容模式与现状等价由构造保证。
+     * 全部处置后恒空——兼容模式与现状等价由构造保证。别的在跑批次正在处理、且不在本批清单里的单元不计。
      */
     public List<String> gateMissing() {
         if (!active()) {
             return new ArrayList<String>();
         }
+        List<String> missing;
         try {
-            return planService.mandatoryMissing(planId);
+            missing = planService.mandatoryMissing(planId);
         } catch (Exception e) {
             log.warn("批末守门查询失败（状态未知）planId={}: {}", planId, e.getMessage());
             return java.util.Collections.singletonList("GATE_UNKNOWN");
         }
+        return excludeOthersInFlight(missing);
     }
 
-    /** 批完结（计划置 COMPLETED）。 */
+    /**
+     * 本批清单里的单元不排除：两个批次的清单可以有交集（批次把正被点名审计的缺陷按「处理中」跳过，
+     * 但它仍在批次清单里），谁的清单里有谁负责。只排除「别的批次登记了、本批没登记」的单元。
+     */
+    private List<String> excludeOthersInFlight(List<String> missing) {
+        if (missing.isEmpty()) {
+            return missing;
+        }
+        java.util.Set<String> others = othersOwnedUnits();
+        if (others == null) {
+            return missing;
+        }
+        List<String> own = new ArrayList<String>();
+        synchronized (this) {
+            for (String unit : missing) {
+                if (ownedUnits.contains(unit) || !others.contains(unit)) {
+                    own.add(unit);
+                }
+            }
+        }
+        return own;
+    }
+
+    /** 计划上别的在跑批次登记的单元并集；没有别的批次时返回 null。顺带清掉超时未活动的登记。 */
+    private java.util.Set<String> othersOwnedUnits() {
+        java.util.Set<AuditBatchPlanCoordinator> active = ACTIVE_BATCHES.get(planId);
+        if (active == null) {
+            return null;
+        }
+        long now = nanoClock.getAsLong();
+        java.util.Set<String> others = null;
+        for (AuditBatchPlanCoordinator other : active) {
+            if (other == this) {
+                continue;
+            }
+            if (now - other.lastActiveNanos > ACTIVE_STALE_NANOS) {
+                active.remove(other);
+                continue;
+            }
+            synchronized (other) {
+                if (!other.ownedUnits.isEmpty()) {
+                    if (others == null) {
+                        others = new java.util.HashSet<String>();
+                    }
+                    others.addAll(other.ownedUnits);
+                }
+            }
+        }
+        return others;
+    }
+
+    /**
+     * 批完结（计划置 COMPLETED）。计划上还有别的批次在跑时让位：本批守门时排除了它们的单元，此刻收口会把
+     * 一份还有未完成必检项的计划标成完结——由最后结束的批次收口（它守的是整份计划）。
+     * 无论是否收口，本批到此结束，撤销在跑登记。
+     */
     public void complete() {
-        if (!active()) {
+        try {
+            if (!active() || othersOwnedUnits() != null) {
+                return;
+            }
+            try {
+                planService.complete(planId);
+            } catch (Exception e) {
+                log.warn("计划完结失败 planId={}: {}", planId, e.getMessage());
+            }
+        } finally {
+            release();
+        }
+    }
+
+    /**
+     * 本批结束，撤销在跑登记（幂等）。批次的每条退出路径都要调用：登记不撤，别的批次会一直替它让位，
+     * 计划也迟迟不收口（只在保活超时后才自愈）。
+     */
+    public void release() {
+        final Long plan = planId;
+        if (plan == null) {
             return;
         }
-        try {
-            planService.complete(planId);
-        } catch (Exception e) {
-            log.warn("计划完结失败 planId={}: {}", planId, e.getMessage());
-        }
+        ACTIVE_BATCHES.compute(plan, (key, active) -> {
+            if (active == null) {
+                return null;
+            }
+            active.remove(AuditBatchPlanCoordinator.this);
+            return active.isEmpty() ? null : active;
+        });
+    }
+
+    /** 单测隔离：清空在跑登记表。 */
+    static void resetActiveBatchesForTest() {
+        ACTIVE_BATCHES.clear();
     }
 
     private static double severityPriority(VulnerabilityDTO defect) {

@@ -10,6 +10,7 @@ import { usePageStyles } from '../hooks/usePageStyles';
 import { useThemeTokens } from '../hooks/useThemeTokens';
 import { useEngineCapabilities } from '../hooks/useEngineCapabilities';
 import { gateOptionsByCapability, languageUnavailableReason } from '../utils/analysisEngine';
+import { scanEntryPath } from '../utils/defectAuditLanding';
 import WorkbenchPageHeader from '../components/WorkbenchPageHeader';
 
 const { Text } = Typography;
@@ -183,7 +184,8 @@ const Projects: React.FC = () => {
       width: 330,
       render: (_, project: Project) => (
         <Space size={8}>
-          <Button size="small" icon={<UploadOutlined />} onClick={() => navigate(`/file-upload?projectId=${project.id}`)} disabled={deletingId === project.id}>上传扫描</Button>
+          {/* 有漏洞审计权限去漏洞审计页的扫描抽屉；完整的代码扫描页只是开发入口，没有权限的人才有它这一个上传入口 */}
+          <Button size="small" icon={<UploadOutlined />} onClick={() => navigate(scanEntryPath(project.id, hasMenu('defect_audit')))} disabled={deletingId === project.id}>上传扫描</Button>
           {/* 入口同名同落点（v2 设计速赢 2）：有漏洞审计权限去工作队列，否则保留行列表 */}
           <Button size="small" onClick={() => (hasMenu('defect_audit') ? navigate(`/defect-audit?projectId=${project.id}&tab=queue`) : navigate(`/projects/${project.id}/vulnerabilities`))}>查看扫描结果</Button>
           <BatchReportModal projectId={String(project.id)} />

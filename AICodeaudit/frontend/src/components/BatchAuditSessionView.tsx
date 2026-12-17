@@ -30,6 +30,7 @@ import BlackboardModal from './BlackboardModal';
 import BatchSummaryCard from './BatchSummaryCard';
 import LazyDetails from './LazyDetails';
 import { pickBatchSummary, readBatchSummary, type BatchSummary } from './batchAudit/batchSummary';
+import { batchDefectCount, collapseSkippedRows, isSkippedReplayText, type SkippedGroupRow } from './batchAudit/batchReplay';
 
 const { Text } = Typography;
 
@@ -49,6 +50,8 @@ interface JobStatusInfo {
   budgetUsedTokens?: number | null;
   resumedToJobId?: number | null;
   resumedFromJobId?: number | null;
+  /** 批次收尾摘要（JSON 字符串，终态才有）：defects 条数 = 本批涉及的漏洞数 */
+  resultSummary?: string | null;
 }
 
 type ToolTraceEntry = {
@@ -828,8 +831,9 @@ const BatchAuditSessionView: React.FC<BatchAuditSessionViewProps> = ({
           </div>
         </LazyDetails>
       )}
-      {/* summary 回放行：无 thinking 数据但有 defectId → 按需拉取入口（同终态缺陷块） */}
-      {!r.thinking && r.toolTrace.length === 0 && r.defectId != null && (() => {
+      {/* summary 回放行：无 thinking 数据但有 defectId → 按需拉取入口（同终态缺陷块）；
+          跳过的缺陷没有审计过，不存在思考过程，不给这个入口 */}
+      {!r.thinking && r.toolTrace.length === 0 && r.defectId != null && !isSkippedReplayText(r.text) && (() => {
         const detail = thinkingDetail[r.defectId];
         if (detail?.thinking || detail?.toolTrace?.length) {
           return (
@@ -871,6 +875,38 @@ const BatchAuditSessionView: React.FC<BatchAuditSessionViewProps> = ({
   const statusMeta = JOB_STATUS_META[jobStatus?.status ?? ''] ?? { color: 'default', label: jobStatus?.status ?? '—' };
   const hasAuditedResults = (jobStatus?.processedCount ?? 0) > 0;
   const auditingCount = items.filter((x) => x.kind === 'defect' && x.status === 'auditing').length;
+  // E2：完成/总数按「路径」计，与按「漏洞」计的结论数不同口径；涉及的漏洞数取自收尾摘要
+  const defectCount = batchDefectCount(jobStatus?.resultSummary);
+  // E5：token 用量只在有数据时显示（没配预算的批次两个字段都是 0，显示 0 / 0 没有意义）
+  const tokensUsed = jobStatus?.budgetUsedTokens ?? 0;
+  const tokensMax = jobStatus?.budgetMaxTokens ?? 0;
+  const showTokens = tokensUsed > 0 || tokensMax > 0;
+  // E3：回放里成串的跳过行折成一组，点开才展开
+  const displayItems = useMemo(() => collapseSkippedRows(items), [items]);
+  const [expandedSkipGroups, setExpandedSkipGroups] = useState<Set<string>>(() => new Set());
+  const toggleSkipGroup = (key: string) => setExpandedSkipGroups((prev) => {
+    const next = new Set(prev);
+    if (next.has(key)) next.delete(key); else next.add(key);
+    return next;
+  });
+  // 分组行只在渲染时派生（不进 state）；组内成员由折叠函数按 kind=replay 筛出，这里再收窄一次供渲染
+  const renderSkipGroup = (g: SkippedGroupRow<FeedItem>) => {
+    const expanded = expandedSkipGroups.has(g.key);
+    return (
+      <div key={g.key} data-testid="batch-skip-group">
+        <Button
+          type="link"
+          size="small"
+          style={{ fontSize: 11, height: 'auto', padding: '2px 4px', color: T.textSub }}
+          onClick={() => toggleSkipGroup(g.key)}
+          aria-expanded={expanded}
+        >
+          {expanded ? '▾' : '▸'} ⏭️ 跳过 {g.rows.length} 条缺陷：{g.reason}
+        </Button>
+        {expanded && g.rows.map((r) => (r.kind === 'replay' ? renderReplayRow(r) : null))}
+      </div>
+    );
+  };
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
@@ -892,7 +928,8 @@ const BatchAuditSessionView: React.FC<BatchAuditSessionViewProps> = ({
           <Text strong style={{ color: T.text }}>批量审计会话</Text>
           <Text code style={{ fontSize: 11, color: T.textSub }}>批次 #{jobId}</Text>
           <Tag color={statusMeta.color} style={{ margin: 0 }}>{statusMeta.label}</Tag>
-          {jobStatus?.cancelRequested && <Tag color="warning" style={{ margin: 0 }}>取消请求中</Tag>}
+          {/* E1：批次已结束还挂着「取消请求中」会让人以为没取消成功——只在还在跑时显示 */}
+          {jobStatus?.cancelRequested && running && <Tag color="warning" style={{ margin: 0 }}>取消请求中</Tag>}
           {running && (
             <Button size="small" icon={<StopOutlined />} danger onClick={handleCancel}>取消批次</Button>
           )}
@@ -929,13 +966,22 @@ const BatchAuditSessionView: React.FC<BatchAuditSessionViewProps> = ({
             ? 'exception'
             : jobStatus?.status === 'paused' ? 'normal' : running ? 'active' : 'success'}
         />
-        <Descriptions size="small" column={4} style={{ marginTop: 6 }}>
-          <Descriptions.Item label="完成">{jobStatus?.processedCount ?? 0}</Descriptions.Item>
-          <Descriptions.Item label="总数">{jobStatus?.totalCount ?? '—'}</Descriptions.Item>
+        {/* 上下排布：四等分后每格仅约 150px，横向排布时「路径（完成/总数）」会把数值挤成两行；
+            标签不换行——实测 118px 放得下 131px 的格宽，却会被折成「…/总」+「数）」 */}
+        <Descriptions size="small" layout="vertical" column={4} style={{ marginTop: 6 }} data-testid="batch-progress-counters">
+          <Descriptions.Item label="路径（完成/总数）" labelStyle={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+            <Text style={{ whiteSpace: 'nowrap' }}>{jobStatus?.processedCount ?? 0} / {jobStatus?.totalCount ?? '—'}</Text>
+          </Descriptions.Item>
+          {defectCount != null && <Descriptions.Item label="涉及漏洞">{defectCount}</Descriptions.Item>}
           <Descriptions.Item label="跳过">{jobStatus?.skippedCount ?? 0}</Descriptions.Item>
           <Descriptions.Item label="失败">{jobStatus?.failedCount ?? 0}</Descriptions.Item>
           {jobStatus?.status === 'paused' && (
             <Descriptions.Item label="挂起待续跑">{jobStatus.pausedCount ?? '—'}</Descriptions.Item>
+          )}
+          {showTokens && (
+            <Descriptions.Item label="token 用量">
+              {tokensUsed.toLocaleString()}{tokensMax > 0 ? ` / 上限 ${tokensMax.toLocaleString()}` : ''}
+            </Descriptions.Item>
           )}
         </Descriptions>
         {!running && jobStatus?.status === 'paused' && jobStatus.resumedToJobId == null && (
@@ -961,7 +1007,7 @@ const BatchAuditSessionView: React.FC<BatchAuditSessionViewProps> = ({
             {/* 评审 P1-4b：执行过程入口随结果出现（Composer 原入口暂保留） */}
             <BlackboardModal projectId={String(projectId)} size="middle" />
             {onViewAuditResult != null && hasAuditedResults && (
-              <Button type="primary" size="middle" onClick={onViewAuditResult}>在漏洞审计页查看结果</Button>
+              <Button type="primary" size="middle" onClick={onViewAuditResult} title="到漏洞审计页逐条查看本批结论">查看结果</Button>
             )}
           </Space>
         )}
@@ -990,9 +1036,10 @@ const BatchAuditSessionView: React.FC<BatchAuditSessionViewProps> = ({
             {running ? '等待第一批审计事件…' : '本会话无过程记录（历史批次或过程留痕未开启）'}
           </Text>
         )}
-        {items.map((item) => {
+        {displayItems.map((item) => {
           if (item.kind === 'defect') return renderDefectBlock(item);
           if (item.kind === 'event') return renderEventRow(item);
+          if (item.kind === 'skipped-group') return renderSkipGroup(item);
           if (item.kind === 'collapsed') {
             return (
               <Text key={item.key} type="secondary" style={{ fontSize: 11, padding: '2px 4px', fontFamily: T.fontMono }}>

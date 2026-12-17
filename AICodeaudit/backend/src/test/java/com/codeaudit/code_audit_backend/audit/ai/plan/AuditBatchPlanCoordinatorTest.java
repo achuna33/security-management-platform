@@ -4,6 +4,8 @@ import com.codeaudit.code_audit_backend.analysis.plan.AuditPlanOrigin;
 import com.codeaudit.code_audit_backend.analysis.plan.AuditPlanService;
 import com.codeaudit.code_audit_backend.analysis.plan.AuditPlanUnit;
 import com.codeaudit.code_audit_backend.dto.VulnerabilityDTO;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.util.Arrays;
@@ -21,6 +23,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -30,6 +33,13 @@ import static org.mockito.Mockito.when;
  * SAST_ONLY 单元与清单一一对应（守门恒过的构造保证）、处置推进与守门。
  */
 class AuditBatchPlanCoordinatorTest {
+
+    /** 在跑登记表是进程级的：用例之间清空，避免上一个用例的协调器替下一个让位。 */
+    @BeforeEach
+    @AfterEach
+    void resetActiveBatches() {
+        AuditBatchPlanCoordinator.resetActiveBatchesForTest();
+    }
 
     private static VulnerabilityDTO defect(Long id, String severity) {
         VulnerabilityDTO dto = new VulnerabilityDTO();
@@ -210,5 +220,124 @@ class AuditBatchPlanCoordinatorTest {
         // LLM 单元处置照样推进（skipped 也算处置）——台账可见
         coordinator.onDefectDone(2L, false);
         verify(service).markUnit(11L, "vuln:2", AuditPlanUnit.UnitStatus.AUDITED);
+    }
+
+    // ---- 并发审计共用计划：先结束的一方不替还在跑的一方挨守门 ----
+
+    /** 两个协调器挂在同一份计划 11 上：batch=批次（缺陷 1-3），named=点名审计（缺陷 9）。 */
+    private static AuditPlanService sharedPlanService() {
+        AuditPlanService service = mock(AuditPlanService.class);
+        when(service.beginOrMerge(anyLong(), anyString(), anyString(), anyList(),
+                org.mockito.ArgumentMatchers.isNull(), org.mockito.ArgumentMatchers.isNull())).thenReturn(11L);
+        return service;
+    }
+
+    @Test
+    void 并发批次_先结束的只守自己的单元_最后结束的收口计划() {
+        AuditPlanService service = sharedPlanService();
+        // 计划缺处置：2、3 是 batch 还在跑的；77 是更早的批次留下的债，眼下没有人在跑它
+        when(service.mandatoryMissing(11L)).thenReturn(Arrays.asList("vuln:2", "vuln:3", "vuln:77"));
+        AuditBatchPlanCoordinator batch = new AuditBatchPlanCoordinator(
+                service, true, "SAST_ONLY", 7L, "defect_audit");
+        AuditBatchPlanCoordinator named = new AuditBatchPlanCoordinator(
+                service, true, "SAST_ONLY", 7L, "defect_audit");
+        batch.begin(Arrays.asList(defect(1L, "HIGH"), defect(2L, "HIGH"), defect(3L, "LOW")));
+        named.begin(Collections.singletonList(defect(9L, "LOW")));
+
+        // named 先结束：2、3 归 batch 管，不计入它的缺处置；没人认领的 77 照常暴露
+        assertEquals(Collections.singletonList("vuln:77"), named.gateMissing());
+        // batch 自己的单元从不排除；77 也不是别人在跑的
+        assertEquals(Arrays.asList("vuln:2", "vuln:3", "vuln:77"), batch.gateMissing());
+
+        // 计划上还有 batch 在跑：named 不收口（否则会把一份还有未完成必检项的计划标成完结）
+        named.complete();
+        verify(service, never()).complete(anyLong());
+
+        // batch 最后结束：计划无缺处置 → 收口
+        when(service.mandatoryMissing(11L)).thenReturn(Collections.<String>emptyList());
+        assertEquals(Collections.emptyList(), batch.gateMissing());
+        batch.complete();
+        verify(service).complete(11L);
+    }
+
+    @Test
+    void 清单交集_谁的清单里有谁负责() {
+        AuditPlanService service = sharedPlanService();
+        // 缺陷 1 同时在两个清单里（batch 把正被点名审计的它按「处理中」跳过，但它仍在 batch 清单里）
+        when(service.mandatoryMissing(11L)).thenReturn(Collections.singletonList("vuln:1"));
+        AuditBatchPlanCoordinator batch = new AuditBatchPlanCoordinator(
+                service, true, "SAST_ONLY", 7L, "defect_audit");
+        AuditBatchPlanCoordinator named = new AuditBatchPlanCoordinator(
+                service, true, "SAST_ONLY", 7L, "defect_audit");
+        batch.begin(Arrays.asList(defect(1L, "HIGH"), defect(2L, "HIGH")));
+        named.begin(Collections.singletonList(defect(1L, "HIGH")));
+
+        // 本批清单里的单元不排除：两边都能看到 1 未完成（点名审计失败时，批次报告照常暴露这笔债）
+        assertEquals(Collections.singletonList("vuln:1"), named.gateMissing());
+        assertEquals(Collections.singletonList("vuln:1"), batch.gateMissing());
+    }
+
+    @Test
+    void 撤销登记_批次结束后别的批次恢复整份计划守门() {
+        AuditPlanService service = sharedPlanService();
+        when(service.mandatoryMissing(11L)).thenReturn(Collections.singletonList("vuln:9"));
+        AuditBatchPlanCoordinator batch = new AuditBatchPlanCoordinator(
+                service, true, "SAST_ONLY", 7L, "defect_audit");
+        AuditBatchPlanCoordinator named = new AuditBatchPlanCoordinator(
+                service, true, "SAST_ONLY", 7L, "defect_audit");
+        batch.begin(Arrays.asList(defect(1L, "HIGH")));
+        named.begin(Collections.singletonList(defect(9L, "LOW")));
+
+        named.release();
+        // named 已结束（它没处置完 9）：batch 守门时要看到这笔债，而不是继续替它让位
+        assertEquals(Collections.singletonList("vuln:9"), batch.gateMissing());
+        // 幂等
+        named.release();
+        assertEquals(Collections.singletonList("vuln:9"), batch.gateMissing());
+    }
+
+    @Test
+    void 登记保活超时_持有方失联后不再替它让位() {
+        java.util.concurrent.atomic.AtomicLong clock = new java.util.concurrent.atomic.AtomicLong();
+        AuditPlanService service = sharedPlanService();
+        when(service.mandatoryMissing(11L)).thenReturn(Collections.singletonList("vuln:2"));
+        AuditBatchPlanCoordinator other = new AuditBatchPlanCoordinator(
+                service, true, "SAST_ONLY", 7L, "defect_audit", clock::get);
+        AuditBatchPlanCoordinator mine = new AuditBatchPlanCoordinator(
+                service, true, "SAST_ONLY", 7L, "defect_audit", clock::get);
+        other.begin(Arrays.asList(defect(1L, "HIGH"), defect(2L, "HIGH")));
+
+        // 保活窗口内（且有单元活动）：other 在跑，2 不计入 mine 的缺处置
+        clock.set(AuditBatchPlanCoordinator.ACTIVE_STALE_NANOS - 1);
+        other.onDefectDispatch(2L);
+        mine.begin(Collections.singletonList(defect(9L, "LOW")));
+        assertEquals(Collections.emptyList(), mine.gateMissing());
+
+        // 超过保活窗口没有任何活动：按持有方已异常退出处理
+        clock.set(clock.get() + AuditBatchPlanCoordinator.ACTIVE_STALE_NANOS + 1);
+        assertEquals(Collections.singletonList("vuln:2"), mine.gateMissing());
+        // 也不再因为「计划上还有别的批次」而放弃收口
+        mine.complete();
+        verify(service).complete(11L);
+    }
+
+    @Test
+    void scope单元派发后也算本批的() {
+        AuditPlanService service = sharedPlanService();
+        when(service.mandatoryMissing(11L)).thenReturn(Arrays.asList("entrypoint:app/index.php", "vuln:5"));
+        AuditBatchPlanCoordinator batch = new AuditBatchPlanCoordinator(
+                service, true, "STRUCTURED", 7L, "defect_audit");
+        AuditBatchPlanCoordinator named = new AuditBatchPlanCoordinator(
+                service, true, "SAST_ONLY", 7L, "defect_audit");
+        batch.begin(Collections.singletonList(defect(1L, "HIGH")));
+        named.begin(Collections.singletonList(defect(9L, "LOW")));
+
+        // 派发前：scope 单元没人认领，照常计入 named 的缺处置
+        assertEquals(Arrays.asList("entrypoint:app/index.php", "vuln:5"), named.gateMissing());
+        // batch 派发了它：named 不再替 batch 挨这条
+        batch.onScopeDispatch("entrypoint:app/index.php");
+        assertEquals(Collections.singletonList("vuln:5"), named.gateMissing());
+        assertEquals(Arrays.asList("entrypoint:app/index.php", "vuln:5"), batch.gateMissing());
+        verify(service, times(1)).markUnit(11L, "entrypoint:app/index.php", AuditPlanUnit.UnitStatus.DISPATCHED);
     }
 }

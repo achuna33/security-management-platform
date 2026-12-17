@@ -1,9 +1,12 @@
 package com.codeaudit.code_audit_backend.audit.ai.debrief;
 
+import com.codeaudit.code_audit_backend.analysis.AnalysisEngineCodes;
 import com.codeaudit.code_audit_backend.service.AiAuditLogService;
 import com.codeaudit.code_audit_backend.audit.ai.nativeagent.NativeAgentOutcome;
 import com.codeaudit.code_audit_backend.audit.ai.nativeagent.NativeAgentRuntime;
+import com.codeaudit.code_audit_backend.dto.ProjectConfigDTO;
 import com.codeaudit.code_audit_backend.dto.VulnerabilityDTO;
+import com.codeaudit.code_audit_backend.service.ProjectConfigService;
 import com.codeaudit.code_audit_backend.service.VulnerabilityService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -20,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -29,6 +33,7 @@ import static org.mockito.Mockito.when;
 class AuditDebriefServiceTest {
 
     private VulnerabilityService vulnerabilityService;
+    private ProjectConfigService projectConfigService;
     private AiAuditLogService logService;
     private NativeAgentRuntime runtime;
     private AuditDebriefService service;
@@ -36,9 +41,33 @@ class AuditDebriefServiceTest {
     @BeforeEach
     void setUp() {
         vulnerabilityService = mock(VulnerabilityService.class);
+        projectConfigService = mock(ProjectConfigService.class);
         logService = mock(AiAuditLogService.class);
         runtime = mock(NativeAgentRuntime.class);
-        service = new AuditDebriefService(vulnerabilityService, logService, runtime);
+        service = new AuditDebriefService(vulnerabilityService, logService, runtime, projectConfigService);
+    }
+
+    private static final Long PROJECT_ID = 7L;
+
+    /** 桩：不带引擎口径的项目行（回退路径）；带结论的行即已审集合。 */
+    private void projectRows(List<VulnerabilityDTO> all) {
+        when(vulnerabilityService.getVulnerabilitiesByProjectId(PROJECT_ID)).thenReturn(all);
+    }
+
+    @Test
+    void debriefFollowsTheLedgerScopeOfTheProjectEngine() {
+        // 与批次报告、台账同范围：项目配置引擎的最近一次成功扫描任务；不落到其它引擎的任务上
+        ProjectConfigDTO config = new ProjectConfigDTO();
+        config.setEngine(AnalysisEngineCodes.NODE_SAST);
+        when(projectConfigService.getProjectConfigByProjectId(7L)).thenReturn(config);
+        when(vulnerabilityService.getVulnerabilitiesByProjectId(7L, AnalysisEngineCodes.NODE_SAST)).thenReturn(
+                new ArrayList<VulnerabilityDTO>(Arrays.asList(vuln(9L, null, null), vuln(2L, "误报", "同净化器已证"))));
+        NativeAgentOutcome outcome = new NativeAgentOutcome();
+        outcome.setFullAnswer("```json\n{\"summary\":\"台账口径\",\"patterns\":[]}\n```");
+        when(runtime.run(any(), isNull())).thenReturn(outcome);
+
+        assertTrue(service.debrief(7L).containsKey("summary"));
+        verify(vulnerabilityService, never()).getVulnerabilitiesByProjectId(7L);
     }
 
     private static VulnerabilityDTO vuln(long id, String conclusion, String result) {
@@ -54,15 +83,13 @@ class AuditDebriefServiceTest {
 
     @Test
     void noAuditedDefectsRejected() {
-        when(vulnerabilityService.getVulnerabilitiesByProjectId(7L))
-                .thenReturn(new ArrayList<VulnerabilityDTO>(Arrays.asList(vuln(1L, null, null))));
+        projectRows(new ArrayList<VulnerabilityDTO>(Arrays.asList(vuln(1L, null, null))));
         assertThrows(IllegalArgumentException.class, () -> service.debrief(7L));
     }
 
     @Test
     void emptyAnswerSurfacesErrorAndRecordsFailure() {
-        when(vulnerabilityService.getVulnerabilitiesByProjectId(7L))
-                .thenReturn(new ArrayList<VulnerabilityDTO>(Arrays.asList(vuln(1L, "误报", null))));
+        projectRows(new ArrayList<VulnerabilityDTO>(Arrays.asList(vuln(1L, "误报", null))));
         NativeAgentOutcome empty = new NativeAgentOutcome();
         empty.setFullAnswer("");
         empty.setError("model down");
@@ -74,8 +101,7 @@ class AuditDebriefServiceTest {
 
     @Test
     void structuredAnswerParsedAndExposed() {
-        when(vulnerabilityService.getVulnerabilitiesByProjectId(7L))
-                .thenReturn(new ArrayList<VulnerabilityDTO>(Arrays.asList(
+        projectRows(new ArrayList<VulnerabilityDTO>(Arrays.asList(
                         vuln(1L, "误报", "同净化器已证"),
                         vuln(2L, "确认为漏洞", "无净化直达"))));
         NativeAgentOutcome outcome = new NativeAgentOutcome();

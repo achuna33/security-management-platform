@@ -1,5 +1,6 @@
 package com.codeaudit.code_audit_backend.audit.ai;
 
+import com.codeaudit.code_audit_backend.analysis.AnalysisEngineCodes;
 import com.codeaudit.code_audit_backend.component.ComponentVulnerabilityAiBridgeService;
 import com.codeaudit.code_audit_backend.audit.ai.supplement.AuditSupplementRuntimeStore;
 import com.codeaudit.code_audit_backend.audit.ai.supplement.AuditSupplementSession;
@@ -8,6 +9,8 @@ import com.codeaudit.code_audit_backend.audit.ai.supplement.AuditSupplementToken
 import com.codeaudit.code_audit_backend.dto.ProjectConfigDTO;
 import com.codeaudit.code_audit_backend.dto.VulnerabilityDTO;
 import com.codeaudit.code_audit_backend.model.VulnerabilityAuditPath;
+import com.codeaudit.code_audit_backend.service.ProjectConfigService;
+import com.codeaudit.code_audit_backend.service.VulnerabilityService;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.util.ReflectionTestUtils;
 
@@ -23,6 +26,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 class HitDefectAuditOrchestratorCandidateTest {
 
@@ -619,6 +626,69 @@ class HitDefectAuditOrchestratorCandidateTest {
         return vulnerability;
     }
 
+    // ── 2026-12-17：批次候选源与台账同范围（项目配置引擎的最近一次成功扫描任务） ──
+
+    @Test
+    void 候选源跟随项目配置引擎_不落到别的引擎任务上() {
+        // 多引擎项目（PHP 主引擎 + Node 扇出，扇出任务晚 5 秒结束）：不带引擎会解析到扇出任务，
+        // 全量重审只审得到扇出任务的行——与台账 / 报告 / 复盘同一口径后才对
+        VulnerabilityService vulnerabilityService = mock(VulnerabilityService.class);
+        ProjectConfigService projectConfigService = mock(ProjectConfigService.class);
+        ProjectConfigDTO config = new ProjectConfigDTO();
+        config.setEngine("php_sast");
+        when(projectConfigService.getProjectConfigByProjectId(64L)).thenReturn(config);
+        when(vulnerabilityService.getVulnerabilitiesByProjectId(64L, AnalysisEngineCodes.PHP_SAST))
+                .thenReturn(Arrays.asList(vulnerability(162686L, Boolean.TRUE, "SQL_INJECTION")));
+
+        List<VulnerabilityDTO> rows = orchestrator(vulnerabilityService, projectConfigService).loadCandidateSource(64L);
+
+        assertEquals(Collections.singletonList(162686L), ids(rows));
+        verify(vulnerabilityService, never()).getVulnerabilitiesByProjectId(64L);
+    }
+
+    @Test
+    void 候选源_引擎口径下没有行时回退到不带引擎() {
+        VulnerabilityService vulnerabilityService = mock(VulnerabilityService.class);
+        ProjectConfigService projectConfigService = mock(ProjectConfigService.class);
+        when(projectConfigService.getProjectConfigByProjectId(64L)).thenReturn(new ProjectConfigDTO());
+        when(vulnerabilityService.getVulnerabilitiesByProjectId(64L, AnalysisEngineCodes.INTERNAL))
+                .thenReturn(new java.util.ArrayList<VulnerabilityDTO>());
+        when(vulnerabilityService.getVulnerabilitiesByProjectId(64L))
+                .thenReturn(Arrays.asList(vulnerability(7L, Boolean.TRUE, "xss")));
+
+        assertEquals(Collections.singletonList(7L),
+                ids(orchestrator(vulnerabilityService, projectConfigService).loadCandidateSource(64L)));
+    }
+
+    @Test
+    void 点名的缺陷不在候选源里的要按ID直取_挂起续跑与显式点名都补_常规批次不补() {
+        Set<Long> none = Collections.emptySet();
+        Set<Long> named = new HashSet<>(Collections.singletonList(162692L));
+
+        assertFalse(HitDefectAuditOrchestrator.needsNamedDefectFallback(
+                HitDefectAuditOptions.builder().build(), none), "不点名的常规批次保持候选源口径");
+        assertTrue(HitDefectAuditOrchestrator.needsNamedDefectFallback(
+                HitDefectAuditOptions.builder().build(), named), "显式点名：被遮蔽的行点名也应可审");
+        assertTrue(HitDefectAuditOrchestrator.needsNamedDefectFallback(
+                HitDefectAuditOptions.builder().pausedPathsOnly(true).build(), none), "挂起续跑：点名的挂起缺陷可能已不在候选源里");
+    }
+
+    @Test
+    void 被互斥跳过的缺陷不登记进计划() {
+        // 2026-12-17 项目 64：被互斥跳过的点名审计把它的缺陷并进了批次的计划，留下没人负责的未完成单元，
+        // 批次两个目标都审成功仍被判 PLAN_GATE_FAILED
+        VulnerabilityDTO heldByAnotherAudit = vulnerability(162693L, Boolean.FALSE, "xss");
+        VulnerabilityDTO mine = vulnerability(162686L, Boolean.FALSE, "sql");
+        List<VulnerabilityDTO> candidates = Arrays.asList(heldByAnotherAudit, mine);
+
+        assertEquals(Collections.singletonList(mine), HitDefectAuditOrchestrator.planRegistrationCandidates(
+                candidates, new HashSet<>(Collections.singletonList(162693L))));
+        org.junit.jupiter.api.Assertions.assertSame(candidates, HitDefectAuditOrchestrator.planRegistrationCandidates(
+                candidates, Collections.<Long>emptySet()), "没有互斥跳过时原样返回");
+        org.junit.jupiter.api.Assertions.assertSame(candidates,
+                HitDefectAuditOrchestrator.planRegistrationCandidates(candidates, null));
+    }
+
     private List<Long> ids(List<VulnerabilityDTO> findings) {
         java.util.ArrayList<Long> ids = new java.util.ArrayList<>();
         for (VulnerabilityDTO finding : findings) {
@@ -632,6 +702,15 @@ class HitDefectAuditOrchestratorCandidateTest {
         ReflectionTestUtils.setField(tokenService, "ttlSeconds", 1800L);
         ReflectionTestUtils.setField(tokenService, "secret", "orchestrator-test-secret");
         return new AuditSupplementRuntimeStore(tokenService);
+    }
+
+    /** 只装候选源取数要用的两个服务，其余依赖留空。 */
+    private static HitDefectAuditOrchestrator orchestrator(VulnerabilityService vulnerabilityService,
+                                                           ProjectConfigService projectConfigService) {
+        return new HitDefectAuditOrchestrator(
+                vulnerabilityService, projectConfigService,
+                null, null, null, null, null, null, null, null, runtimeStore(),
+                null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null);
     }
 
     private static HitDefectAuditOrchestrator orchestrator(AuditSupplementRuntimeStore store) {

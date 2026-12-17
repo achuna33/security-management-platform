@@ -78,7 +78,8 @@ body { background: ${T.bg}; }
   overflow: hidden;
 }
 .audit-workbench.with-session-panel {
-  grid-template-columns: 264px minmax(0, 1fr);
+  /* 2026-12-17 整改 C2：264px 下自动标题「批量审计 · 12-11 07:55」被截成「…07:…」，放宽到 304px */
+  grid-template-columns: 304px minmax(0, 1fr);
 }
 .audit-session-panel {
   min-width: 0;
@@ -142,9 +143,13 @@ body { background: ${T.bg}; }
   font-size: 12px;
   line-height: 1.5;
   color: ${T.text};
-  white-space: nowrap;
+  /* 重命名后的长标题允许折到两行，再超出才省略 */
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
   overflow: hidden;
-  text-overflow: ellipsis;
+  word-break: break-word;
 }
 .audit-session-item-meta {
   margin-top: 2px;
@@ -154,6 +159,13 @@ body { background: ${T.bg}; }
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+.audit-session-group-title {
+  padding: 6px 2px 0;
+  font-size: 10px;
+  font-family: ${T.fontMono};
+  letter-spacing: 0.06em;
+  color: ${T.textMuted};
 }
 .audit-session-item-actions {
   display: inline-flex;
@@ -196,6 +208,15 @@ body { background: ${T.bg}; }
   align-items: center;
   gap: 10px;
   flex-wrap: wrap;
+}
+/* 顶栏右侧操作保持一行：窄窗口下由左侧的项目标签让行，而不是把按钮拆成两排；手机宽度才允许再折行 */
+.audit-topbar-actions {
+  flex: none;
+}
+@media (max-width: 560px) {
+  .audit-topbar-actions {
+    flex: 0 1 auto;
+  }
 }
 .audit-topbar-title-text {
   font-size: 18px;

@@ -107,18 +107,45 @@ const BatchSummaryCard: React.FC<{ summary: BatchSummary }> = ({ summary }) => {
             {item.conclusion}
           </span>
         )}
+        {/* 理由单独一行、最多两行（与误报的理由同一做法）：确认写成立依据，需复核写复核原因；旧消息没有 reason 就不出这一行 */}
+        {item.reason && (
+          <div
+            title={item.reason}
+            data-testid="batch-summary-finding-reason"
+            style={{ flex: '1 1 100%', minWidth: 0, marginTop: 1, fontSize: 11, color: T.textSub, overflow: 'hidden', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical' }}
+          >
+            {item.reason}
+          </div>
+        )}
       </div>
     );
   };
 
-  const renderFalsePositive = (item: BatchSummaryFalsePositive) => (
-    <span key={item.defectId} style={{ fontSize: 12, whiteSpace: 'nowrap' }}>
-      <Text style={{ fontSize: 12, color: T.text }}>#{item.defectId} {item.name || '未命名漏洞'}</Text>
-      {item.severity && (
-        <Text type="secondary" style={{ fontSize: 11, marginLeft: 6 }}>{severityLabel(item.severity)}</Text>
-      )}
-    </span>
-  );
+  // 误报也要给理由：只列名字的「误报 5 条」让人无法判断能不能信。
+  // reason 是模型给的理由（后端从答「否」的那一问的证据里取首句）；只有标签或没有标签的旧消息依次退回
+  const renderFalsePositive = (item: BatchSummaryFalsePositive) => {
+    const note = item.reason || item.conclusion;
+    return (
+      <div key={item.defectId} style={{ padding: '3px 0' }}>
+        <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, flexWrap: 'wrap' }}>
+          <Text style={{ fontSize: 12, color: T.text }}>#{item.defectId} {item.name || '未命名漏洞'}</Text>
+          {item.severity && (
+            <Text type="secondary" style={{ fontSize: 11 }}>{severityLabel(item.severity)}</Text>
+          )}
+        </div>
+        {/* 理由单独一行、最多两行：一句话才能判断这条误报能不能信，挤在名字后面会被省略成几个字 */}
+        {note && (
+          <div
+            title={note}
+            data-testid="batch-summary-fp-reason"
+            style={{ marginTop: 1, fontSize: 11, color: T.textSub, overflow: 'hidden', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical' }}
+          >
+            {note}
+          </div>
+        )}
+      </div>
+    );
+  };
 
   const renderIssue = (item: BatchSummaryIssue) => (
     <div
@@ -136,7 +163,7 @@ const BatchSummaryCard: React.FC<{ summary: BatchSummary }> = ({ summary }) => {
       key={listKey}
       open={open}
       style={{ marginTop: 6 }}
-      summary={<span style={sectionSummaryStyle}>▸ {title}（{total}）</span>}
+      summary={(open) => <span style={sectionSummaryStyle}>{open ? '▾' : '▸'} {title}（{total}）</span>}
     >
       <div style={{ marginTop: 4, padding: '2px 0 2px 12px', borderLeft: `2px solid ${T.borderSub}` }}>
         {body}

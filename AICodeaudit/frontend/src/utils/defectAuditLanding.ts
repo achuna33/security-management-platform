@@ -65,3 +65,10 @@ export const resolveLanding = (params: URLSearchParams): Landing & { view: Audit
   if (panel) return panel === 'evidence' ? { view: 'queue', tab: 'queue', panel } : { view: 'overview', tab: 'overview', panel };
   return { view: 'overview', tab: 'overview' };
 };
+
+/**
+ * 应用列表「上传扫描」的落点：有漏洞审计权限的去漏洞审计页的扫描抽屉（上传 / 发起 / 进度 / 终止都在里面）。
+ * 完整的代码扫描页是仅地址可达的开发入口，界面上不再把人带过去；没有漏洞审计权限的人只有这一个上传入口，保留原落点。
+ */
+export const scanEntryPath = (projectId: number | string, canAudit: boolean): string =>
+  canAudit ? `/defect-audit?projectId=${projectId}&panel=scan` : `/file-upload?projectId=${projectId}`;

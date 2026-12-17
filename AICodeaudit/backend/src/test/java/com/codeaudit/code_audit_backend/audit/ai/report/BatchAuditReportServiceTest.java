@@ -2,9 +2,12 @@ package com.codeaudit.code_audit_backend.audit.ai.report;
 
 import com.alibaba.fastjson2.JSONArray;
 import com.alibaba.fastjson2.JSONObject;
+import com.codeaudit.code_audit_backend.analysis.AnalysisEngineCodes;
 import com.codeaudit.code_audit_backend.analysis.chain.store.AuditChainStoreService;
 import com.codeaudit.code_audit_backend.audit.ai.debrief.AuditDebriefService;
+import com.codeaudit.code_audit_backend.dto.ProjectConfigDTO;
 import com.codeaudit.code_audit_backend.dto.VulnerabilityDTO;
+import com.codeaudit.code_audit_backend.service.ProjectConfigService;
 import com.codeaudit.code_audit_backend.service.VulnerabilityService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -23,6 +26,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -33,6 +38,7 @@ import static org.mockito.Mockito.when;
 class BatchAuditReportServiceTest {
 
     private VulnerabilityService vulnerabilityService;
+    private ProjectConfigService projectConfigService;
     private AuditChainStoreService chainStoreService;
     private AuditDebriefService debriefService;
     private JdbcTemplate jdbc;
@@ -41,10 +47,218 @@ class BatchAuditReportServiceTest {
     @BeforeEach
     void setUp() {
         vulnerabilityService = mock(VulnerabilityService.class);
+        projectConfigService = mock(ProjectConfigService.class);
         chainStoreService = mock(AuditChainStoreService.class);
         debriefService = mock(AuditDebriefService.class);
         jdbc = mock(JdbcTemplate.class);
-        service = new BatchAuditReportService(vulnerabilityService, chainStoreService, debriefService, jdbc);
+        service = new BatchAuditReportService(vulnerabilityService, chainStoreService, debriefService, jdbc,
+                projectConfigService);
+    }
+
+    private static final Long PROJECT_ID = 7L;
+
+    /** 桩：不带引擎口径的项目行（项目没有配置引擎 / 引擎口径无任务时的回退路径）；带结论的行即已审集合。 */
+    private void projectRows(List<VulnerabilityDTO> all) {
+        when(vulnerabilityService.getVulnerabilitiesByProjectId(PROJECT_ID)).thenReturn(all);
+    }
+
+    private static Map<String, Object> logRow(String eventType, String createdAt) {
+        Map<String, Object> row = new LinkedHashMap<String, Object>();
+        row.put("event_type", eventType);
+        row.put("status", "SUCCESS");
+        row.put("model_name", "m");
+        row.put("detail_json", null);
+        row.put("created_at", createdAt);
+        return row;
+    }
+
+    @Test
+    void auditedSetFollowsTheLedgerScopeOfTheProjectEngine() {
+        // 不带引擎解析任务会落到其它引擎的任务（项目 #64：5 行、0 已审）；
+        // 台账按项目配置引擎取「最近一次成功扫描任务」（48 行、45 行有结论）——报告与台账同范围
+        ProjectConfigDTO config = new ProjectConfigDTO();
+        config.setEngine(AnalysisEngineCodes.PHP_SAST);
+        when(projectConfigService.getProjectConfigByProjectId(7L)).thenReturn(config);
+        when(vulnerabilityService.getVulnerabilitiesByProjectId(7L, AnalysisEngineCodes.PHP_SAST)).thenReturn(
+                new ArrayList<VulnerabilityDTO>(Arrays.asList(vuln(31L, null, "high", null), vuln(21L, "存在漏洞！", "high", null))));
+        when(vulnerabilityService.getVulnerabilitiesByProjectId(7L))
+                .thenReturn(new ArrayList<VulnerabilityDTO>(Arrays.asList(vuln(99L, null, "high", null))));
+        when(jdbc.queryForList(anyString(), eq(Object.class.cast(7L)))).thenReturn(new ArrayList<Map<String, Object>>());
+
+        Map<String, Object> report = service.buildReport(7L, false);
+
+        Map<?, ?> header = (Map<?, ?>) report.get("header");
+        assertEquals(Integer.valueOf(1), header.get("auditedCount"));
+        assertEquals(Integer.valueOf(1), header.get("confirmed"));
+        // 「项目发现」与已审集合出自同一份台账范围的行（1 未审 + 1 已审），不会落回其它引擎的任务
+        assertEquals(Integer.valueOf(2), header.get("projectTotal"));
+        verify(vulnerabilityService, never()).getVulnerabilitiesByProjectId(7L);
+    }
+
+    @Test
+    void fallsBackToAnyEngineWhenTheProjectEngineHasNoScanTask() {
+        ProjectConfigDTO config = new ProjectConfigDTO();
+        config.setEngine(AnalysisEngineCodes.GO_DEEP);
+        when(projectConfigService.getProjectConfigByProjectId(7L)).thenReturn(config);
+        when(vulnerabilityService.getVulnerabilitiesByProjectId(7L, AnalysisEngineCodes.GO_DEEP))
+                .thenReturn(new ArrayList<VulnerabilityDTO>());
+        projectRows(new ArrayList<VulnerabilityDTO>(Arrays.asList(vuln(5L, "误报", "低危", null))));
+        when(jdbc.queryForList(anyString(), eq(Object.class.cast(7L)))).thenReturn(new ArrayList<Map<String, Object>>());
+
+        Map<?, ?> header = (Map<?, ?>) service.buildReport(7L, false).get("header");
+
+        assertEquals(Integer.valueOf(1), header.get("auditedCount"));
+        assertEquals(Integer.valueOf(1), header.get("projectTotal"));
+        assertEquals(Integer.valueOf(1), header.get("falsePositive"));
+    }
+
+    @Test
+    void latestBatchIsTheNewestCompletedWindowNotTheOldest() {
+        projectRows(new ArrayList<VulnerabilityDTO>());
+        // 查询 ORDER BY id DESC：新→旧。12-17 一批、10-08 一批（此前取的是最早那一批）。
+        // created_at 是审计日志表里的 UTC 墙上时间（#246 实际 12-17 00:07–00:44 本地时间）
+        final List<Map<String, Object>> rows = new ArrayList<Map<String, Object>>(Arrays.asList(
+                logRow("BATCH_COMPLETE", "2026-12-16 16:44:15.938298"),
+                logRow("BATCH_START", "2026-12-16 16:07:51.467943"),
+                logRow("BATCH_COMPLETE", "2026-10-08 11:41:03"),
+                logRow("BATCH_START", "2026-10-08 11:37:18")));
+        when(jdbc.queryForList(org.mockito.ArgumentMatchers.argThat(
+                (String sql) -> sql.contains("BATCH_START")), eq(Object.class.cast(7L))))
+                .thenAnswer(inv -> new ArrayList<Map<String, Object>>(rows));
+
+        Map<String, Object> report = service.buildReport(7L, false);
+
+        Map<?, ?> batch = (Map<?, ?>) ((Map<?, ?>) report.get("header")).get("batch");
+        assertEquals(localTextOf("2026-12-16T16:07:51.467943"), batch.get("startedAt"));
+        // 换算到本地时间并截到毫秒：与 generatedAt、批次作业的 createdAt 同一时间基准、同一精度
+        assertEquals(localTextOf("2026-12-16T16:44:15.938298"), batch.get("completedAt"));
+        assertFalse(String.valueOf(batch.get("completedAt")).length() > 23, String.valueOf(batch.get("completedAt")));
+    }
+
+    /** UTC 墙上时间 → 本地时间文本（毫秒精度），与被测方法同一基准、独立写一遍。 */
+    private static String localTextOf(String utcText) {
+        return java.time.LocalDateTime.parse(utcText).atZone(java.time.ZoneOffset.UTC)
+                .withZoneSameInstant(java.time.ZoneId.systemDefault()).toLocalDateTime()
+                .truncatedTo(java.time.temporal.ChronoUnit.MILLIS).toString();
+    }
+
+    /** 带会话的日志行（ai_audit_logs.session_id 是审计批次/点名审计的会话 id）。 */
+    private static Map<String, Object> logRow(String eventType, String createdAt, String sessionId,
+                                               String model, String detailJson) {
+        Map<String, Object> row = logRow(eventType, createdAt);
+        row.put("session_id", sessionId);
+        row.put("model_name", model);
+        row.put("detail_json", detailJson);
+        return row;
+    }
+
+    private Map<?, ?> batchOfReport() {
+        Map<String, Object> report = service.buildReport(7L, false);
+        return (Map<?, ?>) ((Map<?, ?>) report.get("header")).get("batch");
+    }
+
+    @Test
+    void concurrentAuditsPairStartAndCompleteBySessionNotByAdjacency() {
+        projectRows(new ArrayList<VulnerabilityDTO>());
+        // 现网 2026-12-17（批次 #250）：批次 cc0c…（glm-5.3，23:00:22 起）在跑时点名审计了 #162693
+        //（6b5e…，glm-4.5，23:02:42–23:19:47），两批的 START/COMPLETE 交错落库。就近配对会把窗口拼成
+        // 「23:02:42 起步、模型 glm-4.5、23:30:59 结束、8/8」——起步、模型、结束、数量各来自一次审计。
+        // 查询 ORDER BY id DESC：新→旧
+        when(jdbc.queryForList(org.mockito.ArgumentMatchers.argThat(
+                (String sql) -> sql.contains("BATCH_START")), eq(Object.class.cast(7L))))
+                .thenAnswer(inv -> new ArrayList<Map<String, Object>>(Arrays.asList(
+                        logRow("BATCH_COMPLETE", "2026-12-16 23:30:59.632713", "cc0c", "glm-5.3",
+                                "{\"total\":8,\"processed\":8,\"failed\":0}"),
+                        logRow("BATCH_COMPLETE", "2026-12-16 23:19:47.325605", "6b5e", null,
+                                "{\"total\":1,\"processed\":1}"),
+                        logRow("BATCH_START", "2026-12-16 23:02:42.669329", "6b5e", "glm-4.5", null),
+                        logRow("BATCH_START", "2026-12-16 23:00:22.655320", "cc0c", "glm-5.3", null))));
+
+        Map<?, ?> batch = batchOfReport();
+
+        assertEquals(localTextOf("2026-12-16T23:00:22.655320"), batch.get("startedAt"));
+        assertEquals("glm-5.3", batch.get("model"));
+        assertEquals(localTextOf("2026-12-16T23:30:59.632713"), batch.get("completedAt"));
+        assertEquals(8, ((Number) batch.get("total")).intValue());
+    }
+
+    @Test
+    void newerCompleteOfANamedAuditIsNotStitchedOntoTheRunningBatchStart() {
+        projectRows(new ArrayList<VulnerabilityDTO>());
+        // 同上两个会话，这次点名审计后结束：窗口应是它自己的（23:02:42–23:19:47、glm-4.5、1 条），
+        // 而不是批次的起步时间与模型
+        when(jdbc.queryForList(org.mockito.ArgumentMatchers.argThat(
+                (String sql) -> sql.contains("BATCH_START")), eq(Object.class.cast(7L))))
+                .thenAnswer(inv -> new ArrayList<Map<String, Object>>(Arrays.asList(
+                        logRow("BATCH_COMPLETE", "2026-12-16 23:33:00.000000", "6b5e", null,
+                                "{\"total\":1,\"processed\":1}"),
+                        logRow("BATCH_COMPLETE", "2026-12-16 23:30:59.632713", "cc0c", "glm-5.3",
+                                "{\"total\":8,\"processed\":8}"),
+                        logRow("BATCH_START", "2026-12-16 23:02:42.669329", "6b5e", "glm-4.5", null),
+                        logRow("BATCH_START", "2026-12-16 23:00:22.655320", "cc0c", "glm-5.3", null))));
+
+        Map<?, ?> batch = batchOfReport();
+
+        assertEquals(localTextOf("2026-12-16T23:02:42.669329"), batch.get("startedAt"));
+        assertEquals("glm-4.5", batch.get("model"));
+        assertEquals(localTextOf("2026-12-16T23:33:00.000000"), batch.get("completedAt"));
+        assertEquals(1, ((Number) batch.get("total")).intValue());
+    }
+
+    @Test
+    void completeWhoseStartFellOutOfTheWindowIsNotStitchedOntoAnotherSession() {
+        projectRows(new ArrayList<VulnerabilityDTO>());
+        // 点名审计 6b5e… 最后结束，但它的 START 在 40 行窗口之外：不能把它接到批次 cc0c… 的 START 上；
+        // 报告头退回最近一个拼得全的窗口（批次 cc0c…）
+        when(jdbc.queryForList(org.mockito.ArgumentMatchers.argThat(
+                (String sql) -> sql.contains("BATCH_START")), eq(Object.class.cast(7L))))
+                .thenAnswer(inv -> new ArrayList<Map<String, Object>>(Arrays.asList(
+                        logRow("BATCH_COMPLETE", "2026-12-16 23:19:47.325605", "6b5e", null,
+                                "{\"total\":1,\"processed\":1}"),
+                        logRow("BATCH_COMPLETE", "2026-12-16 23:10:00.000000", "cc0c", "glm-5.3",
+                                "{\"total\":8,\"processed\":8}"),
+                        logRow("BATCH_START", "2026-12-16 23:00:22.655320", "cc0c", "glm-5.3", null))));
+
+        Map<?, ?> batch = batchOfReport();
+
+        assertEquals(localTextOf("2026-12-16T23:00:22.655320"), batch.get("startedAt"));
+        assertEquals("glm-5.3", batch.get("model"));
+        assertEquals(localTextOf("2026-12-16T23:10:00.000000"), batch.get("completedAt"));
+    }
+
+    @Test
+    void auditLogTimesAreConvertedFromUtcAndReadFailuresPassThrough() {
+        // 读不出时间：原样返回，不让一个坏时间拖垮报告
+        assertEquals("not-a-time", BatchAuditReportService.logTimeToLocal("not-a-time"));
+        assertEquals("null", BatchAuditReportService.logTimeToLocal(null));
+        assertNull(BatchAuditReportService.localTextToLogTimeText("not-a-time"));
+        // 驱动若回 Timestamp（已按本地时区换算），原样取本地时间，不再从 UTC 换一次
+        assertEquals("2026-12-17T05:27:58.952", BatchAuditReportService.logTimeToLocal(
+                java.sql.Timestamp.valueOf("2026-12-17 05:27:58.952765")));
+        // 互逆：本地 → 日志表 UTC 文本，微秒保留
+        assertEquals("2026-12-16 21:27:58.952000",
+                BatchAuditReportService.localTextToLogTimeText(BatchAuditReportService.logTimeToLocal("2026-12-16 21:27:58.952765")));
+    }
+
+    @Test
+    void failuresAfterBatchComparesOnTheAuditLogTimeBase() {
+        projectRows(new ArrayList<VulnerabilityDTO>());
+        // 现网 #162698 单条重审：日志表里是 UTC 的 21:24–21:27（本地 05:24–05:27）。查询 ORDER BY id DESC：新→旧
+        final List<Map<String, Object>> rows = new ArrayList<Map<String, Object>>(Arrays.asList(
+                logRow("BATCH_COMPLETE", "2026-12-16 21:27:58.952765"),
+                logRow("BATCH_START", "2026-12-16 21:24:18.609607")));
+        when(jdbc.queryForList(org.mockito.ArgumentMatchers.argThat(
+                (String sql) -> sql.contains("BATCH_START")), eq(Object.class.cast(7L))))
+                .thenAnswer(inv -> new ArrayList<Map<String, Object>>(rows));
+
+        service.buildReport(7L, false);
+
+        // 界限按日志表的 UTC 文本传，而不是 Timestamp.valueOf(本地文本)——那样会被驱动再换算一次，提前 8 小时
+        org.mockito.ArgumentCaptor<Object> bound = org.mockito.ArgumentCaptor.forClass(Object.class);
+        verify(jdbc).queryForObject(org.mockito.ArgumentMatchers.argThat(
+                (String sql) -> sql.contains("DEFECT_AUDIT_FAILED") && sql.contains("created_at >")),
+                eq(Integer.class), eq(Object.class.cast(7L)), bound.capture());
+        assertEquals("2026-12-16 21:27:58.952000", bound.getValue());
     }
 
     private static VulnerabilityDTO vuln(long id, String conclusion, String severity, String aggregate) {
@@ -74,7 +288,7 @@ class BatchAuditReportServiceTest {
         at(review, "c");
         VulnerabilityDTO falsePositive = vuln(4L, "不是漏洞！", "低危", null);
         at(falsePositive, "d");
-        when(vulnerabilityService.getVulnerabilitiesByProjectId(7L)).thenReturn(new ArrayList<VulnerabilityDTO>(
+        projectRows(new ArrayList<VulnerabilityDTO>(
                 Arrays.asList(confirmedHigh, confirmedCritical, review, falsePositive)));
         when(jdbc.queryForList(anyString(), eq(Object.class.cast(7L)))).thenReturn(new ArrayList<Map<String, Object>>());
 
@@ -105,7 +319,7 @@ class BatchAuditReportServiceTest {
         VulnerabilityDTO falsePositive = vuln(10L, "不是漏洞！", "high", null);
         VulnerabilityDTO other = vuln(9L, "不是漏洞！", "high", null);
         at(other, "elsewhere");
-        when(vulnerabilityService.getVulnerabilitiesByProjectId(7L)).thenReturn(new ArrayList<VulnerabilityDTO>(
+        projectRows(new ArrayList<VulnerabilityDTO>(
                 Arrays.asList(review, falsePositive, other)));
         when(jdbc.queryForList(anyString(), eq(Object.class.cast(7L)))).thenReturn(new ArrayList<Map<String, Object>>());
 
@@ -182,8 +396,7 @@ class BatchAuditReportServiceTest {
         v.setLine("502");
         v.setRecommendation("对安装参数做白名单校验");
         v.setConfidenceScore(0.87);
-        when(vulnerabilityService.getVulnerabilitiesByProjectId(7L))
-                .thenReturn(new ArrayList<VulnerabilityDTO>(Arrays.asList(v)));
+        projectRows(new ArrayList<VulnerabilityDTO>(Arrays.asList(v)));
         when(jdbc.queryForList(anyString(), eq(Object.class.cast(7L)))).thenReturn(new ArrayList<Map<String, Object>>());
         Map<String, Integer> chainSummary = new LinkedHashMap<String, Integer>();
         chainSummary.put("total", 2);
@@ -248,8 +461,7 @@ class BatchAuditReportServiceTest {
 
     @Test
     void withoutDebriefSkipsLlmSection() {
-        when(vulnerabilityService.getVulnerabilitiesByProjectId(7L))
-                .thenReturn(new ArrayList<VulnerabilityDTO>());
+        projectRows(new ArrayList<VulnerabilityDTO>());
         when(jdbc.queryForList(anyString(), eq(Object.class.cast(7L)))).thenReturn(new ArrayList<Map<String, Object>>());
 
         Map<String, Object> report = service.buildReport(7L, false);
@@ -259,8 +471,7 @@ class BatchAuditReportServiceTest {
 
     @Test
     void debriefFailureDoesNotFailReport() {
-        when(vulnerabilityService.getVulnerabilitiesByProjectId(7L))
-                .thenReturn(new ArrayList<VulnerabilityDTO>(Arrays.asList(vuln(1L, "误报", "低危", null))));
+        projectRows(new ArrayList<VulnerabilityDTO>(Arrays.asList(vuln(1L, "误报", "低危", null))));
         when(jdbc.queryForList(anyString(), eq(Object.class.cast(7L)))).thenReturn(new ArrayList<Map<String, Object>>());
         when(debriefService.debrief(7L)).thenThrow(new IllegalArgumentException("无已审判定"));
 
@@ -307,7 +518,7 @@ class BatchAuditReportServiceTest {
         at(noAggregate, "f");
         VulnerabilityDTO unrecognised = vuln(7L, "some brand-new verdict", "low", "{\"decision\":\"CONFIRMED\"}");
         at(unrecognised, "g");
-        when(vulnerabilityService.getVulnerabilitiesByProjectId(7L)).thenReturn(new ArrayList<VulnerabilityDTO>(
+        projectRows(new ArrayList<VulnerabilityDTO>(
                 Arrays.asList(vulnerable, falsePositive, review, waiting, exempt, noAggregate, unrecognised)));
         when(jdbc.queryForList(anyString(), eq(Object.class.cast(7L)))).thenReturn(new ArrayList<Map<String, Object>>());
         when(chainStoreService.verdictSummary(org.mockito.ArgumentMatchers.anyLong()))
@@ -452,8 +663,7 @@ class BatchAuditReportServiceTest {
 
         VulnerabilityDTO v = vuln(11L, "存在漏洞！", "high", aggregate.toJSONString());
         v.setType("PATH_TRAVERSAL");
-        when(vulnerabilityService.getVulnerabilitiesByProjectId(7L))
-                .thenReturn(new ArrayList<VulnerabilityDTO>(Arrays.asList(v)));
+        projectRows(new ArrayList<VulnerabilityDTO>(Arrays.asList(v)));
         when(jdbc.queryForList(anyString(), eq(Object.class.cast(7L)))).thenReturn(new ArrayList<Map<String, Object>>());
         when(chainStoreService.verdictSummary(org.mockito.ArgumentMatchers.anyLong())).thenReturn(java.util.Collections.emptyMap());
 

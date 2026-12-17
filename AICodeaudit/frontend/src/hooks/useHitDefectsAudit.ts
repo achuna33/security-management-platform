@@ -1,6 +1,7 @@
 import { useCallback, useRef, useState } from 'react';
 import { createAuthEventSource, post } from '../utils/api';
 import { extractAiAuditConclusion } from '../utils/aiAuditContent';
+import { createHitDefectsProgressTracker, type HitDefectsProgressTracker } from '../utils/hitDefectsProgress';
 import { useAiPanel } from '../contexts/AiPanelContext';
 
 export type HitDefectsInlineStreamHandlers = {
@@ -52,6 +53,7 @@ export type HitDefectsDonePayload = {
 };
 
 export type HitDefectsProgressInfo = {
+  /** 进度口径：已完成目标数（旧后端无 completed 事件时为派发序号的历史最大值），只增不减。 */
   defectCurrent: number;
   defectTotal: number;
   defectId?: number;
@@ -132,7 +134,8 @@ function attachHitDefectsListeners(
   gotStartRef: { current: boolean },
   finishJob: (payload?: HitDefectsDonePayload) => void,
   failJob: (msg: string) => void,
-  setProgress: React.Dispatch<React.SetStateAction<{ current: number; total: number }>>
+  setProgress: React.Dispatch<React.SetStateAction<{ current: number; total: number }>>,
+  progressTracker: HitDefectsProgressTracker
 ) {
   es.addEventListener('start', () => {
     if (runId !== runIdRef.current) return;
@@ -144,8 +147,19 @@ function attachHitDefectsListeners(
     const d = parseEventData(e);
     if (!d) return;
     const total = typeof d.total === 'number' ? d.total : 0;
-    setProgress((p) => ({ ...p, total }));
+    setProgress(progressTracker.setTotal(total));
     callbacksRef.current.onStats?.(total);
+  });
+
+  // 结算进度（完成数口径）：进度条以此为准。不触发 onProgress——事件不带 defectId，
+  // 沿用旧对象重发会把刚结算的目标重新标成「审计中」
+  es.addEventListener('completed', (e) => {
+    if (runId !== runIdRef.current) return;
+    const d = parseEventData(e);
+    if (!d) return;
+    const completed = typeof d.completed === 'number' ? d.completed : 0;
+    const total = typeof d.total === 'number' ? d.total : 0;
+    setProgress(progressTracker.onCompleted(completed, total));
   });
 
   es.addEventListener('processing', (e) => {
@@ -161,13 +175,15 @@ function attachHitDefectsListeners(
     const pathKeyHash = typeof d.pathKeyHash === 'string' ? d.pathKeyHash : undefined;
     const phase = typeof d.phase === 'string' ? d.phase : undefined;
     const safeCurrent = defectTotal > 0 ? Math.min(defectCurrent, defectTotal) : defectCurrent;
-    setProgress({ current: safeCurrent, total: defectTotal });
+    // current 是派发序号而非完成数（并发交错、补审轮沿用原序号）：经归并器换算成进度
+    setProgress(progressTracker.onProcessing(safeCurrent, defectTotal));
     if (defectId != null) {
       callbacksRef.current.onActiveDefectChange?.(defectId);
     }
+    const progress = progressTracker.current();
     callbacksRef.current.onProgress?.({
-      defectCurrent: safeCurrent,
-      defectTotal,
+      defectCurrent: progress.current,
+      defectTotal: progress.total,
       defectId,
       pathId,
       pathIndex,
@@ -487,7 +503,9 @@ export function useHitDefectsAudit(callbacks: HitDefectsCallbacks = {}) {
       runningRef.current = true;
       runningSinceRef.current = Date.now();
       setRunning(true);
-      setProgress({ current: 0, total: 0 });
+      // 每轮审计独立归并器：旧连接的迟到事件按 runId 丢弃，不会串进新一轮进度
+      const progressTracker = createHitDefectsProgressTracker();
+      setProgress(progressTracker.current());
       const preferPanel =
         useLayoutPanelOverride !== undefined
           ? useLayoutPanelOverride
@@ -579,7 +597,8 @@ export function useHitDefectsAudit(callbacks: HitDefectsCallbacks = {}) {
       }
       esRef.current = es;
 
-      attachHitDefectsListeners(es, runId, runIdRef, callbacksRef, aiPanel, gotStartRef, finishJob, failJob, setProgress);
+      attachHitDefectsListeners(es, runId, runIdRef, callbacksRef, aiPanel, gotStartRef, finishJob, failJob,
+        setProgress, progressTracker);
 
       es.onerror = () => {
         if (runId !== runIdRef.current || gotJobDone) return;

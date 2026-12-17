@@ -19,6 +19,14 @@ export function resumePatrolJob(jobId: number | string): Promise<{ jobId: number
   return post<{ jobId: number; resumedFromJobId: number }>(`/api/ai-audit/entry-patrol/jobs/${jobId}/resume`, {});
 }
 
+/**
+ * 取消进行中的巡检批次（2026-12-17 工作台整改 A4）：已审入口的结论保留，
+ * 其余入口本批次不再审计；取消后不能续跑（续跑只针对配额暂停）。不存在 404。
+ */
+export function cancelPatrolJob(jobId: number | string): Promise<{ cancelled?: boolean }> {
+  return post<{ cancelled?: boolean }>(`/api/ai-audit/entry-patrol/jobs/${jobId}/cancel`, {});
+}
+
 /** 批次状态（含 resultSummary 汇总 JSON）。 */
 export function getPatrolJobStatus(jobId: number | string): Promise<PatrolJobBrief> {
   return get<PatrolJobBrief>(`/api/ai-audit/entry-patrol/jobs/${jobId}`);

@@ -1,22 +1,18 @@
-import BlackboardModal from '../components/BlackboardModal';
 import DebriefModal from '../components/DebriefModal';
-import BatchReportModal from '../components/BatchReportModal';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
-import { Button, Drawer, Input, Modal, Select, Space, Tag, Tooltip, Typography, message as antdMessage } from 'antd';
+import { Button, Input, Modal, Select, Space, Tag, Tooltip, Typography, message as antdMessage, notification as antdNotification } from 'antd';
 import HoverExpandAlert from '../components/HoverExpandAlert';
-import AiAuditLogsPanel from './settings/AiAuditLogsPanel';
-import { canViewAiAuditLogs } from '../utils/authz';
 import {
   AuditOutlined,
   ClockCircleOutlined,
   FileSearchOutlined,
-  HistoryOutlined,
   MessageOutlined,
   ProjectOutlined,
   RobotOutlined,
   ThunderboltOutlined,
   ArrowLeftOutlined,
+  RadarChartOutlined,
 } from '@ant-design/icons';
 import { get, post, del, patch, createAuthEventSource } from '../utils/api';
 import { hasMenu } from '../utils/authz';
@@ -26,6 +22,20 @@ import BatchExecutionPanel from '../components/BatchExecutionPanel';
 import BatchAuditSessionView from '../components/BatchAuditSessionView';
 import PatrolSessionView from '../components/entryPatrol/PatrolSessionView';
 import DualTrackSummaryStrip from '../components/entryPatrol/DualTrackSummaryStrip';
+import { getPatrolJobResults, getPatrolJobs } from '../components/entryPatrol/api';
+import {
+  buildAiAuditQuickPrompts,
+  pickPatrolPromptSourceJob,
+  topPatrolRiskCategory,
+} from '../components/entryPatrol/patrolLiveProgress';
+import {
+  completionNotice,
+  jobSessionState,
+  newlyTerminalSessions,
+  projectActivityLabel,
+  sendSystemNotification,
+} from '../utils/auditSessionActivity';
+import { loadAiAuditLastSelection, saveAiAuditLastSelection } from '../utils/aiAuditLastSelection';
 import type { VulnScriptResult } from '../components/VulnFindingsTable';
 import { useThemeTokens } from '../hooks/useThemeTokens';
 import { createStreamBuffer } from '../hooks/useStreamFlush';
@@ -85,7 +95,7 @@ const nowHHMM = () => {
 const WELCOME_MSG: ChatMessage = {
   id: 'welcome',
   role: 'assistant',
-  content: '准备就绪。AI 审计两大作用：为 SAST 补充调用链上下文、以技能（SKILL）驱动代码审计。\n本页对话为发起审计与追问的交互入口，选择审计目标后可直接提问：\n\n→ 梳理认证与鉴权链路\n→ 分析 upload 接口的文件上传风险\n→ 总结核心模块的依赖关系',
+  content: '准备就绪。AI 审计两大作用：为 SAST 补充调用链上下文、以技能（SKILL）驱动代码审计。\n本页对话为发起审计与追问的交互入口，选择审计目标后可直接提问：\n\n→ 梳理认证与鉴权链路\n→ 分析文件上传等高风险入口的校验是否完整\n→ 总结核心模块的依赖关系',
   timestamp: nowHHMM(),
 };
 
@@ -145,13 +155,13 @@ const AIAudit: React.FC = () => {
   // ── 系统 / 项目 ─────────────────────────────────────────────────────
   const [systems, setSystems] = useState<SystemOption[]>([]);
   const [projects, setProjects] = useState<ProjectOption[]>([]);
-  const [selectedSystemId, setSelectedSystemId] = useState('');
+  // B4：独立进入本页（未带项目参数）时恢复上次手动选过的系统；带参进入不读本地记录
+  const restoredSelectionRef = useRef(hasIncomingProjectId ? null : loadAiAuditLastSelection());
+  const [selectedSystemId, setSelectedSystemId] = useState(() => restoredSelectionRef.current?.systemId ?? '');
   const [selectedProjectId, setSelectedProjectId] = useState('');
   // TODO-083 方案 B（弹窗化改造）：批量审计不再整页切换视图，改为 Modal 覆盖层承载执行面板，
   // 对话 DOM 全程保留；批次 job 化持久化，关闭弹窗 / 刷新均由后端续跑。
   const [batchModalOpen, setBatchModalOpen] = useState(false);
-  // 项目级 AI 审计日志抽屉（与系统日志同权限）：查看本项目的技能命中/钩子执行/审计事件轨迹
-  const [logsDrawerOpen, setLogsDrawerOpen] = useState(false);
   const [selectedSastSummary, setSelectedSastSummary] = useState<{ total: number; high: number; medium: number; low: number } | null>(null);
   // TODO-088 增强：当前定位项目未启用 AI 审计（LLM 增强判定）时提示并引导去配置页开启
   const [aiAuditDisabled, setAiAuditDisabled] = useState(false);
@@ -196,6 +206,33 @@ const AIAudit: React.FC = () => {
     }
   }, [urlSystemInfo, systemInfo, selectedProjectId, projects]);
 
+  // B4：恢复上次选的系统 / 项目——列表就绪且仍包含该项时选中；已不存在则回到未选择，不报错
+  useEffect(() => {
+    const restored = restoredSelectionRef.current;
+    if (!restored) return;
+    if (systems.length > 0 && !systems.some((s) => String(s.id) === restored.systemId)) {
+      restoredSelectionRef.current = null;
+      setSelectedSystemId('');
+      return;
+    }
+    if (!restored.projectId || selectedProjectId) return;
+    if (projects.some((p) => String(p.id) === restored.projectId)) {
+      restoredSelectionRef.current = null;
+      setSelectedProjectId(restored.projectId);
+    }
+  }, [systems, projects, selectedProjectId]);
+
+  // 只记用户手动选的（带参直达选中的项目不写入，避免下次独立进入时落到一次性目标上）
+  const selectSystemManually = (v: string) => {
+    setSelectedSystemId(v || '');
+    setSelectedProjectId('');
+    saveAiAuditLastSelection({ systemId: v || '', projectId: '' });
+  };
+  const selectProjectManually = (v: string) => {
+    setSelectedProjectId(v || '');
+    if (v) saveAiAuditLastSelection({ systemId: selectedSystemId, projectId: v });
+  };
+
   useEffect(() => {
     if (!selectedProjectId) { setSelectedSastSummary(null); return; }
     // 摘要只需要 severity 计数：走分页模式剔除 callGraph/pathChains 大字段
@@ -220,9 +257,11 @@ const AIAudit: React.FC = () => {
 
   const selectedSystem = useMemo(() => systems.find((s) => String(s.id) === selectedSystemId), [systems, selectedSystemId]);
   const selectedProject = useMemo(() => projects.find((p) => String(p.id) === selectedProjectId), [projects, selectedProjectId]);
+  /** 带参进入但 URL 没带项目名（或 systemId 对不上）时补查到的项目名 */
+  const [lookupProjectName, setLookupProjectName] = useState('');
 
   const resolvedProjectId   = effectiveSystemInfo?.projectId   || selectedProjectId;
-  const resolvedProjectName = effectiveSystemInfo?.projectName  || selectedProject?.name;
+  const resolvedProjectName = effectiveSystemInfo?.projectName  || selectedProject?.name || lookupProjectName;
   const resolvedSystemName  = effectiveSystemInfo?.systemName   || selectedSystem?.systemName;
   const resolvedSystemId    = effectiveSystemInfo?.systemId     || selectedSystemId;
   const resolvedSastSummary = effectiveSystemInfo?.sastSummary  || selectedSastSummary;
@@ -253,6 +292,17 @@ const AIAudit: React.FC = () => {
     }
     return null;
   }, [state, defectAuditPath, hasIncomingProjectId, resolvedSystemId]);
+
+  // 带参进入却还叫不出项目名时（URL 只带了 projectId，或 systemId 对不上）：补查一次，
+  // 顶栏标签不再对一个已定位的项目显示「未选择项目」
+  useEffect(() => {
+    if (!hasIncomingProjectId || resolvedProjectName || !resolvedProjectId) return;
+    let cancelled = false;
+    get<{ name?: string }>(`/api/projects/${encodeURIComponent(resolvedProjectId)}`)
+      .then((p) => { if (!cancelled && p?.name) setLookupProjectName(p.name); })
+      .catch(() => { /* 查不到就保持原样 */ });
+    return () => { cancelled = true; };
+  }, [hasIncomingProjectId, resolvedProjectId, resolvedProjectName]);
 
   // TODO-088 增强：探测当前项目 AI 审计开关——未开启时提示并引导配置（手动进本页的反向路径）
   useEffect(() => {
@@ -391,9 +441,13 @@ const AIAudit: React.FC = () => {
   }, []);
 
   /** 拉取项目会话列表（audit_chat 场景）；返回列表供调用方决定选中项 */
+  const chatSessionsRef = useRef<ChatSessionSummary[]>([]);
+  /** 完成通知的「点开跳转」用到下面定义的 handleSelectSession，经 ref 取最新实现 */
+  const handleSelectSessionRef = useRef<(id: number) => void>(() => {});
   const fetchChatSessions = useCallback(async (): Promise<ChatSessionSummary[]> => {
     if (!resolvedProjectId) {
       setChatSessions([]);
+      chatSessionsRef.current = [];
       return [];
     }
     const seq = ++sessionListReqSeqRef.current;
@@ -403,13 +457,58 @@ const AIAudit: React.FC = () => {
       );
       if (sessionListReqSeqRef.current !== seq) return [];
       const list = Array.isArray(data?.sessions) ? data.sessions : [];
-      setChatSessions(list);
+      // 运行中每 5 秒轮询一次（C3）：内容没变就不提交，避免整页无谓重渲染
+      if (JSON.stringify(chatSessionsRef.current) !== JSON.stringify(list)) {
+        chatSessionsRef.current = list;
+        setChatSessions(list);
+      }
       return list;
     } catch {
       // 会话列表拉取失败不阻塞对话主流程
       return [];
     }
   }, [resolvedProjectId]);
+
+  // 侧栏里其他写入口（重命名）同步到 ref，轮询比较才准
+  useEffect(() => { chatSessionsRef.current = chatSessions; }, [chatSessions]);
+
+  // C3：有批次在跑时定时刷新会话列表——侧栏状态/百分比、顶栏状态、摘要带都靠它，
+  // 否则停在「进入页面那一刻」的快照（转圈和百分比永远不动）
+  const anyJobSessionRunning = chatSessions.some(
+    (s) => (s.kind === 'batch' || s.kind === 'patrol') && jobSessionState(s) === 'running'
+  );
+  useEffect(() => {
+    if (!anyJobSessionRunning) return;
+    const timer = window.setInterval(() => { void fetchChatSessions(); }, 5000);
+    return () => window.clearInterval(timer);
+  }, [anyJobSessionRunning, fetchChatSessions]);
+
+  // 摘要带的重新拉取触发器：批次刚结束、或出现了新批次时 +1
+  const [stripRefreshKey, setStripRefreshKey] = useState(0);
+  const bumpStripRefresh = useCallback(() => setStripRefreshKey((k) => k + 1), []);
+  const prevSessionsRef = useRef<ChatSessionSummary[]>([]);
+  useEffect(() => {
+    const finished = newlyTerminalSessions(prevSessionsRef.current, chatSessions);
+    prevSessionsRef.current = chatSessions;
+    if (finished.length === 0) return;
+    // A5：批次跑完主动告知（用户可能正停在别的会话里）；点通知跳到该批次
+    for (const s of finished) {
+      const { title, description } = completionNotice(s);
+      antdNotification.open({
+        message: title,
+        description,
+        duration: 8,
+        onClick: () => handleSelectSessionRef.current(s.id),
+      });
+      sendSystemNotification(
+        document,
+        typeof window !== 'undefined' ? window : undefined,
+        `${title} · ${resolvedProjectName || `项目 #${resolvedProjectId}`}`,
+        description,
+      );
+    }
+    bumpStripRefresh();
+  }, [chatSessions, bumpStripRefresh, resolvedProjectId, resolvedProjectName]);
 
   // 项目切换：重置会话面板并选中最新会话（无会话则进入「新建会话」草稿态）
   useEffect(() => {
@@ -1080,6 +1179,7 @@ const AIAudit: React.FC = () => {
     }
     fetchChatHistory({ force: true, scene: 'audit_chat', sessionId: id });
   }, [isSending, hitDefectsRunning, fetchChatHistory, applyActiveSessionId, chatSessions]);
+  useEffect(() => { handleSelectSessionRef.current = handleSelectSession; }, [handleSelectSession]);
 
   const handleDeleteSession = useCallback((session: ChatSessionSummary) => {
     // 批量审计进行中的会话：消息仍被 BatchAuditSessionRecorder 持续写入，删除会话会造成孤儿消息
@@ -1182,32 +1282,35 @@ const AIAudit: React.FC = () => {
         return '全部场景';
     }
   }, [chatSceneView]);
-  const liveStageLabel = hitDefectsRunning
-    ? '批量审计进行中'
-    : isSending
-      ? '主聊天进行中'
-      : '当前空闲';
-  const liveStageTone = hitDefectsRunning
-    ? 'warn'
-    : isSending
-      ? 'accent'
-      : 'default';
-  const liveProgressPercent = hitDefectsRunning
-    ? (hitDefectsProgress.total > 0
-      ? Math.round((Math.min(hitDefectsProgress.current, hitDefectsProgress.total) / hitDefectsProgress.total) * 100)
-      : 0)
-    : 0;
-  const liveProgressText = hitDefectsRunning
-    ? hitDefectsProgress.total > 0
-      ? `${Math.min(hitDefectsProgress.current, hitDefectsProgress.total)} / ${hitDefectsProgress.total}`
-      : '等待任务总量'
-    : '无后台任务';
-  const quickPrompts = [
-    '梳理认证与鉴权链路',
-    '巡检访问控制面：逐入口检查鉴权/属主绑定/客户端信任',
-    '分析 upload 接口的文件上传风险',
-    '总结核心模块的依赖关系',
-  ];
+  // B1：顶栏状态如实——项目里有哪些批次在跑（来自会话列表，轮询刷新），加上本页的对话/漏洞分析；
+  // 都没有时不显示状态标签（原来的「当前空闲」占位置又不提供信息）
+  const jobActivityLabel = projectActivityLabel(chatSessions);
+  const liveStageLabel = [
+    hitDefectsRunning ? '漏洞分析中' : null,
+    jobActivityLabel,
+    isSending ? '回复生成中' : null,
+  ].filter(Boolean).join(' · ') || null;
+
+  // I1：快捷问题随项目变化——取最近一次巡检里条数最多的风险类目生成第二条；没有巡检结果用通用项
+  const [topRiskCategory, setTopRiskCategory] = useState<string | null>(null);
+  useEffect(() => {
+    if (!resolvedProjectId) { setTopRiskCategory(null); return; }
+    let cancelled = false;
+    void (async () => {
+      try {
+        const source = pickPatrolPromptSourceJob(await getPatrolJobs(resolvedProjectId, 3));
+        if (cancelled) return;
+        if (source == null) { setTopRiskCategory(null); return; }
+        const results = await getPatrolJobResults(source.jobId);
+        if (cancelled) return;
+        setTopRiskCategory(topPatrolRiskCategory(results.results ?? []));
+      } catch {
+        if (!cancelled) setTopRiskCategory(null);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [resolvedProjectId, stripRefreshKey, anyJobSessionRunning]);
+  const quickPrompts = useMemo(() => buildAiAuditQuickPrompts(topRiskCategory), [topRiskCategory]);
   const showWorkspaceIntro = !hitDefectsRunning && !isSending && messages.length <= 1;
   const applyQuickPrompt = useCallback((prompt: string) => {
     setInputValue(prompt);
@@ -1272,6 +1375,14 @@ const AIAudit: React.FC = () => {
   const activePatrolJobId = activePatrolSession != null
     ? (activePatrolSession.jobId ?? Number((activePatrolSession.scene ?? '').slice('entry_patrol:'.length)))
     : null;
+  /** 摘要带轨道②的实时进度（会话列表轮询，轻量）：覆盖摘要行里过期的百分比 */
+  const livePatrolSession = chatSessions.find(
+    (s) => s.kind === 'patrol' && jobSessionState(s) === 'running'
+  ) ?? null;
+  const livePatrolJobId = livePatrolSession != null
+    ? (livePatrolSession.jobId ?? Number((livePatrolSession.scene ?? '').slice('entry_patrol:'.length)))
+    : null;
+  const livePatrolPercent = livePatrolSession?.jobProgress ?? 0;
 
   /** 批量审计发起交棒：刷新会话列表并切换到新创建的批次会话（实时过程视图） */
   const handleBatchStarted = useCallback((sessionId: number | null) => {
@@ -1332,20 +1443,25 @@ const AIAudit: React.FC = () => {
                       <ProjectOutlined style={{ marginRight: 4 }} />
                       {resolvedProjectName || selectedProjectId || '未选择项目'}
                     </Pill>
-                    <Pill>{resolvedSystemName || selectedSystemId || '未选择系统'}</Pill>
+                    {/* 版本与所属系统同名时（如都叫「java 漏洞测试」）只留一个标签，不并排两个一样的 */}
+                    {resolvedSystemName && resolvedSystemName !== resolvedProjectName && (
+                      <Pill>{resolvedSystemName || selectedSystemId || '未选择系统'}</Pill>
+                    )}
                   </>
                 ) : (
                   /* 独立进入本页（无 URL/state 直达）：提供系统/项目选择器，
-                     否则"选择项目后开始审计"提示无落脚点（功能测试 BUG F10） */
+                     否则"选择项目后开始审计"提示无落脚点（功能测试 BUG F10）。
+                     B3：下拉按内容自适应宽度，选项不再被挤成「java 漏洞…」 */
                   <>
                     <Select
                       size="small"
                       showSearch
                       optionFilterProp="label"
+                      popupMatchSelectWidth={false}
                       placeholder={systems.length ? '选择系统' : '系统加载中…'}
                       loading={systems.length === 0}
                       value={selectedSystemId || undefined}
-                      onChange={(v) => { setSelectedSystemId(v || ''); setSelectedProjectId(''); }}
+                      onChange={(v) => selectSystemManually(v || '')}
                       options={systems.map((s) => ({ value: String(s.id), label: s.systemName }))}
                       style={{ minWidth: 150, maxWidth: 220 }}
                     />
@@ -1353,38 +1469,45 @@ const AIAudit: React.FC = () => {
                       size="small"
                       showSearch
                       optionFilterProp="label"
+                      popupMatchSelectWidth={false}
                       placeholder={selectedSystemId ? (projects.length ? '选择项目' : '该项目组暂无版本') : '请先选择系统'}
                       disabled={!selectedSystemId}
                       value={selectedProjectId || undefined}
-                      onChange={(v) => setSelectedProjectId(v || '')}
+                      onChange={(v) => selectProjectManually(v || '')}
                       options={projects.map((p) => ({ value: String(p.id), label: p.version ? `${p.name} · ${p.version}` : p.name }))}
                       style={{ minWidth: 160, maxWidth: 240 }}
                     />
                   </>
                 )}
-                <Tag color={liveStageTone === 'warn' ? 'gold' : liveStageTone === 'success' ? 'green' : liveStageTone === 'accent' ? 'blue' : 'default'}>
-                  <ClockCircleOutlined style={{ marginRight: 4 }} />
-                  {liveStageLabel}
-                </Tag>
+                {/* B1：状态标签只说真事——有批次/对话在跑才出现 */}
+                {liveStageLabel && (
+                  <Tag color="blue" data-testid="workbench-activity">
+                    <ClockCircleOutlined style={{ marginRight: 4 }} />
+                    {liveStageLabel}
+                  </Tag>
+                )}
               </div>
-              <div className="audit-topbar-subtext">
-                {/* 直达来源/用户/项目号属调试信息（评审 P1-4）：主文案只保留操作指引，明细收进 tooltip */}
-                <Tooltip
-                  title={
-                    hasIncomingProjectId
-                      ? `${state?.from === 'defect-audit' ? '从漏洞审计进入' : '项目直达'} · 用户 ${resolvedUsername} · ${resolvedProjectId ? `项目 #${resolvedProjectId}` : '未选择项目'}`
-                      : '未通过 URL 直达本页'
-                  }
-                >
-                  <span>
-                    {hasIncomingProjectId
-                      ? (state?.from === 'defect-audit' ? '从漏洞审计进入' : '项目直达模式')
-                      : '选择项目后开始审计，或直接进入对话模式。'}
-                  </span>
-                </Tooltip>
-              </div>
+              {/* B2：选中项目后这行「项目直达模式」不提供任何可操作信息，只在未选项目时保留指引 */}
+              {!resolvedProjectId && (
+                <div className="audit-topbar-subtext">
+                  <Tooltip
+                    title={
+                      hasIncomingProjectId
+                        ? `用户 ${resolvedUsername} · 未选择项目`
+                        : '未通过 URL 直达本页'
+                    }
+                  >
+                    <span>
+                      {hasIncomingProjectId
+                        ? '未定位到项目'
+                        : '先选系统，再选项目'}
+                    </span>
+                  </Tooltip>
+                </div>
+              )}
             </div>
-            <Space size={8} wrap>
+            {/* 右侧操作固定成一行：窄窗口下让左侧的项目标签换行，而不是把按钮拆成两排 */}
+            <Space size={8} wrap className="audit-topbar-actions">
               {resolvedProjectId && (
                 <Button
                   icon={<MessageOutlined />}
@@ -1397,19 +1520,10 @@ const AIAudit: React.FC = () => {
               {defectAuditPath && canViewDefectAudit && (
                 <Button
                   icon={<FileSearchOutlined />}
-                  title="AI 审计结论回写漏洞台账后，在漏洞审计页逐条查看结论与详情"
+                  title="AI 审计结论回写漏洞台账后，在结果页逐条查看结论与详情"
                   onClick={() => defectAuditPath && navigate(defectAuditPath)}
                 >
-                  查看漏洞审计
-                </Button>
-              )}
-              {canViewAiAuditLogs() && resolvedProjectId && (
-                <Button
-                  icon={<HistoryOutlined />}
-                  title="查看本项目的 AI 审计事件轨迹：技能命中、钩子执行、模型解析、审计完成/失败等"
-                  onClick={() => setLogsDrawerOpen(true)}
-                >
-                  审计日志
+                  查看结果
                 </Button>
               )}
               <Button
@@ -1427,6 +1541,12 @@ const AIAudit: React.FC = () => {
           {resolvedProjectId ? (
             <DualTrackSummaryStrip
               projectId={resolvedProjectId}
+              refreshKey={stripRefreshKey}
+              livePatrol={
+                livePatrolJobId != null
+                  ? { jobId: livePatrolJobId, progressPercent: livePatrolPercent }
+                  : null
+              }
               onLaunchBatchAudit={aiAuditDisabled ? undefined : () => setBatchModalOpen(true)}
               onViewReviewList={
                 () => navigate(`/defect-audit?projectId=${resolvedProjectId}&tab=entry-patrol&verdict=review`)
@@ -1447,17 +1567,6 @@ const AIAudit: React.FC = () => {
             onStarted={(_startedJobId, startedSessionId) => handleBatchStarted(startedSessionId)}
             onClose={() => setBatchModalOpen(false)}
           />
-
-          {/* 项目级 AI 审计日志（与系统日志同权限）：锁定本项目，关闭即销毁避免筛选状态残留 */}
-          <Drawer
-            open={logsDrawerOpen}
-            onClose={() => setLogsDrawerOpen(false)}
-            width={960}
-            title={`项目审计日志 · ${resolvedProjectName || `#${resolvedProjectId}`}`}
-            destroyOnClose
-          >
-            <AiAuditLogsPanel fixedProjectId={resolvedProjectId ? Number(resolvedProjectId) : null} />
-          </Drawer>
 
           {/* 会话重命名 */}
           <Modal
@@ -1516,6 +1625,8 @@ const AIAudit: React.FC = () => {
                       ? () => navigate(`/defect-audit?projectId=${resolvedProjectId}&tab=entry-patrol&verdict=review`)
                       : undefined
                   }
+                  // 批次跑完：刷新侧栏与摘要带（此前的零计数会一直停到下次进入页面）
+                  onTerminal={() => { void fetchChatSessions(); bumpStripRefresh(); }}
                 />
               ) : activeBatchSession != null && activeBatchJobId != null && Number.isFinite(activeBatchJobId) && resolvedProjectId ? (
                 <BatchAuditSessionView
@@ -1525,8 +1636,8 @@ const AIAudit: React.FC = () => {
                   onViewAuditResult={
                     defectAuditPath && canViewDefectAudit ? () => defectAuditPath && navigate(defectAuditPath) : undefined
                   }
-                  // 批次跑完：刷新左侧会话列表（此前转圈/百分比/消息数会一直停在跑完前的旧值）
-                  onTerminal={() => { void fetchChatSessions(); }}
+                  // 批次跑完：刷新左侧会话列表与摘要带（此前转圈/百分比/消息数会一直停在跑完前的旧值）
+                  onTerminal={() => { void fetchChatSessions(); bumpStripRefresh(); }}
                   // 2026-12 暂停续跑：续跑成功后切到新批次会话（与发起交棒同一动线）
                   onResumed={(_newJobId, chatSessionId) => { handleBatchStarted(chatSessionId); }}
                 />
@@ -1630,8 +1741,10 @@ const AIAudit: React.FC = () => {
             </div>
           </div>
 
-          <div className="audit-input-shell">
-            {activeBatchSession != null ? (
+          <div className="audit-input-shell" data-testid="workbench-input-shell">
+            {activeBatchSession != null || activePatrolSession != null ? (
+              /* D1：系统批次会话是过程记录（只读）——在巡检会话里打字会把人的消息混进系统记录，
+                 且真正的追问对象是对话；统一给出说明并一键回到对话 */
               <div
                 style={{
                   display: 'flex', alignItems: 'center', gap: 8,
@@ -1640,8 +1753,15 @@ const AIAudit: React.FC = () => {
                   fontSize: 12, color: T.textMuted, fontFamily: T.fontSans,
                 }}
               >
-                <ThunderboltOutlined style={{ color: T.accent }} />
-                <span>批量审计会话为系统过程记录（只读）——实时进度见上方；如需对话追问，请切换或新建普通会话。</span>
+                {activePatrolSession != null ? <RadarChartOutlined style={{ color: T.accent }} /> : <ThunderboltOutlined style={{ color: T.accent }} />}
+                <span style={{ flex: 1, minWidth: 0 }}>
+                  {activePatrolSession != null
+                    ? '入口巡检会话为系统过程记录（只读）——实时进度与逐入口结论见上方；要追问，请新建一个对话。'
+                    : '批量审计会话为系统过程记录（只读）——实时进度见上方；如需对话追问，请新建一个对话。'}
+                </span>
+                <Button size="small" icon={<MessageOutlined />} onClick={handleNewSession} title="回到对话（不影响后台批次）">
+                  新建对话
+                </Button>
               </div>
             ) : (
               <div className="audit-input-panel">
@@ -1655,7 +1775,8 @@ const AIAudit: React.FC = () => {
                 value={inputValue}
                 onChange={(e) => setInputValue(e.target.value)}
                 onKeyDown={handleKeyDown}
-                disabled={isSending || chatSceneView !== 'audit_chat'}
+                /* 项目未开启 AI 审计时对话同样不可用：不给一个发了必然失败的输入框 */
+                disabled={isSending || chatSceneView !== 'audit_chat' || aiAuditDisabled}
                 style={{
                   resize: 'none',
                   padding: '14px 16px 12px',
@@ -1683,9 +1804,9 @@ const AIAudit: React.FC = () => {
                     <ThunderboltOutlined />{' '}
                     批量审计
                   </button>
-                  <BlackboardModal projectId={selectedProjectId || null} />
-                  <DebriefModal projectId={selectedProjectId || null} />
-                  <BatchReportModal projectId={selectedProjectId || null} />
+                  {/* 驾驶舱阶段3：输入区只留「发起动作」与「跨漏洞复盘」；
+                      执行过程 / 批次报告改由批次会话与结果页进入，不占对话输入区 */}
+                  <DebriefModal projectId={resolvedProjectId || null} />
                   {quickPrompts.map((prompt) => (
                     <button
                       key={`chip-${prompt}`}
@@ -1710,7 +1831,7 @@ const AIAudit: React.FC = () => {
                   type="primary"
                   icon={<MessageOutlined />}
                   onClick={handleSend}
-                  disabled={isSending || !inputValue.trim() || chatSceneView !== 'audit_chat'}
+                  disabled={isSending || !inputValue.trim() || chatSceneView !== 'audit_chat' || aiAuditDisabled}
                 >
                   {isSending ? '发送中' : '发送'}
                 </Button>

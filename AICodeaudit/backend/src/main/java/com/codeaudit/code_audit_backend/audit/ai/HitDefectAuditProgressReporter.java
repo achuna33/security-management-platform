@@ -15,11 +15,24 @@ public interface HitDefectAuditProgressReporter {
         onStats(total, byType);
     }
 
+    /**
+     * 目标阶段事件。{@code defectCurrent} 是<b>派发序号</b>而非完成数：并发下多个目标各自
+     * 上报自己的序号（交错忽大忽小），批末补审轮还沿用主轮原序号——不能直接当进度展示，
+     * 进度口径一律以 {@link #onCompleted} 为准。
+     */
     void onProcessing(int defectCurrent, int defectTotal, Long defectId, String phase);
 
     default void onPathProcessing(int defectCurrent, int defectTotal, Long defectId, String phase,
                                   Long pathId, Integer pathIndex, Integer pathCount, String pathKeyHash) {
         onProcessing(defectCurrent, defectTotal, defectId, phase);
+    }
+
+    /**
+     * 目标结算进度（完成数口径）：每有一个目标到达终态（已回写/跳过/失败）即上报一次，
+     * {@code completed} 在同一批次内只增不减（熔断挂起等未审计目标不计完成）。
+     * 批次确定总量后先上报一次 {@code (0, total)} 作为基线。
+     */
+    default void onCompleted(int completed, int total) {
     }
 
     void onStreamEvent(Long activeDefectId, String event, String thinking, String answer);

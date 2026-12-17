@@ -41,6 +41,8 @@ public class BatchAuditReportService {
     private final com.codeaudit.code_audit_backend.analysis.chain.store.AuditChainStoreService chainStoreService;
     private final AuditDebriefService debriefService;
     private final JdbcTemplate jdbcTemplate;
+    /** 项目配置引擎：报告取数与台账同范围（{@link AuditedDefectScope}）；缺省时退回不带引擎的口径 */
+    private final com.codeaudit.code_audit_backend.service.ProjectConfigService projectConfigService;
     /** TODO-160/A2：覆盖声明出口开关（默认关；关=报告不带 coverageScope 段，运行侧字段照写）。 */
     @org.springframework.beans.factory.annotation.Value("${ai.audit.scope-report-enabled:false}")
     private boolean scopeReportEnabled;
@@ -49,11 +51,13 @@ public class BatchAuditReportService {
             @Autowired(required = false) VulnerabilityService vulnerabilityService,
             @Autowired(required = false) com.codeaudit.code_audit_backend.analysis.chain.store.AuditChainStoreService chainStoreService,
             @Autowired(required = false) AuditDebriefService debriefService,
-            @Autowired(required = false) JdbcTemplate jdbcTemplate) {
+            @Autowired(required = false) JdbcTemplate jdbcTemplate,
+            @Autowired(required = false) com.codeaudit.code_audit_backend.service.ProjectConfigService projectConfigService) {
         this.vulnerabilityService = vulnerabilityService;
         this.chainStoreService = chainStoreService;
         this.debriefService = debriefService;
         this.jdbcTemplate = jdbcTemplate;
+        this.projectConfigService = projectConfigService;
     }
 
     /** 组装报告。withDebrief=false 跳过复盘叙述段（零 LLM 成本路径）。 */
@@ -61,11 +65,13 @@ public class BatchAuditReportService {
         Map<String, Object> report = new LinkedHashMap<String, Object>();
         report.put("projectId", projectId);
         try {
+            // 取数范围与台账一致（项目配置引擎的最近一次成功扫描任务）：已审与「项目发现」都从同一份行里数
+            List<VulnerabilityDTO> ledgerRows = AuditedDefectScope.rows(vulnerabilityService, projectConfigService, projectId);
             // 统计用全量已审集合；明细行按去重组截断（防超大项目撑爆报告）
-            List<VulnerabilityDTO> auditedAll = collectAudited(projectId, Integer.MAX_VALUE);
+            List<VulnerabilityDTO> auditedAll = AuditedDefectScope.auditedOf(ledgerRows, Integer.MAX_VALUE);
             List<DefectGroup> groups = groupDefects(auditedAll);
             Map<String, Object> batch = latestBatch(projectId);
-            Map<String, Object> header = buildHeader(projectId, auditedAll, groups, batch);
+            Map<String, Object> header = buildHeader(projectId, auditedAll, ledgerRows.size(), groups, batch);
             report.put("header", header);
             report.put("defects", buildDefectRows(groups));
             report.put("coverage", buildCoverage(projectId, batch));
@@ -100,20 +106,13 @@ public class BatchAuditReportService {
         return collectAudited(projectId, MAX_DEFECTS);
     }
 
-    /** 已审缺陷（有 AI 结论），从最新往前取，最多 limit 条。 */
+    /**
+     * 已审缺陷（有 AI 结论），从最新往前取，最多 limit 条。
+     * 取数范围与台账一致：项目配置引擎的最近一次成功扫描任务（{@link AuditedDefectScope}，2026-12-17 H2）——
+     * 不带引擎解析任务会落到其它引擎的任务上，报告显示「已审 0」（项目 #64 实测）。
+     */
     private List<VulnerabilityDTO> collectAudited(Long projectId, int limit) {
-        List<VulnerabilityDTO> all = vulnerabilityService.getVulnerabilitiesByProjectId(projectId);
-        List<VulnerabilityDTO> audited = new ArrayList<VulnerabilityDTO>();
-        if (all == null) {
-            return audited;
-        }
-        for (int i = all.size() - 1; i >= 0 && audited.size() < limit; i--) {
-            VulnerabilityDTO v = all.get(i);
-            if (v != null && StringUtils.hasText(v.getAiAuditConclusion())) {
-                audited.add(v);
-            }
-        }
-        return audited;
+        return AuditedDefectScope.audited(vulnerabilityService, projectConfigService, projectId, limit);
     }
 
     /**
@@ -275,15 +274,14 @@ public class BatchAuditReportService {
     }
 
     private Map<String, Object> buildHeader(Long projectId, List<VulnerabilityDTO> auditedAll,
-                                            List<DefectGroup> groups, Map<String, Object> batch) {
+                                            int projectTotal, List<DefectGroup> groups, Map<String, Object> batch) {
         Map<String, Object> header = new LinkedHashMap<String, Object>();
         header.put("projectId", projectId);
         header.put("batch", batch);
         header.put("generatedAt", java.time.LocalDateTime.now().toString());
-        // 覆盖度：已审缺陷数（含重复上报条目）与项目全部缺陷数
+        // 覆盖度：已审缺陷数（含重复上报条目）与项目全部缺陷数——两者出自同一份台账范围的行（同范围，分子不会大于分母）
         header.put("auditedCount", Integer.valueOf(auditedAll.size()));
-        List<VulnerabilityDTO> everything = vulnerabilityService.getVulnerabilitiesByProjectId(projectId);
-        header.put("projectTotal", Integer.valueOf(everything == null ? 0 : everything.size()));
+        header.put("projectTotal", Integer.valueOf(projectTotal));
         // 统计口径：按去重后的组计数；结论冲突组保守计入待人工复核
         int confirmed = 0;
         int falsePositive = 0;
@@ -486,7 +484,7 @@ public class BatchAuditReportService {
         return new ArrayList<DefectGroup>(byKey.values());
     }
 
-    /** 最近一次批次窗口（BATCH_START → BATCH_COMPLETE）与模型信息。 */
+    /** 最近一次「跑完」的批次窗口（BATCH_START → BATCH_COMPLETE）与模型信息。 */
     private Map<String, Object> latestBatch(Long projectId) {
         Map<String, Object> batch = new LinkedHashMap<String, Object>();
         if (jdbcTemplate == null) {
@@ -494,27 +492,42 @@ public class BatchAuditReportService {
         }
         try {
             List<Map<String, Object>> rows = jdbcTemplate.queryForList(
-                    "SELECT event_type, status, model_name, detail_json, created_at FROM ai_audit_logs "
+                    "SELECT event_type, status, model_name, detail_json, created_at, session_id FROM ai_audit_logs "
                             + "WHERE project_id = ? AND event_type IN ('BATCH_START','BATCH_COMPLETE') "
-                            + "ORDER BY id DESC LIMIT 10",
+                            + "ORDER BY id DESC LIMIT 40",
                     projectId);
             Collections.reverse(rows);
+            // 行序为旧→新：取「最近一个完整跑完」的窗口。此前在第一个 START→COMPLETE 处 break，
+            // 取到的是窗口里最早的那一批——报告头因此停在旧批次上（2026-12-17 H2）。
+            // START 与 COMPLETE 按会话配对：并发的两次审计（批次在跑时点名审计单个缺陷）事件是交错落库的，
+            // 只按先后就近配对会把两次的起步时间、模型与结束时间拼成一个窗口（2026-12-17 现网发现）。
             Map<String, Object> start = null;
             Map<String, Object> complete = null;
+            Map<String, Map<String, Object>> startBySession = new LinkedHashMap<String, Map<String, Object>>();
+            // 旧日志行没有 session_id：退回就近的 START
+            Map<String, Object> pendingStart = null;
             for (Map<String, Object> row : rows) {
-                if (start == null && "BATCH_START".equals(row.get("event_type"))) {
-                    start = row;
-                } else if (start != null && "BATCH_COMPLETE".equals(row.get("event_type"))) {
-                    complete = row;
-                    break;
+                String session = sessionKey(row);
+                if ("BATCH_START".equals(row.get("event_type"))) {
+                    pendingStart = row;
+                    if (session != null) {
+                        startBySession.put(session, row);
+                    }
+                } else if ("BATCH_COMPLETE".equals(row.get("event_type"))) {
+                    Map<String, Object> matched = session != null ? startBySession.get(session) : pendingStart;
+                    // 带会话却找不到同会话的 START（窗口截断）：这一对拼不出可信的窗口，跳过
+                    if (matched != null) {
+                        start = matched;
+                        complete = row;
+                    }
                 }
             }
             if (start != null) {
-                batch.put("startedAt", String.valueOf(start.get("created_at")));
+                batch.put("startedAt", logTimeToLocal(start.get("created_at")));
                 batch.put("model", start.get("model_name"));
             }
             if (complete != null) {
-                batch.put("completedAt", String.valueOf(complete.get("created_at")));
+                batch.put("completedAt", logTimeToLocal(complete.get("created_at")));
                 JSONObject detail = parseJson(complete.get("detail_json"));
                 if (detail != null) {
                     copyIfPresent(batch, detail, "total");
@@ -529,6 +542,44 @@ public class BatchAuditReportService {
             log.warn("批次信息查询失败 projectId={}：{}", projectId, e.getMessage());
         }
         return batch;
+    }
+
+    /** 日志行的会话键；旧行没有 session_id（空串也算没有）时返回 null。 */
+    private static String sessionKey(Map<String, Object> row) {
+        Object session = row.get("session_id");
+        return session == null || String.valueOf(session).trim().isEmpty() ? null : String.valueOf(session);
+    }
+
+    /**
+     * 审计日志表的时间 → 本地时间文本。{@code ai_audit_logs.created_at} 经 JDBC 直读是 UTC 墙上时间
+     * （连接时区 serverTimezone=UTC，JPA 写入时已按它换算），而报告里的 generatedAt、批次作业的时间都是本地时间。
+     * 不换算的话报告头会比实际早 8 小时，前端「之后又跑了批次」的判断也会跟着错（2026-12-17 现网发现）。
+     * 读不出时间时原样返回。毫秒精度：前端用 Date.parse 解析，只认三位小数。
+     */
+    static String logTimeToLocal(Object value) {
+        try {
+            if (value instanceof java.sql.Timestamp) {
+                // 驱动若回的是 Timestamp，已经是按本地时区换算过的时刻，不能再从 UTC 换一次
+                return ((java.sql.Timestamp) value).toLocalDateTime()
+                        .truncatedTo(java.time.temporal.ChronoUnit.MILLIS).toString();
+            }
+            return java.time.LocalDateTime.parse(String.valueOf(value).replace(' ', 'T')).atZone(java.time.ZoneOffset.UTC)
+                    .withZoneSameInstant(java.time.ZoneId.systemDefault()).toLocalDateTime()
+                    .truncatedTo(java.time.temporal.ChronoUnit.MILLIS).toString();
+        } catch (Exception e) {
+            return String.valueOf(value);
+        }
+    }
+
+    /** {@link #logTimeToLocal} 的逆向：本地时间文本还原成审计日志表里的 UTC 文本（yyyy-MM-dd HH:mm:ss.SSSSSS）。 */
+    static String localTextToLogTimeText(String localText) {
+        try {
+            return java.time.LocalDateTime.parse(String.valueOf(localText).replace(' ', 'T'))
+                    .atZone(java.time.ZoneId.systemDefault()).withZoneSameInstant(java.time.ZoneOffset.UTC).toLocalDateTime()
+                    .format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss.SSSSSS"));
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     // ------------------------------------------------------------------
@@ -913,7 +964,7 @@ public class BatchAuditReportService {
                 }
                 m.put("error", clip(row.get("error_message") != null
                         ? String.valueOf(row.get("error_message")) : null, 100));
-                m.put("at", String.valueOf(row.get("created_at")));
+                m.put("at", logTimeToLocal(row.get("created_at")));
                 skipList.add(m);
             }
             coverage.put("skippedRecent", skipList);
@@ -921,13 +972,14 @@ public class BatchAuditReportService {
             Object completedAt = batch != null ? batch.get("completedAt") : null;
             if (completedAt != null) {
                 try {
-                    // JDBC 可能回 LocalDateTime（'T' 分隔）或 Timestamp（空格分隔），统一为 ISO 再解析
-                    String completedText = String.valueOf(completedAt).replace(' ', 'T');
-                    java.time.LocalDateTime completed = java.time.LocalDateTime.parse(completedText);
-                    Integer after = jdbcTemplate.queryForObject(
+                    // 界限与 created_at 用同一时间基准：还原成审计日志表里的 UTC 文本，按字符串比较
+                    //（MySQL 把字符串转成 DATETIME 时不做时区换算）。此前用 Timestamp.valueOf(本地文本)
+                    // 再经驱动按连接时区换算，界限被提前了 8 小时，批次之前的失败也被算成「批次之后」
+                    String bound = localTextToLogTimeText(String.valueOf(completedAt));
+                    Integer after = bound == null ? null : jdbcTemplate.queryForObject(
                             "SELECT COUNT(*) FROM ai_audit_logs "
                                     + "WHERE project_id = ? AND event_type = 'DEFECT_AUDIT_FAILED' AND created_at > ?",
-                            Integer.class, projectId, java.sql.Timestamp.valueOf(completed));
+                            Integer.class, projectId, bound);
                     coverage.put("failuresAfterBatch", Integer.valueOf(after == null ? 0 : after.intValue()));
                 } catch (Exception e) {
                     log.debug("批次后失败计数查询失败 projectId={}：{}", projectId, e.getMessage());

@@ -41,13 +41,22 @@ export interface BatchSummaryFinding {
   line?: number | string | null;
   /** 结论摘要（后端已压成单行并截断；完整结论在漏洞台账） */
   conclusion?: string | null;
+  /**
+   * 这条结论的依据（后端从模型回答里截成一句，完整证据在漏洞台账）：确认 = 「到达 Sink」的证据首句；
+   * 需复核 = 复核原因码的中文说明，模型原判「存在漏洞」被降级时再接它当初的依据。旧批次的消息没有该字段。
+   */
+  reason?: string | null;
 }
 
-/** 误报清单条目（只有定位信息，不带结论） */
+/** 误报清单条目：定位信息 + 理由（旧批次的消息没有 reason，界面退回显示结论标签或只列名字） */
 export interface BatchSummaryFalsePositive {
   defectId: number;
   name?: string;
   severity?: string | null;
+  /** 归一化后的结论标签（误报恒为「不是漏洞！」），不是理由 */
+  conclusion?: string | null;
+  /** 为什么判为误报：模型回答里第一处答「否」的问句的证据首句（后端截成一句；完整证据在漏洞台账） */
+  reason?: string | null;
 }
 
 /** 失败 / 跳过清单条目 */
@@ -138,6 +147,38 @@ export const formatBatchDuration = (ms?: number | null): string | null => {
   if (hours > 0) return `${hours} 小时 ${minutes} 分`;
   if (minutes > 0) return `${minutes} 分 ${seconds} 秒`;
   return `${seconds} 秒`;
+};
+
+/** 发起弹窗读取「上一次批次」所需的字段（/projects/{id}/batch-jobs 的列表行）。 */
+export interface BatchCostBrief {
+  jobId?: number | null;
+  totalCount?: number | null;
+  /** 列表接口可能给对象，也可能给 JSON 字符串 */
+  resultSummary?: unknown;
+}
+
+/**
+ * 发起弹窗里的批量审计成本提示（G1）：上一次批次的路径数、token 用量与预算上限。
+ * 预算由后端按批次计算（固定值与「单路径 × 路径数」取大，再受上限约束），没有独立的读取接口，
+ * 所以只能如实报「上次批次」；预算未配置（0 或缺省）、总结不可读时返回 null，不显示。
+ */
+export const batchCostHint = (brief: BatchCostBrief | null | undefined): string | null => {
+  if (brief == null) return null;
+  let summary: unknown = brief.resultSummary;
+  if (typeof summary === 'string') {
+    try {
+      summary = JSON.parse(summary);
+    } catch {
+      return null;
+    }
+  }
+  if (!isRecord(summary)) return null;
+  const budget = countOrZero(summary.budgetMaxTokens);
+  if (budget <= 0) return null;
+  const used = countOrZero(summary.budgetUsedTokens);
+  const scale = countOrZero(brief.totalCount) > 0 ? `${brief.totalCount} 条路径 · ` : '';
+  const job = brief.jobId != null ? ` #${brief.jobId}` : '';
+  return `上次批次${job}：${scale}token ${used.toLocaleString('en-US')}（预算上限 ${budget.toLocaleString('en-US')}）`;
 };
 
 /** 清单条目的位置文本：file:line；两者都没有返回空串。 */

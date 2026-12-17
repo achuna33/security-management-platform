@@ -48,6 +48,22 @@ const VALID_STATUSES = new Set<string>(VULNERABILITY_STATUS_OPTIONS.map((item) =
 /** 合法的分组键：八个待处理分组（QUEUE_GROUP_ORDER）加折叠的两组（follow_up / disposed），与 NEXT_STEP_ORDER 同源覆盖全部 10 个。 */
 const VALID_STEPS = new Set<string>([...QUEUE_GROUP_ORDER, ...FOLDED_GROUP_STEPS]);
 
+// ---------------------------------------------------------------------------
+// 范围
+// ---------------------------------------------------------------------------
+
+/** 解析 props 的 `initialScope` / URL `scope`：只认 task 与 all，其余返回 null。 */
+export const readQueueScope = (value: string | null): QueueScopeKind | null => (value === 'task' || value === 'all' ? value : null);
+
+/**
+ * 队列范围的初值：props 指定的 > 地址里的 > 默认「本次扫描检出」。
+ * 默认值不看当前任务号在不在：任务号是页面异步加载来的，挂载那一刻多半还没到。
+ * 拿它当依据，直接用地址进来的（应用列表「查看扫描结果」、旧链接 ?tab=defect）就都落到了全部台账，
+ * 和从页头点「漏洞」进去不一样。没有任务的情况由页面的 effectiveScope 退回全部台账。
+ */
+export const initialQueueScope = (fromProps: QueueScopeKind | undefined, fromUrl: string | null): QueueScopeKind =>
+  fromProps ?? readQueueScope(fromUrl) ?? 'task';
+
 /** 项目未开启 AI 审计时「需人工判断」组的附注：说清是引擎判不了，不是没人看。 */
 export const NEEDS_HUMAN_NO_AI_NOTE = '项目未开启 AI 审计，引擎无法判定';
 

@@ -70,6 +70,7 @@ import {
 import { formatReviewReason, reviewBucketLabel, reviewBucketOf } from '../utils/reviewReason';
 import { get } from '../utils/api';
 import { clearAuditDetailCache } from '../utils/auditDetailCache';
+import { findScreeningHiddenRow, keepPulledScreeningHidden, splitByScreening } from '../utils/defectScreening';
 import { useAuditDetailPrefetch } from '../hooks/useAuditDetailPrefetch';
 import BatchReportModal from '../components/BatchReportModal';
 import VulnerabilityReportExportModal from '../components/VulnerabilityReportExportModal';
@@ -253,6 +254,12 @@ const DefectAudit: React.FC = () => {
   /** 深链定位目标：在已加载的漏洞行里解析出快照行后，转成 locateRequest 交给详情面板 */
   const locateTargetRef = useRef<LocateTarget | null>(null);
   const locateTickRef = useRef(0);
+  /**
+   * 被甄别口径隐藏的行（项目关闭 AI 审计时的需 LLM 鉴别候选）：结果列表不列，「漏洞」页的队列
+   * 却照样列出——打开它的证据时从这里补回。pulled 记着已补回的，刷新后继续留在列表里。
+   */
+  const screeningHiddenRef = useRef<DefectAuditRecord[]>([]);
+  const pulledScreeningHiddenRef = useRef<Set<number>>(new Set());
   const [locateTick, setLocateTick] = useState(0);
   const [locateRequest, setLocateRequest] = useState<{ defectId: number; nonce: number } | null>(null);
   /** 证据面板的连续处置：队列给出的顺序与当前位置；没有顺序（如深链直接打开）时为 null */
@@ -771,14 +778,20 @@ const DefectAudit: React.FC = () => {
       const firstPage = await fetchDefectsPage(projectId, params, 0, DEFECTS_PAGE_SIZE);
       if (defectsFetchGenerationRef.current !== generation) return;
       // 漏洞甄别口径（工作区只应用「LLM 未开启时隐藏」）：项目关闭 AI 审计时，需 LLM 鉴别的
-      // SAST 候选（控制缺失型）在数据入口剔除——列表、类型计数、总数都从同一份 defects 派生，
+      // SAST 候选（控制缺失型）不进列表——列表、类型计数、总数都从同一份 defects 派生，
       // 源头剔除后下游自洽。开启后工作区保留全量：它是重审与人工判定的唯一入口。
       const llmEnabled = firstPage.aiAuditEnabled !== false;
       setAiAuditEnabled(llmEnabled);
-      const screeningVisible = (rows: DefectAuditRecord[]) =>
-        llmEnabled ? rows : rows.filter((item) => !item.requiresLlmScreening);
+      // 被口径隐藏的行另存一份而不是丢弃：队列里看得到它们，「看证据」时按需补回（见深链定位）
+      const screeningHidden: DefectAuditRecord[] = [];
+      const screeningVisible = (rows: DefectAuditRecord[]): DefectAuditRecord[] => {
+        const split = splitByScreening(rows, llmEnabled);
+        screeningHidden.push(...split.hidden);
+        return split.visible;
+      };
       const fetchedFirstPage = formatDefectRows(firstPage.defects ?? []);
       const formattedDefects = screeningVisible(fetchedFirstPage);
+      screeningHiddenRef.current = screeningHidden;
 
       setScanScope({
         taskId: typeof firstPage.taskId === 'number' ? firstPage.taskId : undefined,
@@ -799,12 +812,17 @@ const DefectAudit: React.FC = () => {
 
       setByTypeStats(llmEnabled ? (firstPage.byType || {}) : addRowsByType({}, formattedDefects));
 
-      setDefects(formattedDefects);
+      // 之前因「看证据」补回的隐藏行换成新数据继续留着：证据抽屉正开着它，掉了选中就被清空
+      const pulledHidden = keepPulledScreeningHidden(screeningHidden, pulledScreeningHiddenRef.current);
+      pulledScreeningHiddenRef.current = pulledHidden.ids;
+      setDefects(pulledHidden.rows.length > 0 ? [...formattedDefects, ...pulledHidden.rows] : formattedDefects);
       // 行被服务端数据整体替换后不带详情字段：已拉过的记录作废，选中的那条会重新补拉一次
       auditDetailFetchedRef.current.clear();
       setSelectedVulnerability((prev) => {
         if (!prev) return prev;
-        return formattedDefects.find((item) => item.id === prev.id) ?? prev;
+        return formattedDefects.find((item) => item.id === prev.id)
+          ?? pulledHidden.rows.find((item) => item.id === prev.id)
+          ?? prev;
       });
 
       const total = firstPage.total ?? fetchedFirstPage.length;
@@ -1448,10 +1466,19 @@ const DefectAudit: React.FC = () => {
     const bySnapshotAsFinding = target.findingId != null
       ? defects.find((d) => d.id === target.findingId && d.findingId !== target.findingId)
       : undefined;
-    const hit = bySnapshot ?? byFinding ?? bySnapshotAsFinding;
+    // 队列里看得到、结果列表里被甄别口径隐藏的行：从另存的那份里找，找到就补回列表
+    const byScreeningHidden = findScreeningHiddenRow(screeningHiddenRef.current, {
+      findingId: target.findingId ?? null,
+      snapshotId: target.snapshotId ?? null,
+    });
+    const hit = bySnapshot ?? byFinding ?? bySnapshotAsFinding ?? byScreeningHidden;
     if (hit) {
       locateTargetRef.current = null;
       locateGuardRef.current = Date.now() + 1500;
+      if (hit === byScreeningHidden) {
+        pulledScreeningHiddenRef.current.add(hit.id);
+        setDefects((prev) => (prev.some((d) => d.id === hit.id) ? prev : [...prev, hit]));
+      }
       setLocateRequest((prev) => ({ defectId: hit.id, nonce: (prev?.nonce ?? 0) + 1 }));
       // 地址不在这里改：选中后由下面的「地址同步」统一写成 findingId（规范成台账 id）并摘掉 snapshotId，
       // 两处同时写地址会以后写的为准，把对方刚摘掉的参数又带回去
@@ -1482,7 +1509,7 @@ const DefectAudit: React.FC = () => {
         }, { replace: true });
       }
     }
-  }, [defects, hasLoadedDefects, loading, defectsLoadProgress, defectQueryKey, panel, locateTick, setSearchParams]);
+  }, [defects, hasLoadedDefects, loading, defectsLoadProgress, defectQueryKey, panel, locateTick, setSearchParams, setDefects]);
 
   // 选中漏洞后把 findingId、tab 写进地址（replace）：刷新或把地址发给别人都能回到同一条漏洞。
   // snapshotId 只用于一次性定位，选中后由 findingId 表达，这里统一摘掉；

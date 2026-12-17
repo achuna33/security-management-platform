@@ -107,12 +107,16 @@ export type PatrolJobBrief = {
   skippedCount?: number | null;
   failedCount?: number | null;
   totalCount?: number | null;
+  /** 已请求取消（详情接口返回；后端在当前入口审完后才转「已取消」，这段空窗里界面要给出提示） */
+  cancelRequested?: boolean | null;
   resultSummary?: string | null;
   /** 每任务 token 预算快照（null = 不限量，永不熔断） */
   tokenBudget?: number | null;
   /** 任务累计 token（结果行 tokens 汇总） */
   tokenUsed?: number | null;
   createdAt?: string | null;
+  /** 最后更新时间（进度落库时刷新；终态即结束时刻，用于显示用时） */
+  updatedAt?: string | null;
 };
 
 /** resultSummary JSON（PR-H1 三态 + 2026-11-07 预算可解释字段） */
@@ -202,4 +206,5 @@ export const CATEGORY_ZH: Record<string, string> = {
   WEAK_PASSWORD: '弱认证机制',
   BUSINESS_LOGIC: '业务逻辑漏洞',
   INFORMATION_LEAK: '信息泄露',
+  KNOWN_CVE: '已知 CVE 漏洞',
 };

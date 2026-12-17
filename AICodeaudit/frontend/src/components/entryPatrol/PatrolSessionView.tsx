@@ -1,7 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Alert, Button, Descriptions, Progress, Space, Spin, Tag, Tooltip, Typography } from 'antd';
-import { ArrowRightOutlined, CaretDownOutlined, CaretRightOutlined, RadarChartOutlined, ReloadOutlined } from '@ant-design/icons';
-import { getPatrolJobResults, getPatrolJobStatus, getPatrolJobs } from './api';
+import { Alert, Button, Descriptions, Progress, Space, Spin, Tag, Tooltip, Typography, message as antdMessage, Modal } from 'antd';
+import {
+  ArrowRightOutlined, CaretDownOutlined, CaretRightOutlined, RadarChartOutlined, ReloadOutlined, StopOutlined,
+} from '@ant-design/icons';
+import { cancelPatrolJob, getPatrolJobResults, getPatrolJobStatus, getPatrolJobs } from './api';
+import { estimatePatrolTiming, humanizePatrolDetail, summarizePatrolDetail, tallyPatrolRows } from './patrolLiveProgress';
+import { formatBatchDuration } from '../batchAudit/batchSummary';
 import { entryLabel } from './ControlArgumentCard';
 import { patrolJobStatusLabel } from './patrolJobStatus';
 import { normalizeSeverity, severityLabel } from '../../utils/severityDisplay';
@@ -21,6 +25,12 @@ import BlackboardModal from '../BlackboardModal';
  * 批次终态时 status 与 results 并行请求（结果响应自带批次 status，
  * 终态即完整可信，直接提交）消除串行空窗；结论按状态分组，默认只展开
  * 「需人工复核」，确认/控制完备折叠为分组头（评审快赢1）。
+ *
+ * 进行中呈现（2026-12-17 工作台整改 A1–A4 / F1–F4）：作业摘要的三态计数终态才汇总，
+ * 运行期间恒为 0——改为轮询结果行实时分桶、列出最近结论、按已审速度估剩余时间，
+ * 并提供取消；完成态逐行可展开理由、证据与修复建议。
+ *
+ * @param onTerminal 批次从进行中走到终态（或打开时已是终态）时回调一次，宿主据此刷新会话侧栏
  */
 
 type Props = {
@@ -31,9 +41,26 @@ type Props = {
   onViewCoverage?: () => void;
   /** 「需人工复核」处理通道：跳覆盖视图并预置复核过滤（产品评审快赢2） */
   onViewReviewList?: () => void;
+  /** 终态回调（只触发一次）：宿主刷新会话列表，侧栏百分比与转圈随之收口 */
+  onTerminal?: (status: string) => void;
 };
 
 const RUNNING = ['pending', 'running'];
+
+/** 进行中「最近结论」默认列出的条数 */
+const LIVE_FEED_SIZE = 8;
+
+/** 结果行按落库时间新→旧 */
+const byNewest = (rows: PatrolResultRow[]): PatrolResultRow[] =>
+  [...rows].sort((a, b) => (b.createdAt ?? '').localeCompare(a.createdAt ?? ''));
+
+const VERDICT_COLOR: Record<PatrolVerdict, string> = {
+  confirmed: 'red', review: 'orange', rejected: 'green', failed: 'default', skipped: 'default',
+};
+
+const VERDICT_SHORT: Record<PatrolVerdict, string> = {
+  confirmed: '确认', review: '需人工复核', rejected: '控制完备', failed: '失败', skipped: '跳过',
+};
 
 /** 结论分组：默认仅展开需人工复核（评审快赢1）；顺序即展示顺序 */
 const VERDICT_GROUPS: Array<{ key: PatrolResultRow['verdict']; label: string; color: string }> = [
@@ -62,7 +89,7 @@ type PatrolDiffRow = {
 };
 
 const DIFF_VERDICT_LABEL: Record<VerdictToken, string> = {
-  confirmed: '确认', review: '需复核', rejected: '控制完备', absent: '无',
+  confirmed: '确认', review: '需复核', rejected: '控制完备', skipped: '跳过', failed: '失败', absent: '无',
 };
 
 const FINISHED_VERDICTS: PatrolVerdict[] = ['confirmed', 'review', 'rejected'];
@@ -116,7 +143,7 @@ const DISPOSITION_META: Record<string, { label: string; color: string }> = {
 const isPendingDisposition = (status?: string | null): boolean =>
   status == null || status.trim() === '' || status.trim().toLowerCase() === 'open';
 
-const PatrolSessionView: React.FC<Props> = ({ jobId, projectId, onViewCoverage, onViewReviewList }) => {
+const PatrolSessionView: React.FC<Props> = ({ jobId, projectId, onViewCoverage, onViewReviewList, onTerminal }) => {
   const [job, setJob] = useState<PatrolJobBrief | null>(null);
   const [results, setResults] = useState<PatrolResultsResponse | null>(null);
   /** results 请求失败（区别于「无结果行」）：接口错误 / 断网 → 错误提示 + 重试 */
@@ -132,27 +159,51 @@ const PatrolSessionView: React.FC<Props> = ({ jobId, projectId, onViewCoverage, 
   /** 查看类入口回归批次上下文（评审 P1-4b 增量版）：报告/执行过程弹窗受控开关 */
   const [reportOpen, setReportOpen] = useState(false);
   const [execOpen, setExecOpen] = useState(false);
+  /** 进行中的实时结果行（新→旧）：计数、最近结论、估时都从这里派生，不等终态汇总 */
+  const [liveRows, setLiveRows] = useState<PatrolResultRow[]>([]);
+  const [feedOpen, setFeedOpen] = useState(false);
+  /** 完成态逐行展开：理由、证据与修复建议 */
+  const [openRows, setOpenRows] = useState<Record<string, boolean>>({});
   const timerRef = useRef<number | null>(null);
   /** 已持有可信（终态）结果：终态确认时避免重复拉取 */
   const hasTrustedResultsRef = useRef(false);
+  /** 终态回调只触发一次 */
+  const terminalFiredRef = useRef(false);
+  /** onTerminal 走 ref：宿主每次渲染传入新函数时不重挂轮询 effect */
+  const onTerminalRef = useRef(onTerminal);
+  useEffect(() => { onTerminalRef.current = onTerminal; }, [onTerminal]);
 
   useEffect(() => {
     let alive = true;
     // 切换批次 / 重试时复位：旧实现不清理会短暂渲染上一批次的结论行
     hasTrustedResultsRef.current = false;
+    terminalFiredRef.current = false;
     setResults(null);
     setResultsError(false);
+    setLiveRows([]);
+    setFeedOpen(false);
+    setOpenRows({});
     setCompareOpen(false);
     setCompareState({ status: 'idle' });
     setCompareExpanded({});
     let authoritativeFired = false;
+    let tick = 0;
 
     const commit = (r: PatrolResultsResponse) => {
       if (!alive) return;
       setResults(r);
       setResultsError(false);
     };
+    const commitLive = (r: PatrolResultsResponse) => {
+      if (!alive) return;
+      setLiveRows(byNewest(r.results ?? []));
+    };
     const fail = () => { if (alive) setResultsError(true); };
+    const fireTerminal = (status: string) => {
+      if (terminalFiredRef.current) return;
+      terminalFiredRef.current = true;
+      onTerminalRef.current?.(status);
+    };
 
     const stopTimer = () => {
       if (timerRef.current != null) {
@@ -168,9 +219,16 @@ const PatrolSessionView: React.FC<Props> = ({ jobId, projectId, onViewCoverage, 
         setJob(status);
         if (!RUNNING.includes(status.status ?? '')) {
           stopTimer();
+          fireTerminal(status.status ?? '');
           if (!authoritativeFired && !hasTrustedResultsRef.current) {
             authoritativeFired = true;
             getPatrolJobResults(jobId).then((r) => { hasTrustedResultsRef.current = true; commit(r); }).catch(fail);
+          }
+        } else {
+          // 运行中每两个轮询周期（6s）拉一次结果行：实时计数与最近结论由结果行派生
+          tick += 1;
+          if (tick % 2 === 0) {
+            getPatrolJobResults(jobId).then(commitLive).catch(() => { /* 实时行拉取失败：保持上一次 */ });
           }
         }
       } catch { /* 轮询失败保持现状 */ }
@@ -179,13 +237,15 @@ const PatrolSessionView: React.FC<Props> = ({ jobId, projectId, onViewCoverage, 
     timerRef.current = window.setInterval(poll, 3000);
 
     // 并行投机预取：结果响应自带批次 status——终态则结果完整，直接提交（消除串行空窗）；
-    // 运行中则结果可能不完整，丢弃，等轮询确认终态后权威拉取。
+    // 运行中则作为实时行首批（可能不完整，随后续轮询覆盖）。
     getPatrolJobResults(jobId)
       .then((r) => {
         if (!alive) return;
         if (r.status != null && !RUNNING.includes(r.status)) {
           hasTrustedResultsRef.current = true;
           commit(r);
+        } else {
+          commitLive(r);
         }
       })
       .catch(() => { /* 预取失败：留给终态后的权威拉取与错误态处理 */ });
@@ -224,30 +284,181 @@ const PatrolSessionView: React.FC<Props> = ({ jobId, projectId, onViewCoverage, 
   const rows = results?.results ?? [];
   const finishedRows = rows.filter((r) => r.verdict !== 'skipped' && r.verdict !== 'failed');
 
+  const toggleRow = (logicalId: string) => setOpenRows((prev) => ({ ...prev, [logicalId]: !prev[logicalId] }));
+
   const renderRow = (r: PatrolResultRow) => {
     const sev = r.severity ? normalizeSeverity(r.severity) : '';
     const disposition = !isPendingDisposition(r.dispositionStatus)
       ? DISPOSITION_META[(r.dispositionStatus ?? '').trim().toLowerCase()] : undefined;
+    // 有理由、证据或修复建议才可展开（skipped/failed 行往往只有一句说明）
+    const expandable = Boolean(r.detail) || (r.evidenceRefs?.length ?? 0) > 0 || Boolean(r.fixSuggestions);
+    const open = openRows[r.logicalId] ?? false;
+    return (
+      <div key={r.logicalId} style={{ fontSize: 12 }}>
+        <div
+          role={expandable ? 'button' : undefined}
+          tabIndex={expandable ? 0 : undefined}
+          aria-expanded={expandable ? open : undefined}
+          aria-label={`${VERDICT_SHORT[r.verdict]} ${entryLabel(r)}，${expandable ? (open ? '收起' : '展开') : ''}理由与证据`}
+          onClick={expandable ? () => toggleRow(r.logicalId) : undefined}
+          onKeyDown={expandable ? (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleRow(r.logicalId); } } : undefined}
+          style={{ display: 'flex', gap: 8, alignItems: 'center', cursor: expandable ? 'pointer' : 'default' }}
+        >
+          <Tag
+            color={r.verdict === 'confirmed' ? 'red' : (r.verdict === 'review' ? 'orange' : 'green')}
+            style={{ marginInlineEnd: 0, width: 76, textAlign: 'center', flexShrink: 0 }}
+          >
+            {r.verdict === 'confirmed' ? '确认' : (r.verdict === 'review' ? '需人工复核' : '控制完备')}
+          </Tag>
+          {sev ? (
+            <Tag color={SEVERITY_COLOR[sev] ?? 'default'} style={{ marginInlineEnd: 0, flexShrink: 0 }}>
+              {severityLabel(r.severity)}
+            </Tag>
+          ) : null}
+          {disposition != null && (
+            <Tag color={disposition.color} style={{ marginInlineEnd: 0, flexShrink: 0 }}>{disposition.label}</Tag>
+          )}
+          <Typography.Text code style={{ fontSize: 12 }}>{entryLabel(r)}</Typography.Text>
+          {/* 一句话理由（F1）：结论摘要排在路径前，没有摘要时退回类目 */}
+          <Typography.Text type="secondary" style={{ fontSize: 11, flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            {summarizePatrolDetail(r.detail, 70, r.category) || (r.category ? (CATEGORY_ZH[r.category] ?? r.category) : '')}
+            {r.route ? ` · ${r.route}` : ''}
+          </Typography.Text>
+          {expandable && (
+            open
+              ? <CaretDownOutlined style={{ fontSize: 10, color: '#8c8c8c', flexShrink: 0 }} />
+              : <CaretRightOutlined style={{ fontSize: 10, color: '#8c8c8c', flexShrink: 0 }} />
+          )}
+        </div>
+        {open && (
+          <div style={{ margin: '4px 0 6px 16px', padding: '6px 10px', borderLeft: '2px solid rgba(128,128,128,0.25)', display: 'flex', flexDirection: 'column', gap: 4 }}>
+            {r.detail && (
+              <div style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
+                <Typography.Text type="secondary" style={{ fontSize: 11, marginRight: 6 }}>结论</Typography.Text>
+                {humanizePatrolDetail(r.detail)}
+              </div>
+            )}
+            {(r.evidenceRefs?.length ?? 0) > 0 && (
+              <div>
+                <Typography.Text type="secondary" style={{ fontSize: 11, marginRight: 6 }}>证据</Typography.Text>
+                {r.evidenceRefs?.map((e, i) => (
+                  <div key={`${r.logicalId}-ev-${i}`} title={e.quote} style={{ fontSize: 11, color: '#595959' }}>
+                    <Typography.Text code style={{ fontSize: 11 }}>{e.ref}</Typography.Text>
+                    {e.note ? <Typography.Text type="secondary" style={{ fontSize: 11, marginLeft: 6 }}>{e.note}</Typography.Text> : null}
+                  </div>
+                ))}
+              </div>
+            )}
+            {r.fixSuggestions && (
+              <div style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
+                <Typography.Text type="secondary" style={{ fontSize: 11, marginRight: 6 }}>修复建议</Typography.Text>
+                {r.fixSuggestions}
+              </div>
+            )}
+            {onViewReviewList && (r.verdict === 'confirmed' || r.verdict === 'review') && (
+              <Button size="small" type="link" style={{ padding: 0, alignSelf: 'flex-start' }} onClick={onViewReviewList}>
+                去漏洞审计页采信或驳回 <ArrowRightOutlined />
+              </Button>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  /** 进行中的一行最近结论：结论标签 + 严重级 + 入口 + 一句话摘要（新→旧） */
+  const renderLiveRow = (r: PatrolResultRow) => {
+    // 严重度只对有风险的结论显示：行上的 severity 是入口的预设优先级，
+    // 给「控制完备」的入口挂一个「高危」会被读成结论
+    const risky = r.verdict === 'confirmed' || r.verdict === 'review';
+    const sev = risky && r.severity ? normalizeSeverity(r.severity) : '';
+    const reason = summarizePatrolDetail(r.detail, 60, r.category)
+      || (r.category ? (CATEGORY_ZH[r.category] ?? r.category) : '');
     return (
       <div key={r.logicalId} style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 12 }}>
-        <Tag
-          color={r.verdict === 'confirmed' ? 'red' : (r.verdict === 'review' ? 'orange' : 'green')}
-          style={{ marginInlineEnd: 0, width: 76, textAlign: 'center', flexShrink: 0 }}
-        >
-          {r.verdict === 'confirmed' ? '确认' : (r.verdict === 'review' ? '需人工复核' : '控制完备')}
+        <Tag color={VERDICT_COLOR[r.verdict]} style={{ marginInlineEnd: 0, width: 76, textAlign: 'center', flexShrink: 0 }}>
+          {VERDICT_SHORT[r.verdict]}
         </Tag>
         {sev ? (
           <Tag color={SEVERITY_COLOR[sev] ?? 'default'} style={{ marginInlineEnd: 0, flexShrink: 0 }}>
             {severityLabel(r.severity)}
           </Tag>
-        ) : null}
-        {disposition != null && (
-          <Tag color={disposition.color} style={{ marginInlineEnd: 0, flexShrink: 0 }}>{disposition.label}</Tag>
-        )}
-        <Typography.Text code style={{ fontSize: 12 }}>{entryLabel(r)}</Typography.Text>
+        ) : <span style={{ width: 40, flexShrink: 0 }} />}
+        <Typography.Text code style={{ fontSize: 12, flexShrink: 0 }}>{entryLabel(r)}</Typography.Text>
         <Typography.Text type="secondary" style={{ fontSize: 11, flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-          {r.category ?? ''}{r.route ? ` · ${r.route}` : ''}
+          {reason}{r.route ? ` · ${r.route}` : ''}
         </Typography.Text>
+      </div>
+    );
+  };
+
+  /**
+   * 进行中区块（A1–A3）：进度 + 已审/总数 + 已用/预计剩余 + token + 目前三态计数 + 最近结论。
+   * 作业摘要的计数终态才汇总，这里全部由结果行派生，文案标「目前」。
+   */
+  const renderLiveSection = () => {
+    const tally = tallyPatrolRows(liveRows);
+    const timing = estimatePatrolTiming({
+      createdAt: job?.createdAt, now: Date.now(),
+      done: tally.total, total: job?.totalCount ?? null, percent: job?.progressPercent ?? null,
+    });
+    const elapsed = formatBatchDuration(timing.elapsedMs);
+    const remaining = formatBatchDuration(timing.remainingMs);
+    const tokenUsed = job?.tokenUsed ?? 0;
+    const feedRows = feedOpen ? liveRows : liveRows.slice(0, LIVE_FEED_SIZE);
+    return (
+      <div data-testid="patrol-live-section">
+        <Progress percent={job?.progressPercent ?? 0} status="active" size="small" />
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '2px 16px', fontSize: 12 }}>
+          <span data-testid="patrol-live-progress">
+            已审 <span style={{ fontWeight: 700 }}>{tally.total}</span> / {job?.totalCount ?? '—'} 个入口
+          </span>
+          {elapsed && <Typography.Text type="secondary">已用 {elapsed}</Typography.Text>}
+          {remaining && (
+            <Typography.Text type="secondary" data-testid="patrol-live-eta">
+              预计还需约 {remaining}
+              <Tooltip title="按目前已审入口的平均用时估算，仅供参考">
+                <Typography.Text type="secondary" style={{ fontSize: 11, marginLeft: 4 }}>（按目前速度）</Typography.Text>
+              </Tooltip>
+            </Typography.Text>
+          )}
+          {tokenUsed > 0 && (
+            <Typography.Text type="secondary">已用 token {tokenUsed.toLocaleString()}</Typography.Text>
+          )}
+        </div>
+        <div style={{ marginTop: 10, display: 'flex', gap: 6, flexWrap: 'wrap' }} data-testid="patrol-live-tally">
+          <Typography.Text type="secondary" style={{ fontSize: 12, lineHeight: '20px' }}>目前结论</Typography.Text>
+          <Tag color="red" style={{ marginInlineEnd: 0 }}>确认 {tally.confirmed}</Tag>
+          <Tag color="orange" style={{ marginInlineEnd: 0 }}>需人工复核 {tally.review}</Tag>
+          <Tag color="green" style={{ marginInlineEnd: 0 }}>控制完备 {tally.rejected}</Tag>
+          {tally.skipped > 0 && <Tag style={{ marginInlineEnd: 0 }}>跳过 {tally.skipped}</Tag>}
+          {tally.failed > 0 && <Tag color="default" style={{ marginInlineEnd: 0 }}>失败 {tally.failed}</Tag>}
+        </div>
+        {tally.failed > 0 && (
+          <Alert
+            type="warning"
+            showIcon
+            style={{ marginTop: 8 }}
+            message={`${tally.failed} 个入口审计失败（多为模型限流），结论缺口在批次结束后可单独重审`}
+          />
+        )}
+        {liveRows.length > 0 ? (
+          <div style={{ marginTop: 12 }}>
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>最近结论（新→旧）</Typography.Text>
+            <div style={{ marginTop: 6, display: 'flex', flexDirection: 'column', gap: 4 }} data-testid="patrol-live-feed">
+              {feedRows.map(renderLiveRow)}
+            </div>
+            {liveRows.length > LIVE_FEED_SIZE && (
+              <Button type="link" size="small" style={{ padding: 0 }} onClick={() => setFeedOpen((v) => !v)}>
+                {feedOpen ? '只看最近几条' : `查看全部 ${liveRows.length} 条`}
+              </Button>
+            )}
+          </div>
+        ) : (
+          <Typography.Text type="secondary" style={{ fontSize: 12, display: 'block', marginTop: 10 }}>
+            正在审第一批入口，结论出来后会列在这里。
+          </Typography.Text>
+        )}
       </div>
     );
   };
@@ -395,6 +606,41 @@ const PatrolSessionView: React.FC<Props> = ({ jobId, projectId, onViewCoverage, 
     );
   };
 
+  /** 取消巡检（A4）：不可续跑，先确认；请求发出后当前入口审完即停 */
+  const [cancelling, setCancelling] = useState(false);
+  // 请求发出到后端真正停下之间有空窗（当前入口审完才停）：记下「已请求取消」，按钮不再可点、状态旁给出提示
+  const [cancelAsked, setCancelAsked] = useState(false);
+  const cancelPending = running && (cancelAsked || job?.cancelRequested === true);
+  const handleCancel = () => {
+    const doneCount = tallyPatrolRows(liveRows).total;
+    Modal.confirm({
+      title: `取消入口巡检批次 #${jobId}？`,
+      content: `已审完的 ${doneCount} 个入口的结论会保留；其余入口本批次不再审计，取消后不能续跑。`,
+      okText: '取消巡检',
+      okButtonProps: { danger: true },
+      cancelText: '继续巡检',
+      onOk: async () => {
+        setCancelling(true);
+        try {
+          await cancelPatrolJob(jobId);
+          setCancelAsked(true);
+          antdMessage.success('已请求取消巡检，当前入口审完后停止');
+        } catch {
+          antdMessage.error('取消失败，请稍后重试');
+        } finally {
+          setCancelling(false);
+        }
+      },
+    });
+  };
+
+  /** 终态用时：创建→最后更新；缺字段或时间倒置时不显示 */
+  const finishedDuration = (() => {
+    if (!job?.createdAt || !job.updatedAt) return null;
+    const ms = Date.parse(job.updatedAt) - Date.parse(job.createdAt);
+    return Number.isFinite(ms) && ms >= 0 ? formatBatchDuration(ms) : null;
+  })();
+
   /** 结论区三态（加载中 / 失败 / 空）+ 分组列表——仅终态批次渲染结论 */
   const renderResultsSection = () => {
     if (running) return null;
@@ -431,8 +677,9 @@ const PatrolSessionView: React.FC<Props> = ({ jobId, projectId, onViewCoverage, 
         {renderRiskDistribution()}
         {renderCompareSection()}
         <div>
+        {/* F4：三态计数已在上方表格，这里不再重复 */}
         <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-          逐入口结论（确认 {finishedRows.filter((r) => r.verdict === 'confirmed').length} · 需人工复核 {finishedRows.filter((r) => r.verdict === 'review').length} · 控制完备 {finishedRows.filter((r) => r.verdict === 'rejected').length}）
+          逐入口结论（点击行展开理由与证据）
         </Typography.Text>
         <div style={{ marginTop: 6, display: 'flex', flexDirection: 'column', gap: 4 }}>
           {VERDICT_GROUPS.map((g) => {
@@ -511,9 +758,11 @@ const PatrolSessionView: React.FC<Props> = ({ jobId, projectId, onViewCoverage, 
         <Tag color={running ? 'processing' : (job?.status === 'success' ? 'success' : (job?.status === 'partial' || job?.status === 'paused' ? 'warning' : 'default'))}>
           {job?.status ? patrolJobStatusLabel(job.status) : '…'}
         </Tag>
+        {/* 已请求取消、后端还没停（当前入口在收尾）：与批量审计的「取消请求中」同一说法 */}
+        {cancelPending && <Tag color="warning" style={{ margin: 0 }} data-testid="patrol-cancel-pending">取消请求中</Tag>}
         {onViewCoverage && (
           <Button size="small" type="link" onClick={onViewCoverage} style={{ padding: 0 }}>
-            在漏洞审计页查看覆盖视图 <ArrowRightOutlined />
+            查看巡检结果 <ArrowRightOutlined />
           </Button>
         )}
         {/* 评审 P1-4b：查看类入口放在结果所在处（增量式，Composer 原入口暂保留） */}
@@ -523,30 +772,58 @@ const PatrolSessionView: React.FC<Props> = ({ jobId, projectId, onViewCoverage, 
         <Button size="small" type="link" onClick={() => setExecOpen(true)} style={{ padding: 0 }}>
           执行过程
         </Button>
+        {/* A4：运行中可取消（此前只有批量审计能取消）；取消不可续跑，保留确认 */}
+        {running && (
+          <Button
+            size="small"
+            danger
+            icon={<StopOutlined />}
+            loading={cancelling}
+            disabled={cancelPending}
+            onClick={handleCancel}
+            data-testid="patrol-cancel-button"
+          >
+            取消巡检
+          </Button>
+        )}
       </Space>
       <BatchReportModal projectId={String(projectId)} hideTrigger open={reportOpen} onClose={() => setReportOpen(false)} />
       <BlackboardModal projectId={String(projectId)} hideTrigger open={execOpen} onClose={() => setExecOpen(false)} />
 
       {job != null ? (
-        <>
-          <Progress
-            percent={job.progressPercent ?? 0}
-            status={running ? 'active' : (job.status === 'failed' ? 'exception' : 'normal')}
-            size="small"
-          />
-          <Descriptions size="small" bordered column={{ xs: 1, sm: 3, md: 6 }}>
-            <Descriptions.Item label="入口总数">{job.totalCount ?? 0}</Descriptions.Item>
-            <Descriptions.Item label={<span style={{ color: '#cf1322' }}>确认</span>}>
-              {job.confirmedCount ?? 0}
-            </Descriptions.Item>
-            <Descriptions.Item label={<span style={{ color: '#d46b08' }}>需人工复核</span>}>
-              {job.reviewCount ?? 0}
-            </Descriptions.Item>
-            <Descriptions.Item label="控制完备">{job.rejectedCount ?? 0}</Descriptions.Item>
-            <Descriptions.Item label="跳过">{job.skippedCount ?? 0}</Descriptions.Item>
-            <Descriptions.Item label="失败">{job.failedCount ?? 0}</Descriptions.Item>
-          </Descriptions>
-        </>
+        running ? (
+          renderLiveSection()
+        ) : (
+          <>
+            <Progress
+              percent={job.progressPercent ?? 0}
+              status={job.status === 'failed' ? 'exception' : 'normal'}
+              size="small"
+            />
+            {/* F3：终态显示用时与 token（此前只有批量审计会话有耗时） */}
+            {(finishedDuration || (job.tokenUsed ?? 0) > 0) && (
+              <Typography.Text type="secondary" style={{ fontSize: 12 }} data-testid="patrol-finished-timing">
+                {[
+                  finishedDuration ? `用时 ${finishedDuration}` : null,
+                  (job.tokenUsed ?? 0) > 0 ? `token ${(job.tokenUsed ?? 0).toLocaleString()}` : null,
+                  job.tokenBudget != null ? `（预算上限 ${job.tokenBudget.toLocaleString()}）` : null,
+                ].filter(Boolean).join(' · ')}
+              </Typography.Text>
+            )}
+            <Descriptions size="small" bordered column={{ xs: 1, sm: 3, md: 6 }} style={{ marginTop: 6 }}>
+              <Descriptions.Item label="入口总数">{job.totalCount ?? 0}</Descriptions.Item>
+              <Descriptions.Item label={<span style={{ color: '#cf1322' }}>确认</span>}>
+                {job.confirmedCount ?? 0}
+              </Descriptions.Item>
+              <Descriptions.Item label={<span style={{ color: '#d46b08' }}>需人工复核</span>}>
+                {job.reviewCount ?? 0}
+              </Descriptions.Item>
+              <Descriptions.Item label="控制完备">{job.rejectedCount ?? 0}</Descriptions.Item>
+              <Descriptions.Item label="跳过">{job.skippedCount ?? 0}</Descriptions.Item>
+              <Descriptions.Item label="失败">{job.failedCount ?? 0}</Descriptions.Item>
+            </Descriptions>
+          </>
+        )
       ) : (
         <div style={{ padding: '24px 0', textAlign: 'center' }}>
           <Spin size="small" />
