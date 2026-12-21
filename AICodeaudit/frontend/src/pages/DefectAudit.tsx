@@ -124,6 +124,9 @@ import {
   type AuditViewKey,
   type PanelKey,
 } from '../utils/defectAuditLanding';
+import {
+  AI_AUDIT_IN_FLIGHT_CODE, describeIncompleteBatch, isNamedAuditOutOfScope, namedAuditOutOfScopeText,
+} from '../utils/aiAuditSettleNotice';
 
 const { Title, Text } = Typography;
 
@@ -333,6 +336,8 @@ const DefectAudit: React.FC = () => {
   const [pathAuditRevision, setPathAuditRevision] = useState(0);
   const [lastPathSaved, setLastPathSaved] = useState<HitDefectsSavedPayload | null>(null);
   const auditingDefectIdRef = useRef<number | null>(null);
+  /** 本轮审计最近一次「跳过」事件的原因码：收尾提示据此区分互斥跳过与缺少调用链/代码帧。 */
+  const lastSkipCodeRef = useRef<string | null>(null);
   const loadedDefectQueryKeyRef = useRef<string>('');
   /** 渐进加载：首页渲染后剩余页后台补齐的进度（null=已全部加载）。 */
   const [defectsLoadProgress, setDefectsLoadProgress] = useState<{ loaded: number; total: number } | null>(null);
@@ -1233,6 +1238,7 @@ const DefectAudit: React.FC = () => {
       }
     },
     onSkippedEvent: ({ defectId, message, code }) => {
+      lastSkipCodeRef.current = code ?? null;
       if (defectId == null || auditingDefectIdRef.current === defectId) {
         setLastAuditIssue(code ? `已跳过：${message} (${code})` : `已跳过：${message}`);
       }
@@ -1247,7 +1253,18 @@ const DefectAudit: React.FC = () => {
         message.error('该漏洞 AI 审计失败，请查看 AI 面板详情后重试');
         setSyncingDefectId(null);
       } else if (payload?.skippedCount && payload.skippedCount > 0 && (payload.processed ?? 0) === 0) {
-        message.warning('该漏洞被跳过（可能缺少调用链/代码帧），未生成结论');
+        message.warning(lastSkipCodeRef.current === AI_AUDIT_IN_FLIGHT_CODE
+          ? '该漏洞正在被另一审计任务处理，本次已跳过，请等它结束后重试'
+          : '该漏洞被跳过（可能缺少调用链/代码帧），未生成结论');
+        setSyncingDefectId(null);
+      } else if (payload?.status === 'failed') {
+        // 目标本身审成功了，但批次没有完整收尾（如门禁未过）：结论照常同步，提示按真实终态给
+        message.warning(`该漏洞已审计，但本批未完成：${describeIncompleteBatch(payload)}`);
+      } else if (isNamedAuditOutOfScope(payload)) {
+        // 点名没进候选（如该行不属于项目当前引擎的最近一次成功扫描任务）：一条都没审。
+        // 不留下这句的话，抽屉会把上一次的问答当成这次的结果、标「已完成」
+        message.warning(namedAuditOutOfScopeText());
+        setLastAuditIssue(namedAuditOutOfScopeText());
         setSyncingDefectId(null);
       } else if ((payload?.processed ?? 0) > 0) {
         message.success('单漏洞 AI 审计完成，正在同步结果');

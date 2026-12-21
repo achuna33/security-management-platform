@@ -42,18 +42,24 @@ public class JobEntryPatrolProgressReporter implements EntryPatrolOrchestrator.P
 
     @Override
     public void onEntryDone(String logicalId, String verdict, String detail) {
-        if ("confirmed".equals(verdict)) {
-            confirmed.incrementAndGet();
-        } else if ("rejected".equals(verdict)) {
-            rejected.incrementAndGet();
-        } else if ("review".equals(verdict)) {
-            review.incrementAndGet();
-        } else if ("skipped".equals(verdict)) {
-            skipped.incrementAndGet();
-        } else {
-            failed.incrementAndGet();
-        }
+        count(verdict, 1);
         recordSession("[" + verdictZh(verdict) + "] " + logicalId
+                + (detail != null && !detail.isEmpty() ? " — " + detail : ""));
+    }
+
+    @Override
+    public void onEntryRedone(String logicalId, String supersededVerdict, String verdict, String detail) {
+        // 补跑成功：上一次记过的那一类撤回一条，再记这次的结论——任务行与摘要的失败数才会一致
+        count(supersededVerdict, -1);
+        count(verdict, 1);
+        recordSession("[" + verdictZh(verdict) + "] " + logicalId
+                + (detail != null && !detail.isEmpty() ? " — " + detail : ""));
+    }
+
+    @Override
+    public void onAuxiliaryUnitDone(String logicalId, String verdict, String detail) {
+        // 项目情报 / 业务流单元不是入口：会话里留一行，但不计入入口的五类计数
+        recordSession("[" + verdictZh(verdict) + "] " + auxiliaryName(logicalId)
                 + (detail != null && !detail.isEmpty() ? " — " + detail : ""));
     }
 
@@ -154,5 +160,41 @@ public class JobEntryPatrolProgressReporter implements EntryPatrolOrchestrator.P
             return "跳过";
         }
         return "失败";
+    }
+
+    /** 结论对应的计数器加一 / 减一；减到 0 为止（没记过的不减成负数）。 */
+    private void count(String verdict, int delta) {
+        AtomicInteger counter = counterOf(verdict);
+        if (delta > 0) {
+            counter.incrementAndGet();
+        } else {
+            counter.updateAndGet(current -> Math.max(0, current - 1));
+        }
+    }
+
+    private AtomicInteger counterOf(String verdict) {
+        if ("confirmed".equals(verdict)) {
+            return confirmed;
+        }
+        if ("rejected".equals(verdict)) {
+            return rejected;
+        }
+        if ("review".equals(verdict)) {
+            return review;
+        }
+        if ("skipped".equals(verdict)) {
+            return skipped;
+        }
+        return failed;
+    }
+
+    private static String auxiliaryName(String logicalId) {
+        if ("project-intel".equals(logicalId)) {
+            return "项目情报单元";
+        }
+        if (logicalId != null && logicalId.startsWith("flow:")) {
+            return "业务流单元";
+        }
+        return logicalId;
     }
 }

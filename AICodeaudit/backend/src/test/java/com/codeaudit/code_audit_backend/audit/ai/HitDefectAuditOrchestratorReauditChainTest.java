@@ -129,23 +129,118 @@ class HitDefectAuditOrchestratorReauditChainTest {
         assertFalse(orchestrator.tryAcquireDefectLock(101L), "活跃租约应拒绝第二个审计任务");
         assertTrue(orchestrator.tryAcquireDefectLock(102L), "不同缺陷不受影响");
 
-        @SuppressWarnings("unchecked")
-        ConcurrentHashMap<Long, Long> leases = (ConcurrentHashMap<Long, Long>)
-                ReflectionTestUtils.getField(orchestrator, "inFlightAuditDefects");
-        leases.put(101L, System.currentTimeMillis() - 1); // 模拟租约过期（持有方进程退出）
+        leases().get(101L).deadline = System.currentTimeMillis() - 1; // 模拟租约过期（持有方进程退出）
         assertTrue(orchestrator.tryAcquireDefectLock(101L), "过期租约应可被接管");
     }
 
     @Test
     void defectLockRefreshExtendsLeaseForLongBatches() {
         assertTrue(orchestrator.tryAcquireDefectLock(101L));
-        @SuppressWarnings("unchecked")
-        ConcurrentHashMap<Long, Long> leases = (ConcurrentHashMap<Long, Long>)
-                ReflectionTestUtils.getField(orchestrator, "inFlightAuditDefects");
         long nearExpiry = System.currentTimeMillis() + 1000L;
-        leases.put(101L, nearExpiry);
+        leases().get(101L).deadline = nearExpiry;
         orchestrator.refreshDefectLock(101L);
-        assertTrue(leases.get(101L) > nearExpiry, "派发续期应把租约推远");
+        assertTrue(leases().get(101L).deadline > nearExpiry, "派发续期应把租约推远");
+    }
+
+    @SuppressWarnings("unchecked")
+    private ConcurrentHashMap<Long, HitDefectAuditOrchestrator.DefectLease> leases() {
+        return (ConcurrentHashMap<Long, HitDefectAuditOrchestrator.DefectLease>)
+                ReflectionTestUtils.getField(orchestrator, "inFlightAuditDefects");
+    }
+
+    @Test
+    void defectLockIsReleasedWhenTheOwningBatchEnds() {
+        // 2026-12-17 现网：#162693 09:19:27 审完后立刻再点名，被「正在被另一审计任务处理」整条跳过——
+        // 此前常规批次不释放租约，要等 30 分钟 TTL
+        assertTrue(orchestrator.tryAcquireDefectLock(101L, "batch-A"));
+        orchestrator.releaseDefectLocks(Collections.singletonList(101L), "batch-A");
+        assertTrue(orchestrator.tryAcquireDefectLock(101L, "batch-B"), "批次结束后同缺陷应可立刻再次点名");
+    }
+
+    @Test
+    void releaseOnlyDropsTheLeaseTheBatchStillOwns() {
+        // A 的租约过期后被 B 接管：A 结束时不能把 B 的租约删掉，也不能把它推远
+        assertTrue(orchestrator.tryAcquireDefectLock(101L, "batch-A"));
+        leases().get(101L).deadline = System.currentTimeMillis() - 1;
+        assertTrue(orchestrator.tryAcquireDefectLock(101L, "batch-B"), "过期租约被接管");
+        long takenOver = leases().get(101L).deadline;
+
+        orchestrator.releaseDefectLocks(Collections.singletonList(101L), "batch-A");
+        orchestrator.refreshDefectLock(101L, "batch-A");
+
+        assertEquals("batch-B", leases().get(101L).owner);
+        assertEquals(takenOver, leases().get(101L).deadline, "原持有方既删不掉也推不远接手方的租约");
+        assertFalse(orchestrator.tryAcquireDefectLock(101L, "batch-C"), "接手方仍在审");
+        orchestrator.releaseDefectLocks(Collections.singletonList(101L), "batch-B");
+        assertTrue(orchestrator.tryAcquireDefectLock(101L, "batch-C"));
+    }
+
+    @Test
+    void sameOwnerReacquiresItsOwnLease() {
+        assertTrue(orchestrator.tryAcquireDefectLock(101L, "batch-A"));
+        assertTrue(orchestrator.tryAcquireDefectLock(101L, "batch-A"), "同一批次重复获取视为重入");
+        assertFalse(orchestrator.tryAcquireDefectLock(101L, "batch-B"));
+    }
+
+    @Test
+    void releaseWithoutOwnerLeavesLeasesAlone() {
+        assertTrue(orchestrator.tryAcquireDefectLock(101L));
+        orchestrator.releaseDefectLocks(Collections.singletonList(101L), null);
+        assertFalse(orchestrator.tryAcquireDefectLock(101L), "不带持有方的租约只能等 TTL 过期");
+    }
+
+    @Test
+    void leaseOfACandidateThatYieldsNoTargetIsReleasedRightAway() {
+        // 路径级点名没有命中任何路径：候选拿到了租约却没有落成目标，这把锁不该占到批次结束
+        when(vulnerabilityAuditPathService.materializePaths(any(VulnerabilityDTO.class), eq(false)))
+                .thenReturn(Collections.singletonList(path(9001L, null)));
+        Set<Long> skippedInFlight = new HashSet<Long>();
+
+        List<HitDefectAuditOrchestrator.AuditTarget> targets = orchestrator.buildAuditTargets(
+                Collections.singletonList(vuln(101L, null)), false, 9002L, null, skippedInFlight, false, "batch-A");
+
+        assertTrue(targets.isEmpty());
+        assertTrue(skippedInFlight.isEmpty());
+        assertTrue(orchestrator.tryAcquireDefectLock(101L, "batch-B"), "没落成目标的候选不该继续占着锁");
+    }
+
+    @Test
+    void leaseOfAnAuditedTargetIsHeldUntilTheBatchReleasesIt() {
+        when(vulnerabilityAuditPathService.materializePaths(any(VulnerabilityDTO.class), eq(false)))
+                .thenReturn(Collections.singletonList(path(9001L, null)));
+        Set<Long> skippedInFlight = new HashSet<Long>();
+
+        List<HitDefectAuditOrchestrator.AuditTarget> targets = orchestrator.buildAuditTargets(
+                Collections.singletonList(vuln(101L, null)), false, 9001L, null, skippedInFlight, false, "batch-A");
+
+        assertEquals(1, targets.size());
+        assertFalse(orchestrator.tryAcquireDefectLock(101L, "batch-B"), "批次还在跑，落成目标的缺陷仍受互斥");
+        orchestrator.releaseDefectLocks(HitDefectAuditOrchestrator.touchedDefectIds(targets), "batch-A");
+        assertTrue(orchestrator.tryAcquireDefectLock(101L, "batch-B"));
+    }
+
+    @Test
+    void emptyBatchResultReportsInFlightSkipsInsteadOfZeroZero() {
+        // 整批被互斥跳过：此前终态结果一律报 0/0，页面只能提示「未生成新的 AI 审计结果」
+        HitDefectAuditBatchResult skipped = HitDefectAuditOrchestrator.emptyBatchDoneResult("s1", 2).build();
+        assertEquals(2, skipped.getTotal());
+        assertEquals(0, skipped.getProcessed());
+        assertEquals(2, skipped.getSkippedCount());
+        assertEquals(0, skipped.getFailedCount());
+        assertEquals("done", skipped.getStatus(), "跳过不是失败：作业状态与总结卡仍按 done 处理");
+
+        HitDefectAuditBatchResult empty = HitDefectAuditOrchestrator.emptyBatchDoneResult("s1", 0).build();
+        assertEquals(0, empty.getTotal());
+        assertEquals(0, empty.getSkippedCount());
+    }
+
+    @Test
+    void planGateFailureMessageBlamesTargetFailuresOnlyWhenThereWereSome() {
+        List<String> missing = Collections.singletonList("vuln:162693");
+        assertTrue(HitDefectAuditOrchestrator.planGateFailureMessage(missing, 1).contains("由目标审计失败导致"));
+        // 2026-12-17 现网：三条审计的目标全部成功，缺的是计划里的孤儿单元——不能再归因到目标失败
+        assertTrue(HitDefectAuditOrchestrator.planGateFailureMessage(missing, 0).contains("本批没有目标审计失败"));
+        assertFalse(HitDefectAuditOrchestrator.planGateFailureMessage(missing, 0).contains("由目标审计失败导致"));
     }
 
     @Test

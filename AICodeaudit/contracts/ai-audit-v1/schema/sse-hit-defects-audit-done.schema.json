@@ -41,6 +41,10 @@
     "status": {
       "type": "string",
       "description": "批次终态(success/failed/cancelled 等)"
+    },
+    "reason": {
+      "type": "string",
+      "description": "批次未完成的原因(仅 status=failed 的非异常收尾携带,如 INV-1 门禁未过)。本帧发送后 SSE 即关闭,其后发出的 error 事件到不了已关闭的流,原因随本帧下发"
     }
   }
 }

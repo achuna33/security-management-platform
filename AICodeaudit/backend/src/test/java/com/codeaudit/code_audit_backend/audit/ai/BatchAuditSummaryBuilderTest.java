@@ -159,6 +159,19 @@ class BatchAuditSummaryBuilderTest {
                 BatchAuditSummaryBuilder.finishLine(result("failed", 21, 16, 0, 5, null)));
     }
 
+    /** 2026-12-21：未完成原因写进总结（status=failed 时），总结卡据此说明为什么没完成；其它终态没有这个字段。 */
+    @Test
+    void failedStatusCarriesTheIncompleteReason() {
+        String reason = "本批有 1 个必检项未完成审计（本批没有目标审计失败，它们是计划里尚未审计的单元，如 [vuln:162693]）；"
+                + "重新执行批量审计将自动补审未完成项并收口计划";
+        HitDefectAuditBatchResult failed = HitDefectAuditBatchResult.builder()
+                .sessionId("s1").total(1).processed(1).status("failed").reason(reason).build();
+
+        assertEquals(reason, build(failed, new BatchAuditSummaryBuilder.OutcomeTally()).summary.get("reason"));
+        assertNull(build(result("done", 1, 1, 0, 0, new ArrayList<Map<String, Object>>()),
+                new BatchAuditSummaryBuilder.OutcomeTally()).summary.get("reason"), "正常收尾没有这个字段");
+    }
+
     @Test
     void 分桶与报告同口径() {
         assertEquals("CONFIRMED", com.codeaudit.code_audit_backend.audit.ai.report.BatchAuditReportService

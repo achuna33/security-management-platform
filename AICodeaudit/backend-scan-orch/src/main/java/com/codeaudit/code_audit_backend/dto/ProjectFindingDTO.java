@@ -83,6 +83,11 @@ public class ProjectFindingDTO {
     private String inputSourceMark;
     /** AI 结论所基于的扫描任务：aiAuditResult JSON 里 pathResults[].auditTaskId 的最大值；解析不出为 null */
     private Long aiAuditedTaskId;
+    /**
+     * AI 结论是否可能过期（后端算好，前端不自己推断）：结论基于的任务早于最近一次报出的任务，且两个任务不是同一个代码包
+     * （artifactSha256 相同说明代码没变，不算过期；任一侧取不到包哈希时只按任务号判断）。任一侧任务号未知为 null。
+     */
+    private Boolean conclusionStale;
     /** 负责人用户名（按 assigneeUserId 批量解析；用户不存在或未指派为 null） */
     private String assigneeName;
     /** 同一台账下的快照行数（chainCount；无快照行为 null） */

@@ -235,8 +235,9 @@ const FindingDetailPanel: React.FC<FindingDetailPanelProps> = ({
         step,
         currentTaskId: taskId ?? null,
         ledgerAuditedTaskId: ledger.detail?.aiAuditedTaskId ?? null,
+        ledgerConclusionStale: ledger.detail?.conclusionStale ?? null,
       }),
-    [record, step, taskId, ledger.detail?.aiAuditedTaskId]
+    [record, step, taskId, ledger.detail?.aiAuditedTaskId, ledger.detail?.conclusionStale]
   );
 
   // 一致率：只有终局结论（存在漏洞 / 不是漏洞）才有可比的样本；按项目缓存，不逐条请求

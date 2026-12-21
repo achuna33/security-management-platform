@@ -4,12 +4,15 @@ import {
   ArrowRightOutlined, CaretDownOutlined, CaretRightOutlined, RadarChartOutlined, ReloadOutlined, StopOutlined,
 } from '@ant-design/icons';
 import { cancelPatrolJob, getPatrolJobResults, getPatrolJobStatus, getPatrolJobs } from './api';
-import { estimatePatrolTiming, humanizePatrolDetail, summarizePatrolDetail, tallyPatrolRows } from './patrolLiveProgress';
+import {
+  auxiliaryRowLabel, auxiliaryTallyFromSummary, describeAuxiliary, entryPathHints, estimatePatrolTiming,
+  humanizePatrolDetail, isAuxiliaryPatrolRow, patrolEntryKey, summarizePatrolDetail, tallyPatrolRows,
+} from './patrolLiveProgress';
 import { formatBatchDuration } from '../batchAudit/batchSummary';
 import { entryLabel } from './ControlArgumentCard';
 import { patrolJobStatusLabel } from './patrolJobStatus';
 import { normalizeSeverity, severityLabel } from '../../utils/severityDisplay';
-import { CATEGORY_ZH } from './types';
+import { CATEGORY_ZH, parsePatrolSummary } from './types';
 import type { PatrolJobBrief, PatrolResultsResponse, PatrolResultRow, PatrolVerdict } from './types';
 import BatchReportModal from '../BatchReportModal';
 import BlackboardModal from '../BlackboardModal';
@@ -74,12 +77,15 @@ const SEVERITY_COLOR: Record<string, string> = {
   CRITICAL: 'red', HIGH: 'red', MEDIUM: 'orange', LOW: 'blue',
 };
 
-// ── 批次对比（评审 P1-2）：两批结果按 logicalId 对齐的结论变迁 ──────────────
+// ── 批次对比（评审 P1-2）：两批结果按物理入口对齐的结论变迁 ──────────────────
 
 type VerdictToken = PatrolVerdict | 'absent';
 
 type PatrolDiffRow = {
+  /** 跨批次对齐用的键：文件 + 逻辑键（同名类在不同模块里是两个入口） */
+  key: string;
   logicalId: string;
+  filePath?: string | null;
   className?: string | null;
   methodName?: string | null;
   category?: string | null;
@@ -95,27 +101,35 @@ const DIFF_VERDICT_LABEL: Record<VerdictToken, string> = {
 const FINISHED_VERDICTS: PatrolVerdict[] = ['confirmed', 'review', 'rejected'];
 
 /**
- * 两批逐入口结论 diff（skipped/failed 不参与）：
+ * 两批逐入口结论 diff（skipped/failed 不参与；项目情报 / 业务流单元不是入口，也不参与）：
  * - 同结论只保留 确认→确认（存量未修复）与 需复核→复核（维持），控制完备→控制完备跳过；
  * - 上一批有风险的入口在本批消失（代码移除/入口变更）记 to=absent「入口移除」；
  * - 上一批控制完备的入口消失不报（无风险侧的噪音）。
- * 导出供单测（entryPatrol 纯函数测试惯例）。
+ * 按「文件 + 逻辑键」对齐：PHP 入口的逻辑键是「类名@方法名」，只按逻辑键会把 admin 与 api 模块里的
+ * 同名类当成同一个入口。导出供单测（entryPatrol 纯函数测试惯例）。
  */
 export function diffPatrolBatches(prevRows: PatrolResultRow[], currRows: PatrolResultRow[]): PatrolDiffRow[] {
-  const prevMap = new Map(prevRows.filter((r) => FINISHED_VERDICTS.includes(r.verdict)).map((r) => [r.logicalId, r] as const));
-  const currMap = new Map(currRows.filter((r) => FINISHED_VERDICTS.includes(r.verdict)).map((r) => [r.logicalId, r] as const));
+  const alignable = (r: PatrolResultRow): boolean => FINISHED_VERDICTS.includes(r.verdict) && !isAuxiliaryPatrolRow(r);
+  const prevMap = new Map(prevRows.filter(alignable).map((r) => [patrolEntryKey(r), r] as const));
+  const currMap = new Map(currRows.filter(alignable).map((r) => [patrolEntryKey(r), r] as const));
   const out: PatrolDiffRow[] = [];
-  for (const [id, c] of currMap) {
-    const p = prevMap.get(id);
+  for (const [key, c] of currMap) {
+    const p = prevMap.get(key);
     const from: VerdictToken = p ? p.verdict : 'absent';
     const to: VerdictToken = c.verdict;
     if (from === to && to !== 'confirmed' && to !== 'review') continue;
-    out.push({ logicalId: id, className: c.className, methodName: c.methodName, category: c.category, route: c.route, from, to });
+    out.push({
+      key, logicalId: c.logicalId, filePath: c.filePath, className: c.className, methodName: c.methodName,
+      category: c.category, route: c.route, from, to,
+    });
   }
-  for (const [id, p] of prevMap) {
-    if (currMap.has(id)) continue;
+  for (const [key, p] of prevMap) {
+    if (currMap.has(key)) continue;
     if (p.verdict === 'rejected') continue;
-    out.push({ logicalId: id, className: p.className, methodName: p.methodName, category: p.category, route: p.route, from: p.verdict, to: 'absent' });
+    out.push({
+      key, logicalId: p.logicalId, filePath: p.filePath, className: p.className, methodName: p.methodName,
+      category: p.category, route: p.route, from: p.verdict, to: 'absent',
+    });
   }
   return out;
 }
@@ -162,8 +176,8 @@ const PatrolSessionView: React.FC<Props> = ({ jobId, projectId, onViewCoverage, 
   /** 进行中的实时结果行（新→旧）：计数、最近结论、估时都从这里派生，不等终态汇总 */
   const [liveRows, setLiveRows] = useState<PatrolResultRow[]>([]);
   const [feedOpen, setFeedOpen] = useState(false);
-  /** 完成态逐行展开：理由、证据与修复建议 */
-  const [openRows, setOpenRows] = useState<Record<string, boolean>>({});
+  /** 完成态逐行展开（按行 id：同名入口各自展开）：理由、证据与修复建议 */
+  const [openRows, setOpenRows] = useState<Record<number, boolean>>({});
   const timerRef = useRef<number | null>(null);
   /** 已持有可信（终态）结果：终态确认时避免重复拉取 */
   const hasTrustedResultsRef = useRef(false);
@@ -281,10 +295,45 @@ const PatrolSessionView: React.FC<Props> = ({ jobId, projectId, onViewCoverage, 
   }, [compareOpen, compareState.status, projectId, jobId]);
 
   const running = job == null || RUNNING.includes(job.status ?? '');
-  const rows = results?.results ?? [];
+  const allRows = results?.results ?? [];
+  /** 入口清单以外的单元（项目情报 / 业务流）：单独列出，不混进入口的结论分组，也不进完成卡的五类计数 */
+  const auxRows = allRows.filter(isAuxiliaryPatrolRow);
+  const rows = allRows.filter((r) => !isAuxiliaryPatrolRow(r));
   const finishedRows = rows.filter((r) => r.verdict !== 'skipped' && r.verdict !== 'failed');
+  const finishedAuxRows = auxRows.filter((r) => r.verdict !== 'skipped' && r.verdict !== 'failed');
 
-  const toggleRow = (logicalId: string) => setOpenRows((prev) => ({ ...prev, [logicalId]: !prev[logicalId] }));
+  /**
+   * 完成卡的五类计数以结果行为准，每个入口只记一次：任务行上的计数按「完成事件」累加，改动前的批次会把
+   * 项目情报单元算进去、补跑成功的入口仍留着一次失败（作业 184：入口 140，卡片合计 143）。结果行没拿到
+   * （接口失败）或批次本来就没有结果行（旧版本批次）时退回任务行计数。
+   */
+  const finishedTally = tallyPatrolRows(rows);
+  const cardCounts = allRows.length > 0
+    // 入口总数仍取批次清单数：批次异常中止时没轮到的入口没有结果行，不能用行数代替
+    ? { ...finishedTally, total: job?.totalCount ?? finishedTally.total }
+    : {
+      total: job?.totalCount ?? 0,
+      confirmed: job?.confirmedCount ?? 0,
+      review: job?.reviewCount ?? 0,
+      rejected: job?.rejectedCount ?? 0,
+      skipped: job?.skippedCount ?? 0,
+      failed: job?.failedCount ?? 0,
+    };
+  const auxTally = tallyPatrolRows(auxRows).auxiliary;
+  const auxiliaryNote = describeAuxiliary(
+    auxTally.intel == null && auxTally.flowTotal === 0
+      ? auxiliaryTallyFromSummary(parsePatrolSummary(job?.resultSummary))
+      : auxTally,
+  );
+  /** 同名入口（类#方法相同、文件不同）在行里补上能区分的路径段 */
+  const pathHints = entryPathHints(finishedRows);
+  const labelCounts = new Map<string, number>();
+  for (const r of finishedRows) {
+    const label = entryLabel(r);
+    labelCounts.set(label, (labelCounts.get(label) ?? 0) + 1);
+  }
+
+  const toggleRow = (rowId: number) => setOpenRows((prev) => ({ ...prev, [rowId]: !prev[rowId] }));
 
   const renderRow = (r: PatrolResultRow) => {
     const sev = r.severity ? normalizeSeverity(r.severity) : '';
@@ -292,16 +341,19 @@ const PatrolSessionView: React.FC<Props> = ({ jobId, projectId, onViewCoverage, 
       ? DISPOSITION_META[(r.dispositionStatus ?? '').trim().toLowerCase()] : undefined;
     // 有理由、证据或修复建议才可展开（skipped/failed 行往往只有一句说明）
     const expandable = Boolean(r.detail) || (r.evidenceRefs?.length ?? 0) > 0 || Boolean(r.fixSuggestions);
-    const open = openRows[r.logicalId] ?? false;
+    const open = openRows[r.id] ?? false;
+    // 与同组另一行同名（admin 与 api 模块里的 Ajax@area）：补上短路径，不然两行看起来一模一样
+    const pathHint = (labelCounts.get(entryLabel(r)) ?? 0) > 1 ? (pathHints.get(r.id) ?? '') : '';
     return (
-      <div key={r.logicalId} style={{ fontSize: 12 }}>
+      <div key={r.id} style={{ fontSize: 12 }} data-testid="patrol-result-row">
         <div
           role={expandable ? 'button' : undefined}
           tabIndex={expandable ? 0 : undefined}
           aria-expanded={expandable ? open : undefined}
-          aria-label={`${VERDICT_SHORT[r.verdict]} ${entryLabel(r)}，${expandable ? (open ? '收起' : '展开') : ''}理由与证据`}
-          onClick={expandable ? () => toggleRow(r.logicalId) : undefined}
-          onKeyDown={expandable ? (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleRow(r.logicalId); } } : undefined}
+          aria-label={`${VERDICT_SHORT[r.verdict]} ${entryLabel(r)}${pathHint ? ` ${pathHint}` : ''}，${expandable ? (open ? '收起' : '展开') : ''}理由与证据`}
+          title={r.filePath ?? undefined}
+          onClick={expandable ? () => toggleRow(r.id) : undefined}
+          onKeyDown={expandable ? (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleRow(r.id); } } : undefined}
           style={{ display: 'flex', gap: 8, alignItems: 'center', cursor: expandable ? 'pointer' : 'default' }}
         >
           <Tag
@@ -319,6 +371,11 @@ const PatrolSessionView: React.FC<Props> = ({ jobId, projectId, onViewCoverage, 
             <Tag color={disposition.color} style={{ marginInlineEnd: 0, flexShrink: 0 }}>{disposition.label}</Tag>
           )}
           <Typography.Text code style={{ fontSize: 12 }}>{entryLabel(r)}</Typography.Text>
+          {pathHint && (
+            <Typography.Text type="secondary" style={{ fontSize: 11, flexShrink: 0 }} data-testid="patrol-result-row-path">
+              {pathHint}
+            </Typography.Text>
+          )}
           {/* 一句话理由（F1）：结论摘要排在路径前，没有摘要时退回类目 */}
           <Typography.Text type="secondary" style={{ fontSize: 11, flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
             {summarizePatrolDetail(r.detail, 70, r.category) || (r.category ? (CATEGORY_ZH[r.category] ?? r.category) : '')}
@@ -342,7 +399,7 @@ const PatrolSessionView: React.FC<Props> = ({ jobId, projectId, onViewCoverage, 
               <div>
                 <Typography.Text type="secondary" style={{ fontSize: 11, marginRight: 6 }}>证据</Typography.Text>
                 {r.evidenceRefs?.map((e, i) => (
-                  <div key={`${r.logicalId}-ev-${i}`} title={e.quote} style={{ fontSize: 11, color: '#595959' }}>
+                  <div key={`${r.id}-ev-${i}`} title={e.quote} style={{ fontSize: 11, color: '#595959' }}>
                     <Typography.Text code style={{ fontSize: 11 }}>{e.ref}</Typography.Text>
                     {e.note ? <Typography.Text type="secondary" style={{ fontSize: 11, marginLeft: 6 }}>{e.note}</Typography.Text> : null}
                   </div>
@@ -374,8 +431,9 @@ const PatrolSessionView: React.FC<Props> = ({ jobId, projectId, onViewCoverage, 
     const sev = risky && r.severity ? normalizeSeverity(r.severity) : '';
     const reason = summarizePatrolDetail(r.detail, 60, r.category)
       || (r.category ? (CATEGORY_ZH[r.category] ?? r.category) : '');
+    const auxiliary = isAuxiliaryPatrolRow(r);
     return (
-      <div key={r.logicalId} style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 12 }}>
+      <div key={r.id} style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 12 }}>
         <Tag color={VERDICT_COLOR[r.verdict]} style={{ marginInlineEnd: 0, width: 76, textAlign: 'center', flexShrink: 0 }}>
           {VERDICT_SHORT[r.verdict]}
         </Tag>
@@ -384,7 +442,9 @@ const PatrolSessionView: React.FC<Props> = ({ jobId, projectId, onViewCoverage, 
             {severityLabel(r.severity)}
           </Tag>
         ) : <span style={{ width: 40, flexShrink: 0 }} />}
-        <Typography.Text code style={{ fontSize: 12, flexShrink: 0 }}>{entryLabel(r)}</Typography.Text>
+        {auxiliary
+          ? <Typography.Text style={{ fontSize: 12, flexShrink: 0 }}>{auxiliaryRowLabel(r)}</Typography.Text>
+          : <Typography.Text code style={{ fontSize: 12, flexShrink: 0 }}>{entryLabel(r)}</Typography.Text>}
         <Typography.Text type="secondary" style={{ fontSize: 11, flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
           {reason}{r.route ? ` · ${r.route}` : ''}
         </Typography.Text>
@@ -398,6 +458,7 @@ const PatrolSessionView: React.FC<Props> = ({ jobId, projectId, onViewCoverage, 
    */
   const renderLiveSection = () => {
     const tally = tallyPatrolRows(liveRows);
+    const liveAuxiliaryNote = describeAuxiliary(tally.auxiliary);
     const timing = estimatePatrolTiming({
       createdAt: job?.createdAt, now: Date.now(),
       done: tally.total, total: job?.totalCount ?? null, percent: job?.progressPercent ?? null,
@@ -433,6 +494,11 @@ const PatrolSessionView: React.FC<Props> = ({ jobId, projectId, onViewCoverage, 
           <Tag color="green" style={{ marginInlineEnd: 0 }}>控制完备 {tally.rejected}</Tag>
           {tally.skipped > 0 && <Tag style={{ marginInlineEnd: 0 }}>跳过 {tally.skipped}</Tag>}
           {tally.failed > 0 && <Tag color="default" style={{ marginInlineEnd: 0 }}>失败 {tally.failed}</Tag>}
+          {liveAuxiliaryNote && (
+            <Typography.Text type="secondary" style={{ fontSize: 12, lineHeight: '20px' }} data-testid="patrol-live-auxiliary">
+              {liveAuxiliaryNote}
+            </Typography.Text>
+          )}
         </div>
         {tally.failed > 0 && (
           <Alert
@@ -577,7 +643,7 @@ const PatrolSessionView: React.FC<Props> = ({ jobId, projectId, onViewCoverage, 
                       {open && (
                         <div style={{ display: 'flex', flexDirection: 'column', gap: 4, padding: '4px 0 4px 16px' }}>
                           {b.list.map((d) => (
-                            <div key={d.logicalId} style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 12 }}>
+                            <div key={d.key} style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 12 }} title={d.filePath ?? undefined}>
                               <span style={{ width: 64, flexShrink: 0, fontSize: 11, color: '#8c8c8c', textAlign: 'right', whiteSpace: 'nowrap' }}>
                                 {d.from === 'absent' ? '新增' : `${DIFF_VERDICT_LABEL[d.from]} →`}
                               </span>
@@ -589,7 +655,7 @@ const PatrolSessionView: React.FC<Props> = ({ jobId, projectId, onViewCoverage, 
                               </Tag>
                               <Typography.Text code style={{ fontSize: 12 }}>{entryLabel(d)}</Typography.Text>
                               <Typography.Text type="secondary" style={{ fontSize: 11, flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                {d.category ?? ''}{d.route ? ` · ${d.route}` : ''}
+                                {d.filePath ?? ''}{d.category ? ` · ${d.category}` : ''}{d.route ? ` · ${d.route}` : ''}
                               </Typography.Text>
                             </div>
                           ))}
@@ -663,7 +729,7 @@ const PatrolSessionView: React.FC<Props> = ({ jobId, projectId, onViewCoverage, 
         </div>
       );
     }
-    if (finishedRows.length === 0) {
+    if (finishedRows.length === 0 && finishedAuxRows.length === 0) {
       return (
         <Alert
           type="info"
@@ -676,6 +742,32 @@ const PatrolSessionView: React.FC<Props> = ({ jobId, projectId, onViewCoverage, 
       <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
         {renderRiskDistribution()}
         {renderCompareSection()}
+        {/* 入口清单以外的单元：项目级情报 1 个 + 业务流若干。结论是真的（情报命中会直接建漏洞），但不是入口，
+            所以不进上面按入口的分组，也不进完成卡的五类计数 */}
+        {finishedAuxRows.length > 0 && (
+          <div data-testid="patrol-auxiliary-units">
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+              入口以外的单元（项目情报 / 业务流）
+            </Typography.Text>
+            <div style={{ marginTop: 6, display: 'flex', flexDirection: 'column', gap: 6 }}>
+              {finishedAuxRows.map((r) => (
+                <div key={r.id} style={{ display: 'flex', gap: 8, alignItems: 'flex-start', fontSize: 12 }}>
+                  <Tag color={VERDICT_COLOR[r.verdict]} style={{ marginInlineEnd: 0, width: 76, textAlign: 'center', flexShrink: 0 }}>
+                    {VERDICT_SHORT[r.verdict]}
+                  </Tag>
+                  <div style={{ minWidth: 0, flex: 1 }}>
+                    <Typography.Text strong style={{ fontSize: 12 }}>{auxiliaryRowLabel(r)}</Typography.Text>
+                    {r.detail && (
+                      <div style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word', color: '#595959' }}>
+                        {humanizePatrolDetail(r.detail)}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
         <div>
         {/* F4：三态计数已在上方表格，这里不再重复 */}
         <Typography.Text type="secondary" style={{ fontSize: 12 }}>
@@ -810,18 +902,24 @@ const PatrolSessionView: React.FC<Props> = ({ jobId, projectId, onViewCoverage, 
                 ].filter(Boolean).join(' · ')}
               </Typography.Text>
             )}
-            <Descriptions size="small" bordered column={{ xs: 1, sm: 3, md: 6 }} style={{ marginTop: 6 }}>
-              <Descriptions.Item label="入口总数">{job.totalCount ?? 0}</Descriptions.Item>
+            <Descriptions size="small" bordered column={{ xs: 1, sm: 3, md: 6 }} style={{ marginTop: 6 }} data-testid="patrol-finished-card">
+              <Descriptions.Item label="入口总数">{cardCounts.total}</Descriptions.Item>
               <Descriptions.Item label={<span style={{ color: '#cf1322' }}>确认</span>}>
-                {job.confirmedCount ?? 0}
+                {cardCounts.confirmed}
               </Descriptions.Item>
               <Descriptions.Item label={<span style={{ color: '#d46b08' }}>需人工复核</span>}>
-                {job.reviewCount ?? 0}
+                {cardCounts.review}
               </Descriptions.Item>
-              <Descriptions.Item label="控制完备">{job.rejectedCount ?? 0}</Descriptions.Item>
-              <Descriptions.Item label="跳过">{job.skippedCount ?? 0}</Descriptions.Item>
-              <Descriptions.Item label="失败">{job.failedCount ?? 0}</Descriptions.Item>
+              <Descriptions.Item label="控制完备">{cardCounts.rejected}</Descriptions.Item>
+              <Descriptions.Item label="跳过">{cardCounts.skipped}</Descriptions.Item>
+              <Descriptions.Item label="失败">{cardCounts.failed}</Descriptions.Item>
             </Descriptions>
+            {/* 五类只数入口：入口以外的单元在这里点名，用户不用自己把卡片加一遍去对总数 */}
+            {auxiliaryNote && (
+              <Typography.Text type="secondary" style={{ fontSize: 12 }} data-testid="patrol-auxiliary-note">
+                {auxiliaryNote}
+              </Typography.Text>
+            )}
           </>
         )
       ) : (

@@ -12,6 +12,7 @@ import AiAuditSummaryCard from '../../AiAuditSummaryCard';
 import {
   AI_DISCLAIMER,
   AI_PATH_DISPOSITION_LABELS,
+  describeJudgement,
   type AiCardModel,
   type CalibrationLine,
   type AiEvidenceRef,
@@ -181,6 +182,7 @@ const AiConclusionCard: React.FC<AiConclusionCardProps> = ({
     </Tooltip>
   );
 
+  // 没有单独的「判断」段时退而给传播路径、第一段证据——三段证据都在却说「未给出判断依据」会误导（#162692）
   const summaryLine =
     model.phase === 'unaudited'
       ? '未审计'
@@ -191,13 +193,16 @@ const AiConclusionCard: React.FC<AiConclusionCardProps> = ({
           : model.stale
             ? `此结论基于任务 #${model.stale.auditedTaskId} 的代码，该漏洞在任务 #${model.stale.currentTaskId} 再次报出`
             : (model.reason
+              ?? model.propagationPath
               ?? (model.ai === 'failed'
                 ? '审计失败，重审可解'
                 : model.ai === 'pending'
                   ? 'AI 结论无法解析'
                   : model.derived
                     ? '结论继承自同语义组代表路径，依据与证据见代表路径'
-                    : 'AI 未给出判断依据'));
+                    : model.evidence[0]?.text ?? 'AI 未给出判断依据'));
+  /** 「判断」段：有原文给原文；没有判断段时指向传播路径 / 证据，不写「未给出」 */
+  const judgement = describeJudgement(model);
 
   if (compact) {
     return (
@@ -345,6 +350,7 @@ const AiConclusionCard: React.FC<AiConclusionCardProps> = ({
             <AiConclusionTag verdict={model.ai} />
             <div style={{ color: tokens.color.text.secondary, whiteSpace: 'normal' }}>
               {model.reason
+                ?? model.propagationPath
                 ?? model.evidence[0]?.text
                 ?? (model.derived ? '结论继承自同语义组代表路径，依据与证据见代表路径全文' : 'AI 未给出判断依据')}
             </div>
@@ -437,10 +443,15 @@ const AiConclusionCard: React.FC<AiConclusionCardProps> = ({
 
           <div style={{ ...divider, marginTop: 8 }}>
             <Section label="判断">
-              {model.reason ? (
-                <div style={{ whiteSpace: 'pre-wrap' }}>{model.reason}</div>
+              {judgement.text ? (
+                <>
+                  {judgement.note && <Muted>{judgement.note}</Muted>}
+                  <div style={{ whiteSpace: 'pre-wrap' }}>{judgement.text}</div>
+                </>
               ) : model.derived ? (
                 <Muted>结论由代表路径{model.derived.fromPathId ? ` #${model.derived.fromPathId}` : ''} 派生回填，判断依据在代表路径上（本行未复制）</Muted>
+              ) : judgement.note ? (
+                <Muted>{judgement.note}</Muted>
               ) : (
                 <Muted>AI 未给出判断依据</Muted>
               )}

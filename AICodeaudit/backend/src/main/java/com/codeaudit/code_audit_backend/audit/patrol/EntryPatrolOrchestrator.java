@@ -288,8 +288,11 @@ public class EntryPatrolOrchestrator {
         private final AtomicBoolean quotaPause = new AtomicBoolean(false);
         /**
          * round2 修复（2026-11-17，miss-analysis 杠杆 7）：断点续跑——null/空=全量；
-         * 非空=跳过集合内的 logicalId（已有语义终态行 confirmed/rejected/review 的入口，
+         * 非空=跳过集合内的入口不审（已有语义终态行 confirmed/rejected 的入口，
          * failed/skipped 不入集合可重试）。批次中断后重发只补审未审入口。
+         * 字段名沿用，集合里是入口身份键（{@link PatrolEntryKey}：逻辑键 + 文件路径），
+         * {@link PatrolCoverage#select} 按同一身份键比对——PHP 的逻辑键只有「类名@方法」，
+         * 只按逻辑键会把另一个文件里的同名入口一起跳掉。
          */
         private final java.util.Set<String> skipLogicalIds;
     }
@@ -358,6 +361,24 @@ public class EntryPatrolOrchestrator {
 
         void onEntryDone(String logicalId, String verdict, String detail);
 
+        /**
+         * 失败补跑成功——同一入口的结论替换上一次的 failed。计数方必须同时撤回上一次的，否则任务行的
+         * 「失败」会比摘要多出补跑成功的条数（作业 184：摘要 failed=0，任务行 failedCount=2）。
+         * 默认仍按一次新的完成事件处理。
+         */
+        default void onEntryRedone(String logicalId, String supersededVerdict, String verdict, String detail) {
+            onEntryDone(logicalId, verdict, detail);
+        }
+
+        /**
+         * 入口清单以外的辅助单元（项目级情报、业务流）有了结论。它们不是入口，不能计入入口的五类计数——
+         * 否则五类之和比入口总数多出单元数（作业 184：140 个入口，五类之和 141）。
+         * 默认仍走 {@link #onEntryDone}。
+         */
+        default void onAuxiliaryUnitDone(String logicalId, String verdict, String detail) {
+            onEntryDone(logicalId, verdict, detail);
+        }
+
         void onProgress(int processed, int total);
 
         void onError(String message);
@@ -419,8 +440,11 @@ public class EntryPatrolOrchestrator {
         // TODO-212/PR-C/PR-D（TODO-215/216）：批次级辅助事实预计算（单次会话产出覆盖矩阵 +
         // 注解对照两张表，全批次共享；失败=空表——不注入，走现行为）
         BatchAuxFacts auxFacts = computeAuxFacts(projectId, config, entries);
-        java.util.Map<String, Integer> logicalMultiplicity = new java.util.HashMap<String, Integer>();
-        for (EntryRecord entry : entries) logicalMultiplicity.merge(entry.getLogicalId(), 1, Integer::sum);
+        // 同一入口（逻辑键 + 文件路径，PatrolEntryKey）在本批出现几次：只出现一次时，补跑成功后才清理它的首轮
+        // failed 旧行；同一文件下同逻辑键还有别的变体（路由不同）时不清，清了会连带删掉别的变体的失败行。
+        // 按文件区分后，PHP 里同名不同文件的两个入口（逻辑键只有「类名@方法」）各清各的。
+        java.util.Map<String, Integer> entryMultiplicity = new java.util.HashMap<String, Integer>();
+        for (EntryRecord entry : entries) entryMultiplicity.merge(PatrolEntryKey.of(entry), 1, Integer::sum);
         int concurrency = Math.max(1, Math.min(
                 options.getConcurrency() != null ? options.getConcurrency() : defaultConcurrency,
                 entries.size()));
@@ -433,7 +457,10 @@ public class EntryPatrolOrchestrator {
         AtomicInteger review = new AtomicInteger(0);
         AtomicInteger skipped = new AtomicInteger(0);
         AtomicInteger failed = new AtomicInteger(0);
-        // 已选入但本批未得到判定的入口（logicalId → 原因码）：摘要里从 selected 移入未纳入分组
+        // 入口清单以外的辅助单元（项目情报 / 业务流）的结论单独记账，不进入口的五类计数
+        AuxiliaryTally auxiliary = new AuxiliaryTally();
+        // 已选入但本批未得到判定的入口（入口身份键 PatrolEntryKey → 原因码）：摘要里从 selected 移入未纳入分组。
+        // 键带文件路径：PHP 的逻辑键只有「类名@方法」，同名的两个入口一个审了一个没审时只移出没审的那个
         java.util.concurrent.ConcurrentHashMap<String, String> notAudited =
                 new java.util.concurrent.ConcurrentHashMap<String, String>();
         // TODO-228 / W4-2：配额熔断——缓审入口数、暂停原因、供应商给出的重置时刻（未知为 null）
@@ -459,26 +486,17 @@ public class EntryPatrolOrchestrator {
             }
             tokensUsed.addAndGet(intelResult.tokens);
             persistResult(options.getJobId(), projectId, syntheticIntelEntry(), intelResult);
-            if ("confirmed".equals(intelResult.verdict)) {
-                confirmed.incrementAndGet();
-            } else if ("rejected".equals(intelResult.verdict)) {
-                rejected.incrementAndGet();
-            } else if ("review".equals(intelResult.verdict)) {
-                review.incrementAndGet();
-            } else if ("skipped".equals(intelResult.verdict)) {
-                skipped.incrementAndGet();
-            } else {
-                failed.incrementAndGet();
-            }
-            reporter.onEntryDone(INTEL_LOGICAL_ID, intelResult.verdict, "INTEL: " + intelResult.detail);
+            auxiliary.intelVerdict = intelResult.verdict;
+            reporter.onAuxiliaryUnitDone(INTEL_LOGICAL_ID, intelResult.verdict, "INTEL: " + intelResult.detail);
             reporter.onProgress(processed.incrementAndGet(), entries.size() + 1);
         }
 
         if (entries.isEmpty()) {
-            reporter.onComplete(withCoverage(summary(0, confirmed.get(), rejected.get(), review.get(),
-                    skipped.get(), failed.get(), "无满足优先级的入口（floor=" + floor + "）",
-                    tokensUsed.get(), options.getTokenBudget()), selection, notAudited, failed.get(),
-                    deferred.get(), pauseReason.get(), resumeAt.get()));
+            reporter.onComplete(withAuxiliary(withCoverage(JSONObject.parseObject(summary(0, confirmed.get(),
+                    rejected.get(), review.get(), skipped.get(), failed.get(),
+                    "无满足优先级的入口（floor=" + floor + "）", tokensUsed.get(), options.getTokenBudget())),
+                    selection, notAudited, failed.get(), deferred.get(), pauseReason.get(), resumeAt.get()),
+                    auxiliary));
             return;
         }
 
@@ -495,7 +513,7 @@ public class EntryPatrolOrchestrator {
                 futures.add(executor.submit(() -> {
                     if (options.getCancelFlag().get()) {
                         skipped.incrementAndGet();
-                        notAudited.put(entry.getLogicalId(), PatrolCoverage.REASON_CANCELLED);
+                        notAudited.put(PatrolEntryKey.of(entry), PatrolCoverage.REASON_CANCELLED);
                         int done = processed.incrementAndGet();
                         reporter.onEntryDone(entry.getLogicalId(), "skipped", "已取消");
                         reporter.onProgress(done, entries.size());
@@ -631,10 +649,10 @@ public class EntryPatrolOrchestrator {
                         }
                         // 补跑成功：落新行成功后顺手清掉首轮 failed 旧行（写端自清理）
                         if (persistResult(options.getJobId(), projectId, entry, result)
-                                && logicalMultiplicity.get(entry.getLogicalId()) == 1) {
+                                && entryMultiplicity.get(PatrolEntryKey.of(entry)) == 1) {
                             cleanupSupersededRows(options.getJobId(), entry);
                         }
-                        reporter.onEntryDone(result.logicalId, result.verdict, "补跑: " + result.detail);
+                        reporter.onEntryRedone(result.logicalId, "failed", result.verdict, "补跑: " + result.detail);
                     }));
                 }
                 int retryTimedOut = joinWithDeadline(retryFutures, batchDeadlineMs, options.getJobId());
@@ -671,25 +689,18 @@ public class EntryPatrolOrchestrator {
                                 : tokenBudgetExceeded(options.getTokenBudget(), tokensUsed.get())
                                         ? TOKEN_BUDGET_CIRCUIT_BREAK : "FLOW_DISPATCH_LIMIT";
                         flowDebts.add(reason + ":" + flow.logicalId);
-                        markSkipped(options, syntheticFlowEntry(flow), reason, skipped, processed,
-                                reporter, entries.size() + flows.size(), notAudited);
+                        markAuxiliarySkipped(options, syntheticFlowEntry(flow), reason, auxiliary, processed,
+                                reporter, entries.size() + flows.size());
                         continue;
                     }
                     dispatched++;
                     PatrolEntryResult result = patrolFlow(config, projectId, flow);
                     tokensUsed.addAndGet(result.tokens);
                     persistResult(options.getJobId(), projectId, syntheticFlowEntry(flow), result);
+                    // 业务流单元不是入口：结论单独记账
+                    auxiliary.countFlow(result.verdict);
                     int done = processed.incrementAndGet();
-                    if ("confirmed".equals(result.verdict)) {
-                        confirmed.incrementAndGet();
-                    } else if ("rejected".equals(result.verdict)) {
-                        rejected.incrementAndGet();
-                    } else if ("review".equals(result.verdict)) {
-                        review.incrementAndGet();
-                    } else {
-                        skipped.incrementAndGet();
-                    }
-                    reporter.onEntryDone(flow.logicalId, result.verdict, "FLOW: " + result.detail);
+                    reporter.onAuxiliaryUnitDone(flow.logicalId, result.verdict, "FLOW: " + result.detail);
                     reporter.onProgress(done, entries.size() + dispatched);
                 }
                 log.info("[EntryPatrol] FLOW 单元派发 {} / 提取 {} jobId={}",
@@ -710,8 +721,8 @@ public class EntryPatrolOrchestrator {
         JSONObject summaryView = JSONObject.parseObject(summary);
         summaryView.put("flowDebts", flowDebts);
         summaryView.put("flowSemanticCoverage", "NOT_MEASURED");
-        reporter.onComplete(withCoverage(summaryView, selection, notAudited, failed.get(),
-                deferred.get(), pauseReason.get(), resumeAt.get()).toJSONString());
+        reporter.onComplete(withAuxiliary(withCoverage(summaryView, selection, notAudited, failed.get(),
+                deferred.get(), pauseReason.get(), resumeAt.get()), auxiliary));
     }
 
     /**
@@ -788,14 +799,86 @@ public class EntryPatrolOrchestrator {
     private void markSkipped(EntryPatrolOptions options, EntryRecord entry, String reason,
                              AtomicInteger skipped, AtomicInteger processed,
                              ProgressReporter reporter, int total, java.util.Map<String, String> notAudited) {
-        // 已选入却未得到判定：按原因码进覆盖摘要的未纳入分组（业务流合成单元不在清单内，写入无副作用）
-        notAudited.put(entry.getLogicalId(), skipReasonCode(reason));
+        // 已选入却未得到判定：按原因码进覆盖摘要的未纳入分组（业务流合成单元不在清单内，写入无副作用）；
+        // 键是入口身份键（逻辑键 + 文件路径），和 PatrolCoverage#toJson 的查法一致
+        notAudited.put(PatrolEntryKey.of(entry), skipReasonCode(reason));
         PatrolEntryResult result = new PatrolEntryResult(entry.getLogicalId(), "skipped", reason, 0);
         persistResult(options.getJobId(), options.getProjectId(), entry, result);
         skipped.incrementAndGet();
         int done = processed.incrementAndGet();
         reporter.onEntryDone(entry.getLogicalId(), "skipped", reason);
         reporter.onProgress(done, total);
+    }
+
+    /**
+     * 业务流单元未派发（单批上限 / 取消 / token 预算）：落 skipped 结果行，结论记入辅助单元账——
+     * 与入口的 {@link #markSkipped} 分开，业务流不在入口清单里，不计入口的跳过数，也不进未纳入分组。
+     */
+    private void markAuxiliarySkipped(EntryPatrolOptions options, EntryRecord unit, String reason,
+                                      AuxiliaryTally auxiliary, AtomicInteger processed,
+                                      ProgressReporter reporter, int total) {
+        PatrolEntryResult result = new PatrolEntryResult(unit.getLogicalId(), "skipped", reason, 0);
+        persistResult(options.getJobId(), options.getProjectId(), unit, result);
+        auxiliary.countFlow(result.verdict);
+        int done = processed.incrementAndGet();
+        reporter.onAuxiliaryUnitDone(unit.getLogicalId(), "skipped", reason);
+        reporter.onProgress(done, total);
+    }
+
+    /**
+     * 摘要附上辅助单元的结论（{@code auxiliary.intel} 为情报单元的结论；{@code auxiliary.flows} 为业务流
+     * 各结论的条数）。两者都没跑过时不写这个键，摘要与改动前同形。
+     */
+    private static String withAuxiliary(JSONObject summaryView, AuxiliaryTally auxiliary) {
+        JSONObject auxiliaryJson = auxiliary.toJson();
+        if (auxiliaryJson != null) {
+            summaryView.put("auxiliary", auxiliaryJson);
+        }
+        return summaryView.toJSONString();
+    }
+
+    /**
+     * 入口清单以外辅助单元的结论账：项目级情报单元（至多 1 个）与业务流单元（0..N 个）。
+     * 摘要顶层的 confirmed / rejected / review / skipped / failed 只数入口，五类之和才等于入口总数。
+     */
+    static final class AuxiliaryTally {
+        private static final String[] FLOW_VERDICTS = {"confirmed", "rejected", "review", "skipped", "failed"};
+        private final int[] flows = new int[FLOW_VERDICTS.length];
+        private volatile String intelVerdict;
+
+        /** 业务流单元的结论计数（批次尾部串行派发，无需并发容器）。 */
+        void countFlow(String verdict) {
+            for (int i = 0; i < FLOW_VERDICTS.length; i++) {
+                if (FLOW_VERDICTS[i].equals(verdict)) {
+                    flows[i]++;
+                    return;
+                }
+            }
+            flows[FLOW_VERDICTS.length - 1]++;
+        }
+
+        /** 没有任何辅助单元跑过时返回 null。 */
+        JSONObject toJson() {
+            int flowTotal = 0;
+            for (int n : flows) {
+                flowTotal += n;
+            }
+            if (intelVerdict == null && flowTotal == 0) {
+                return null;
+            }
+            JSONObject json = new JSONObject();
+            if (intelVerdict != null) {
+                json.put("intel", intelVerdict);
+            }
+            if (flowTotal > 0) {
+                JSONObject flowJson = new JSONObject();
+                for (int i = 0; i < FLOW_VERDICTS.length; i++) {
+                    flowJson.put(FLOW_VERDICTS[i], flows[i]);
+                }
+                json.put("flows", flowJson);
+            }
+            return json;
+        }
     }
 
     /**
@@ -1450,13 +1533,15 @@ public class EntryPatrolOrchestrator {
      * 补跑成功后清理同批次同入口的首轮 failed 旧行（写端自清理）——
      * 仅在新结论行落库成功后调用（否则入口一行不剩，丢覆盖漏斗记录）；
      * 清理失败只告警不阻断，读端 findLatestRowsByJobId 去重兜底。
+     * 清理范围带文件路径：同批次里另一个文件的同名入口（PHP 的逻辑键只有「类名@方法」）的失败行不动。
      */
     private void cleanupSupersededRows(Long jobId, EntryRecord entry) {
         if (jobId == null) {
             return;
         }
         try {
-            int removed = patrolResultRepository.deleteSupersededFailedRows(jobId, entry.getLogicalId());
+            int removed = patrolResultRepository.deleteSupersededFailedRows(
+                    jobId, entry.getLogicalId(), entry.getFilePath());
             if (removed > 0) {
                 log.info("[EntryPatrol] 补跑成功清理首轮 failed 旧行 jobId={} entry={} removed={}",
                         jobId, entry.getLogicalId(), removed);

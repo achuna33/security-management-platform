@@ -99,7 +99,8 @@ class FindingLedgerFollowUpFactsTest {
                 vulnerabilityRepository,
                 new FindingQueryService(projectFindingRepository, findingCommentRepository,
                         findingActivityLogRepository, projectService, null),
-                new FindingRowEnhancer(vulnerabilityRepository, vulnerabilityService, userRepository),
+                new FindingRowEnhancer(vulnerabilityRepository, vulnerabilityService, userRepository,
+                        auditTaskRepository, projectConfigService),
                 projectService, projectConfigService, userRepository, new ObjectMapper(), followUpFacts);
         lenient().when(vulnerabilityRepository.findScreeningRowsByFindingIds(any()))
                 .thenReturn(Collections.<Object[]>emptyList());

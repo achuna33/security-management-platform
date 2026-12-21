@@ -244,7 +244,8 @@ public class EntryPatrolJobService {
 
     /**
      * 续跑已暂停的批次（TODO-228 / W4-2）：新建作业接续——原批次已有终态结论（confirmed / rejected）
-     * 的入口进 skipLogicalIds 不重审；缓审 / 失败 / 复核 / 跳过的入口重审。原批次记下续跑去向，
+     * 的入口进 skipLogicalIds 不重审（名字沿用，里面记的是入口身份键 {@link PatrolEntryKey}：逻辑键 + 文件路径，
+     * PHP 的逻辑键只有「类名@方法」，同名不同文件的入口各算各的）；缓审 / 失败 / 复核 / 跳过的入口重审。原批次记下续跑去向，
      * 同一暂停批次只允许续跑一次（自动续跑与手动续跑共用本入口，互斥）。
      */
     public PatrolJobStartResult resume(Long pausedJobId) {
@@ -258,10 +259,12 @@ public class EntryPatrolJobService {
             throw new IllegalStateException("JOB_ALREADY_RESUMED: " + opts.get("resumedToJobId"));
         }
         java.util.Set<String> terminal = new java.util.HashSet<String>();
+        // 续跑跳过集记的是入口身份键（逻辑键 + 文件路径，PatrolEntryKey）：PHP 的逻辑键只有「类名@方法」，
+        // 只按逻辑键会把另一个文件里的同名入口也当成「已终态」跳掉
         for (EntryPatrolResult row : resultRepository.findLatestRowsByJobId(pausedJobId)) {
             if (row != null && ("confirmed".equals(row.getVerdict()) || "rejected".equals(row.getVerdict()))
                     && row.getLogicalId() != null) {
-                terminal.add(row.getLogicalId());
+                terminal.add(PatrolEntryKey.of(row));
             }
         }
         PatrolJobStartResult resumed = createAndStart(paused.getProjectId(),
@@ -501,10 +504,11 @@ public class EntryPatrolJobService {
                     continue;
                 }
                 java.util.Set<String> terminal = new java.util.HashSet<String>();
+                // 已终态的入口按身份键记（逻辑键 + 文件路径）：同名不同文件的入口各算各的
                 for (EntryPatrolResult row : resultRepository.findLatestRowsByJobId(previous.getId())) {
                     if (row != null && row.getLogicalId() != null
                             && ("confirmed".equals(row.getVerdict()) || "rejected".equals(row.getVerdict()))) {
-                        terminal.add(row.getLogicalId());
+                        terminal.add(PatrolEntryKey.of(row));
                     }
                 }
                 java.util.Set<String> skip = PatrolSkipAudited.decide(recorded, current, terminal);
@@ -520,7 +524,10 @@ public class EntryPatrolJobService {
         return new IncrementalPlan(null, java.util.Collections.<String>emptySet(), 0);
     }
 
-    /** 作业的跳过集（optionsJson.skipLogicalIds）；未记录返回 null。 */
+    /**
+     * 作业的跳过集（optionsJson.skipLogicalIds；键名沿用，内容是入口身份键 {@link PatrolEntryKey}——逻辑键 + 文件路径）；
+     * 未记录返回 null。
+     */
     private static java.util.Set<String> skipLogicalIdsOf(EntryPatrolJob persisted) {
         if (persisted == null) {
             return null;
@@ -569,7 +576,8 @@ public class EntryPatrolJobService {
                 .tokenBudget(tokenBudget)
                 .cancelFlag(cancelFlag)
                 // 跳过集（optionsJson.skipLogicalIds）：续跑作业=原批次已有终态结论的入口
-                // （TODO-228 / W4-2）；增量作业=上一批次已终态且指纹未变的入口（TODO-229 / W5）
+                // （TODO-228 / W4-2）；增量作业=上一批次已终态且指纹未变的入口（TODO-229 / W5）；
+                // 里面记的是入口身份键（PatrolEntryKey：逻辑键 + 文件路径），PatrolCoverage#select 按同一身份键比对
                 .skipLogicalIds(skipLogicalIdsOf(persisted) != null
                         ? skipLogicalIdsOf(persisted) : java.util.Collections.<String>emptySet())
                 .build();
@@ -923,6 +931,8 @@ public class EntryPatrolJobService {
             m.put("tokenBudget", snapshotTokenBudget(job));
             m.put("tokenUsed", resultRepository.sumTokensByJobId(job.getId()));
             m.put("createdAt", job.getCreatedAt());
+            // 列表带最后更新时间：终态即结束时刻，算用时不必再取一次详情
+            m.put("updatedAt", job.getUpdatedAt());
             appendContractMetadata(m, job);
             out.add(m);
         }
@@ -974,7 +984,7 @@ public class EntryPatrolJobService {
             if (v2ResultViews == null) throw new IllegalStateException("V2_RESULT_PROJECTION_UNAVAILABLE");
             return v2ResultViews.legacyResults(jobId);
         }
-        List<EntryPatrolResult> rows = resultRepository.findLatestRowsByJobId(jobId);
+        List<EntryPatrolResult> rows = latestRowPerEntry(resultRepository.findByJobIdOrderByIdAsc(jobId));
         Map<String, Object> m = new HashMap<String, Object>();
         m.put("jobId", jobId);
         m.put("projectId", job.getProjectId());
@@ -993,7 +1003,11 @@ public class EntryPatrolJobService {
             EntryPatrolV2Coordinator.FrozenJob frozen = frozenContract(latest);
             if (frozen != null && !"LEGACY".equals(frozen.getMode())) return getJobResults(latest.getId());
         }
-        List<EntryPatrolResult> rows = resultRepository.findLatestJobResultsByProject(projectId);
+        // 批次取法与原查询一致（最近一个有结果行的批次）；行按物理入口去重，与 getJobResults 同一口径
+        Long latestJobId = resultRepository.findLatestJobIdWithResults(projectId);
+        List<EntryPatrolResult> rows = latestJobId == null
+                ? java.util.Collections.<EntryPatrolResult>emptyList()
+                : latestRowPerEntry(resultRepository.findByJobIdOrderByIdAsc(latestJobId));
         Map<String, Object> m = new HashMap<String, Object>();
         m.put("projectId", projectId);
         m.put("results", resultRows(rows));
@@ -1028,9 +1042,43 @@ public class EntryPatrolJobService {
                 return selected;
             }
         }
+        // PHP 的逻辑键是「类名@方法」，下面的前缀匹配永远对不上：先按「文件 + 方法名」精确找一行
+        EntryPatrolResult exact = resultRepository.findLatestByProjectFileAndMethod(
+                projectId, file.trim(), method.trim());
+        if (exact != null) {
+            return resultRow(exact);
+        }
         String prefix = file.trim() + "#" + method.trim() + "#";
         EntryPatrolResult row = resultRepository.findLatestByProjectAndPrefix(projectId, prefix);
         return row != null ? resultRow(row) : null;
+    }
+
+    /**
+     * 展示用去重：同一物理入口只留最新一行（首轮 failed 旧行 + 补跑后的结论行）。物理入口 = 逻辑键 +
+     * 文件 + 路由 + HTTP 方法 + 行号——不能只按逻辑键：PHP 入口的逻辑键是「类名@方法名」，不同模块里的
+     * 同名类共用一个键（作业 127：admin/controller/Useraddress.php 与 api/controller/Useraddress.php 都是
+     * UserAddress@Save），只按逻辑键去重会留下 1 条、藏掉另 1 条。入参顺序不限，输出按行号升序。
+     */
+    static List<EntryPatrolResult> latestRowPerEntry(List<EntryPatrolResult> rows) {
+        List<EntryPatrolResult> out = new java.util.ArrayList<EntryPatrolResult>();
+        if (rows == null || rows.isEmpty()) {
+            return out;
+        }
+        List<EntryPatrolResult> ordered = new java.util.ArrayList<EntryPatrolResult>(rows);
+        ordered.sort(java.util.Comparator.comparing(EntryPatrolResult::getId));
+        java.util.Map<String, EntryPatrolResult> latest = new java.util.HashMap<String, EntryPatrolResult>();
+        for (EntryPatrolResult row : ordered) {
+            latest.put(entryKey(row), row);
+        }
+        out.addAll(latest.values());
+        // 顶掉旧行的那一行排在旧行原来的位置之后：最后再按行号排一次，输出顺序才稳定
+        out.sort(java.util.Comparator.comparing(EntryPatrolResult::getId));
+        return out;
+    }
+
+    private static String entryKey(EntryPatrolResult row) {
+        return String.valueOf(row.getLogicalId()) + '\u0001' + row.getFilePath() + '\u0001' + row.getRoute()
+                + '\u0001' + row.getHttpMethod() + '\u0001' + row.getLineNumber();
     }
 
     /** 实体 → 响应行（JSON 列还原为结构）。 */

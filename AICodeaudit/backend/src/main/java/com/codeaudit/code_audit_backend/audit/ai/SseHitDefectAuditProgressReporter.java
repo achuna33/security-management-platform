@@ -245,6 +245,10 @@ public class SseHitDefectAuditProgressReporter implements HitDefectAuditProgress
         data.put("rateLimitRecovered", result.getRateLimitRecovered());
         data.put("streamErrorRecovered", result.getStreamErrorRecovered());
         data.put("status", result.getStatus());
+        // 未完成原因随终态一起下发：本方法随后即关流，调用方紧跟着发的 error 事件到不了页面
+        if (result.getReason() != null) {
+            data.put("reason", result.getReason());
+        }
         send("audit_done", data);
         try {
             emitter.complete();

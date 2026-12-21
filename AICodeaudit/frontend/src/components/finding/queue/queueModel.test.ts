@@ -3,6 +3,7 @@ import { getVulnerabilityTypeLabel } from '../../../utils/vulnerabilityTypeDispl
 import type { ProjectFindingRow } from '../../../types/finding';
 import {
   aiAuditTargets,
+  aiConclusionStale,
   batchGuard,
   batchStatusAllowed,
   buildCsv,
@@ -226,6 +227,24 @@ describe('queueModel › 筛选', () => {
     expect(matchesFilters(staleRow, { ...noFilters(), projectIds: [4] })).toBe(false);
     // 计数：两个小标签各计 1
     expect(countActiveFilters({ ...noFilters(), stale: true, overdue: true })).toBe(2);
+  });
+
+  it('结论可能过期：后端下发 conclusionStale 时以后端为准（同一个代码包不算过期），没下发时按任务号比', () => {
+    // 任务号上看是过期（10 < 12）
+    expect(aiConclusionStale({ aiAuditedTaskId: 10, lastSeenTaskId: 12 })).toBe(true);
+    expect(aiConclusionStale({ aiAuditedTaskId: 10, lastSeenTaskId: 12, conclusionStale: null })).toBe(true);
+    expect(aiConclusionStale({ aiAuditedTaskId: 10, lastSeenTaskId: 12, conclusionStale: undefined })).toBe(true);
+    // 后端说两个任务是同一个代码包：不过期；说换了代码包：过期
+    expect(aiConclusionStale({ aiAuditedTaskId: 10, lastSeenTaskId: 12, conclusionStale: false })).toBe(false);
+    expect(aiConclusionStale({ aiAuditedTaskId: 10, lastSeenTaskId: 12, conclusionStale: true })).toBe(true);
+    // 任一侧任务号未知：不判
+    expect(aiConclusionStale({ lastSeenTaskId: 12 })).toBe(false);
+    expect(aiConclusionStale({ aiAuditedTaskId: 12 })).toBe(false);
+    // 「仅看结论可能过期」跟着后端的判定走
+    const sameArtifact = makeRow(4, { aiAuditedTaskId: 10, lastSeenTaskId: 12, conclusionStale: false });
+    const changedArtifact = makeRow(5, { aiAuditedTaskId: 10, lastSeenTaskId: 12, conclusionStale: true });
+    expect(matchesFilters(sameArtifact, { ...noFilters(), stale: true })).toBe(false);
+    expect(matchesFilters(changedArtifact, { ...noFilters(), stale: true })).toBe(true);
   });
 });
 

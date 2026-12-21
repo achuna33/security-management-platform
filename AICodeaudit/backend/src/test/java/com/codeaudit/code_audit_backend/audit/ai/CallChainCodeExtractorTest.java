@@ -486,6 +486,167 @@ class CallChainCodeExtractorTest {
         }
     }
 
+    // ── 整改待办第 14 条（2026-12-21）：位置型逻辑键「路径[#方法]#行号」与帧取码的定位兜底 ──
+    // 现网：规则命中行的调用图节点没有 file / language（文件路径写在 className 里），帧取码落到 Java 类模型必然取空——
+    // 5,805 次已完成的审计里至少 908 次上下文代码为 0 字符；.env 能进脚本分支但不在脚本扩展名名单里，同样取空。
+
+    private static void assertLocation(String[] location, String file, String line) {
+        assertNotNull(location);
+        assertEquals(file, location[0]);
+        assertEquals(line, location[1]);
+    }
+
+    @Test
+    void splitLocationSignature_recognizesPathLineFormsOnly() {
+        // 规则命中行落库的两种形状
+        assertLocation(CallChainCodeExtractor.splitLocationSignature("config/buildadmin.php##45"),
+                "config/buildadmin.php", "45");
+        assertLocation(CallChainCodeExtractor.splitLocationSignature("app/admin/library/crud/AIChat.php##118"),
+                "app/admin/library/crud/AIChat.php", "118");
+        // 约定形态：文件#方法#起始行；没有行号的只给文件
+        assertLocation(CallChainCodeExtractor.splitLocationSignature("src/app/Main.java#run#12"),
+                "src/app/Main.java", "12");
+        assertLocation(CallChainCodeExtractor.splitLocationSignature("mapper/UserMapper.xml#selectUser"),
+                "mapper/UserMapper.xml", null);
+        // Java 签名、不带扩展名的伪键、带语言前缀的键都不认
+        assertNull(CallChainCodeExtractor.splitLocationSignature(
+                "com.example.vuln.service.FileReadService.readFile(Ljava/lang/String;)Ljava/lang/String;"));
+        assertNull(CallChainCodeExtractor.splitLocationSignature("project#mapper"));
+        assertNull(CallChainCodeExtractor.splitLocationSignature("php:vul/sqli/sqli.php#file-scope"));
+        assertNull(CallChainCodeExtractor.splitLocationSignature(" "));
+    }
+
+    @Test
+    void parseCallChainNodes_keepsLocationSignatureNodesUnchanged() {
+        // 节点的 file / line 参与「路径键」（VulnerabilityAuditPathService#buildPathKey → pathKeyHash）：
+        // 取码时要的文件 / 行号只在 resolveChainFrames 里推导，不回写节点，否则存量路径行会对不上
+        String graph = "{"
+                + "\"relationship\":\"x\","
+                + "\"x\":{\"properties\":{"
+                + "\"logicalId\":\"config/buildadmin.php##45\",\"name\":\"\","
+                + "\"className\":\"config/buildadmin.php\",\"line\":\"45\",\"id\":\"config/buildadmin.php##45\"}}}";
+        CallChainNode node = extractor.parseCallChainNodes(graph).get(0);
+        assertNull(node.getFile());
+        assertEquals("45", node.getLine());
+        assertEquals("config/buildadmin.php", node.getClassName());
+    }
+
+    private static void writeZip(Path artifact, String entryName, String content) throws Exception {
+        writeZip(artifact, entryName, content.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static void writeZip(Path artifact, String entryName, byte[] content) throws Exception {
+        try (ZipOutputStream output = new ZipOutputStream(Files.newOutputStream(artifact))) {
+            output.putNextEntry(new ZipEntry(entryName));
+            output.write(content);
+            output.closeEntry();
+        }
+    }
+
+    private static VulnerabilityDTO locationVulnerability(long id, String graph, String file) {
+        VulnerabilityDTO vulnerability = new VulnerabilityDTO();
+        vulnerability.setId(id);
+        vulnerability.setType("HARDCODED_CREDENTIALS");
+        vulnerability.setCallGraph(graph);
+        vulnerability.setFile(file);
+        return vulnerability;
+    }
+
+    private CallChainFrame firstFrame(Path artifact, VulnerabilityDTO vulnerability) throws Exception {
+        try (ProjectArchiveSession session = ProjectArchiveSession.open(
+                tempDir.toString(), artifact.getFileName().toString(), null)) {
+            CallChainAuditContext context = extractor.buildContext(vulnerability, session);
+            assertNotNull(context);
+            assertEquals(1, context.getChainFrames().size());
+            return context.getChainFrames().get(0);
+        }
+    }
+
+    @Test
+    void buildContext_locationSignatureWithoutFilePropertyLoadsPhpFile() throws Exception {
+        // #162692（config/buildadmin.php:45）：节点没有 file / language，此前帧代码恒空
+        Path artifact = tempDir.resolve("cfg.zip");
+        writeZip(artifact, "config/buildadmin.php",
+                "<?php\nreturn [\n    'token' => [\n        'key' => 'FIXTURE_SECRET_KEY_32_BYTES_LONG!!',\n    ],\n];\n");
+        String graph = "{"
+                + "\"relationship\":\"x\","
+                + "\"x\":{\"properties\":{"
+                + "\"logicalId\":\"config/buildadmin.php##45\",\"line\":\"45\",\"name\":\"\","
+                + "\"className\":\"config/buildadmin.php\",\"id\":\"config/buildadmin.php##45\"}}}";
+        CallChainFrame frame = firstFrame(artifact, locationVulnerability(162692L, graph, "config/buildadmin.php"));
+        assertEquals(CallChainFrame.CodeSource.PROJECT, frame.getCodeSource());
+        // 代码取到了；帧上的 file 仍是节点原值（空），路径键不受影响
+        assertNull(frame.getFile());
+        assertTrue(frame.getMethodBlock().contains("FIXTURE_SECRET_KEY"));
+    }
+
+    @Test
+    void buildContext_envFileFallsBackToLocationWindow() throws Exception {
+        // .env 的逻辑键能进脚本分支，但 .env 不在脚本扩展名名单里 → 各分支都取不到 → 按文件位置兜底
+        Path artifact = tempDir.resolve("env.zip");
+        writeZip(artifact, ".env", "APP_DEBUG=true\nDB_PASSWORD=fixture-password\n");
+        String graph = "{"
+                + "\"relationship\":\"x\","
+                + "\"x\":{\"properties\":{"
+                + "\"logicalId\":\"php:.env#file-scope\",\"name\":\"file-scope\","
+                + "\"className\":\".env\",\"language\":\"php\",\"id\":\"php:.env#file-scope\"}}}";
+        CallChainFrame frame = firstFrame(artifact, locationVulnerability(162700L, graph, ".env"));
+        assertEquals(CallChainFrame.CodeSource.PROJECT, frame.getCodeSource());
+        assertTrue(frame.getMethodBlock().contains("APP_DEBUG=true"));
+    }
+
+    @Test
+    void buildContext_xmlMapperWithoutLineReadsFromStart() throws Exception {
+        Path artifact = tempDir.resolve("mapper.zip");
+        writeZip(artifact, "mapper/UserMapper.xml",
+                "<?xml version=\"1.0\"?>\n<mapper>\n  <select id=\"selectUser\">SELECT * FROM user</select>\n</mapper>\n");
+        String graph = "{"
+                + "\"relationship\":\"x\","
+                + "\"x\":{\"properties\":{"
+                + "\"logicalId\":\"mapper/UserMapper.xml#selectUser\","
+                + "\"className\":\"mapper/UserMapper.xml\",\"id\":\"mapper/UserMapper.xml#selectUser\"}}}";
+        CallChainFrame frame = firstFrame(artifact, locationVulnerability(162701L, graph, "mapper/UserMapper.xml"));
+        assertEquals(CallChainFrame.CodeSource.PROJECT, frame.getCodeSource());
+        assertTrue(frame.getMethodBlock().contains("selectUser"));
+    }
+
+    @Test
+    void buildContext_locationFallbackSkipsBinaryAndMissingFiles() throws Exception {
+        Path artifact = tempDir.resolve("bin.zip");
+        writeZip(artifact, "lib/Foo.class", new byte[] {(byte) 0xCA, (byte) 0xFE, (byte) 0xBA, (byte) 0xBE, 0, 1, 2});
+        String binary = "{"
+                + "\"relationship\":\"x\","
+                + "\"x\":{\"properties\":{"
+                + "\"logicalId\":\"lib/Foo.class##10\",\"className\":\"lib/Foo.class\",\"line\":\"10\","
+                + "\"id\":\"lib/Foo.class##10\"}}}";
+        CallChainFrame skipped = firstFrame(artifact, locationVulnerability(162702L, binary, "lib/Foo.class"));
+        assertEquals(CallChainFrame.CodeSource.MISSING, skipped.getCodeSource());
+
+        String absent = "{"
+                + "\"relationship\":\"x\","
+                + "\"x\":{\"properties\":{"
+                + "\"logicalId\":\"config/missing.php##1\",\"className\":\"config/missing.php\","
+                + "\"id\":\"config/missing.php##1\"}}}";
+        CallChainFrame missing = firstFrame(artifact, locationVulnerability(162703L, absent, "config/missing.php"));
+        assertEquals(CallChainFrame.CodeSource.MISSING, missing.getCodeSource());
+    }
+
+    @Test
+    void buildContext_fileHintWithLineAnchorStillLoadsScript() throws Exception {
+        // 文件提示带行号锚：此前 endsWith(".php") 判不上，落到 Java 类模型取空
+        Path artifact = tempDir.resolve("anchor.zip");
+        writeZip(artifact, "vul/sqli/sqli.php", "<?php\n$id = $_GET['id'];\nmysqli_query($link, 'SELECT ' . $id);\n");
+        String graph = "{"
+                + "\"relationship\":\"x\","
+                + "\"x\":{\"properties\":{"
+                + "\"logicalId\":\"vul/sqli/sqli.php##2\",\"name\":\"\","
+                + "\"file\":\"vul/sqli/sqli.php##2\",\"className\":\"vul/sqli/sqli.php\",\"line\":\"2\","
+                + "\"id\":\"vul/sqli/sqli.php##2\"}}}";
+        CallChainFrame frame = firstFrame(artifact, locationVulnerability(162704L, graph, "vul/sqli/sqli.php"));
+        assertEquals(CallChainFrame.CodeSource.PROJECT, frame.getCodeSource());
+        assertTrue(frame.getMethodBlock().contains("mysqli_query"));
+    }
+
     private static CallChainFrame frame(int index, String sig, String className, String methodName,
                                         CallChainFrame.FrameRole role) {
         return CallChainFrame.builder()

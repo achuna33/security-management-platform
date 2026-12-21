@@ -291,7 +291,7 @@ cat >"$STAGING/INSTALL.md" <<EOF
 
 本包包含：
 
-- **AI 代码审计平台**（AICodeaudit）
+- **随影·代码审计系统**（AICodeaudit）
 - **漏洞运营子系统**（code-audit-report-system）
 - MySQL 8、Neo4j（Compose 自动拉起）
 

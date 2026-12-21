@@ -42,7 +42,7 @@ public class SystemSettingServiceImpl implements SystemSettingService {
         DEFAULT_SETTINGS.put("system.sessionTimeout", createDefaultConfig("30", "会话超时时间(分钟)", "system"));
         DEFAULT_SETTINGS.put("system.logLevel", createDefaultConfig("INFO", "系统日志级别", "system"));
         DEFAULT_SETTINGS.put("ui.defaultSkin", createDefaultConfig("default-light", "系统默认界面皮肤", "ui"));
-        DEFAULT_SETTINGS.put("ui.systemTitle", createDefaultConfig("代码审计系统", "系统标题", "ui"));
+        DEFAULT_SETTINGS.put("ui.systemTitle", createDefaultConfig("随影·代码审计系统", "系统标题", "ui"));
         DEFAULT_SETTINGS.put("ui.systemIcon", createDefaultConfig("/system-icon.png", "系统图标 URL", "ui"));
 
         // 安全配置

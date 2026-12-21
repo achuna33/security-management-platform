@@ -9,6 +9,7 @@ import {
   calibrationLine,
   chainEvidenceRefs,
   describeEvidenceLocate,
+  describeJudgement,
   describePathSplit,
   evidenceFileToClassName,
   reviewActionOf,
@@ -214,6 +215,22 @@ describe('AI 结论卡的 9 种状态', () => {
     expect(build(light, { currentTaskId: 500, ledgerAuditedTaskId: 488 }).stale).toEqual({ auditedTaskId: 488, currentTaskId: 500 });
   });
 
+  it('结论可能过期：后端算了 conclusionStale 时以后端为准（同一个代码包不算过期），旧后端没下发时才按任务号比', () => {
+    const aggregated = {
+      status: 'open',
+      proofStatus: 'PROVEN',
+      aiAuditResult: JSON.stringify({ pathResults: [pathResult(1, '存在漏洞')] }),
+    };
+    // 任务号上看是过期（488 < 500），但后端说两个任务是同一个代码包：不标
+    expect(build(aggregated, { currentTaskId: 500, ledgerConclusionStale: false }).stale).toBeNull();
+    // 后端说换了代码包：标
+    expect(build(aggregated, { currentTaskId: 500, ledgerConclusionStale: true }).stale).toEqual({ auditedTaskId: 488, currentTaskId: 500 });
+    // 旧后端不下发（null）：按任务号比
+    expect(build(aggregated, { currentTaskId: 500, ledgerConclusionStale: null }).stale).toEqual({ auditedTaskId: 488, currentTaskId: 500 });
+    // 没有可比的当前任务：不标
+    expect(build(aggregated, { ledgerConclusionStale: true }).stale).toBeNull();
+  });
+
   it('只有结论短字段、没有审计全文时如实标记', () => {
     const model = build({ status: 'open', aiAuditConclusion: '存在漏洞' });
     expect(model.fullTextMissing).toBe(true);
@@ -296,5 +313,56 @@ describe('一致率一行（calibrationLine）', () => {
     expect(codeAsLabel?.text).toContain('SQL注入漏洞（不分结论方向）');
     const empty = { ...calibration, overall: { samples: 0, agree: 0, rate: null }, byVerdict: {}, byType: [] };
     expect(calibrationLine(empty, { vulnType: 'SQL_INJECTION', ai: 'vulnerable' })).toBeNull();
+  });
+});
+
+/**
+ * 「判断」段缺席（2026-12-17 现网项目 64 的 #162692）：回答里没有 reason / 原因字段，但污点源证据、
+ * Sink 可达证据、净化分析三段都在，页面却写「AI 未给出判断依据」。
+ */
+describe('describeJudgement：没有「判断」段时不说「未给出」', () => {
+  const buildadmin = () => build({
+    status: 'open',
+    proofStatus: 'PROVEN',
+    aiAuditResult: JSON.stringify({
+      is_vulnerable: '存在漏洞！',
+      taint_source_ok: '未知',
+      taint_source_evidence: '本类型按秘密存在性三问判定，第1问 secret_realness=成立：config/buildadmin.php:45',
+      reaches_sink_ok: '未知',
+      reaches_sink_evidence: '第2问 credential_usage=成立：该 key 被用作认证凭证体系的加密密钥',
+      no_effective_sanitizer_ok: '未知',
+      sanitizer_evidence: '第3问 exposure_context=成立：值随公开开源仓库发布',
+      propagation_path: "config/buildadmin.php:45('token.key') → app/common/library/Token.php:103 Config::get('buildadmin.token.key')",
+      fix_suggestions: '移除仓库内出厂默认密钥',
+    }),
+  });
+
+  it('回答里有传播路径：「判断」列传播路径，并说明没有单独的判断段', () => {
+    const view = describeJudgement(buildadmin());
+    expect(view.text).toContain("config/buildadmin.php:45('token.key') → app/common/library/Token.php:103");
+    expect(view.note).toBe('回答里没有单独的「判断」段，这里列出模型给出的传播路径；依据见下方证据');
+    expect(view.empty).toBe(false);
+  });
+
+  it('只有证据：「判断」指向证据段，点名证据类型', () => {
+    const model = build({
+      status: 'open',
+      aiAuditResult: JSON.stringify({
+        is_vulnerable: '存在漏洞',
+        taint_source_evidence: '源在请求参数', reaches_sink_evidence: '汇在 SQL 拼接', sanitizer_evidence: '无净化',
+      }),
+    });
+    expect(model.propagationPath).toBeNull();
+    const view = describeJudgement(model);
+    expect(view.text).toBeNull();
+    expect(view.note).toBe('回答里没有单独的「判断」段，依据写在下方证据里（污点源证据 / Sink 可达证据 / 净化分析）');
+    expect(view.empty).toBe(false);
+  });
+
+  it('有判断原文时原样给，不加说明；什么都没有才算空', () => {
+    const withReason = build({ status: 'open', aiAuditResult: JSON.stringify({ is_vulnerable: '存在漏洞', reason: '文件名未校验' }) });
+    expect(describeJudgement(withReason)).toEqual({ text: '文件名未校验', note: null, empty: false });
+    expect(describeJudgement(build({ status: 'open', aiAuditResult: JSON.stringify({ is_vulnerable: '存在漏洞' }) })))
+      .toEqual({ text: null, note: null, empty: true });
   });
 });

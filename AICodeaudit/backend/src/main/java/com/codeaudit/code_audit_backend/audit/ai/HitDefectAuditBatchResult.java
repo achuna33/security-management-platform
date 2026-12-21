@@ -31,4 +31,9 @@ public class HitDefectAuditBatchResult {
     private long budgetUsedTokens;
     private List<Map<String, Object>> defects;
     private String status;
+    /**
+     * 批次以 failed 收尾的原因（INV-1 门禁未过等非异常收尾）；其它终态为 null。
+     * 随终态事件一起下发：SSE 上报器发完 audit_done 就关流，随后的 error 事件到不了页面。
+     */
+    private String reason;
 }

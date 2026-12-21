@@ -1,4 +1,4 @@
-# AI 代码审计系统（核心栈；Dify 已拆除，LLM 走自建 Agent）
+# 随影·代码审计系统（核心栈；Dify 已拆除，LLM 走自建 Agent）
 #
 # 剖面（由 ./install.sh / ./start.sh 拼装，勿手拼漏文件）：
 #   core        本文件

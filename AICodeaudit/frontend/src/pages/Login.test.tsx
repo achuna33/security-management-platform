@@ -8,7 +8,7 @@ import { redirectToLoginOnUnauthorized } from '../utils/authRedirect';
 vi.mock('../hooks/useThemeTokens', () => ({ useThemeTokens: () => ({ color: { primary: '#1677ff' } }) }));
 vi.mock('../contexts/UiBrandingContext', () => ({
   useUiBranding: () => ({
-    systemTitle: '代码审计系统',
+    systemTitle: '随影·代码审计系统',
     systemIconUrl: 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7',
   }),
 }));

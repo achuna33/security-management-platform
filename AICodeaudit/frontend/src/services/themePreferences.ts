@@ -16,7 +16,7 @@ export type UiConfig = {
   systemIconUrl: string;
 };
 
-export const DEFAULT_SYSTEM_TITLE = '代码审计系统';
+export const DEFAULT_SYSTEM_TITLE = '随影·代码审计系统';
 export const DEFAULT_SYSTEM_ICON = '/system-icon.png';
 
 export async function fetchUiConfig(): Promise<UiConfig> {

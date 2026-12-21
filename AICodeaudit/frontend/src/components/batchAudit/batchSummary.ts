@@ -74,6 +74,8 @@ export interface BatchSummary {
   schema: string;
   /** 2026-12 暂停续跑：paused=token 预算熔断挂起（可续跑），未审目标不进复核台账 */
   status: 'done' | 'cancelled' | 'failed' | 'paused';
+  /** 批次未完成的原因（仅 status=failed 时后端给出，如门禁未过）；改动前的消息没有这个字段 */
+  reason?: string | null;
   finishedAt?: number;
   durationMs?: number | null;
   model?: { llmModelAudit?: string | null; llmModelAuditProvider?: string | null } | null;

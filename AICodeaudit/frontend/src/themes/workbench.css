@@ -104,32 +104,51 @@ button:focus-visible, a:focus-visible { outline: 2px solid color-mix(in srgb, va
 .workbench-settings-layout { display: flex; align-items: flex-start; gap: 24px; }
 .workbench-settings-nav { width: 224px; flex-shrink: 0; }
 .workbench-settings-content { flex: 1; min-width: 0; }
-.workbench-login { display: grid; grid-template-columns: 1fr 1fr; min-height: 100vh; background: var(--color-bg-surface); }
-.workbench-login__theme { position: fixed; right: 24px; top: 20px; z-index: 2; }
-.workbench-login__story { position: relative; display: flex; flex-direction: column; justify-content: space-between; padding: 48px 10%; overflow: hidden; background: #122449; color: #fff; }
-.workbench-login__story::before { content: ''; width: 560px; height: 560px; border: 1px solid rgba(147, 185, 255, .12); border-radius: 50%; position: absolute; right: -300px; bottom: -140px; box-shadow: 0 0 0 80px rgba(147, 185, 255, .03), 0 0 0 160px rgba(147, 185, 255, .02); pointer-events: none; }
-.workbench-login__brand { display: flex; align-items: center; gap: 12px; font-size: 19px; position: relative; }
-.workbench-login__intro { padding-block: 70px; position: relative; }
-.workbench-login__intro .workbench-eyebrow { color: #8eafff; margin-bottom: 24px; }
-.workbench-login h1 { font-size: clamp(32px, 3.1vw, 52px); line-height: 1.5; font-weight: 600; letter-spacing: -1px; margin: 0 0 22px; }
-.workbench-login__intro p { font-size: 15px; line-height: 1.9; color: #a8b8d8; }
-.workbench-login__flow { display: flex; align-items: center; gap: 16px; margin-top: 48px; }
-.workbench-login__flow > div { flex: 1; }
-.workbench-login__flow strong, .workbench-login__flow small { display: block; }
-.workbench-login__flow strong { font-size: 13px; font-weight: 500; margin-top: 14px; }
-.workbench-login__flow small { font-size: 11px; color: #93a7ca; margin-top: 5px; }
-.workbench-login__step-icon { display: grid; place-items: center; width: 42px; height: 42px; background: #203961; border: 1px solid #365078; border-radius: 11px; color: #9dbdff; font-size: 20px; }
-.workbench-login__arrow { color: #5a739c; }
-.workbench-login__footnote { color: #91a5c9; font-size: 10px; letter-spacing: 1.5px; }
-.workbench-login__form-area { display: flex; align-items: center; justify-content: center; padding: 80px 40px; }
-.workbench-login__form { width: 100%; max-width: 360px; }
-.workbench-login__form h2 { color: var(--color-text-primary); font-size: 30px; font-weight: 600; margin: 0 0 10px; }
-.workbench-login__form > p { color: var(--color-text-secondary); font-size: 14px; margin: 0 0 34px; }
-.workbench-login__form .ant-input-affix-wrapper { height: 46px; }
-.workbench-login__form .ant-input-prefix { margin-right: 10px; color: var(--color-text-tertiary); }
-.workbench-login__form .ant-btn-primary { margin-top: 8px; height: 46px; }
-.workbench-login__help { display: block; text-align: center; margin-top: 24px; font-size: 12px; }
-.workbench-login__mobile-logo { display: none; }
+/* ── 登录页：单一居中卡片。内容层保持不透明；颜色、圆角全部取当前皮肤令牌 ── */
+.workbench-login {
+  /* 主按钮填充色：白字对比度须 ≥ 4.5:1。深色皮肤的品牌色直接当填充只有 3.85:1，按规则掺黑 12%；
+     悬停、按下一律在填充色上掺黑——项目默认的悬停色在深色、柔和皮肤里是变亮，白字会跌破 4.5:1 */
+  --login-fill: var(--color-primary);
+  --login-fill-hover: color-mix(in srgb, var(--login-fill), black 12%);
+  --login-fill-active: color-mix(in srgb, var(--login-fill), black 22%);
+  --login-focus-ring: color-mix(in srgb, var(--color-primary) 26%, transparent);
+  display: grid; place-items: center; box-sizing: border-box; min-height: 100vh; min-height: 100dvh; padding: 24px; background: var(--color-bg-page);
+}
+[data-skin='default-dark'] .workbench-login { --login-fill: color-mix(in srgb, var(--color-primary), black 12%); }
+/* 页面底纹：项目的签名元素「示波器网格」（纹理定义见 global.css 的 .scope-grid），卡片所在的中部渐隐 */
+.workbench-login__grid { position: fixed; inset: 0; z-index: 0; pointer-events: none; -webkit-mask-image: radial-gradient(ellipse 62% 58% at 50% 50%, transparent 0%, transparent 55%, #000 100%); mask-image: radial-gradient(ellipse 62% 58% at 50% 50%, transparent 0%, transparent 55%, #000 100%); }
+.workbench-login__theme { position: fixed; right: 16px; top: 16px; z-index: 2; }
+/* 纯图标按钮：点击区域补到 44×44 */
+.workbench-login__theme .ant-btn { width: 44px; height: 44px; }
+.workbench-login__card { position: relative; z-index: 1; width: 100%; max-width: 400px; box-sizing: border-box; padding: 40px 36px; background: var(--color-bg-surface); border: 1px solid var(--color-border-subtle); border-radius: var(--radius-lg); box-shadow: var(--effect-shadow-md); }
+.workbench-login__icon { display: block; width: 64px; height: 64px; object-fit: contain; border-radius: 16px; box-shadow: var(--effect-shadow-sm); }
+.workbench-login__title { margin: 20px 0 0; font-size: 28px; line-height: 1.22; font-weight: 600; color: var(--color-text-primary); text-wrap: balance; }
+.workbench-login__subtitle { margin: 6px 0 0; font-size: 15px; line-height: 22px; color: var(--color-text-secondary); }
+.workbench-login__form { margin-top: 32px; }
+.workbench-login__form .ant-form-item { margin-bottom: 16px; }
+.workbench-login__form .ant-form-item .ant-form-item-label > label { height: auto; padding-bottom: 6px; font-size: 13px; line-height: 18px; font-weight: 500; color: var(--color-text-primary); }
+.workbench-login__form .ant-alert { margin-bottom: 16px; }
+/* 字段：密码框带后缀，antd 给它套 .ant-input-affix-wrapper 外壳；用户名框无前后缀，是裸 .ant-input。两者都带变体类 ant-input-outlined，用它一次选中。
+   下面几条的优先级要刚好压过 antd 的基础/悬停/聚焦规则（0,1,0、0,2,0），又低于其出错规则（0,3,0 起）：写高了，校验出错时的红框会被盖掉 */
+.workbench-login__form .ant-input-outlined { height: 44px; padding-inline: 14px; border-color: var(--color-border-default); border-radius: var(--radius-md); background: var(--color-bg-surface); }
+.workbench-login__form .ant-input-affix-wrapper > .ant-input,
+.workbench-login__form .ant-input.ant-input-outlined { font-size: 15px; }
+/* 占位符用次级文字色：HIG 的三级色在浅色下不足 4.5:1，而这里占位符承担提示作用 */
+.workbench-login__form .ant-input::placeholder { color: var(--color-text-secondary); }
+.workbench-login__form .ant-input-affix-wrapper .ant-input-password-icon { color: var(--color-text-secondary); }
+.workbench-login__form .ant-input-outlined:hover { border-color: color-mix(in srgb, var(--color-primary) 35%, var(--color-border-default)); }
+.workbench-login__form .ant-input-outlined:focus, .workbench-login__form .ant-input-outlined:focus-within { border-color: var(--color-primary); box-shadow: 0 0 0 3px var(--login-focus-ring); }
+/* 出错态聚焦：边框保持错误色（出错配色仍由 antd 的出错规则负责），聚焦环换成同色系的 3px——antd 默认的错误聚焦环不透明度只有 6%，字段出错后几乎看不出焦点 */
+.workbench-login .workbench-login__form .ant-input-outlined.ant-input-status-error:focus, .workbench-login .workbench-login__form .ant-input-outlined.ant-input-status-error:focus-within { border-color: var(--color-status-error); box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-status-error) 26%, transparent); }
+/* 主按钮：胶囊形、实心填充，不上浮、不带光晕（覆盖 global.css 的悬浮微动效），按压轻微缩小 */
+.workbench-login__submit.ant-btn { height: 44px; margin-top: 8px; border-radius: 999px; font-size: 15px; font-weight: 600; }
+.workbench-login .workbench-login__submit.ant-btn-variant-solid.ant-btn-color-primary { box-shadow: none; }
+.workbench-login .workbench-login__submit.ant-btn-variant-solid.ant-btn-color-primary:not(:disabled):not(.ant-btn-disabled) { background: var(--color-primary); background: var(--login-fill); color: #fff; }
+.workbench-login .workbench-login__submit.ant-btn-variant-solid.ant-btn-color-primary:not(:disabled):not(.ant-btn-disabled):hover { background: var(--login-fill-hover); box-shadow: none; transform: none; }
+.workbench-login .workbench-login__submit.ant-btn-variant-solid.ant-btn-color-primary:not(:disabled):not(.ant-btn-disabled):active { background: var(--login-fill-active); box-shadow: none; transform: scale(.97); }
+.workbench-login .workbench-login__submit.ant-btn:focus-visible { outline: 2px solid var(--color-primary); outline-offset: 2px; }
+/* 不用 antd 的 secondary 排印：它取三级文字色（浅色下 3.64:1），这句是要用户读的信息 */
+.workbench-login__help { display: block; margin: 24px 0 0; text-align: center; font-size: 13px; line-height: 18px; color: var(--color-text-secondary); }
 
 @media (min-width: 1700px) { .audit-app-content { padding-inline: 52px; } }
 @media (max-width: 1199px) {
@@ -167,8 +186,8 @@ button:focus-visible, a:focus-visible { outline: 2px solid color-mix(in srgb, va
   .workbench-risk-overview button { flex: 1 0 25%; }
   .workbench-settings-nav { display: none; }
   .workbench-settings-mobile-nav { display: block; margin-bottom: 18px; }
-  .workbench-login { grid-template-columns: 1fr; }
-  .workbench-login__story { display: none; }
-  .workbench-login__form-area { padding: 70px 28px; }
-  .workbench-login__mobile-logo { display: block; margin-bottom: 30px; }
+  .workbench-login { padding: 16px; }
+  .workbench-login__card { padding: 32px 20px; }
+  .workbench-login__icon { width: 56px; height: 56px; border-radius: 14px; }
+  .workbench-login__title { font-size: 24px; }
 }

@@ -89,9 +89,10 @@ const PatrolReportSection: React.FC<{ projectId: number | string }> = ({ project
           ))}
         />
       )}
+      {/* 行键用行 id：逻辑键相同的两个入口（不同模块里的同名类）各是一行 */}
       <Table<PatrolResultRow>
         size="small"
-        rowKey="logicalId"
+        rowKey="id"
         dataSource={rows}
         pagination={false}
         columns={[

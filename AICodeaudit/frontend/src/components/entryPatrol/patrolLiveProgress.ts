@@ -6,22 +6,65 @@
  * 与终态摘要分开呈现（界面标注「目前」），避免「跑了三分之一屏幕还全是 0」。
  */
 import { formatBatchDuration } from '../batchAudit/batchSummary';
-import { CATEGORY_ZH, type PatrolJobBrief, type PatrolResultRow } from './types';
+import {
+  CATEGORY_ZH, type PatrolJobBrief, type PatrolJobSummary, type PatrolResultRow, type PatrolVerdict,
+} from './types';
 
 export type PatrolLiveTally = {
-  /** 已落库的结果行数（= 已审入口数） */
+  /** 已审的入口数（不含项目情报 / 业务流单元——它们不在入口清单里） */
   total: number;
   confirmed: number;
   review: number;
   rejected: number;
   skipped: number;
   failed: number;
+  /** 入口清单以外辅助单元的结论 */
+  auxiliary: PatrolAuxiliaryTally;
 };
 
-/** 按结论分桶统计结果行；未知结论只计入 total，不进任何桶。 */
+export type PatrolAuxiliaryTally = {
+  /** 项目情报单元（已知漏洞指纹定位，至多 1 个）的结论；没跑过为 null */
+  intel: PatrolVerdict | null;
+  /** 业务流单元各结论的条数 */
+  flows: Record<PatrolVerdict, number>;
+  flowTotal: number;
+};
+
+const VERDICT_SHORT: Record<PatrolVerdict, string> = {
+  confirmed: '确认', review: '需人工复核', rejected: '控制完备', failed: '失败', skipped: '跳过',
+};
+
+/**
+ * 入口清单以外的辅助单元：项目级「已知漏洞指纹定位」（1 个）与业务流单元（0..N 个）。
+ * 后端落行时 framework 分别是 intel / flow；旧批次没有 framework 时按逻辑键兜底。
+ * 它们的结论不能混进入口的五类计数——否则五类之和比入口总数多（作业 184：140 个入口，合计 141）。
+ */
+export const isAuxiliaryPatrolRow = (r: Pick<PatrolResultRow, 'framework' | 'logicalId'>): boolean =>
+  r.framework === 'intel' || r.framework === 'flow'
+  || r.logicalId === 'project-intel' || (r.logicalId ?? '').startsWith('flow:');
+
+const emptyAuxiliary = (): PatrolAuxiliaryTally => ({
+  intel: null,
+  flows: { confirmed: 0, review: 0, rejected: 0, skipped: 0, failed: 0 },
+  flowTotal: 0,
+});
+
+/** 按结论分桶统计结果行（只数入口）；辅助单元单独记账；未知结论只计入 total，不进任何桶。 */
 export const tallyPatrolRows = (rows: PatrolResultRow[]): PatrolLiveTally => {
-  const tally: PatrolLiveTally = { total: rows.length, confirmed: 0, review: 0, rejected: 0, skipped: 0, failed: 0 };
+  const tally: PatrolLiveTally = {
+    total: 0, confirmed: 0, review: 0, rejected: 0, skipped: 0, failed: 0, auxiliary: emptyAuxiliary(),
+  };
   for (const r of rows) {
+    if (isAuxiliaryPatrolRow(r)) {
+      if (r.framework === 'intel' || r.logicalId === 'project-intel') {
+        tally.auxiliary.intel = r.verdict;
+      } else {
+        tally.auxiliary.flowTotal += 1;
+        tally.auxiliary.flows[r.verdict] += 1;
+      }
+      continue;
+    }
+    tally.total += 1;
     if (r.verdict === 'confirmed') tally.confirmed += 1;
     else if (r.verdict === 'review') tally.review += 1;
     else if (r.verdict === 'rejected') tally.rejected += 1;
@@ -29,6 +72,85 @@ export const tallyPatrolRows = (rows: PatrolResultRow[]): PatrolLiveTally => {
     else if (r.verdict === 'failed') tally.failed += 1;
   }
   return tally;
+};
+
+/** 辅助单元在界面上的名字：情报单元是项目级的；业务流带资源名（后端把资源名写在 className 的括号里）。 */
+export const auxiliaryRowLabel = (r: Pick<PatrolResultRow, 'framework' | 'logicalId' | 'className' | 'route'>): string => {
+  if (r.framework === 'intel' || r.logicalId === 'project-intel') return '项目情报单元（已知漏洞指纹定位）';
+  const resource = (r.className ?? '').match(/^\(flow:(.*)\)$/)?.[1] ?? (r.route ? r.route.replace(/^\//, '') : '');
+  return resource ? `业务流 ${resource}` : '业务流单元';
+};
+
+/** 完成卡下方的一行说明：入口以外还有哪些单元、结论是什么；没有辅助单元返回 null。 */
+export const describeAuxiliary = (aux: PatrolAuxiliaryTally): string | null => {
+  const parts: string[] = [];
+  if (aux.intel) parts.push(`项目情报单元：${VERDICT_SHORT[aux.intel]}`);
+  if (aux.flowTotal > 0) {
+    const flows = (Object.keys(aux.flows) as PatrolVerdict[])
+      .filter((v) => aux.flows[v] > 0)
+      .map((v) => `${VERDICT_SHORT[v]} ${aux.flows[v]}`);
+    parts.push(`业务流单元 ${aux.flowTotal} 个（${flows.join(' · ')}）`);
+  }
+  return parts.length > 0 ? `入口以外：${parts.join('；')}` : null;
+};
+
+/** 从批次摘要的 auxiliary 字段还原辅助单元的结论（结果行还没加载到时用；旧摘要没有该字段 → 全空）。 */
+export const auxiliaryTallyFromSummary = (summary?: PatrolJobSummary | null): PatrolAuxiliaryTally => {
+  const tally = emptyAuxiliary();
+  const auxiliary = summary?.auxiliary;
+  if (!auxiliary) return tally;
+  tally.intel = auxiliary.intel ?? null;
+  for (const verdict of Object.keys(tally.flows) as PatrolVerdict[]) {
+    tally.flows[verdict] = auxiliary.flows?.[verdict] ?? 0;
+    tally.flowTotal += tally.flows[verdict];
+  }
+  return tally;
+};
+
+/**
+ * 物理入口的键：文件 + 逻辑键。PHP 入口的逻辑键是「类名@方法名」，不同模块里的同名类
+ * （admin/controller/Ajax.php 与 api/controller/Ajax.php 都是 Ajax@area）是两个入口，跨批次对比要分开算。
+ */
+export const patrolEntryKey = (r: Pick<PatrolResultRow, 'logicalId' | 'filePath'>): string =>
+  `${r.filePath ?? ''}::${r.logicalId}`;
+
+/**
+ * 每个入口的短路径：默认取最后两段；同一个「类#方法」有多个入口时逐段加长，直到互相区分
+ * （admin/controller/Ajax.php 与 api/controller/Ajax.php 只看最后两段是一样的，分不出是哪个模块）。
+ */
+export const entryPathHints = (
+  rows: Array<Pick<PatrolResultRow, 'id' | 'className' | 'methodName' | 'filePath'>>,
+): Map<number, string> => {
+  const labelKey = (r: Pick<PatrolResultRow, 'className' | 'methodName'>): string =>
+    `${(r.className ?? '').split(/[.$]/).filter(Boolean).pop() ?? ''}#${r.methodName ?? ''}`;
+  const byLabel = new Map<string, typeof rows>();
+  for (const r of rows) {
+    const group = byLabel.get(labelKey(r));
+    if (group) group.push(r);
+    else byLabel.set(labelKey(r), [r]);
+  }
+  const hints = new Map<number, string>();
+  for (const group of byLabel.values()) {
+    const paths = group.map((r) => (r.filePath ?? '').split('/').filter(Boolean));
+    group.forEach((r, i) => {
+      const segments = paths[i];
+      if (group.length === 1 || segments.length === 0) {
+        hints.set(r.id, segments.slice(-2).join('/'));
+        return;
+      }
+      // 加到最长都没法区分（路径完全相同）就用全路径
+      let hint = segments.join('/');
+      for (let size = 2; size <= segments.length; size++) {
+        const suffix = segments.slice(-size).join('/');
+        if (!paths.some((other, j) => j !== i && other.slice(-size).join('/') === suffix)) {
+          hint = suffix;
+          break;
+        }
+      }
+      hints.set(r.id, hint);
+    });
+  }
+  return hints;
 };
 
 export type PatrolTimingInput = {

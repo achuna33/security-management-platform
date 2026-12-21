@@ -50,6 +50,8 @@ export type HitDefectsDonePayload = {
   chainNodesProcessed?: number;
   sessionId?: string;
   status?: string;
+  /** 批次以 failed 收尾的原因（如门禁未过）；其它终态没有这个字段。 */
+  reason?: string;
 };
 
 export type HitDefectsProgressInfo = {
@@ -392,6 +394,7 @@ function attachHitDefectsListeners(
       chainNodesProcessed: typeof d.chainNodesProcessed === 'number' ? d.chainNodesProcessed : undefined,
       sessionId: typeof d.sessionId === 'string' ? d.sessionId : undefined,
       status: typeof d.status === 'string' ? d.status : undefined,
+      reason: typeof d.reason === 'string' ? d.reason : undefined,
     };
   };
 

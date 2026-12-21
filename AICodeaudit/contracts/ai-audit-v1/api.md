@@ -107,7 +107,7 @@ Sink 和 caller 的发现/复核计数，以及 `unresolved`、`exclusions`、
 | `ai_audit_saved` / `ai_audit_path_saved` | 单条结论落库 `{defectId, status, isVulnerable, aiAuditConclusion, aiAuditResult, defect?, modelSnapshot, ...}`——**对拍口径结构化字段** | sse-hit-defects-audit-result |
 | `skipped` | `{defectId, status, code/reasonCode, reason/message, modelSnapshot}` | sse-hit-defects-audit-result |
 | `failed` | skipped 字段 + `{success:false, errorCode, retryable, requestId}`（§7.8 终止事件契约） | sse-hit-defects-audit-result |
-| `audit_done` | 批次终态汇总 `{defects, sessionId, total, processed, skippedCount, failedCount, chainNodesProcessed, status}`，发送后 SSE 关闭 | sse-hit-defects-audit-done |
+| `audit_done` | 批次终态汇总 `{defects, sessionId, total, processed, skippedCount, failedCount, chainNodesProcessed, status, reason?}`，发送后 SSE 关闭；`reason` 仅 `status=failed` 的非异常收尾携带（未完成原因——本帧之后发出的 `error` 事件到不了已关闭的流） | sse-hit-defects-audit-done |
 | `error` | `{error}` 致命错误帧，发送后 SSE 关闭 | sse-hit-defects-error |
 
 SSE fixture 包装约定：`{"sseEvent": "<事件名>", "data": {…真实载荷…}}`（SSE 帧 = 事件名 + data 两段，包装使两者都可对拍）。

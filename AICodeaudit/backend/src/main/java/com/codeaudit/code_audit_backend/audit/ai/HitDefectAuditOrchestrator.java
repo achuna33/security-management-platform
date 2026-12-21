@@ -119,6 +119,15 @@ public class HitDefectAuditOrchestrator {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.codeaudit.code_audit_backend.audit.patrol.AdversarialRecheckService adversarialRecheckService;
 
+    /**
+     * 默认模型解析（工作台整改第 32 条）：注册表用途绑定优先、旧环境变量键兜底——和页面读「默认模型」
+     * （模型选择接口、就绪检查、抽屉的下拉）同一个口径 {@code boundModelOrEnv}。此前这里直接读
+     * {@code DIFY_LLM_MODEL_AUDIT}：注册表启用后模型选择只写绑定不写环境变量，于是页面写 glm-4.5、
+     * 批量审计实际用环境变量里的 glm-5.3。可选注入——缺席或读取失败时退回只读环境变量键（原行为）。
+     */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.codeaudit.code_audit_backend.service.aiprovider.AiModelRegistryCompatService aiModelRegistryCompat;
+
     private final AuditEvidenceContextService auditEvidenceContextService;
     private final CallChainSendModeSelector callChainSendModeSelector;
     private final AuditPromptBuilder auditPromptBuilder;
@@ -291,14 +300,30 @@ public class HitDefectAuditOrchestrator {
     /**
      * P3：同缺陷审计互斥 TTL（分钟）。单发重审与批量作业（含扫描后自动派发）此前可并发
      * 打在同一缺陷上：双方 resetForReaudit 删对方会话消息、双写路径行、双聚合 last-write-wins。
-     * 锁随每次派发续期；批次中断/进程退出不再续期，TTL 后自动可再获取（无需显式释放）。
+     * 锁随每次派发续期，批次结束时由持有方释放（{@link #releaseDefectLocks}）；批次中断/进程退出
+     * 不再有释放机会，TTL 后自动可再获取——TTL 只是中断兜底，不再是常规批次的释放途径
+     * （此前常规批次不释放，刚审完的漏洞 30 分钟内再点名会被整条跳过）。
      */
     @Value("${ai.audit.defect-lock-ttl-minutes:30}")
     private int defectLockTtlMinutes;
 
-    /** P3：defectId → 锁截止时刻（epoch ms）。 */
-    private final java.util.concurrent.ConcurrentHashMap<Long, Long> inFlightAuditDefects =
-            new java.util.concurrent.ConcurrentHashMap<Long, Long>();
+    /**
+     * P3：同缺陷审计租约（互斥）。owner=持有方批次的 sessionId：释放与续期只作用于自己持有的租约
+     * （租约过期被别的批次接管后，原持有方不能删掉或推远接手方的）；deadline=截止时刻（epoch ms）。
+     */
+    static final class DefectLease {
+        final String owner;
+        volatile long deadline;
+
+        DefectLease(String owner, long deadline) {
+            this.owner = owner;
+            this.deadline = deadline;
+        }
+    }
+
+    /** P3：defectId → 租约。 */
+    private final java.util.concurrent.ConcurrentHashMap<Long, DefectLease> inFlightAuditDefects =
+            new java.util.concurrent.ConcurrentHashMap<Long, DefectLease>();
 
     /**
      * S2/TODO-070 链级输出契约开关（deprecated，TODO-153；String 承载——环境变量显式置空
@@ -768,11 +793,12 @@ public class HitDefectAuditOrchestrator {
                 new com.codeaudit.code_audit_backend.audit.ai.plan.AuditBatchPlanCoordinator(
                         auditPlanService, planEnabled, planMode, projectId, scene);
 
-        // P3：互斥跳过集合——同缺陷被另一活跃审计任务持有时跳过并向前端明示原因
+        // P3：互斥跳过集合——同缺陷被另一活跃审计任务持有时跳过并向前端明示原因。
+        // 取到的租约归本批次（sessionId），批次结束时统一释放
         final java.util.Set<Long> skippedInFlight = new java.util.HashSet<Long>();
         List<AuditTarget> auditTargets = buildAuditTargets(candidates, options.isForce(),
                 options.getPathId(), options.getPathKeyHash(), skippedInFlight,
-                options.isPausedPathsOnly());
+                options.isPausedPathsOnly(), sessionId);
         // 2026-12 暂停续跑：续跑模式按实际派发缺陷登记计划（无挂起行被跳过的缺陷
         // 不进 INV-1 守门——其计划单元由原批次/后续常规批次收口）；普通批次语义不变
         if (options.isPausedPathsOnly() && !auditTargets.isEmpty()) {
@@ -787,6 +813,8 @@ public class HitDefectAuditOrchestrator {
         if (!skippedInFlight.isEmpty()) {
             log.warn("同缺陷审计互斥跳过 projectId={} skipped={}", projectId, skippedInFlight);
             for (Long skippedId : skippedInFlight) {
+                // 审计日志留痕：此前只有应用日志的 WARN 与给调用方的 SSE 事件，日志表里与空批次无法区分
+                recordInFlightSkipped(skippedId, operator, projectId, batchSystemId, sessionId, scene, modelSnapshot);
                 reporter.onSkipped(HitDefectAuditIssuePayload.builder()
                         .defectId(skippedId)
                         .status("skipped")
@@ -799,8 +827,8 @@ public class HitDefectAuditOrchestrator {
 
         Map<String, Long> byType = candidates.stream()
                 .collect(Collectors.groupingBy(
-                        v -> v.getType() != null ? v.getType() : "unknown",
-                        Collectors.counting()));
+                    v -> v.getType() != null ? v.getType() : "unknown",
+                    Collectors.counting()));
         reporter.onStats(auditTargets.size(), byType, candidates.size(), auditTargets.size());
 
         if (auditTargets.isEmpty()) {
@@ -810,7 +838,12 @@ public class HitDefectAuditOrchestrator {
             if (neverScanned) {
                 log.warn("项目从未执行 SAST 扫描，AI 审计 0 候选（SAST 底座缺失，Web 批量审计入口将自动补扫） projectId={}", projectId);
             }
-            aiAuditLogService.record(AiAuditLogRecord.of(AiAuditLogEventType.BATCH_COMPLETE, AiAuditLogEventType.STATUS_SUCCESS)
+            // 整批都被互斥跳过不是「成功跑完的空批次」：跳过数如实记，状态记 skipped（报告取最近一次
+            // 批次窗口时会跳过这种记录）；没有任何候选被跳过才是真正的空批次
+            final int inFlightSkipped = skippedInFlight.size();
+            aiAuditLogService.record(AiAuditLogRecord.of(AiAuditLogEventType.BATCH_COMPLETE,
+                            inFlightSkipped > 0 ? AiAuditLogEventType.STATUS_SKIPPED
+                                    : AiAuditLogEventType.STATUS_SUCCESS)
                     .operator(operator)
                     .projectId(projectId)
                     .systemId(batchSystemId)
@@ -818,20 +851,14 @@ public class HitDefectAuditOrchestrator {
                     .scene(scene)
                     .durationMs(System.currentTimeMillis() - batchStartedAt)
                     .llmCalls(0)
-                    .detail("total", 0)
+                    .detail("total", inFlightSkipped)
                     .detail("processed", 0)
-                    .detail("skipped", 0)
+                    .detail("skipped", inFlightSkipped)
                     .detail("failed", 0)
+                    .detail("skippedInFlight", inFlightSkipped)
                     .detail("neverScanned", neverScanned));
-            reporter.onDone(HitDefectAuditBatchResult.builder()
-                    .sessionId(sessionId)
-                    .total(0)
-                    .processed(0)
-                    .skippedCount(0)
-                    .failedCount(0)
-                    .chainNodesProcessed(0)
+            reporter.onDone(emptyBatchDoneResult(sessionId, inFlightSkipped)
                     .defects(defectMaps)
-                    .status("done")
                     .build());
             // 空批次到此结束：撤销计划在跑登记（否则别的批次会替这份没派发的清单让位到保活超时）
             planCoordinator.release();
@@ -866,6 +893,10 @@ public class HitDefectAuditOrchestrator {
                 modelSnapshot, planCoordinator, auditTargets.size());
         ctx.budget = new BatchBudgetBreaker(BatchBudgetBreaker.resolveLimit(
                 batchMaxTotalTokens, batchPerTargetTokens, auditTargets.size(), batchMaxTotalTokensCeiling));
+        // P2：本批触碰缺陷集合——取消/异常收尾时把非终态路径行回写 failed，防聚合悬死。
+        // 也是本批持有租约的缺陷（取锁成功的全部目标缺陷，含组化派生成员）：声明在 try 之外，
+        // 收尾的 finally 里按它释放租约
+        final java.util.Set<Long> batchTouchedDefects = touchedDefectIds(auditTargets);
 
         try (ProjectArchiveSession archiveSession = callChainCodeExtractor.openArchiveSession(fileUuid)) {
             if (archiveSession.isZipReady()) {
@@ -926,8 +957,6 @@ public class HitDefectAuditOrchestrator {
                         dependencyCodeExemptedCount, dispatchTargets.size());
             }
             AtomicInteger orderCounter = new AtomicInteger(0);
-            // P2：本批触碰缺陷集合——取消/异常收尾时把非终态路径行回写 failed，防聚合悬死
-            final java.util.Set<Long> batchTouchedDefects = touchedDefectIds(auditTargets);
             try {
             // W3/TODO-168：派发分片——千级 target 不再一次性驻留千级 future/任务对象，
             // 分片构建-join-下一片；semaphore 并发语义不变，defectIndex 全批单调递增
@@ -1105,6 +1134,7 @@ public class HitDefectAuditOrchestrator {
                         .detail("processed", ctx.processed.get())
                         .detail("skipped", ctx.skipped.get())
                         .detail("failed", ctx.failed.get())
+                        .detail("skippedInFlight", skippedInFlight.size())
                         .detail("pausedCount", ctx.paused.get())
                         .detail("budgetMaxTokens", ctx.budget.maxTokens())
                         .detail("budgetUsedTokens", ctx.budget.usedTokens()));
@@ -1152,10 +1182,13 @@ public class HitDefectAuditOrchestrator {
                         .detail("planGate", "PLAN_MANDATORY_INCOMPLETE")
                         .detail("missingMandatory", planMissing.size())
                         .detail("missingSample", planMissing.subList(0, Math.min(5, planMissing.size())))
+                        .detail("skippedInFlight", skippedInFlight.size())
                         .detail("coverageReport", planCoordinator.coverageReport()));
                 // 批次以失败收尾仍发终态计数（onDone=failed）：作业行/前端的 完成/总数/失败
-                // 对齐目标口径，不再出现「完成 60 / 总数 21」倒挂（运行期逐事件累计是路径口径）；
-                // onError 随后落失败文案（SSE 双事件：audit_done → error，闭锁两次 countDown 幂等）
+                // 对齐目标口径，不再出现「完成 60 / 总数 21」倒挂（运行期逐事件累计是路径口径）。
+                // 未完成原因放进终态负载：SSE 上报器发完 audit_done 就关流，随后的 onError
+                // 只对作业行有意义（落 errorMessage），事件本身到不了页面
+                String gateMessage = planGateFailureMessage(planMissing, ctx.failed.get());
                 reporter.onDone(HitDefectAuditBatchResult.builder()
                         .sessionId(sessionId)
                         .total(ctx.total)
@@ -1168,10 +1201,9 @@ public class HitDefectAuditOrchestrator {
                         .streamErrorRecovered(ctx.streamErrorRecovered.get())
                         .defects(defectMaps)
                         .status("failed")
+                        .reason(gateMessage)
                         .build());
-                reporter.onError("本批有 " + planMissing.size() + " 个必检项未完成审计（由目标审计失败导致，如 "
-                        + planMissing.subList(0, Math.min(3, planMissing.size()))
-                        + "）；重新执行批量审计将自动补审未完成项并收口计划");
+                reporter.onError(gateMessage);
                 // 工作流 D：批次有未完成项时，只要本批有已审结论也触发蒸馏——
                 // 已审部分同样是有效语料，是否重复由语料签名去重把关（异步静默）
                 triggerKnowledgeDistill(projectId, operator, ctx.processed.get());
@@ -1205,6 +1237,7 @@ public class HitDefectAuditOrchestrator {
                     .detail("processed", ctx.processed.get())
                     .detail("skipped", ctx.skipped.get())
                     .detail("failed", ctx.failed.get())
+                    .detail("skippedInFlight", skippedInFlight.size())
                     .detail("reauditRounds", ctx.reauditRounds)
                     // TODO-153/PR-D：链融合批末汇总（SHADOW 与 ENFORCE 都写；OFF 不写）
                     .detail("chainFusion", chainFusionShadowObserver != null && chainFusionSettings != null
@@ -1245,9 +1278,62 @@ public class HitDefectAuditOrchestrator {
         } finally {
             // 批次到此结束（正常收尾、守门失败、取消、异常都走这里）：撤销计划在跑登记
             planCoordinator.release();
+            // 并释放本批持有的缺陷租约——此后同缺陷可以立刻再次点名，不必等 30 分钟 TTL
+            releaseDefectLocks(batchTouchedDefects, sessionId);
             if (adaptiveConcurrency) {
                 concurrencyGovernor.onBatchEnd();
             }
+        }
+    }
+
+    /**
+     * 批末门禁失败的提示。此前一律写「由目标审计失败导致」：目标全部成功、缺的是计划里没被本批
+     * 审到的单元时（2026-12-17 现网的孤儿单元），归因不对。
+     */
+    static String planGateFailureMessage(java.util.List<String> planMissing, int failedTargets) {
+        String sample = String.valueOf(planMissing.subList(0, Math.min(3, planMissing.size())));
+        String cause = failedTargets > 0
+                ? "由目标审计失败导致，如 "
+                : "本批没有目标审计失败，它们是计划里尚未审计的单元，如 ";
+        return "本批有 " + planMissing.size() + " 个必检项未完成审计（" + cause + sample
+                + "）；重新执行批量审计将自动补审未完成项并收口计划";
+    }
+
+    /**
+     * 没有可派发目标的批次的终态结果（构造器，调用方再补 defects 等）。整批被互斥跳过时
+     * （inFlightSkipped>0）total / skippedCount 如实给出被跳过的条数——此前一律报 0 / 0，调用方只能
+     * 显示「未生成新的 AI 审计结果」，看不出是被别的审计占着。status 仍是 done：跳过不是失败
+     * （作业状态、总结卡、前端各入口都按 done + skippedCount 处理）。
+     */
+    static HitDefectAuditBatchResult.HitDefectAuditBatchResultBuilder emptyBatchDoneResult(
+            String sessionId, int inFlightSkipped) {
+        int skipped = Math.max(0, inFlightSkipped);
+        return HitDefectAuditBatchResult.builder()
+                .sessionId(sessionId)
+                .total(skipped)
+                .processed(0)
+                .skippedCount(skipped)
+                .failedCount(0)
+                .status("done");
+    }
+
+    /** 同缺陷互斥跳过写审计日志（DEFECT_AUDIT_SKIPPED + DEFECT_AUDIT_IN_FLIGHT）；写失败不影响批次。 */
+    private void recordInFlightSkipped(Long defectId, String operator, Long projectId, Long batchSystemId,
+                                       String sessionId, String scene, HitDefectAuditModelSnapshot modelSnapshot) {
+        try {
+            aiAuditLogService.record(AiAuditLogRecord.of(
+                            AiAuditLogEventType.DEFECT_AUDIT_SKIPPED, AiAuditLogEventType.STATUS_SKIPPED)
+                    .operator(operator)
+                    .projectId(projectId)
+                    .systemId(batchSystemId)
+                    .defectId(defectId)
+                    .sessionId(sessionId)
+                    .scene(scene)
+                    .modelName(modelSnapshot != null ? modelSnapshot.getLlmModelAudit() : null)
+                    .error("DEFECT_AUDIT_IN_FLIGHT", "该漏洞正在被另一审计任务处理（单发/批量互斥），请稍后重试")
+                    .detail("stage", "mutex"));
+        } catch (Exception e) {
+            log.warn("互斥跳过事件记录失败 defectId={}：{}", defectId, e.getMessage());
         }
     }
 
@@ -1541,7 +1627,7 @@ public class HitDefectAuditOrchestrator {
             return null;
         }
         // P3：派发续期——长批次（多路径串行/补审轮）靠逐 target 刷新维持租约
-        refreshDefectLock(vuln != null ? vuln.getId() : null);
+        refreshDefectLock(vuln != null ? vuln.getId() : null, ctx.sessionId);
         try {
             ctx.auditSemaphore.acquire();
             try {
@@ -5635,12 +5721,25 @@ public class HitDefectAuditOrchestrator {
 
     /**
      * 2026-12 暂停续跑扩展签名：{@code pausedOnly=true} 为续跑模式——只重派挂起路径行
-     * （见方法体内过滤块），配合 defectIds=暂停清单使用。
+     * （见方法体内过滤块），配合 defectIds=暂停清单使用。不带持有方：获取到的租约没有归属，
+     * 只能等 TTL 过期（测试直调）。
      */
     List<AuditTarget> buildAuditTargets(List<VulnerabilityDTO> candidates, boolean force,
                                                 Long scopePathId, String scopePathKeyHash,
                                                 java.util.Set<Long> skippedInFlightOut,
                                                 boolean pausedOnly) {
+        return buildAuditTargets(candidates, force, scopePathId, scopePathKeyHash,
+                skippedInFlightOut, pausedOnly, null);
+    }
+
+    /**
+     * 全量签名：{@code lockOwner}=本批次持有的缺陷租约的归属（批次 sessionId），批次结束时
+     * 按归属释放（{@link #releaseDefectLocks}）。
+     */
+    List<AuditTarget> buildAuditTargets(List<VulnerabilityDTO> candidates, boolean force,
+                                                Long scopePathId, String scopePathKeyHash,
+                                                java.util.Set<Long> skippedInFlightOut,
+                                                boolean pausedOnly, String lockOwner) {
         List<AuditTarget> targets = new ArrayList<AuditTarget>();
         if (candidates == null) {
             return targets;
@@ -5652,15 +5751,21 @@ public class HitDefectAuditOrchestrator {
         // P1：force 全缺陷重置的旧结论快照（跨缺陷合并；pathKeyHash 含漏洞 id，全局不冲突），
         // 供 appendGroupedTargets 给组代表挂其自身路径的上轮结论
         Map<String, VulnerabilityAuditPath> priorByHashForGroups = new java.util.HashMap<String, VulnerabilityAuditPath>();
+        // 本函数里取到租约的缺陷：最终没落成目标的（路径级点名忽略 SCA、续跑模式没有挂起行、
+        // 路径未命中、物化出 0 条路径）在返回前就释放——它们不属于本批，不该占着锁等批次结束
+        java.util.Set<Long> lockedDefectIds = lockOwner != null ? new java.util.HashSet<Long>() : null;
         for (VulnerabilityDTO vuln : candidates) {
             // P3：同缺陷互斥——另一活跃批次（SSE 单发/批量作业/补审轮）正在审该缺陷时跳过，
             // 防止双方 resetForReaudit 删对方会话、双写路径行、双聚合 last-write-wins
-            if (vuln != null && vuln.getId() != null && !tryAcquireDefectLock(vuln.getId())) {
+            if (vuln != null && vuln.getId() != null && !tryAcquireDefectLock(vuln.getId(), lockOwner)) {
                 if (skippedInFlightOut != null) {
                     skippedInFlightOut.add(vuln.getId());
                 }
                 log.warn("缺陷审计互斥跳过（另一审计任务持有租约）defectId={}", vuln.getId());
                 continue;
+            }
+            if (lockedDefectIds != null && vuln != null && vuln.getId() != null) {
+                lockedDefectIds.add(vuln.getId());
             }
             if (isScaVulnerability(vuln)) {
                 if (pathScoped) {
@@ -5752,6 +5857,10 @@ public class HitDefectAuditOrchestrator {
             }
         }
         appendGroupedTargets(targets, pathMembers, priorByHashForGroups);
+        if (lockedDefectIds != null) {
+            lockedDefectIds.removeAll(touchedDefectIds(targets));
+            releaseDefectLocks(lockedDefectIds, lockOwner);
+        }
         return targets;
     }
 
@@ -5829,52 +5938,91 @@ public class HitDefectAuditOrchestrator {
         return StringUtils.hasText(pathKeyHash) && pathKeyHash.trim().equals(path.getPathKeyHash());
     }
 
-    // ── P3：同缺陷审计互斥（TTL 租约，免显式释放） ──────────────────────────────
+    // ── P3：同缺陷审计互斥（租约：批次结束即释放，TTL 只兜底进程中断） ──────────
 
     private long defectLockTtlMs() {
         return Math.max(1, defectLockTtlMinutes) * 60_000L;
     }
 
-    /** 尝试获取缺陷审计租约；被活跃租约持有（SSE 单发/批量作业/补审轮）时返回 false。 */
+    /** 兼容旧签名（单测直调）：不带持有方，每次调用都视作另一个审计任务。 */
     boolean tryAcquireDefectLock(Long defectId) {
-        if (defectId == null) {
-            return true;
-        }
-        long deadline = System.currentTimeMillis() + defectLockTtlMs();
-        Long prev = inFlightAuditDefects.putIfAbsent(defectId, deadline);
-        if (prev == null) {
-            return true;
-        }
-        if (prev > System.currentTimeMillis()) {
-            return false;
-        }
-        // 租约过期（持有方批次中断/进程退出后未续期）：CAS 接管
-        return inFlightAuditDefects.replace(defectId, prev, deadline);
-    }
-
-    /** 派发时续期：长批次（多路径/补审轮）每派发一个 target 刷新一次租约。 */
-    void refreshDefectLock(Long defectId) {
-        if (defectId == null) {
-            return;
-        }
-        inFlightAuditDefects.computeIfPresent(defectId,
-                (id, prev) -> System.currentTimeMillis() + defectLockTtlMs());
+        return tryAcquireDefectLock(defectId, null);
     }
 
     /**
-     * 2026-12 暂停续跑：批次挂起/放弃收尾时释放暂停清单的缺陷租约——否则 TTL（默认 30 分钟）
-     * 内的续跑批次会在 buildAuditTargets 被同缺陷互斥整批跳过。常规批次仍靠 TTL 自然过期。
+     * 尝试获取缺陷审计租约；被活跃租约持有（SSE 单发/批量作业/补审轮）时返回 false。
+     * 同一持有方（owner 相同）重复获取视为重入，顺带续期。
+     */
+    boolean tryAcquireDefectLock(Long defectId, String owner) {
+        if (defectId == null) {
+            return true;
+        }
+        long now = System.currentTimeMillis();
+        DefectLease lease = new DefectLease(owner, now + defectLockTtlMs());
+        DefectLease prev = inFlightAuditDefects.putIfAbsent(defectId, lease);
+        if (prev == null) {
+            return true;
+        }
+        if (owner != null && owner.equals(prev.owner)) {
+            prev.deadline = now + defectLockTtlMs();
+            return true;
+        }
+        if (prev.deadline > now) {
+            return false;
+        }
+        // 租约过期（持有方批次中断/进程退出后未续期）：CAS 接管
+        return inFlightAuditDefects.replace(defectId, prev, lease);
+    }
+
+    /** 兼容旧签名（单测直调）：只续期不带持有方的租约。 */
+    void refreshDefectLock(Long defectId) {
+        refreshDefectLock(defectId, null);
+    }
+
+    /**
+     * 派发时续期：长批次（多路径/补审轮）每派发一个 target 刷新一次租约。
+     * 只续自己持有的——租约过期被别的批次接管后，原持有方不能再把接手方的租约推远。
+     */
+    void refreshDefectLock(Long defectId, String owner) {
+        if (defectId == null) {
+            return;
+        }
+        inFlightAuditDefects.computeIfPresent(defectId, (id, lease) -> {
+            if (java.util.Objects.equals(owner, lease.owner)) {
+                lease.deadline = System.currentTimeMillis() + defectLockTtlMs();
+            }
+            return lease;
+        });
+    }
+
+    /**
+     * 批次结束时释放本批次持有的缺陷租约（成功 / 失败 / 跳过的目标都在内）。只释放自己持有的：
+     * 租约过期后被别的批次接管的留给接手方；已随挂起清单释放过的，这里是无副作用的重复释放。
+     * 不带持有方时不动任何租约。
+     */
+    void releaseDefectLocks(java.util.Collection<Long> defectIds, String owner) {
+        if (defectIds == null || owner == null) {
+            return;
+        }
+        for (Long defectId : defectIds) {
+            if (defectId != null) {
+                inFlightAuditDefects.computeIfPresent(defectId, (id, lease) ->
+                        owner.equals(lease.owner) ? null : lease);
+            }
+        }
+    }
+
+    /**
+     * 2026-12 暂停续跑：批次挂起/放弃收尾时释放暂停清单的缺陷租约——否则续跑批次会在
+     * buildAuditTargets 被同缺陷互斥整批跳过（挂起清单里的缺陷本批次已不再处理）。
+     * 按持有方释放，与批次结束时的 {@link #releaseDefectLocks} 同一口径。
      */
     private void releasePausedDefectLocks(BatchDispatchContext ctx) {
         if (ctx == null || ctx.pausedDefectIds.isEmpty()) {
             return;
         }
         // synchronizedSet 迭代须持锁或拷贝——此处统一拷贝（调用点均在派发 join 之后，防御性）
-        for (Long defectId : new ArrayList<Long>(ctx.pausedDefectIds)) {
-            if (defectId != null) {
-                inFlightAuditDefects.remove(defectId);
-            }
-        }
+        releaseDefectLocks(new ArrayList<Long>(ctx.pausedDefectIds), ctx.sessionId);
     }
 
     // ── P2：批次取消/异常收尾回写（防 pending/running 悬死阻塞聚合） ────────────
@@ -6723,10 +6871,12 @@ public class HitDefectAuditOrchestrator {
             model = modelSnapshot != null ? modelSnapshot.getLlmModelRag() : null;
         }
         if (!StringUtils.hasText(model)) {
-            model = readEnabledEnv("DIFY_LLM_MODEL_AUDIT");
-            if ("rag_chat".equals(scene)) {
-                model = readEnabledEnv("DIFY_LLM_MODEL_RAG");
-            }
+            // 与 resolveModelSnapshot 同一口径：注册表用途绑定优先、旧 env 键兜底（工作台整改第 32 条）
+            model = "rag_chat".equals(scene)
+                    ? defaultModel(com.codeaudit.code_audit_backend.service.aiprovider.AiPurpose.RAG_LLM,
+                            "DIFY_LLM_MODEL_RAG")
+                    : defaultModel(com.codeaudit.code_audit_backend.service.aiprovider.AiPurpose.AUDIT_LLM,
+                            "DIFY_LLM_MODEL_AUDIT");
         }
         if (model != null && !model.isEmpty()) {
             inputs.put(INPUT_KEY_LLM_MODEL, model);
@@ -6763,7 +6913,8 @@ public class HitDefectAuditOrchestrator {
     private HitDefectAuditModelSnapshot resolveModelSnapshot(HitDefectAuditOptions options,
                                                              ProjectConfigDTO projectConfig) {
         HitDefectAuditModelSnapshot provided = options.getModelSnapshot();
-        // 项目级模型覆盖（扫描配置页）：优先于旧 env 键，低于请求显式参数；凭据仍沿用系统绑定条目
+        // 取值口径：请求显式参数 → 项目级模型覆盖（扫描配置页）→ 注册表用途绑定 → 旧 env 键（工作台整改第 32 条）；
+        // 凭据仍沿用系统绑定条目
         String projectAuditModel = projectConfig != null
                 ? ProjectConfigServiceImpl.normalizeModelOverride(projectConfig.getAiAuditModel()) : null;
         String projectRagModel = projectConfig != null
@@ -6772,7 +6923,8 @@ public class HitDefectAuditOrchestrator {
                 .llmModelAudit(firstNonBlank(
                         provided != null ? provided.getLlmModelAudit() : null,
                         projectAuditModel,
-                        readEnabledEnv("DIFY_LLM_MODEL_AUDIT")))
+                        defaultModel(com.codeaudit.code_audit_backend.service.aiprovider.AiPurpose.AUDIT_LLM,
+                                "DIFY_LLM_MODEL_AUDIT")))
                 .llmModelAuditProvider(provided != null ? provided.getLlmModelAuditProvider() : null)
                 .llmModelAuditProviderBinding(firstNonBlank(
                         provided != null ? provided.getLlmModelAuditProviderBinding() : null,
@@ -6780,9 +6932,30 @@ public class HitDefectAuditOrchestrator {
                 .llmModelRag(firstNonBlank(
                         provided != null ? provided.getLlmModelRag() : null,
                         projectRagModel,
-                        readEnabledEnv("DIFY_LLM_MODEL_RAG")))
+                        defaultModel(com.codeaudit.code_audit_backend.service.aiprovider.AiPurpose.RAG_LLM,
+                                "DIFY_LLM_MODEL_RAG")))
                 .llmModelRagProvider(provided != null ? provided.getLlmModelRagProvider() : null)
                 .build();
+    }
+
+    /**
+     * 系统默认模型名：注册表用途绑定优先，没有绑定再读旧环境变量键。注册表没注入或读取失败时只读环境变量键，
+     * 不让一次配置读取问题挡住审计。
+     */
+    private String defaultModel(com.codeaudit.code_audit_backend.service.aiprovider.AiPurpose purpose,
+                                String legacyEnvKey) {
+        if (aiModelRegistryCompat != null) {
+            try {
+                String bound = aiModelRegistryCompat.boundModelOrEnv(purpose, legacyEnvKey);
+                if (StringUtils.hasText(bound)) {
+                    return bound;
+                }
+            } catch (Exception e) {
+                log.warn("读取注册表默认模型失败，退回环境变量 purpose={} key={} reason={}",
+                        purpose, legacyEnvKey, e.getMessage());
+            }
+        }
+        return readEnabledEnv(legacyEnvKey);
     }
 
     /** 当前共享 Provider 绑定指纹（SHARED 单凭据身份，供 snapshot 一次性写入；不可用返回 null）。 */

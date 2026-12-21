@@ -14,6 +14,7 @@ import { useHitDefectsAudit } from '../../../hooks/useHitDefectsAudit';
 import type { HitDefectsDonePayload } from '../../../hooks/useHitDefectsAudit';
 import { hasMenu, hasPermission } from '../../../utils/authz';
 import { UPDATE_STATUS_PERMISSION_NAME } from '../../../utils/permissionDisplay';
+import { applyAiRunEvent, describeAiRunSettle, type AiRunEventKind } from '../../../utils/aiAuditSettleNotice';
 import { QUEUE_SORT_LABELS } from './queueVocabulary';
 import DispositionModal, { type DispositionValues, type SubmitResult } from './DispositionModal';
 import FindingDrawer, { type DrawerPager } from './FindingDrawer';
@@ -66,7 +67,16 @@ const NO_CLUSTERS: ReadonlySet<string> = new Set<string>();
 const noop = (): void => {};
 
 type ServerListState = { key: string; rows: ScopeRow[]; total: number; loading: boolean; error: string | null };
-type AiRun = { findingIds: number[]; snapshotIds: number[]; total: number; done: number; failed: number; skipped: number };
+/** skippedInFlight：被跳过的里面「正在被另一审计任务处理」的条数（收尾提示据此说明原因）。 */
+type AiRun = {
+  findingIds: number[];
+  snapshotIds: number[];
+  total: number;
+  done: number;
+  failed: number;
+  skipped: number;
+  skippedInFlight: number;
+};
 type DrawerState = { id: number; zIndex?: number; sampleIndex?: number };
 type ProjectOption = { id: number; name: string };
 
@@ -323,12 +333,11 @@ const GlobalLedgerQueue: React.FC = () => {
       setAiRunning(false);
       setAiRun(null);
       if (!run) return;
-      const done = payload?.processed ?? run.done;
-      const failed = payload?.failedCount ?? run.failed;
-      const skipped = payload?.skippedCount ?? run.skipped;
-      if (failed > 0) message.warning(`AI 审计结束：完成 ${done}，失败 ${failed}，跳过 ${skipped}`);
-      else if (done > 0) message.success(`AI 审计完成：完成 ${done}${skipped > 0 ? `，跳过 ${skipped}` : ''}`);
-      else message.info('AI 审计结束，未生成新的 AI 审计结果');
+      // 提示按真实终态给：批次 failed（如门禁未过）时目标可能全部审成功，只看失败数会报「完成」
+      const notice = describeAiRunSettle(run, payload);
+      if (notice.level === 'success') message.success(notice.text);
+      else if (notice.level === 'warning') message.warning(notice.text);
+      else message.info(notice.text);
       if (run.findingIds.length > 0) {
         void scope.refreshRows(run.findingIds);
         reloadAfterChange();
@@ -337,17 +346,28 @@ const GlobalLedgerQueue: React.FC = () => {
     [scope, reloadAfterChange]
   );
 
+  /**
+   * 终态事件累计：写回 aiRunRef（收尾结算读它）并同步到 state（底栏展示）。
+   * 此前只更新 state，结算时从 ref 读到的一直是发起时的 0——旧后端把整批互斥跳过报成 0/0 时，
+   * 页面数到的跳过事件等于没数（2026-12-21 页面点击实测）。
+   */
+  const bumpAiRun = useCallback(
+    (defectId: number | undefined, kind: AiRunEventKind, code?: string): void => {
+      const run = aiRunRef.current;
+      if (!run) return;
+      const next = applyAiRunEvent(run, defectId, kind, code);
+      if (next === run) return;
+      aiRunRef.current = next;
+      setAiRun(next);
+    },
+    []
+  );
+
   const { start: startHitDefectsAudit, stop: stopHitDefectsAudit } = useHitDefectsAudit({
     useLayoutPanel: false,
-    onSaved: (payload) => {
-      setAiRun((run) => (run && payload.defectId != null && run.snapshotIds.includes(payload.defectId) ? { ...run, done: run.done + 1 } : run));
-    },
-    onFailedEvent: ({ defectId }) => {
-      setAiRun((run) => (run && defectId != null && run.snapshotIds.includes(defectId) ? { ...run, failed: run.failed + 1 } : run));
-    },
-    onSkippedEvent: ({ defectId }) => {
-      setAiRun((run) => (run && defectId != null && run.snapshotIds.includes(defectId) ? { ...run, skipped: run.skipped + 1 } : run));
-    },
+    onSaved: (payload) => bumpAiRun(payload.defectId, 'done'),
+    onFailedEvent: ({ defectId }) => bumpAiRun(defectId, 'failed'),
+    onSkippedEvent: ({ defectId, code }) => bumpAiRun(defectId, 'skipped', code),
     onComplete: (payload?: HitDefectsDonePayload) => settleAiRun(payload),
     onError: (msg) => {
       message.error(msg || 'AI 审计失败');
@@ -381,6 +401,7 @@ const GlobalLedgerQueue: React.FC = () => {
         done: 0,
         failed: 0,
         skipped: 0,
+        skippedInFlight: 0,
       };
       aiRunRef.current = run;
       setAiRun(run);

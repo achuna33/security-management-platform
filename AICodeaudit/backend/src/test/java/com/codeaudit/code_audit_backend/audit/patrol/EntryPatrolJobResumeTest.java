@@ -84,8 +84,13 @@ class EntryPatrolJobResumeTest {
     }
 
     private static EntryPatrolResult row(String logicalId, String verdict, String detail) {
+        return row(logicalId, null, verdict, detail);
+    }
+
+    private static EntryPatrolResult row(String logicalId, String filePath, String verdict, String detail) {
         EntryPatrolResult row = new EntryPatrolResult();
         row.setLogicalId(logicalId);
+        row.setFilePath(filePath);
         row.setVerdict(verdict);
         row.setDetail(detail);
         return row;
@@ -117,6 +122,28 @@ class EntryPatrolJobResumeTest {
                 any(JobEntryPatrolProgressReporter.class));
         verify(jobRepository).save(org.mockito.ArgumentMatchers.argThat(saved -> Long.valueOf(153L).equals(saved.getId())
                 && String.valueOf(saved.getOptionsJson()).contains("\"resumedToJobId\":154")));
+    }
+
+    /**
+     * 工作台整改第 27 条：PHP 的逻辑键是「类名@方法」，不同文件里的同名入口共用一个键。
+     * 续跑跳过集按「逻辑键 + 文件路径」记——admin 的那个入口已确认不重审，api 的那个是复核，要重审。
+     */
+    @Test
+    void 续跑时同名不同文件的入口各算各的_只跳过已有终态结论的那一个() {
+        job(EntryPatrolJob.JobStatus.paused,
+                "{\"concurrency\":1,\"priorityFloor\":1,\"maxEntries\":50}");
+        when(resultRepository.findLatestRowsByJobId(153L)).thenReturn(Arrays.asList(
+                row("Order@Delete", "app/admin/controller/Order.php", "confirmed", null),
+                row("Order@Delete", "app/api/controller/Order.php", "review", "需人工复核")));
+
+        service.resume(153L);
+
+        verify(entryPatrolOrchestrator, org.mockito.Mockito.timeout(2000)).patrolBatch(
+                org.mockito.ArgumentMatchers.argThat(options -> options != null
+                        && Long.valueOf(154L).equals(options.getJobId())
+                        && new HashSet<String>(Collections.singletonList(
+                                "Order@Delete|app/admin/controller/Order.php")).equals(options.getSkipLogicalIds())),
+                any(JobEntryPatrolProgressReporter.class));
     }
 
     @Test

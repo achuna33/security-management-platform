@@ -21,7 +21,7 @@ public class BusinessLineService {
 
     public static final String TYPE_BUSINESS_LINE = "business_line";
     public static final String TYPE_DEPARTMENT = "department";
-    /** 界面统一展示：与代码审计平台对齐为「战队」 */
+    /** 界面统一展示：与随影·代码审计系统对齐为「战队」 */
     public static final String LABEL = "业务线";
 
     @Autowired

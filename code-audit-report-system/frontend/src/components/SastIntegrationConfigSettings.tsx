@@ -94,7 +94,7 @@ const SastIntegrationConfigSettings: React.FC = () => {
         代码审计集成
       </Title>
       <Paragraph type="secondary">
-        配置漏洞平台与代码审计平台互通时使用的目标地址和共享接入密钥。
+        配置漏洞平台与随影·代码审计系统互通时使用的目标地址和共享接入密钥。
       </Paragraph>
 
       <Alert
@@ -102,7 +102,7 @@ const SastIntegrationConfigSettings: React.FC = () => {
         showIcon
         style={{ marginBottom: 16 }}
         message="请求头名称：X-Integration-Token"
-        description="这里保存的 Token 需要与代码审计平台漏洞运营集成配置中的 Token 保持一致；API 地址用于从漏洞平台主动推送应用系统信息。"
+        description="这里保存的 Token 需要与随影·代码审计系统漏洞运营集成配置中的 Token 保持一致；API 地址用于从漏洞平台主动推送应用系统信息。"
       />
 
       <Card loading={loading}>
@@ -113,10 +113,10 @@ const SastIntegrationConfigSettings: React.FC = () => {
 
           <Form.Item
             name="apiBaseUrl"
-            label="代码审计平台 API 地址"
+            label="随影·代码审计系统 API 地址"
             extra="可填写根地址或 /api 地址，例如 http://127.0.0.1:8080 或 http://127.0.0.1:8080/api"
           >
-            <Input placeholder="请输入代码审计平台地址" />
+            <Input placeholder="请输入随影·代码审计系统地址" />
           </Form.Item>
 
           <Form.Item
@@ -148,7 +148,7 @@ const SastIntegrationConfigSettings: React.FC = () => {
       </Card>
 
       <Text type="secondary" style={{ display: 'block', marginTop: 16 }}>
-        Token 不会在接口返回中回显；轮换 Token 时，请同步更新代码审计平台侧配置。
+        Token 不会在接口返回中回显；轮换 Token 时，请同步更新随影·代码审计系统侧配置。
       </Text>
     </div>
   );

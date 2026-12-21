@@ -227,6 +227,30 @@ class BatchAuditReportServiceTest {
     }
 
     @Test
+    void allSkippedCompletionIsNotTakenAsTheReportWindow() {
+        projectRows(new ArrayList<VulnerabilityDTO>());
+        // 现网 2026-12-17 11:22：一次点名审计被同缺陷的互斥锁整条跳过（一条都没审），收尾记
+        // BATCH_COMPLETE status=skipped（total 1 / skipped 1）。它比批次 cc0c… 新，但不是报告窗口
+        Map<String, Object> skipped = logRow("BATCH_COMPLETE", "2026-12-17 03:22:33.000000", "2f76", null,
+                "{\"total\":1,\"processed\":0,\"skipped\":1,\"failed\":0,\"skippedInFlight\":1}");
+        skipped.put("status", "skipped");
+        when(jdbc.queryForList(org.mockito.ArgumentMatchers.argThat(
+                (String sql) -> sql.contains("BATCH_START")), eq(Object.class.cast(7L))))
+                .thenAnswer(inv -> new ArrayList<Map<String, Object>>(Arrays.asList(
+                        skipped,
+                        logRow("BATCH_START", "2026-12-17 03:22:33.000000", "2f76", null, null),
+                        logRow("BATCH_COMPLETE", "2026-12-16 23:30:59.632713", "cc0c", "glm-5.3",
+                                "{\"total\":8,\"processed\":8}"),
+                        logRow("BATCH_START", "2026-12-16 23:00:22.655320", "cc0c", "glm-5.3", null))));
+
+        Map<?, ?> batch = batchOfReport();
+
+        assertEquals(localTextOf("2026-12-16T23:00:22.655320"), batch.get("startedAt"));
+        assertEquals(localTextOf("2026-12-16T23:30:59.632713"), batch.get("completedAt"));
+        assertEquals(8, ((Number) batch.get("total")).intValue());
+    }
+
+    @Test
     void auditLogTimesAreConvertedFromUtcAndReadFailuresPassThrough() {
         // 读不出时间：原样返回，不让一个坏时间拖垮报告
         assertEquals("not-a-time", BatchAuditReportService.logTimeToLocal("not-a-time"));

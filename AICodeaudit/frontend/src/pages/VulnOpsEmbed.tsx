@@ -37,7 +37,7 @@ const sendHostAuthToken = (iframe: HTMLIFrameElement | null) => {
   );
 };
 
-/** 代理失败时会回落到主系统 SPA，iframe 内出现「代码审计系统」嵌套 */
+/** 代理失败时会回落到主系统 SPA，iframe 内出现「随影·代码审计系统」嵌套 */
 const isEmbeddedVulnOpsDocument = (iframe: HTMLIFrameElement | null): boolean => {
   try {
     const title = iframe?.contentDocument?.title?.trim() || '';
@@ -218,7 +218,7 @@ const VulnOpsEmbed: React.FC = () => {
           message="漏洞运营平台暂时无法访问"
           description={(
             // 开发端口与代理说明只留给管理员（悬停可见），正文用用户语言
-            <span title="管理员排查：需漏洞管理平台前端 (3000) 与后端 (8881) 已启动，且主系统 dev 代理已配置 /vuln-ops-app → 3000。若 iframe 内出现嵌套的「代码审计系统」，说明代理未生效或集成地址配置错误。">
+            <span title="管理员排查：需漏洞管理平台前端 (3000) 与后端 (8881) 已启动，且主系统 dev 代理已配置 /vuln-ops-app → 3000。若 iframe 内出现嵌套的「随影·代码审计系统」，说明代理未生效或集成地址配置错误。">
               漏洞运营平台暂时无法访问，请联系管理员检查集成配置。
             </span>
           )}

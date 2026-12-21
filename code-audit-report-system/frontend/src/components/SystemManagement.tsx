@@ -422,7 +422,7 @@ const SystemManagement: React.FC = () => {
       }
       loadData();
     } catch (error: any) {
-      message.error(error?.message || '推送代码审计平台失败');
+      message.error(error?.message || '推送随影·代码审计系统失败');
     } finally {
       setPushLoading(false);
     }
@@ -432,7 +432,7 @@ const SystemManagement: React.FC = () => {
     if (mode === 'overwrite') {
       Modal.confirm({
         title: '确认覆盖推送？',
-        content: '覆盖推送会将当前漏洞平台的全部系统/子系统信息同步到代码审计平台，并覆盖已匹配系统的名称、简称、负责人、仓库地址、测试信息等字段。',
+        content: '覆盖推送会将当前漏洞平台的全部系统/子系统信息同步到随影·代码审计系统，并覆盖已匹配系统的名称、简称、负责人、仓库地址、测试信息等字段。',
         okText: '覆盖推送',
         cancelText: '取消',
         onOk: () => pushSystemsToSast(mode),

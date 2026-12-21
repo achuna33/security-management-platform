@@ -125,7 +125,7 @@ const SystemInfoSettings: React.FC = () => {
           <Input
             value={title}
             onChange={(e) => setTitle(e.target.value)}
-            placeholder="例如：代码审计系统"
+            placeholder="例如：随影·代码审计系统"
             maxLength={50}
             showCount
             style={{ maxWidth: 480 }}

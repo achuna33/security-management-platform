@@ -208,7 +208,7 @@ public class SystemController {
         SastSystemPushResult result = sastOutboundSystemPushService.pushSystems(SastSystemPushMode.from(mode));
         User user = SecurityUtils.getCurrentUser();
         operationAuditLogService.record("system", "push_sast", "sast",
-                mode, user, "系统应用信息推送代码审计平台：总数 " + result.getTotal()
+                mode, user, "系统应用信息推送随影·代码审计系统：总数 " + result.getTotal()
                         + "，推送 " + result.getPushed()
                         + "，跳过 " + result.getSkipped()
                         + "，失败 " + result.getFailed());

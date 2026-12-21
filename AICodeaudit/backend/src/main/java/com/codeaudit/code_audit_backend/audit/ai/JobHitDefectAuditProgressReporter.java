@@ -282,6 +282,7 @@ public class JobHitDefectAuditProgressReporter implements HitDefectAuditProgress
                 .rateLimitRecovered(result.getRateLimitRecovered())
                 .streamErrorRecovered(result.getStreamErrorRecovered())
                 .status(result.getStatus())
+                .reason(result.getReason())
                 .build());
         JSONObject slim = JSON.parseObject(slimJson);
         slim.put("confirmedCount", confirmedCount.get());

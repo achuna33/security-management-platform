@@ -39,7 +39,7 @@ public class UiConfigController {
     public static final String SYSTEM_TITLE_KEY = "ui.systemTitle";
     public static final String SYSTEM_ICON_KEY = "ui.systemIcon";
 
-    public static final String DEFAULT_SYSTEM_TITLE = "代码审计系统";
+    public static final String DEFAULT_SYSTEM_TITLE = "随影·代码审计系统";
     public static final String DEFAULT_SYSTEM_ICON = "/system-icon.png";
     public static final String CUSTOM_SYSTEM_ICON = "/api/system/ui-icon";
 

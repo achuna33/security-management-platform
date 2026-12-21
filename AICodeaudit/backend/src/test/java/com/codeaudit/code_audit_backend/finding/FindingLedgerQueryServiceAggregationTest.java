@@ -6,6 +6,7 @@ import com.codeaudit.code_audit_backend.dto.ProjectFindingDTO;
 import com.codeaudit.code_audit_backend.model.Project;
 import com.codeaudit.code_audit_backend.model.ProjectFinding;
 import com.codeaudit.code_audit_backend.model.User;
+import com.codeaudit.code_audit_backend.repository.AuditTaskRepository;
 import com.codeaudit.code_audit_backend.repository.FindingActivityLogRepository;
 import com.codeaudit.code_audit_backend.repository.FindingCommentRepository;
 import com.codeaudit.code_audit_backend.repository.FindingTaskPresenceRepository;
@@ -70,6 +71,8 @@ class FindingLedgerQueryServiceAggregationTest {
     @Mock
     private ProjectConfigService projectConfigService;
     @Mock
+    private AuditTaskRepository auditTaskRepository;
+    @Mock
     private com.codeaudit.code_audit_backend.finding.FindingFollowUpFacts followUpFacts;
 
     private FindingLedgerQueryService service;
@@ -80,7 +83,8 @@ class FindingLedgerQueryServiceAggregationTest {
                 vulnerabilityRepository,
                 new FindingQueryService(projectFindingRepository, findingCommentRepository,
                         findingActivityLogRepository, projectService, null),
-                new FindingRowEnhancer(vulnerabilityRepository, vulnerabilityService, userRepository),
+                new FindingRowEnhancer(vulnerabilityRepository, vulnerabilityService, userRepository,
+                        auditTaskRepository, projectConfigService),
                 projectService, projectConfigService, userRepository, new ObjectMapper(), followUpFacts);
         when(vulnerabilityRepository.findScreeningRowsByFindingIds(any()))
                 .thenReturn(Collections.<Object[]>emptyList());

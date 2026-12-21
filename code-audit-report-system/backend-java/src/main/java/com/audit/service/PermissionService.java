@@ -126,7 +126,7 @@ public class PermissionService {
             new Permission(null, "删除系统/子系统", "systems-delete", "", "systems-list", 12, "Delete"),
             new Permission(null, "新增导入系统", "systems-import-create", "", "systems-list", 13, "Upload"),
             new Permission(null, "覆盖导入系统", "systems-import-overwrite", "", "systems-list", 14, "PublishedWithChanges"),
-            new Permission(null, "推送代码审计平台", "systems-push-sast", "", "systems-list", 15, "CloudUpload"),
+            new Permission(null, "推送随影·代码审计系统", "systems-push-sast", "", "systems-list", 15, "CloudUpload"),
             new Permission(null, "新增导入主机资产", "host-assets-import-create", "", "host-assets-list", 10, "Upload"),
             new Permission(null, "覆盖导入主机资产", "host-assets-import-overwrite", "", "host-assets-list", 11, "PublishedWithChanges"),
             new Permission(null, "需求评审", "requirements", "/requirements", null, 6, "Description"),

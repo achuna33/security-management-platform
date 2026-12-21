@@ -2,6 +2,7 @@ package com.codeaudit.code_audit_backend.audit.ai.report;
 
 import com.alibaba.fastjson2.JSON;
 import com.alibaba.fastjson2.JSONObject;
+import com.codeaudit.code_audit_backend.audit.ai.AiAuditLogEventType;
 import com.codeaudit.code_audit_backend.audit.ai.debrief.AuditDebriefService;
 import com.codeaudit.code_audit_backend.dto.VulnerabilityDTO;
 import com.codeaudit.code_audit_backend.service.VulnerabilityService;
@@ -514,6 +515,10 @@ public class BatchAuditReportService {
                         startBySession.put(session, row);
                     }
                 } else if ("BATCH_COMPLETE".equals(row.get("event_type"))) {
+                    // 整批被互斥跳过的收尾（status=skipped：一条都没审，全被别的审计占着）不是报告窗口
+                    if (AiAuditLogEventType.STATUS_SKIPPED.equals(String.valueOf(row.get("status")))) {
+                        continue;
+                    }
                     Map<String, Object> matched = session != null ? startBySession.get(session) : pendingStart;
                     // 带会话却找不到同会话的 START（窗口截断）：这一对拼不出可信的窗口，跳过
                     if (matched != null) {

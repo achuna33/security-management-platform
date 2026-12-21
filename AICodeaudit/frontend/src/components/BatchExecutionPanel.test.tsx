@@ -167,6 +167,20 @@ describe('BatchExecutionPanel 发起防重', () => {
       .toHaveTextContent('上次巡检：178 个入口 · 用时 1 小时 39 分 · token 9,190,212');
   });
 
+  it('列表行已带起止时间（新后端）：直接算用时，不再多取一次详情', async () => {
+    mockedGet.mockImplementation(async (url: string) => (url.includes('/entry-patrol/jobs?')
+      ? [{
+        jobId: 178, status: 'success', totalCount: 178, tokenUsed: 9190212,
+        createdAt: '2026-12-11T00:46:10', updatedAt: '2026-12-11T02:25:31',
+      }]
+      : { batches: [] }));
+    renderPanel(vi.fn());
+
+    expect(await screen.findByTestId('launch-patrol-cost'))
+      .toHaveTextContent('上次巡检：178 个入口 · 用时 1 小时 39 分 · token 9,190,212');
+    expect(mockedGet.mock.calls.some(([url]) => String(url).includes('/entry-patrol/jobs/178'))).toBe(false);
+  });
+
   it('项目没跑过巡检时不显示成本提示', async () => {
     mockedGet.mockImplementation(async (url: string) => (url.includes('/entry-patrol/jobs?') ? [] : { batches: [] }));
     renderPanel(vi.fn());

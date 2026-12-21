@@ -20,6 +20,10 @@ import com.codeaudit.code_audit_backend.scan.inventory.EntryRecord;
  * （确认 / 否决）且指纹未变的入口不重审（模型调用 0 次）；制品变更后只有入口文件未变的才跳过；
  * 复核、失败、缓审、结论不可解析的入口一律重审。指纹随作业 optionsJson 落库（{@code
  * entryFingerprints}），不需要改表；旧批次没有指纹记录时不跳过任何入口。</p>
+ *
+ * <p>指纹表和跳过集按键记（{@link PatrolEntryKey}：逻辑键 + 文件路径），不是只按逻辑键——PHP 的逻辑键是
+ * 「短类名@方法」，不同模块里的同名入口共用一个键，只按键记会后写的顶掉先写的、跳过一个连带跳过另一个。
+ * 改动前记下的指纹是按逻辑键记的，对不上新键就不会被跳过（只是不省这一次重审，不会误跳过）。</p>
  */
 final class PatrolSkipAudited {
 
@@ -37,7 +41,7 @@ final class PatrolSkipAudited {
         return sha256(logicalId + "\n" + sourceText + "\n" + (paramProfileJson != null ? paramProfileJson : ""));
     }
 
-    /** 批量计算入口指纹（logicalId → 指纹）；源码不可读的入口不入表。 */
+    /** 批量计算入口指纹（{@link PatrolEntryKey 入口身份键} → 指纹）；源码不可读的入口不入表。 */
     static Map<String, String> fingerprintAll(ProjectArchiveSession session, List<EntryRecord> entries) {
         Map<String, String> out = new LinkedHashMap<String, String>();
         if (session == null || !session.isZipReady() || entries == null) {
@@ -51,7 +55,7 @@ final class PatrolSkipAudited {
                 String source = session.readEntryText(entry.getFilePath(), MAX_SOURCE_BYTES);
                 String fp = fingerprint(entry.getLogicalId(), source, profileJson(entry.getParamProfile()));
                 if (fp != null) {
-                    out.put(entry.getLogicalId(), fp);
+                    out.put(PatrolEntryKey.of(entry), fp);
                 }
             } catch (Exception e) {
                 // 单个入口读不了 → 不入表（不跳过，重审），不影响其余入口
@@ -61,22 +65,23 @@ final class PatrolSkipAudited {
     }
 
     /**
-     * 跳过决策：上次已终态（{@code terminalLogicalIds}）且指纹未变的入口。
+     * 跳过决策：上次已终态（{@code terminalEntryKeys}）且指纹未变的入口。
      *
      * @param previousFingerprints 上一批次记录的入口指纹（无记录传 null——不跳过任何入口）
      * @param currentFingerprints  本批次入口指纹
+     * @param terminalEntryKeys    上一批次里已有终态结论的入口身份键（{@link PatrolEntryKey}）；返回要跳过的身份键
      */
     static Set<String> decide(Map<String, String> previousFingerprints,
-                              Map<String, String> currentFingerprints, Set<String> terminalLogicalIds) {
+                              Map<String, String> currentFingerprints, Set<String> terminalEntryKeys) {
         if (previousFingerprints == null || previousFingerprints.isEmpty()
-                || currentFingerprints == null || terminalLogicalIds == null) {
+                || currentFingerprints == null || terminalEntryKeys == null) {
             return Collections.emptySet();
         }
         Set<String> skip = new HashSet<String>();
-        for (String logicalId : terminalLogicalIds) {
-            String before = previousFingerprints.get(logicalId);
-            if (before != null && before.equals(currentFingerprints.get(logicalId))) {
-                skip.add(logicalId);
+        for (String entryKey : terminalEntryKeys) {
+            String before = previousFingerprints.get(entryKey);
+            if (before != null && before.equals(currentFingerprints.get(entryKey))) {
+                skip.add(entryKey);
             }
         }
         return skip;

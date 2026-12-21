@@ -11,10 +11,15 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.security.access.AccessDeniedException;
+import org.springframework.validation.BindException;
+import org.springframework.validation.BindingResult;
 import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.web.HttpMediaTypeNotSupportedException;
 import org.springframework.web.HttpRequestMethodNotSupportedException;
+import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -62,19 +67,44 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(MethodArgumentNotValidException.class)
     public ResponseEntity<Map<String, Object>> handleValidation(MethodArgumentNotValidException ex) {
-        List<Map<String, String>> details = new ArrayList<Map<String, String>>();
-        String message = ex.getBindingResult().getFieldErrors().stream()
-                .map(err -> {
-                    Map<String, String> item = new LinkedHashMap<String, String>();
-                    item.put("field", err.getField());
-                    item.put("message", err.getDefaultMessage());
-                    details.add(item);
-                    return err.getField() + ": " + err.getDefaultMessage();
-                })
-                .collect(Collectors.joining("; "));
-        log.warn("Validation failed: {} requestId={}", message, MdcUtils.getRequestId());
-        return respond(ErrorResponses.toHttpBody(ErrorCode.VALIDATION_FAILED, message, details),
-                ErrorCode.VALIDATION_FAILED.getHttpStatus());
+        return respond(validationBody(ex.getBindingResult()), ErrorCode.VALIDATION_FAILED.getHttpStatus());
+    }
+
+    /**
+     * 表单 / 查询串绑定到对象上的字段错误（没走 {@code @RequestBody} 的那种）：与请求体校验失败同口径。
+     */
+    @ExceptionHandler(BindException.class)
+    public ResponseEntity<Map<String, Object>> handleBind(BindException ex) {
+        return respond(validationBody(ex.getBindingResult()), ErrorCode.VALIDATION_FAILED.getHttpStatus());
+    }
+
+    /**
+     * 入参绑定类错误——Spring 在进控制器之前就拒掉的请求，都是客户端的问题。按 400 / 415 回，
+     * 日志 WARN 一行、不带堆栈。此前它们落到兜底的 Exception 处理器：返回 500「服务器内部错误」，
+     * error 日志里多一条带堆栈的「Unhandled exception」（2026-12-21 现网实测：路径或查询参数要数字、
+     * 传了 UUID / 单词时就是如此，4 次探测 4 条）。
+     */
+    @ExceptionHandler(MethodArgumentTypeMismatchException.class)
+    public ResponseEntity<Map<String, Object>> handleTypeMismatch(MethodArgumentTypeMismatchException ex) {
+        String expected = ex.getRequiredType() != null ? ex.getRequiredType().getSimpleName() : "另一个格式";
+        String name = ex.getName() != null ? ex.getName() : "参数";
+        log.warn("Bad request: parameter {} should be {} requestId={}", name, expected, MdcUtils.getRequestId());
+        return respond(ErrorResponses.toHttpBody(ErrorCode.BAD_REQUEST, "参数 " + name + " 应为 " + expected, null),
+                ErrorCode.BAD_REQUEST.getHttpStatus());
+    }
+
+    @ExceptionHandler(MissingServletRequestParameterException.class)
+    public ResponseEntity<Map<String, Object>> handleMissingParameter(MissingServletRequestParameterException ex) {
+        log.warn("Bad request: missing parameter {} requestId={}", ex.getParameterName(), MdcUtils.getRequestId());
+        return respond(ErrorResponses.toHttpBody(ErrorCode.BAD_REQUEST, "缺少必填参数 " + ex.getParameterName(), null),
+                ErrorCode.BAD_REQUEST.getHttpStatus());
+    }
+
+    @ExceptionHandler(HttpMediaTypeNotSupportedException.class)
+    public ResponseEntity<Map<String, Object>> handleUnsupportedMediaType(HttpMediaTypeNotSupportedException ex) {
+        log.warn("Unsupported media type {} requestId={}", ex.getContentType(), MdcUtils.getRequestId());
+        return respond(ErrorResponses.toHttpBody(ErrorCode.UNSUPPORTED_MEDIA_TYPE, null, null),
+                ErrorCode.UNSUPPORTED_MEDIA_TYPE.getHttpStatus());
     }
 
     @ExceptionHandler(HttpMessageNotReadableException.class)
@@ -103,5 +133,21 @@ public class GlobalExceptionHandler {
 
     private static ResponseEntity<Map<String, Object>> respond(Map<String, Object> body, int status) {
         return ResponseEntity.status(HttpStatus.valueOf(status)).body(body);
+    }
+
+    /** 请求体校验失败的响应体：message 为「字段: 原因」串，details 为逐字段明细。 */
+    private static Map<String, Object> validationBody(BindingResult bindingResult) {
+        List<Map<String, String>> details = new ArrayList<Map<String, String>>();
+        String message = bindingResult.getFieldErrors().stream()
+                .map(err -> {
+                    Map<String, String> item = new LinkedHashMap<String, String>();
+                    item.put("field", err.getField());
+                    item.put("message", err.getDefaultMessage());
+                    details.add(item);
+                    return err.getField() + ": " + err.getDefaultMessage();
+                })
+                .collect(Collectors.joining("; "));
+        log.warn("Validation failed: {} requestId={}", message, MdcUtils.getRequestId());
+        return ErrorResponses.toHttpBody(ErrorCode.VALIDATION_FAILED, message, details);
     }
 }

@@ -202,7 +202,6 @@ class ProjectKnowledgeDistillServiceTest {
         // 巡检语料取最近一次成功收尾的任务（失败 / 取消的批次不算）
         verify(entryPatrolResultRepository).findLatestSuccessJobResultsByProject(1L,
                 Arrays.asList(EntryPatrolJob.JobStatus.success, EntryPatrolJob.JobStatus.partial));
-        verify(entryPatrolResultRepository, never()).findLatestJobResultsByProject(anyLong());
     }
 
     @Test

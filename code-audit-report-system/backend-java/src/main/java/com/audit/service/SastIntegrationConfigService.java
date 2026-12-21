@@ -75,7 +75,7 @@ public class SastIntegrationConfigService {
             throw new IllegalArgumentException("启用代码审计集成前请填写 X-Integration-Token");
         }
         if (Boolean.TRUE.equals(config.getEnabled()) && !StringUtils.hasText(config.getApiBaseUrl())) {
-            throw new IllegalArgumentException("启用代码审计集成前请填写代码审计平台 API 地址");
+            throw new IllegalArgumentException("启用代码审计集成前请填写随影·代码审计系统 API 地址");
         }
     }
 

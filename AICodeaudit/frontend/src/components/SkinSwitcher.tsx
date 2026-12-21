@@ -50,6 +50,7 @@ const SkinSwitcher: React.FC<SkinSwitcherProps> = ({ compact = false }) => {
       <Tooltip title="切换皮肤">
         <Button
           type="text"
+          aria-label="切换皮肤"
           icon={<BgColorsOutlined />}
           style={{
             color: tokens.color.text.primary,

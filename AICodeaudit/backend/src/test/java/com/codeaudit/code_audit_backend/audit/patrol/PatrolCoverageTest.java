@@ -120,6 +120,77 @@ class PatrolCoverageTest {
         assertEquals(2, deferred.getIntValue("deferred"));
     }
 
+    // ── 工作台整改第 27 条：跳过集与「已选未审」记账按入口身份键（逻辑键 + 文件路径）比对 ──
+
+    private static final String ADMIN_FILE = "admin/controller/Order.php";
+    private static final String API_FILE = "api/controller/Order.php";
+
+    private static EntryRecord phpEntry(String filePath) {
+        EntryRecord record = entry("Order@Delete", 5);
+        record.setFilePath(filePath);
+        return record;
+    }
+
+    private static List<String> files(List<EntryRecord> records) {
+        List<String> files = new ArrayList<String>();
+        for (EntryRecord record : records) {
+            files.add(record.getFilePath());
+        }
+        return files;
+    }
+
+    private static Map<String, List<String>> excludedByReason(JSONObject coverage) {
+        Map<String, List<String>> byReason = new LinkedHashMap<String, List<String>>();
+        for (int i = 0; i < coverage.getJSONArray("excluded").size(); i++) {
+            JSONObject group = coverage.getJSONArray("excluded").getJSONObject(i);
+            byReason.put(group.getString("reason"), group.getJSONArray("entries").toJavaList(String.class));
+        }
+        return byReason;
+    }
+
+    @Test
+    void 跳过集按身份键匹配_同名另一个文件的入口照常选入() {
+        List<EntryRecord> inventory = Arrays.asList(phpEntry(ADMIN_FILE), phpEntry(API_FILE));
+
+        PatrolCoverage.Selection selection = PatrolCoverage.select(inventory, 3, 200,
+                new java.util.HashSet<String>(Arrays.asList("Order@Delete|" + ADMIN_FILE)));
+        JSONObject coverage = PatrolCoverage.toJson(selection, Collections.<String, String>emptyMap(), 0, 0);
+
+        assertEquals(Collections.singletonList(API_FILE), files(selection.getSelected()),
+                "只有 admin 文件里的那个入口已有终态结论；api 文件里的同名入口要审");
+        assertEquals(1, coverage.getIntValue("reused"));
+        assertEquals(1, coverage.getIntValue("selected"));
+        assertEquals(2, 1 + 1 + excludedTotal(coverage));
+    }
+
+    @Test
+    void 已选未审按身份键移出_同名的另一个入口仍算本批已审() {
+        List<EntryRecord> inventory = Arrays.asList(phpEntry(ADMIN_FILE), phpEntry(API_FILE));
+        Map<String, String> notAudited = new LinkedHashMap<String, String>();
+        notAudited.put("Order@Delete|" + API_FILE, PatrolCoverage.REASON_BUDGET_TOKENS);
+
+        PatrolCoverage.Selection selection = PatrolCoverage.select(inventory, 3, 200,
+                Collections.<String>emptySet());
+        JSONObject coverage = PatrolCoverage.toJson(selection, notAudited, 0, 0);
+
+        assertEquals(2, coverage.getIntValue("dispatched"));
+        assertEquals(1, coverage.getIntValue("selected"), "admin 那个入口审完了；只把没审的 api 那个移出去");
+        assertEquals(Collections.singletonList("Order@Delete"),
+                excludedByReason(coverage).get(PatrolCoverage.REASON_BUDGET_TOKENS));
+        assertEquals(2, 1 + excludedTotal(coverage));
+    }
+
+    /** 结果行没有文件路径（改动前的行）时身份键只有逻辑键：退回原来的行为，两个同名入口一起算。 */
+    @Test
+    void 入口没有文件路径时身份键退回逻辑键_行为与原来一致() {
+        List<EntryRecord> inventory = Arrays.asList(entry("Order@Delete", 5), entry("Order@Delete", 5));
+
+        PatrolCoverage.Selection selection = PatrolCoverage.select(inventory, 3, 200,
+                new java.util.HashSet<String>(Arrays.asList("Order@Delete")));
+
+        assertTrue(selection.getSelected().isEmpty(), "没有文件可区分：两个同名入口都按已终态复用");
+    }
+
     private static List<String> logicalIds(List<EntryRecord> records) {
         List<String> ids = new ArrayList<String>();
         for (EntryRecord record : records) {

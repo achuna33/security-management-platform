@@ -524,14 +524,21 @@ const BatchAuditSessionView: React.FC<BatchAuditSessionViewProps> = ({
     es.addEventListener('audit_done', (e) => {
       const d = parse(e);
       const pausedDone = String(d?.status) === 'paused';
+      // 批次以 failed 收尾（如门禁未过）：目标可能全部审成功，这一行不能还是绿色的「批次结束」
+      const failedDone = String(d?.status) === 'failed';
       const parts = d != null
         ? [`完成 ${num(d.processed) ?? 0}`, `跳过 ${num(d.skippedCount) ?? 0}`, `失败 ${num(d.failedCount) ?? 0}`,
             pausedDone ? `挂起 ${num(d.pausedCount) ?? 0}` : '', `总数 ${num(d.total) ?? 0}`].filter(Boolean)
         : [];
-      pushEvent(
-        pausedDone ? `批次暂停（预算熔断）：${parts.join(' / ')}` : `批次结束：${parts.join(' / ')}`,
-        String(d?.status) === 'cancelled' ? 'muted' : pausedDone ? 'info' : 'success',
-      );
+      const reason = typeof d?.reason === 'string' ? d.reason.trim() : '';
+      if (failedDone) {
+        pushEvent(`批次未完成：${parts.join(' / ')}${reason ? `——${reason}` : ''}`, 'error');
+      } else {
+        pushEvent(
+          pausedDone ? `批次暂停（预算熔断）：${parts.join(' / ')}` : `批次结束：${parts.join(' / ')}`,
+          String(d?.status) === 'cancelled' ? 'muted' : pausedDone ? 'info' : 'success',
+        );
+      }
       streamBuf.flush();
       closeSse();
       fireTerminal();

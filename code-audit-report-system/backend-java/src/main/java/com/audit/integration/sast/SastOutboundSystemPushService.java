@@ -90,7 +90,7 @@ public class SastOutboundSystemPushService {
                 new HttpEntity<SastSystemPushRequest>(toRequest(system, mode), headers),
                 SastSystemPushResponse.class);
         if (!response.getStatusCode().is2xxSuccessful()) {
-            throw new RestClientException("代码审计平台返回状态 " + response.getStatusCodeValue());
+            throw new RestClientException("随影·代码审计系统返回状态 " + response.getStatusCodeValue());
         }
         return response.getBody();
     }
@@ -117,7 +117,7 @@ public class SastOutboundSystemPushService {
             throw new IllegalStateException("代码审计集成未启用");
         }
         if (!StringUtils.hasText(config.getApiBaseUrl())) {
-            throw new IllegalStateException("未配置代码审计平台 API 地址");
+            throw new IllegalStateException("未配置随影·代码审计系统 API 地址");
         }
         if (!StringUtils.hasText(config.getSyncToken())) {
             throw new IllegalStateException("未配置 X-Integration-Token");

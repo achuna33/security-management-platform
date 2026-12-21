@@ -225,6 +225,8 @@ export type AiCardModel = {
   /** 「置信 82%」「置信高」；模型没有报告置信度时为 null。 */
   confidenceText: string | null;
   reason: string | null;
+  /** 模型给出的传播路径（从源到汇的走向）；回答里没有单独的「判断」段时由它顶上。 */
+  propagationPath: string | null;
   evidence: Array<{ label: string | null; text: string }>;
   uncertainties: string[];
   fixSuggestions: string | null;
@@ -290,6 +292,7 @@ const firstField = (json: Record<string, unknown> | null, keys: readonly string[
 };
 
 const REASON_KEYS = ['reason', '原因', '分析原因', '判断原因'] as const;
+const PROPAGATION_KEYS = ['propagation_path', 'propagationPath', '传播路径', '调用路径'] as const;
 const EVIDENCE_KEYS = ['evidence', '证据', '依据', '分析依据', '调用栈', '调用链详情'] as const;
 const UNCERTAINTY_KEYS = [
   'uncertainties', 'uncertainty', 'uncertain_points', 'unknowns', 'limitations', 'open_questions',
@@ -459,9 +462,20 @@ export type AiCardInput = {
   currentTaskId?: number | null;
   /** 台账轻字段 pathResults 缺失时的兜底（aiAuditedTaskId）。 */
   ledgerAuditedTaskId?: number | null;
+  /**
+   * 台账轻字段：后端算好的「结论是否可能过期」（同一个代码包不算过期）。是布尔值时以后端为准；
+   * 旧后端不下发（null / undefined）时才按任务号比较。
+   */
+  ledgerConclusionStale?: boolean | null;
 };
 
-export const buildAiCardModel = ({ record, step, currentTaskId, ledgerAuditedTaskId }: AiCardInput): AiCardModel => {
+export const buildAiCardModel = ({
+  record,
+  step,
+  currentTaskId,
+  ledgerAuditedTaskId,
+  ledgerConclusionStale,
+}: AiCardInput): AiCardModel => {
   const parsed = parseAiAuditResult(record.aiAuditResult);
   const json = parsed?.parsedJson ?? null;
   const rawText = parsed?.displayText || null;
@@ -552,9 +566,12 @@ export const buildAiCardModel = ({ record, step, currentTaskId, ledgerAuditedTas
     .pop() ?? asString(firstField(json, AUDITED_AT_KEYS)) ?? asString(json?.aggregatedAt) ?? null;
 
   const auditedTaskId = maxAuditedTaskId(json?.pathResults) ?? ledgerAuditedTaskId ?? null;
-  const stale = isConclusionStale(auditedTaskId, currentTaskId ?? null)
-    ? { auditedTaskId: auditedTaskId as number, currentTaskId: currentTaskId as number }
-    : null;
+  // 后端算好的以后端为准（同一个代码包不算过期）；旧后端没下发这个字段时才按任务号比较。没有可比的当前任务就不标。
+  const serverStale = typeof ledgerConclusionStale === 'boolean' ? ledgerConclusionStale : null;
+  const stale =
+    currentTaskId != null && (serverStale ?? isConclusionStale(auditedTaskId, currentTaskId))
+      ? { auditedTaskId, currentTaskId }
+      : null;
 
   const reviewBucket: ReviewBucket | null = step.reasonBucket !== 'none' ? step.reasonBucket : null;
   const reviewCode = record.reviewReasonCode ?? asString(json?.review_reason_code) ?? null;
@@ -574,6 +591,7 @@ export const buildAiCardModel = ({ record, step, currentTaskId, ledgerAuditedTas
     auditedTaskId,
     confidenceText: confidenceTextOf(firstField(sectionSource, CONFIDENCE_KEYS)),
     reason: asString(firstField(sectionSource, REASON_KEYS)),
+    propagationPath: asString(firstField(sectionSource, PROPAGATION_KEYS)),
     evidence,
     uncertainties,
     fixSuggestions: asStringList(firstField(sectionSource ?? json, FIX_KEYS)).join('；') || null,
@@ -594,4 +612,40 @@ export const buildAiCardModel = ({ record, step, currentTaskId, ledgerAuditedTas
     parsedJson: json,
     fullTextMissing: !record.aiAuditResult?.trim() && step.ai !== 'unaudited',
   };
+};
+
+export type AiJudgementView = {
+  /** 「判断」段正文：模型的判断原文，或它给的传播路径；两者都没有为 null */
+  text: string | null;
+  /** 正文前的一句说明：回答里没有单独的「判断」段时，指出依据写在了哪里 */
+  note: string | null;
+  /** 判断、传播路径、证据一样都没有 */
+  empty: boolean;
+};
+
+/**
+ * 「判断」段怎么显示（2026-12-17 现网 #162692：回答里没有 reason / 原因 字段，三段证据都在，
+ * 页面却写「AI 未给出判断依据」）。有判断原文给原文；没有判断段但给了传播路径，列传播路径；
+ * 只有证据就指向证据；什么都没有才让页面说没给。
+ */
+export const describeJudgement = (
+  model: Pick<AiCardModel, 'reason' | 'propagationPath' | 'evidence'>,
+): AiJudgementView => {
+  if (model.reason) return { text: model.reason, note: null, empty: false };
+  if (model.propagationPath) {
+    return {
+      text: model.propagationPath,
+      note: '回答里没有单独的「判断」段，这里列出模型给出的传播路径；依据见下方证据',
+      empty: false,
+    };
+  }
+  if (model.evidence.length > 0) {
+    const labels = [...new Set(model.evidence.map((item) => item.label).filter((label): label is string => !!label))];
+    return {
+      text: null,
+      note: `回答里没有单独的「判断」段，依据写在下方证据里${labels.length ? `（${labels.join(' / ')}）` : ''}`,
+      empty: false,
+    };
+  }
+  return { text: null, note: null, empty: true };
 };

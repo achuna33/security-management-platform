@@ -2,6 +2,8 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import BatchSummaryCard from './BatchSummaryCard';
 import type { BatchSummary } from './batchAudit/batchSummary';
+import { buildAiAuditTokens } from '../themes/aiAuditStyles';
+import { SKIN_REGISTRY } from '../themes/skins';
 
 // 卡片配色取自主题风险色阶：直接用项目内置的浅色皮肤令牌，不手写桩值
 vi.mock('../hooks/useThemeTokens', async () => {
@@ -96,6 +98,53 @@ describe('BatchSummaryCard', () => {
 
     expect(screen.getByTestId('batch-summary-title')).toHaveTextContent('批次审计已取消');
     expect(stat('unprocessed')).toHaveTextContent('1');
+  });
+
+  // 2026-12-17 现网：三次点名审计目标全部成功、批次被门禁判 failed，总结卡标题仍是「批次审计完成」
+  it('批次以 failed 收尾：标题为未完成、左边条转红，并给出未完成原因；已审出的结论照常列出', () => {
+    const T = buildAiAuditTokens(SKIN_REGISTRY['default-light'].tokens);
+    render(<BatchSummaryCard summary={fullSummary({
+      status: 'failed',
+      reason: '本批有 1 个必检项未完成审计（本批没有目标审计失败，它们是计划里尚未审计的单元，如 [vuln:162693]）',
+    })} />);
+
+    expect(screen.getByTestId('batch-summary-title')).toHaveTextContent('批次审计未完成');
+    expect(screen.getByTestId('batch-summary-incomplete-note')).toHaveTextContent('本批没有目标审计失败');
+    expect(screen.getByTestId('batch-summary-card')).toHaveStyle({ borderLeftColor: T.red });
+    expect(screen.getByText('共 4 个漏洞')).toBeInTheDocument();
+    expect(screen.getByText('#161076 ToolsController#ping')).toBeInTheDocument();
+  });
+
+  it('failed 但总结里没有原因（改动前落库的消息）：用通用说明；正常收尾没有这一行', () => {
+    const T = buildAiAuditTokens(SKIN_REGISTRY['default-light'].tokens);
+    render(<BatchSummaryCard summary={fullSummary({ status: 'failed' })} />);
+    expect(screen.getByTestId('batch-summary-incomplete-note')).toHaveTextContent('有必检项未完成审计，批次没有完整收尾');
+    cleanup();
+
+    render(<BatchSummaryCard summary={fullSummary()} />);
+    expect(screen.queryByTestId('batch-summary-incomplete-note')).toBeNull();
+    expect(screen.getByTestId('batch-summary-card')).toHaveStyle({ borderLeftColor: T.green });
+  });
+
+  it('候选全部被跳过（如整批被同缺陷互斥跳过）：提示没有生成新结论，原因见跳过清单', () => {
+    render(<BatchSummaryCard summary={fullSummary({
+      counts: { defectTotal: 2, confirmed: 0, review: 0, falsePositive: 0, skipped: 2, failed: 0, unprocessed: 0 },
+      confirmed: [],
+      review: [],
+      falsePositive: [],
+      skipped: [
+        { defectId: 162693, name: 'Buildadmin:L466.SQL_INJECTION', code: 'DEFECT_AUDIT_IN_FLIGHT', message: '该漏洞正在被另一审计任务处理（单发/批量互斥），请稍后重试' },
+        { defectId: 162698, name: 'Index#boot:L31.XXE', code: 'DEFECT_AUDIT_IN_FLIGHT', message: '该漏洞正在被另一审计任务处理（单发/批量互斥），请稍后重试' },
+      ],
+    })} />);
+
+    expect(screen.getByTestId('batch-summary-title')).toHaveTextContent('批次审计完成');
+    expect(screen.getByTestId('batch-summary-all-skipped-note')).toHaveTextContent('本批 2 条全部被跳过，没有生成新的审计结论');
+    expect(screen.getByText('▸ 跳过（2）')).toBeInTheDocument();
+    // 部分跳过不出这一行
+    cleanup();
+    render(<BatchSummaryCard summary={fullSummary({ counts: { defectTotal: 4, confirmed: 2, review: 1, falsePositive: 0, skipped: 1, failed: 0, unprocessed: 0 } })} />);
+    expect(screen.queryByTestId('batch-summary-all-skipped-note')).toBeNull();
   });
 
   it('没有可审计缺陷的空批次：只提示，不出统计与清单', () => {

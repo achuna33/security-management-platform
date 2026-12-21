@@ -1325,7 +1325,7 @@ export const mailConfigApi = {
   sendTestDingTalk: () => request('/system/mail-config/dingtalk/test', { method: 'POST' }),
 };
 
-// 代码审计平台同步接入配置
+// 随影·代码审计系统同步接入配置
 export const sastIntegrationConfigApi = {
   getConfig: () => request('/system/sast-integration-config'),
   saveConfig: (data: any) => request('/system/sast-integration-config', {

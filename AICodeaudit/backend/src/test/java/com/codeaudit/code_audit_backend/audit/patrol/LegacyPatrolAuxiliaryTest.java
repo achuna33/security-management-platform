@@ -94,7 +94,8 @@ class LegacyPatrolAuxiliaryTest {
         for (AtomicInteger count : calls.values()) assertEquals(2, count.get());
         assertEquals(2, saved.stream().filter(row -> "failed".equals(row.getVerdict())).count());
         assertEquals(2, saved.stream().filter(row -> "review".equals(row.getVerdict())).count());
-        verify(results, never()).deleteSupersededFailedRows(anyLong(), anyString());
+        // 同一文件下同逻辑键的两个变体：谁补跑成功都不清理旧行（清了会连带删掉另一个变体的失败行）
+        verify(results, never()).deleteSupersededFailedRows(anyLong(), anyString(), any());
     }
 
     @Test

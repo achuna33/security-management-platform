@@ -140,6 +140,16 @@ export type PatrolJobSummary = {
   paused?: boolean | number;
   pauseReason?: string | null;
   resumeAt?: number | null;
+  /**
+   * 入口清单以外的辅助单元的结论（2026-12-21 起）：顶层五个计数只数入口，项目情报单元与业务流单元记在这里。
+   * 旧批次摘要没有这个键，那时情报单元混在五类计数里（合计比入口总数多 1）。
+   */
+  auxiliary?: {
+    /** 项目情报单元的结论；本批次没跑情报单元时没有这个键 */
+    intel?: PatrolVerdict;
+    /** 业务流单元各结论的条数；一个都没派发时没有这个键 */
+    flows?: Partial<Record<PatrolVerdict, number>>;
+  };
 };
 
 /** 解析 resultSummary（旧摘要非 JSON 时返回 null，调用方降级） */

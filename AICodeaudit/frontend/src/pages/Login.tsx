@@ -1,15 +1,13 @@
 import React, { useRef, useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Form, Input, Button, Typography, Alert } from 'antd';
-import { UserOutlined, LockOutlined, EyeInvisibleOutlined, EyeTwoTone, UploadOutlined, ScanOutlined, BugOutlined, ArrowRightOutlined, SafetyCertificateOutlined } from '@ant-design/icons';
+import { Form, Input, Button, Alert } from 'antd';
+import { EyeInvisibleOutlined, EyeTwoTone } from '@ant-design/icons';
 import { saveStoredUser, saveTokenExpiry, clearAuthContext } from '../utils/authz';
 import { redirectToLicenseIfRequired } from '../utils/licenseGuard';
 import { consumeSessionExpiredNotice, popLoginRedirect } from '../utils/authRedirect';
 import { useThemeTokens } from '../hooks/useThemeTokens';
 import { useUiBranding } from '../contexts/UiBrandingContext';
 import SkinSwitcher from '../components/SkinSwitcher';
-
-const { Text } = Typography;
 
 interface LoginProps {
   onLoginSuccess?: () => void;
@@ -80,50 +78,34 @@ const Login: React.FC<LoginProps> = ({ onLoginSuccess }) => {
 
   return (
     <main className="workbench-login">
+      <div className="workbench-login__grid scope-grid" aria-hidden="true" />
       <div className="workbench-login__theme"><SkinSwitcher /></div>
-      <section className="workbench-login__story">
-        <div className="workbench-login__brand"><img src={systemIconUrl} alt="" width={40} height={40} /><strong>{systemTitle}</strong></div>
-        <div className="workbench-login__intro">
-          <div className="workbench-eyebrow">CODE. INSIGHT. EVIDENCE.</div>
-          <h1>深入代码，<br />让风险浮出水面。</h1>
-          <p>从源码扫描到漏洞研判，<br />在一个工作台里完成安全审计。</p>
-          <div className="workbench-login__flow" aria-label="审计流程">
-            {[{ icon: <UploadOutlined />, title: '上传源码', caption: '建立审计项目' }, { icon: <ScanOutlined />, title: '执行审计', caption: '选择扫描引擎' }, { icon: <BugOutlined />, title: '审阅发现', caption: '追溯每条证据' }].map((step, index) => <React.Fragment key={step.title}>
-              {index > 0 && <ArrowRightOutlined className="workbench-login__arrow" />}
-              <div><span className="workbench-login__step-icon">{step.icon}</span><strong>{step.title}</strong><small>{step.caption}</small></div>
-            </React.Fragment>)}
-          </div>
-        </div>
-        <span className="workbench-login__footnote"><SafetyCertificateOutlined /> SECURITY WORKSPACE</span>
-      </section>
-      <section className="workbench-login__form-area">
-        <div className="workbench-login__form">
-          <img className="workbench-login__mobile-logo" src={systemIconUrl} alt={systemTitle} width={44} height={44} />
-          <div className="workbench-eyebrow">WELCOME BACK</div>
-          <h2>登录工作台</h2>
-          <p>继续你的代码安全审计。</p>
-          <Form form={form} onFinish={handleSubmit} layout="vertical" requiredMark={false}>
-            {sessionExpired && (
-              <Alert
-                type="warning"
-                showIcon
-                title="登录状态已失效，请重新登录"
-                description={redirectToRef.current !== '/' ? '重新登录后会回到之前的页面。' : undefined}
-                style={{ marginBottom: 20 }}
-              />
-            )}
-            <Form.Item label="用户名" name="username" rules={[{ required: true, message: '请输入用户名' }]}>
-              <Input prefix={<UserOutlined />} placeholder="请输入用户名" autoComplete="username" autoFocus size="large" />
-            </Form.Item>
-            <Form.Item label="密码" name="password" rules={[{ required: true, message: '请输入密码' }]}>
-              <Input.Password prefix={<LockOutlined />} placeholder="请输入密码" autoComplete="current-password" size="large"
-                iconRender={(visible) => visible ? <EyeTwoTone twoToneColor={tokens.color.primary} /> : <EyeInvisibleOutlined />} />
-            </Form.Item>
-            {error && <Alert type="error" showIcon title={error} style={{ marginBottom: 20 }} />}
-            <Button type="primary" htmlType="submit" block loading={isLoading} size="large">{isLoading ? '登录中…' : '进入工作台'} {!isLoading && <ArrowRightOutlined />}</Button>
-          </Form>
-          <Text type="secondary" className="workbench-login__help">如需开通账号或重置密码，请联系管理员。</Text>
-        </div>
+      <section className="workbench-login__card" aria-labelledby="workbench-login-title">
+        <img className="workbench-login__icon" src={systemIconUrl} alt="" width={64} height={64} />
+        <h1 id="workbench-login-title" className="workbench-login__title">{systemTitle}</h1>
+        <p className="workbench-login__subtitle">登录以继续你的代码安全审计。</p>
+        <Form className="workbench-login__form" form={form} onFinish={handleSubmit} layout="vertical" requiredMark={false}>
+          {sessionExpired && (
+            <Alert
+              type="warning"
+              showIcon
+              title="登录状态已失效，请重新登录"
+              description={redirectToRef.current !== '/' ? '重新登录后会回到之前的页面。' : undefined}
+            />
+          )}
+          <Form.Item label="用户名" name="username" rules={[{ required: true, message: '请输入用户名' }]}>
+            <Input placeholder="请输入用户名" autoComplete="username" autoFocus />
+          </Form.Item>
+          <Form.Item label="密码" name="password" rules={[{ required: true, message: '请输入密码' }]}>
+            <Input.Password placeholder="请输入密码" autoComplete="current-password"
+              iconRender={(visible) => visible ? <EyeTwoTone twoToneColor={tokens.color.primary} /> : <EyeInvisibleOutlined />} />
+          </Form.Item>
+          {error && <Alert type="error" showIcon title={error} />}
+          <Button className="workbench-login__submit" type="primary" htmlType="submit" block loading={isLoading}>
+            {isLoading ? '登录中…' : '进入工作台'}
+          </Button>
+        </Form>
+        <p className="workbench-login__help">如需开通账号或重置密码，请联系管理员。</p>
       </section>
     </main>
   );

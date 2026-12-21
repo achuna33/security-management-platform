@@ -80,6 +80,13 @@ class EntryPatrolJobSkipAuditedTest {
             zip.putNextEntry(new ZipEntry("B.java"));
             zip.write("class B { void b() {} }".getBytes(StandardCharsets.UTF_8));
             zip.closeEntry();
+            // 工作台整改第 27 条：PHP 同名入口分属两个文件
+            zip.putNextEntry(new ZipEntry(ADMIN_ORDER_PHP));
+            zip.write("<?php class Order { function delete() { /* admin */ } }".getBytes(StandardCharsets.UTF_8));
+            zip.closeEntry();
+            zip.putNextEntry(new ZipEntry(API_ORDER_PHP));
+            zip.write("<?php class Order { function delete() { /* api */ } }".getBytes(StandardCharsets.UTF_8));
+            zip.closeEntry();
         }
         service = new EntryPatrolJobService(jobRepository, resultRepository, entryPatrolOrchestrator,
                 entryPatrolSettingsService, aiChatSessionService, entryInventoryService,
@@ -108,6 +115,10 @@ class EntryPatrolJobSkipAuditedTest {
                 .thenAnswer(invocation -> new ArrayList<EntryPatrolResult>(previousRows));
     }
 
+    private static final String ADMIN_ORDER_PHP = "app/admin/controller/Order.php";
+    private static final String API_ORDER_PHP = "app/api/controller/Order.php";
+    private static final String ADMIN_ORDER_KEY = "Order@Delete|" + ADMIN_ORDER_PHP;
+
     private static EntryRecord entry(String logicalId, String filePath) {
         EntryRecord entry = new EntryRecord();
         entry.setLogicalId(logicalId);
@@ -119,9 +130,11 @@ class EntryPatrolJobSkipAuditedTest {
         return entry;
     }
 
-    private static EntryPatrolResult row(String logicalId, String verdict) {
+    /** 结果行带着文件路径（现网入口行都有）：身份键 = 逻辑键 + 文件路径。 */
+    private static EntryPatrolResult row(String logicalId, String filePath, String verdict) {
         EntryPatrolResult row = new EntryPatrolResult();
         row.setLogicalId(logicalId);
+        row.setFilePath(filePath);
         row.setVerdict(verdict);
         return row;
     }
@@ -144,16 +157,16 @@ class EntryPatrolJobSkipAuditedTest {
         service.createAndStart(68L, 1, 3, 50);
         assertEquals(Collections.emptySet(), skipSetOfLastDispatch(), "没有上一轮：全部巡检");
         String firstOptions = history.get(0).getOptionsJson();
-        assertTrue(JSON.parseObject(firstOptions).getJSONObject("entryFingerprints").containsKey("A.java#a#1"),
-                "第一轮记录入口指纹: " + firstOptions);
+        assertTrue(JSON.parseObject(firstOptions).getJSONObject("entryFingerprints").containsKey("A.java#a#1|A.java"),
+                "第一轮记录入口指纹（键 = 逻辑键 + 文件路径）: " + firstOptions);
 
         history.get(0).setStatus(EntryPatrolJob.JobStatus.success);
         previousRows.clear();
-        previousRows.add(row("A.java#a#1", "confirmed"));
-        previousRows.add(row("B.java#b#1", "review"));
+        previousRows.add(row("A.java#a#1", "A.java", "confirmed"));
+        previousRows.add(row("B.java#b#1", "B.java", "review"));
         service.createAndStart(68L, 1, 3, 50);
 
-        assertEquals(Collections.singleton("A.java#a#1"), skipSetOfLastDispatch(),
+        assertEquals(Collections.singleton("A.java#a#1|A.java"), skipSetOfLastDispatch(),
                 "A 已确认且入口未变 → 不再调用模型；B 上轮是复核 → 重审");
     }
 
@@ -163,8 +176,8 @@ class EntryPatrolJobSkipAuditedTest {
         service.createAndStart(68L, 1, 3, 50);
         Long firstJobId = history.get(0).getId();
         history.get(0).setStatus(EntryPatrolJob.JobStatus.success);
-        previousRows.add(row("A.java#a#1", "confirmed"));
-        previousRows.add(row("B.java#b#1", "rejected"));
+        previousRows.add(row("A.java#a#1", "A.java", "confirmed"));
+        previousRows.add(row("B.java#b#1", "B.java", "rejected"));
         // 等第一轮的异步派发真正发生后清空调用记录（否则它会晚于清空动作被计入"不应再有调用"）
         verify(entryPatrolOrchestrator, timeout(2000).atLeastOnce()).patrolBatch(any(), any());
         org.mockito.Mockito.clearInvocations(entryPatrolOrchestrator);
@@ -181,7 +194,7 @@ class EntryPatrolJobSkipAuditedTest {
         enable(true);
         service.createAndStart(68L, 1, 3, 50);
         history.get(0).setStatus(EntryPatrolJob.JobStatus.success);
-        previousRows.add(row("A.java#a#1", "confirmed"));
+        previousRows.add(row("A.java#a#1", "A.java", "confirmed"));
 
         service.createAndStart(68L, 1, 3, 50, true);
 
@@ -196,11 +209,57 @@ class EntryPatrolJobSkipAuditedTest {
                 "开关关闭：作业不记录指纹（现状）");
         history.get(0).setStatus(EntryPatrolJob.JobStatus.success);
         EntryPatrolJob previous = history.get(0);
-        previous.setOptionsJson("{\"entryFingerprints\":{\"A.java#a#1\":\"x\"}}");
-        previousRows.add(row("A.java#a#1", "confirmed"));
+        previous.setOptionsJson("{\"entryFingerprints\":{\"A.java#a#1|A.java\":\"x\"}}");
+        previousRows.add(row("A.java#a#1", "A.java", "confirmed"));
 
         service.createAndStart(68L, 1, 3, 50);
 
         assertTrue(skipSetOfLastDispatch().isEmpty());
+    }
+
+    // ── 工作台整改第 27 条：PHP 的逻辑键是「类名@方法」，同名入口分属不同文件时各是各的 ──
+
+    private void usePhpSameNameEntries() {
+        when(entryInventoryService.loadEntries(68L)).thenReturn(Arrays.asList(
+                entry("Order@Delete", ADMIN_ORDER_PHP), entry("Order@Delete", API_ORDER_PHP)));
+    }
+
+    @Test
+    void PHP同名入口分属两个文件_只跳过上一轮已终态的那一个() {
+        enable(true);
+        usePhpSameNameEntries();
+        service.createAndStart(68L, 1, 3, 50);
+        String firstOptions = history.get(0).getOptionsJson();
+        assertEquals(new HashSet<String>(Arrays.asList(ADMIN_ORDER_KEY, "Order@Delete|" + API_ORDER_PHP)),
+                JSON.parseObject(firstOptions).getJSONObject("entryFingerprints").keySet(),
+                "第一轮两个同名入口各记一条指纹: " + firstOptions);
+
+        history.get(0).setStatus(EntryPatrolJob.JobStatus.success);
+        previousRows.clear();
+        previousRows.add(row("Order@Delete", ADMIN_ORDER_PHP, "confirmed"));
+        previousRows.add(row("Order@Delete", API_ORDER_PHP, "review"));
+        service.createAndStart(68L, 1, 3, 50);
+
+        assertEquals(Collections.singleton(ADMIN_ORDER_KEY), skipSetOfLastDispatch(),
+                "admin 的那个入口上轮已确认 → 跳过；api 的同名入口上轮是复核 → 重审（改动前会被连带跳过）");
+    }
+
+    @Test
+    void 上一轮指纹是改动前只按逻辑键记的_对不上就不跳过() {
+        enable(true);
+        usePhpSameNameEntries();
+        service.createAndStart(68L, 1, 3, 50);
+        history.get(0).setStatus(EntryPatrolJob.JobStatus.success);
+        // 改动前落库的形态：指纹表的键只有逻辑键
+        history.get(0).setOptionsJson("{\"entryFingerprints\":{\"Order@Delete\":\"old\"}}");
+        previousRows.add(row("Order@Delete", ADMIN_ORDER_PHP, "confirmed"));
+        previousRows.add(row("Order@Delete", API_ORDER_PHP, "rejected"));
+
+        service.createAndStart(68L, 1, 3, 50);
+
+        assertTrue(skipSetOfLastDispatch().isEmpty(), "旧键对不上身份键：宁可多审一次，也不误跳过");
+        assertEquals(new HashSet<String>(Arrays.asList(ADMIN_ORDER_KEY, "Order@Delete|" + API_ORDER_PHP)),
+                JSON.parseObject(history.get(0).getOptionsJson()).getJSONObject("entryFingerprints").keySet(),
+                "新一轮按身份键重新记指纹");
     }
 }

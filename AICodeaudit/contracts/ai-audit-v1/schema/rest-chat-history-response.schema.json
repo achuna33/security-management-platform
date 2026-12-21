@@ -59,7 +59,7 @@
           },
           "summary": {
             "type": "object",
-            "description": "批量审计收尾总结(仅 category=batch_summary 的消息携带,summary 与 full 视图都下发):schema=batch_summary/1,含 status/counts(按缺陷)/targets(按审计目标)/severity/confirmed[]/review[]/falsePositive[]/failed[]/skipped[]/truncated/durationMs/model"
+            "description": "批量审计收尾总结(仅 category=batch_summary 的消息携带,summary 与 full 视图都下发):schema=batch_summary/1,含 status/counts(按缺陷)/targets(按审计目标)/severity/confirmed[]/review[]/falsePositive[]/failed[]/skipped[]/truncated/durationMs/model;status=failed 时另带 reason(未完成原因)"
           }
         },
         "additionalProperties": true

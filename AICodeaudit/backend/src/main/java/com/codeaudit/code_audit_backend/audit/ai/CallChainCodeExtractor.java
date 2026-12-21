@@ -627,7 +627,7 @@ public class CallChainCodeExtractor {
         List<CallChainFrame> frames = new ArrayList<>();
         for (CallChainNode node : nodes) {
             String block = resolveMethodBlockForNode(session, node.getLogicalSignature(),
-                    node.getFile(), node.getLine());
+                    frameFileHint(node), frameLineHint(node));
             CallChainFrame.CodeSource source = (block != null && !block.isEmpty())
                     ? CallChainFrame.CodeSource.PROJECT
                     : CallChainFrame.CodeSource.MISSING;
@@ -646,6 +646,27 @@ public class CallChainCodeExtractor {
                     .build());
         }
         return frames;
+    }
+
+    /**
+     * 取码用的文件 / 行号提示（2026-12-21，整改待办第 14 条）：节点没有 file（或 line）属性、而逻辑键是位置型
+     * 「文件路径[#方法]#行号」时，从键里取。只在取码这一步推导，不回写节点——路径键
+     * （{@code VulnerabilityAuditPathService#buildPathKey} → pathKeyHash）由节点的 file / line 参与，回写会让存量路径行对不上。
+     */
+    private static String frameFileHint(CallChainNode node) {
+        if (StringUtils.hasText(node.getFile())) {
+            return node.getFile();
+        }
+        String[] location = splitLocationSignature(node.getLogicalSignature());
+        return location != null ? location[0] : null;
+    }
+
+    private static String frameLineHint(CallChainNode node) {
+        if (StringUtils.hasText(node.getLine())) {
+            return node.getLine();
+        }
+        String[] location = splitLocationSignature(node.getLogicalSignature());
+        return location != null ? location[1] : null;
     }
 
     private static boolean isPhpFrame(String logicalSignature, String entryHint) {
@@ -928,24 +949,32 @@ public class CallChainCodeExtractor {
             return null;
         }
         if (session != null && session.isZipReady()) {
+            // 文件提示带行号锚（app/Services/User.php##12）时先去掉锚：各分支都按扩展名 / 路径匹配条目
+            entryHint = ProjectArchiveSession.stripLineAnchor(entryHint);
+            String block;
             if (logicalSignature.startsWith("go:")) {
-                return session.resolveGoMethodBlock(logicalSignature, entryHint, lineHint).getMethodBlock();
-            }
-            if (isPhpFrame(logicalSignature, entryHint)) {
-                return resolvePhpScriptBlock(session, logicalSignature, entryHint, lineHint);
+                block = session.resolveGoMethodBlock(logicalSignature, entryHint, lineHint).getMethodBlock();
+            } else if (isPhpFrame(logicalSignature, entryHint)) {
+                block = resolvePhpScriptBlock(session, logicalSignature, entryHint, lineHint);
             }
             // G2（2026-11-04 复核批量排查）：PYTHON_SAST 逻辑签名（python:相对路径#函数或类.方法）
             // 此前无人分发，落到 Java 语义必然取空 → 帧方法体永远缺失。与 PHP 同款脚本块解析。
-            if (AuditLanguageResolver.isPythonSignature(logicalSignature)) {
-                return resolvePythonScriptBlock(session, logicalSignature, entryHint, lineHint);
+            else if (AuditLanguageResolver.isPythonSignature(logicalSignature)) {
+                block = resolvePythonScriptBlock(session, logicalSignature, entryHint, lineHint);
             }
             // 2026-11-14 其他语言覆盖分析：NODE_SAST 逻辑签名（js:相对路径#导出符号[#行]）
             // isJsSignature 此前全库零消费方——帧方法体恒空，仅路径形态点名可走脚本通道。
             // 与 PHP/Python 同款脚本块解析（函数声明行定位 + ±40 行窗口，找不到退整文件）。
-            if (AuditLanguageResolver.isJsSignature(logicalSignature) || isJsEntry(entryHint)) {
-                return resolveJsScriptBlock(session, logicalSignature, entryHint, lineHint);
+            else if (AuditLanguageResolver.isJsSignature(logicalSignature) || isJsEntry(entryHint)) {
+                block = resolveJsScriptBlock(session, logicalSignature, entryHint, lineHint);
+            } else {
+                block = session.resolveMethodBlock(logicalSignature, entryHint).getMethodBlock();
             }
-            return session.resolveMethodBlock(logicalSignature, entryHint).getMethodBlock();
+            if (!StringUtils.hasText(block)) {
+                // 各语言分支与 Java 类模型都取不到（.env 不在脚本扩展名名单、位置型逻辑键没有类形状……）：按「文件 + 行号」兜底
+                block = resolveLocationBlock(session, logicalSignature, entryHint, lineHint);
+            }
+            return block;
         }
         List<CallChainFrame> legacy = extractFramesFromArchiveLegacy(
                 session != null ? session.getFileUuid() : null,
@@ -954,6 +983,130 @@ public class CallChainCodeExtractor {
             return null;
         }
         return legacy.get(0).getMethodBlock();
+    }
+
+    /**
+     * 位置型逻辑键 {@code 文件路径[#方法]#行号}（路径须带扩展名）拆成 {文件, 行号}；行号可能为 null；不是这个形状返回 null。
+     * 带语言前缀的键（php: / js: / python: / go:）由各语言分支自己解析，不在这里认领。
+     */
+    static String[] splitLocationSignature(String logicalSignature) {
+        if (!StringUtils.hasText(logicalSignature)) {
+            return null;
+        }
+        String sig = logicalSignature.trim();
+        String lower = sig.toLowerCase(java.util.Locale.ROOT);
+        if (lower.startsWith("php:") || lower.startsWith("js:") || lower.startsWith("python:") || lower.startsWith("go:")) {
+            return null;
+        }
+        int hash = sig.indexOf('#');
+        if (hash <= 0) {
+            return null;
+        }
+        String path = sig.substring(0, hash);
+        if (!hasFileExtension(path)) {
+            return null;
+        }
+        String rest = sig.substring(hash + 1);
+        String line = null;
+        if (rest.matches("\\d+")) {
+            line = rest;
+        } else {
+            int second = rest.indexOf('#');
+            String tail = second >= 0 ? rest.substring(second + 1) : "";
+            if (tail.matches("\\d+")) {
+                line = tail;
+            }
+        }
+        return new String[] {path, line};
+    }
+
+    /** 路径以 1–12 位的字母数字扩展名结尾，且不含签名符号。 */
+    private static boolean hasFileExtension(String path) {
+        if (!StringUtils.hasText(path) || path.indexOf('(') >= 0 || path.indexOf(';') >= 0 || path.indexOf(':') >= 0) {
+            return false;
+        }
+        int dot = path.lastIndexOf('.');
+        if (dot <= 0 || dot == path.length() - 1) {
+            return false;
+        }
+        String ext = path.substring(dot + 1);
+        return ext.length() <= 12 && ext.chars().allMatch(c -> Character.isLetterOrDigit(c) && c < 128);
+    }
+
+    /** 定位兜底只读文本类文件：源码与配置。字节码 / 压缩包等二进制不读（按 UTF-8 硬解只会得到乱码）。 */
+    private static final String[] LOCATION_TEXT_EXTS = {
+            ".php", ".phtml", ".inc", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".vue", ".py", ".go", ".java",
+            ".kt", ".kts", ".groovy", ".scala", ".cs", ".vb", ".rb", ".c", ".h", ".cc", ".cpp", ".hpp", ".m",
+            ".swift", ".sql", ".xml", ".yml", ".yaml", ".properties", ".env", ".ini", ".conf", ".cfg",
+            ".toml", ".json", ".html", ".htm", ".tpl", ".sh", ".bash", ".bat", ".ps1", ".gradle", ".txt",
+    };
+
+    /** 定位兜底的窗口上限（字符），与巡检读入口源码同一量级。 */
+    private static final int LOCATION_WINDOW_MAX_CHARS = 12000;
+
+    /** 定位兜底用的文件：先看文件提示（去掉行号锚），再按语言前缀取路径，最后看位置型逻辑键。 */
+    private static String locationFilePath(String logicalSignature, String entryHint) {
+        String hint = ProjectArchiveSession.stripLineAnchor(entryHint);
+        if (looksLikeTextFile(hint)) {
+            return hint.trim();
+        }
+        if (AuditLanguageResolver.isPhpSignature(logicalSignature)) {
+            return phpFilePath(logicalSignature, null);
+        }
+        if (AuditLanguageResolver.isJsSignature(logicalSignature)) {
+            return jsFilePath(logicalSignature, null);
+        }
+        if (AuditLanguageResolver.isPythonSignature(logicalSignature)) {
+            return pythonFilePath(logicalSignature, null);
+        }
+        String[] location = splitLocationSignature(logicalSignature);
+        return location != null ? location[0] : null;
+    }
+
+    /**
+     * 帧取码的定位兜底（2026-12-21，整改待办第 14 条）：各语言分支与 Java 类模型都取不到代码时，
+     * 能定位到「文件 + 行号」就从代码包读该文件、以行号为中心取窗口；没有行号（如 file-scope）从头读。
+     * 只读文本类文件；与巡检读入口源码同一个读法（{@link ProjectArchiveSession#readEntryTextWindowed}）。
+     */
+    private String resolveLocationBlock(ProjectArchiveSession session,
+                                        String logicalSignature,
+                                        String entryHint,
+                                        String lineHint) {
+        if (session == null || !session.isZipReady()) {
+            return null;
+        }
+        String file = locationFilePath(logicalSignature, entryHint);
+        // 兜底只认文本类文件：类名形状的提示（com.example.Mapper）即使带路径分隔符也不读
+        if (!StringUtils.hasText(file) || !looksLikeTextFile(file)) {
+            return null;
+        }
+        Integer line = parsePositiveLine(lineHint);
+        if (line == null) {
+            String[] location = splitLocationSignature(logicalSignature);
+            line = location != null ? parsePositiveLine(location[1]) : null;
+        }
+        String text = session.readEntryTextWindowed(file, LOCATION_WINDOW_MAX_CHARS, line != null ? line.intValue() : 1);
+        if (!StringUtils.hasText(text)) {
+            return null;
+        }
+        log.info("帧代码按文件位置兜底 signature={} file={} line={} chars={}",
+                logicalSignature, file, line, text.length());
+        return text;
+    }
+
+    private static boolean looksLikeTextFile(String path) {
+        if (!StringUtils.hasText(path)) {
+            return false;
+        }
+        String name = path.replace('\\', '/');
+        int slash = name.lastIndexOf('/');
+        String lower = (slash >= 0 ? name.substring(slash + 1) : name).toLowerCase(java.util.Locale.ROOT);
+        for (String ext : LOCATION_TEXT_EXTS) {
+            if (lower.endsWith(ext)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private String buildTypeLabel(VulnerabilityDTO vulnerability) {

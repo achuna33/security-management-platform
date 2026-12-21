@@ -96,6 +96,11 @@ export type ProjectFindingRow = {
   inputSourceMark?: string | null;
   /** 轻量行增强：AI 结论所基于的扫描任务（取 pathResults[].auditTaskId 的最大值）。 */
   aiAuditedTaskId?: number | null;
+  /**
+   * 轻量行增强：AI 结论是否可能过期，后端算好（结论基于的任务早于最近一次报出的任务，且两个任务不是同一个代码包）。
+   * 任一侧任务号未知为 null；旧后端不下发这个字段（undefined），前端退回按任务号比较。
+   */
+  conclusionStale?: boolean | null;
   /** 轻量行增强：同一台账下的快照行数。 */
   chainCount?: number | null;
   /** 轻量行增强：最近一次「发起复测」的时间（取自处置流水；没有发起过为 null）。 */

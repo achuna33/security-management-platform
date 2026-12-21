@@ -68,6 +68,8 @@ const BatchSummaryCard: React.FC<{ summary: BatchSummary }> = ({ summary }) => {
   const cancelled = summary.status === 'cancelled';
   /** 2026-12 暂停续跑：预算熔断挂起（未审目标不进复核台账，续跑入口在批次进度卡） */
   const paused = summary.status === 'paused';
+  /** 批次以 failed 收尾（如 INV-1 门禁未过）：目标可能全部审成功，但批次没有完整收尾 */
+  const failed = summary.status === 'failed';
   const pausedCount = summary.targets?.paused ?? 0;
   const defectTotal = batchSummaryCount(summary, 'defectTotal');
   const confirmedCount = batchSummaryCount(summary, 'confirmed');
@@ -76,6 +78,9 @@ const BatchSummaryCard: React.FC<{ summary: BatchSummary }> = ({ summary }) => {
   const skippedCount = batchSummaryCount(summary, 'skipped');
   const failedCount = batchSummaryCount(summary, 'failed');
   const unprocessedCount = batchSummaryCount(summary, 'unprocessed');
+  /** 一条结论都没生成、候选全部被跳过（如整批被同缺陷互斥跳过）：不能只显示成「跳过 N」 */
+  const allSkipped = defectTotal > 0 && skippedCount === defectTotal
+    && confirmedCount + reviewCount + falsePositiveCount === 0;
 
   const duration = formatBatchDuration(summary.durationMs);
   const model = summary.model?.llmModelAudit?.trim() || null;
@@ -176,12 +181,15 @@ const BatchSummaryCard: React.FC<{ summary: BatchSummary }> = ({ summary }) => {
     </LazyDetails>
   );
 
+  // 左边条与图标：未完成为红色（有必检项没审到），取消 / 挂起为橙色，其余绿色
+  const accent = failed ? T.red : cancelled || paused ? T.orange : T.green;
+
   return (
     <div
       data-testid="batch-summary-card"
       style={{
         border: `1px solid ${T.borderSub}`,
-        borderLeft: `3px solid ${cancelled || paused ? T.orange : T.green}`,
+        borderLeft: `3px solid ${accent}`,
         borderRadius: T.radiusMd,
         background: T.bgSurface,
         padding: '10px 14px',
@@ -191,13 +199,21 @@ const BatchSummaryCard: React.FC<{ summary: BatchSummary }> = ({ summary }) => {
       }}
     >
       <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-        <ThunderboltOutlined style={{ color: cancelled || paused ? T.orange : T.green }} />
+        <ThunderboltOutlined style={{ color: accent }} />
         <Text strong data-testid="batch-summary-title">
-          {paused ? '批次审计已暂停（预算熔断）' : cancelled ? '批次审计已取消' : '批次审计完成'}
+          {paused ? '批次审计已暂停（预算熔断）'
+            : cancelled ? '批次审计已取消'
+              : failed ? '批次审计未完成'
+                : '批次审计完成'}
         </Text>
         {duration && <Text type="secondary" style={{ fontSize: 11 }}>耗时 {duration}</Text>}
         {model && <Text type="secondary" style={{ fontSize: 11 }}>模型 {model}</Text>}
       </div>
+      {failed && (
+        <Text type="danger" style={{ fontSize: 11, display: 'block', marginTop: 4 }} data-testid="batch-summary-incomplete-note">
+          {summary.reason?.trim() || '有必检项未完成审计，批次没有完整收尾；重新执行批量审计会自动补审未完成项'}
+        </Text>
+      )}
       {paused && (
         <Text type="warning" style={{ fontSize: 11, display: 'block', marginTop: 4 }}>
           未审计的 {pausedCount} 项已挂起（不占用人工复核台账）；批次进度卡可一键续跑，只重派挂起项、预算重新计
@@ -214,6 +230,11 @@ const BatchSummaryCard: React.FC<{ summary: BatchSummary }> = ({ summary }) => {
         </Text>
       ) : (
         <>
+          {allSkipped && (
+            <Text type="warning" style={{ fontSize: 11, display: 'block', marginTop: 6 }} data-testid="batch-summary-all-skipped-note">
+              本批 {defectTotal} 条全部被跳过，没有生成新的审计结论；原因见「跳过」清单
+            </Text>
+          )}
           <div style={{ display: 'flex', alignItems: 'baseline', gap: 14, flexWrap: 'wrap', marginTop: 6 }}>
             <Stat k="confirmed" label="确认" value={confirmedCount} color={T.red} />
             <Stat k="review" label="需人工复核" value={reviewCount} color={T.orange} />

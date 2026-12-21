@@ -69,7 +69,11 @@ final class PatrolCoverage {
         }
     }
 
-    static Selection select(List<EntryRecord> inventory, int floor, int cap, Set<String> skipLogicalIds) {
+    /**
+     * @param skipEntryKeys 复用既有结论、本批不再审的入口身份键（{@link PatrolEntryKey}：逻辑键 + 文件路径）。
+     *                      PHP 的逻辑键只有「类名@方法」，按逻辑键匹配会把另一个文件里的同名入口一起跳掉。
+     */
+    static Selection select(List<EntryRecord> inventory, int floor, int cap, Set<String> skipEntryKeys) {
         List<EntryRecord> safe = inventory != null ? inventory : java.util.Collections.<EntryRecord>emptyList();
         Selection selection = new Selection(safe.size());
         for (EntryRecord record : safe) {
@@ -78,7 +82,7 @@ final class PatrolCoverage {
             }
             if (record.getPriorityScore() < floor) {
                 selection.exclude(REASON_PRIORITY_FLOOR, record.getLogicalId());
-            } else if (skipLogicalIds != null && skipLogicalIds.contains(record.getLogicalId())) {
+            } else if (skipEntryKeys != null && skipEntryKeys.contains(PatrolEntryKey.of(record))) {
                 selection.reused.add(record.getLogicalId());
             } else if (selection.selected.size() >= cap) {
                 selection.exclude(REASON_ENTRY_CAP, record.getLogicalId());
@@ -90,8 +94,9 @@ final class PatrolCoverage {
     }
 
     /**
-     * 覆盖摘要。{@code notAudited}：已选入但本批没有得到判定的入口（logicalId → 原因码，
+     * 覆盖摘要。{@code notAudited}：已选入但本批没有得到判定的入口（{@link PatrolEntryKey 入口身份键} → 原因码，
      * 如 token 熔断、配额缓审），从 {@code selected} 移入对应未纳入分组，使恒等式在运行期熔断下仍成立。
+     * 按身份键查而不按逻辑键：同名的两个入口一个审了一个没审时，只把没审的那个移出去。
      * {@code failed} / {@code deferred}：已送审但失败的入口数、因配额缓审的入口数。
      */
     static JSONObject toJson(Selection selection, Map<String, String> notAudited, int failed, int deferred) {
@@ -101,7 +106,7 @@ final class PatrolCoverage {
         }
         int audited = 0;
         for (EntryRecord record : selection.selected) {
-            String reason = notAudited != null ? notAudited.get(record.getLogicalId()) : null;
+            String reason = notAudited != null ? notAudited.get(PatrolEntryKey.of(record)) : null;
             if (reason != null) {
                 List<String> bucket = excluded.get(reason);
                 if (bucket == null) {

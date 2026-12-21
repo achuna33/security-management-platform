@@ -39,7 +39,7 @@ usage() {
   backends    仅两个后端
 
 访问地址:
-  代码审计系统        http://127.0.0.1:${AUDIT_FRONTEND_PORT}/
+  随影·代码审计系统   http://127.0.0.1:${AUDIT_FRONTEND_PORT}/
   漏洞管理平台        http://localhost:${VULN_FRONTEND_PORT}/
   漏洞运营（嵌入）    http://127.0.0.1:${AUDIT_FRONTEND_PORT}/vuln-ops/dashboard
 

@@ -36,6 +36,7 @@ import {
   sendSystemNotification,
 } from '../utils/auditSessionActivity';
 import { loadAiAuditLastSelection, saveAiAuditLastSelection } from '../utils/aiAuditLastSelection';
+import { describeIncompleteBatch } from '../utils/aiAuditSettleNotice';
 import type { VulnScriptResult } from '../components/VulnFindingsTable';
 import { useThemeTokens } from '../hooks/useThemeTokens';
 import { createStreamBuffer } from '../hooks/useStreamFlush';
@@ -1094,7 +1095,11 @@ const AIAudit: React.FC = () => {
       const skipped = payload?.skippedCount ?? 0;
       const failed = payload?.failedCount ?? 0;
       const llmCalls = payload?.chainNodesProcessed ?? 0;
-      if (total > 0 && defectsDone > 0) {
+      if (payload?.status === 'failed') {
+        // 批次没有完整收尾（如门禁未过）：目标可能全部审成功，提示按真实终态给，不报「已完成」
+        const extra = skipped + failed > 0 ? `，跳过 ${skipped}，失败 ${failed}` : '';
+        antdMessage.warning(`漏洞分析未完成（完成 ${defectsDone}/${total} 条${extra}）：${describeIncompleteBatch(payload)}`);
+      } else if (total > 0 && defectsDone > 0) {
         const extra = skipped + failed > 0 ? `，跳过 ${skipped}，失败 ${failed}` : '';
         antdMessage.success(`漏洞分析已完成（${defectsDone}/${total} 条${extra}，LLM 调用约 ${llmCalls} 次）`);
       } else if (total === 0) {

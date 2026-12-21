@@ -1,9 +1,13 @@
 package com.codeaudit.code_audit_backend.finding;
 
+import com.codeaudit.code_audit_backend.dto.ProjectConfigDTO;
 import com.codeaudit.code_audit_backend.dto.ProjectFindingDTO;
+import com.codeaudit.code_audit_backend.model.AuditTask;
 import com.codeaudit.code_audit_backend.model.User;
+import com.codeaudit.code_audit_backend.repository.AuditTaskRepository;
 import com.codeaudit.code_audit_backend.repository.UserRepository;
 import com.codeaudit.code_audit_backend.repository.VulnerabilityRepository;
+import com.codeaudit.code_audit_backend.service.ProjectConfigService;
 import com.codeaudit.code_audit_backend.service.VulnerabilityService;
 import com.codeaudit.code_audit_backend.service.VulnerabilityService.TaintPathStats;
 import org.junit.jupiter.api.BeforeEach;
@@ -18,16 +22,20 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyCollection;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.never;
 
 /**
  * 台账轻量行增强（结果体验重做）：代表快照行取最新任务、chainCount 数全部快照行、
@@ -42,12 +50,17 @@ class FindingRowEnhancerTest {
     private VulnerabilityService vulnerabilityService;
     @Mock
     private UserRepository userRepository;
+    @Mock
+    private AuditTaskRepository auditTaskRepository;
+    @Mock
+    private ProjectConfigService projectConfigService;
 
     private FindingRowEnhancer enhancer;
 
     @BeforeEach
     void setUp() {
-        enhancer = new FindingRowEnhancer(vulnerabilityRepository, vulnerabilityService, userRepository);
+        enhancer = new FindingRowEnhancer(vulnerabilityRepository, vulnerabilityService, userRepository,
+                auditTaskRepository, projectConfigService);
     }
 
     @Test
@@ -204,7 +217,219 @@ class FindingRowEnhancerTest {
         verify(vulnerabilityRepository, times(0)).findLedgerRowsByFindingIds(any());
         verify(vulnerabilityRepository, times(0)).findScreeningRowsByFindingIds(any());
         verify(vulnerabilityService, times(0)).resolveTaintPathStats(any());
-        verify(userRepository, times(0)).findAllById(any());
+        verify(userRepository, times(0)).findAllById(anyCollection());
+        verify(auditTaskRepository, times(0)).findIdAndArtifactSha256ByIdIn(any());
+    }
+
+    @Test
+    void conclusionIsNotStaleWhenBothTasksScannedTheSameArtifact() {
+        // PHP 任务 733 审的结论，Node 扇出任务 734 又报了一次：同一个包，不算过期
+        ProjectFindingDTO row = auditedRow(23680L, 733L, 734L);
+        when(auditTaskRepository.findIdAndArtifactSha256ByIdIn(any())).thenReturn(Arrays.asList(
+                new Object[]{733L, "1163c106"}, new Object[]{734L, "1163c106"}));
+
+        enhancer.enrich(Collections.singletonList(row));
+
+        assertEquals(Boolean.FALSE, row.getConclusionStale());
+        verify(auditTaskRepository, times(1)).findIdAndArtifactSha256ByIdIn(any());
+    }
+
+    @Test
+    void conclusionIsStaleWhenTheArtifactChanged() {
+        ProjectFindingDTO changed = auditedRow(1L, 488L, 500L);
+        ProjectFindingDTO newerConclusion = auditedRow(3L, 500L, 488L);
+        ProjectFindingDTO noAuditedTask = auditedRow(4L, null, 500L);
+        when(auditTaskRepository.findIdAndArtifactSha256ByIdIn(any())).thenReturn(Arrays.asList(
+                new Object[]{488L, "aaa"}, new Object[]{500L, "bbb"}));
+
+        enhancer.enrich(Arrays.asList(changed, newerConclusion, noAuditedTask));
+
+        assertEquals(Boolean.TRUE, changed.getConclusionStale(), "换了代码包才是真的过期");
+        assertEquals(Boolean.FALSE, newerConclusion.getConclusionStale(), "结论基于的任务更新：不过期");
+        assertNull(noAuditedTask.getConclusionStale(), "取不到结论所基于的任务：不判");
+        // 当页的任务号只查一次，与行数无关
+        verify(auditTaskRepository, times(1)).findIdAndArtifactSha256ByIdIn(any());
+    }
+
+    @Test
+    void staleFallsBackToTaskIdsWhenAnArtifactHashIsMissing() {
+        ProjectFindingDTO row = auditedRow(5L, 488L, 500L);
+        when(auditTaskRepository.findIdAndArtifactSha256ByIdIn(any())).thenReturn(Collections.singletonList(
+                new Object[]{488L, "aaa"}));
+
+        enhancer.enrich(Collections.singletonList(row));
+
+        assertEquals(Boolean.TRUE, row.getConclusionStale(), "取不到 500 的包哈希就不豁免，按任务号判");
+    }
+
+    @Test
+    void rowsWithoutAnyTaskIdSkipTheHashLookup() {
+        ProjectFindingDTO row = new ProjectFindingDTO();
+        row.setId(6L);
+
+        enhancer.enrich(Collections.singletonList(row));
+
+        assertNull(row.getConclusionStale());
+        verify(auditTaskRepository, times(0)).findIdAndArtifactSha256ByIdIn(any());
+    }
+
+    @Test
+    void hashLookupFailureLeavesConclusionStaleNullInsteadOfFailingTheRequest() {
+        ProjectFindingDTO row = auditedRow(7L, 488L, 500L);
+        when(auditTaskRepository.findIdAndArtifactSha256ByIdIn(any()))
+                .thenThrow(new IllegalStateException("db down"));
+
+        enhancer.enrich(Collections.singletonList(row));
+
+        assertNull(row.getConclusionStale());
+    }
+
+    @Test
+    void representativePrefersTheRowOfTheLedgerTaskOfTheConfiguredEngine() {
+        // 现网 #23680：PHP 任务 733 的 #162693 和 Node 扇出任务 734 的 #162698 是同一条台账；项目配置的是 PHP
+        stubLedgerRows();
+        ProjectFindingDTO row = auditedRow(23680L, null, null);
+        row.setProjectId(64L);
+        ProjectConfigDTO config = new ProjectConfigDTO();
+        config.setEngine("PHP_SAST");
+        when(projectConfigService.getProjectConfigByProjectId(64L)).thenReturn(config);
+        when(auditTaskRepository.findTopByProjectIdAndEngineAndStatusAndTaskKindOrderByEndTimeDescIdDesc(
+                eq(64L), eq("PHP_SAST"), eq(AuditTask.TaskStatus.success), eq(AuditTask.TaskKind.SCAN)))
+                .thenReturn(Optional.of(task(733L)));
+
+        enhancer.enrich(Collections.singletonList(row));
+
+        assertEquals(Long.valueOf(162693L), row.getSnapshotId(), "代表行取台账口径任务（PHP 733）里的那一行");
+        assertEquals(Integer.valueOf(2), row.getChainCount(), "快照行数照旧数全部");
+        // 不去查不限引擎的任务：配置引擎的任务已经取到
+        verify(auditTaskRepository, never()).findTopByProjectIdAndStatusAndTaskKindOrderByEndTimeDescIdDesc(
+                any(), any(), any());
+    }
+
+    @Test
+    void representativeFallsBackToTheLatestTaskWhenTheLedgerTaskHasNoRowForTheFinding() {
+        // 台账口径任务 733 里没有这条台账的行（只在扇出任务 735 里有）：仍按最新任务取
+        when(vulnerabilityRepository.findLedgerRowsByFindingIds(any())).thenReturn(Collections.singletonList(
+                row(7L, 162698L, "HARDCODED_SECRET", "CANDIDATE", true, 0.5, "added", 735L)));
+        when(vulnerabilityRepository.findScreeningRowsByFindingIds(any()))
+                .thenReturn(Collections.<Object[]>emptyList());
+        ProjectFindingDTO row = auditedRow(7L, null, null);
+        row.setProjectId(64L);
+        when(projectConfigService.getProjectConfigByProjectId(64L)).thenReturn(null);
+        when(auditTaskRepository.findTopByProjectIdAndEngineAndStatusAndTaskKindOrderByEndTimeDescIdDesc(
+                eq(64L), eq("INTERNAL"), eq(AuditTask.TaskStatus.success), eq(AuditTask.TaskKind.SCAN)))
+                .thenReturn(Optional.of(task(733L)));
+
+        enhancer.enrich(Collections.singletonList(row));
+
+        assertEquals(Long.valueOf(162698L), row.getSnapshotId());
+    }
+
+    @Test
+    void ledgerTaskFallsBackToAnyEngineWhenTheConfiguredEngineHasNoSuccessfulTask() {
+        when(vulnerabilityRepository.findLedgerRowsByFindingIds(any())).thenReturn(Arrays.asList(
+                row(8L, 81L, "IDOR", "CANDIDATE", true, 0.5, "unchanged", 700L),
+                row(8L, 82L, "IDOR", "CANDIDATE", true, 0.6, "added", 735L)));
+        when(vulnerabilityRepository.findScreeningRowsByFindingIds(any()))
+                .thenReturn(Collections.<Object[]>emptyList());
+        ProjectFindingDTO row = auditedRow(8L, null, null);
+        row.setProjectId(64L);
+        when(auditTaskRepository.findTopByProjectIdAndEngineAndStatusAndTaskKindOrderByEndTimeDescIdDesc(
+                any(), any(), any(), any())).thenReturn(Optional.<AuditTask>empty());
+        when(auditTaskRepository.findTopByProjectIdAndStatusAndTaskKindOrderByEndTimeDescIdDesc(
+                eq(64L), eq(AuditTask.TaskStatus.success), eq(AuditTask.TaskKind.SCAN)))
+                .thenReturn(Optional.of(task(700L)));
+
+        enhancer.enrich(Collections.singletonList(row));
+
+        assertEquals(Long.valueOf(81L), row.getSnapshotId(), "不限引擎的最近成功任务是 700：取它的行");
+    }
+
+    @Test
+    void ledgerTaskIsResolvedOncePerProjectNotPerRow() {
+        stubLedgerRows();
+        List<ProjectFindingDTO> rows = new ArrayList<ProjectFindingDTO>();
+        for (long id = 1; id <= 30; id++) {
+            ProjectFindingDTO row = auditedRow(id, null, null);
+            row.setProjectId(64L);
+            rows.add(row);
+        }
+        when(auditTaskRepository.findTopByProjectIdAndEngineAndStatusAndTaskKindOrderByEndTimeDescIdDesc(
+                any(), any(), any(), any())).thenReturn(Optional.of(task(733L)));
+
+        enhancer.enrich(rows);
+
+        verify(projectConfigService, times(1)).getProjectConfigByProjectId(64L);
+        verify(auditTaskRepository, times(1)).findTopByProjectIdAndEngineAndStatusAndTaskKindOrderByEndTimeDescIdDesc(
+                any(), any(), any(), any());
+    }
+
+    @Test
+    void rowsWithoutAProjectKeepTheLatestTaskRuleAndSkipTheLedgerTaskLookup() {
+        stubLedgerRows();
+        ProjectFindingDTO row = auditedRow(23680L, null, null);
+
+        enhancer.enrich(Collections.singletonList(row));
+
+        assertEquals(Long.valueOf(162698L), row.getSnapshotId(), "不知道项目就没法定台账口径任务：按最新任务取");
+        verify(projectConfigService, never()).getProjectConfigByProjectId(any());
+        verify(auditTaskRepository, never()).findTopByProjectIdAndEngineAndStatusAndTaskKindOrderByEndTimeDescIdDesc(
+                any(), any(), any(), any());
+    }
+
+    @Test
+    void ledgerTaskLookupFailureKeepsTheLatestTaskRule() {
+        stubLedgerRows();
+        ProjectFindingDTO row = auditedRow(23680L, null, null);
+        row.setProjectId(64L);
+        when(projectConfigService.getProjectConfigByProjectId(64L)).thenThrow(new IllegalStateException("config down"));
+
+        enhancer.enrich(Collections.singletonList(row));
+
+        assertEquals(Long.valueOf(162698L), row.getSnapshotId());
+    }
+
+    @Test
+    void snapshotFactsWithoutLedgerTasksKeepsTheLatestTaskRule() {
+        stubLedgerRows();
+
+        FindingSnapshotFacts facts = enhancer.snapshotFacts(Collections.singletonList(23680L)).get(23680L);
+
+        assertEquals(Long.valueOf(162698L), facts.getSnapshotId());
+    }
+
+    @Test
+    void representativeRowPrefersTheLedgerTaskThenRecency() {
+        Object[] lowerIdInScope = row(1L, 11L, "A", "CANDIDATE", true, 0.5, "unchanged", 733L);
+        Object[] higherIdInScope = row(1L, 12L, "A", "CANDIDATE", true, 0.6, "added", 733L);
+        Object[] latestOutOfScope = row(1L, 13L, "A", "CANDIDATE", true, 0.7, "added", 734L);
+
+        assertSame(higherIdInScope, FindingRowEnhancer.representativeRow(latestOutOfScope, higherIdInScope, 733L));
+        assertSame(lowerIdInScope, FindingRowEnhancer.representativeRow(higherIdInScope, lowerIdInScope, 733L), "范围内仍按新旧：id 小者在前");
+        assertSame(latestOutOfScope, FindingRowEnhancer.representativeRow(lowerIdInScope, latestOutOfScope, null), "没给口径任务：最新任务优先");
+        assertSame(latestOutOfScope, FindingRowEnhancer.representativeRow(lowerIdInScope, latestOutOfScope, 700L), "口径任务里没有行：最新任务优先");
+    }
+
+    private void stubLedgerRows() {
+        when(vulnerabilityRepository.findLedgerRowsByFindingIds(any())).thenReturn(Arrays.asList(
+                row(23680L, 162693L, "HARDCODED_CREDENTIALS", "CANDIDATE", true, 0.5, "unchanged", 733L),
+                row(23680L, 162698L, "HARDCODED_SECRET", "CANDIDATE", true, 0.5, "unchanged", 734L)));
+        when(vulnerabilityRepository.findScreeningRowsByFindingIds(any()))
+                .thenReturn(Collections.<Object[]>emptyList());
+    }
+
+    private static AuditTask task(Long id) {
+        AuditTask task = new AuditTask();
+        task.setId(id);
+        return task;
+    }
+
+    private static ProjectFindingDTO auditedRow(Long id, Long auditedTaskId, Long lastSeenTaskId) {
+        ProjectFindingDTO row = new ProjectFindingDTO();
+        row.setId(id);
+        row.setAiAuditedTaskId(auditedTaskId);
+        row.setLastSeenTaskId(lastSeenTaskId);
+        return row;
     }
 
     @Test

@@ -1,15 +1,21 @@
 package com.codeaudit.code_audit_backend.finding;
 
+import com.codeaudit.code_audit_backend.analysis.AnalysisEngineCodes;
 import com.codeaudit.code_audit_backend.audit.ai.DefectScreeningPolicy;
+import com.codeaudit.code_audit_backend.audit.ai.report.AuditedDefectScope;
 import com.codeaudit.code_audit_backend.dto.ProjectFindingDTO;
+import com.codeaudit.code_audit_backend.model.AuditTask;
 import com.codeaudit.code_audit_backend.model.User;
+import com.codeaudit.code_audit_backend.repository.AuditTaskRepository;
 import com.codeaudit.code_audit_backend.repository.UserRepository;
 import com.codeaudit.code_audit_backend.repository.VulnerabilityRepository;
+import com.codeaudit.code_audit_backend.service.ProjectConfigService;
 import com.codeaudit.code_audit_backend.service.VulnerabilityService;
 import com.codeaudit.code_audit_backend.service.VulnerabilityService.TaintPathStats;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
+import org.springframework.util.StringUtils;
 
 import java.util.ArrayList;
 import java.util.Collection;
@@ -19,6 +25,7 @@ import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -42,19 +49,25 @@ public class FindingRowEnhancer {
     private final VulnerabilityRepository vulnerabilityRepository;
     private final VulnerabilityService vulnerabilityService;
     private final UserRepository userRepository;
+    private final AuditTaskRepository auditTaskRepository;
+    private final ProjectConfigService projectConfigService;
 
-    /** 取当页行所需的全部快照事实并回填。 */
+    /** 取当页行所需的全部快照事实并回填。代表行优先取各项目「台账口径任务」里的那一行（见 {@link #ledgerTaskIdByFinding}）。 */
     public void enrich(List<ProjectFindingDTO> rows) {
         if (rows == null || rows.isEmpty()) {
             return;
         }
+        enrich(rows, snapshotFacts(findingIdsOf(rows), ledgerTaskIdByFinding(rows)));
+    }
+
+    private static Set<Long> findingIdsOf(List<ProjectFindingDTO> rows) {
         Set<Long> findingIds = new LinkedHashSet<Long>();
         for (ProjectFindingDTO row : rows) {
             if (row != null && row.getId() != null) {
                 findingIds.add(row.getId());
             }
         }
-        enrich(rows, snapshotFacts(findingIds));
+        return findingIds;
     }
 
     /** 用已取好的快照事实回填（大范围聚合先把事实取一次，再分批回填，避免重复回查）。 */
@@ -103,6 +116,51 @@ public class FindingRowEnhancer {
                 row.setAssigneeName(assigneeNames.get(row.getAssigneeUserId()));
             }
         }
+        applyConclusionStaleness(rows);
+    }
+
+    /**
+     * AI 结论是否可能过期（{@link FindingConclusionStaleness}）：按当页出现的任务号批量取一次代码包哈希，
+     * 每片一次查询。取不到就不判：任一批量查询失败只记日志、conclusionStale 保持 null，前端退回按任务号判断。
+     */
+    private void applyConclusionStaleness(List<ProjectFindingDTO> rows) {
+        List<Long> taskIds = new ArrayList<Long>();
+        for (ProjectFindingDTO row : rows) {
+            if (row == null) {
+                continue;
+            }
+            if (row.getAiAuditedTaskId() != null) {
+                taskIds.add(row.getAiAuditedTaskId());
+            }
+            if (row.getLastSeenTaskId() != null) {
+                taskIds.add(row.getLastSeenTaskId());
+            }
+        }
+        if (taskIds.isEmpty()) {
+            return;
+        }
+        Map<Long, String> artifactByTask = new HashMap<Long, String>();
+        try {
+            List<Long> distinctIds = new ArrayList<Long>(new LinkedHashSet<Long>(taskIds));
+            for (List<Long> chunk : partition(distinctIds, IN_CLAUSE_CHUNK)) {
+                for (Object[] hashRow : auditTaskRepository.findIdAndArtifactSha256ByIdIn(chunk)) {
+                    Long taskId = hashRow == null ? null : longValue(hashRow[0]);
+                    String hash = hashRow == null ? null : text(hashRow[1]);
+                    if (taskId != null && hash != null && !hash.isEmpty()) {
+                        artifactByTask.put(taskId, hash);
+                    }
+                }
+            }
+        } catch (Exception ex) {
+            log.warn("批量回查任务代码包哈希失败，conclusionStale 保持为空: {}", ex.getMessage());
+            return;
+        }
+        for (ProjectFindingDTO row : rows) {
+            if (row != null) {
+                row.setConclusionStale(FindingConclusionStaleness.evaluate(
+                        row.getAiAuditedTaskId(), row.getLastSeenTaskId(), artifactByTask));
+            }
+        }
     }
 
     /**
@@ -111,6 +169,16 @@ public class FindingRowEnhancer {
      * 每片 2 次查询（快照行投影 + 甄别投影），与片内的行数无关。
      */
     public Map<Long, FindingSnapshotFacts> snapshotFacts(Collection<Long> findingIds) {
+        return snapshotFacts(findingIds, Collections.<Long, Long>emptyMap());
+    }
+
+    /**
+     * 同上；另可给出每条台账所在项目的「台账口径任务」（findingId → auditTask.id）。给了的台账，代表行优先取该任务里的快照行
+     * （多引擎项目里最新任务常是扇出任务的行，而台账、批次审计的候选都按项目配置引擎的任务取——两边要看同一行）；
+     * 该任务里没有这条台账的行时，仍按「最新任务」取。
+     */
+    public Map<Long, FindingSnapshotFacts> snapshotFacts(Collection<Long> findingIds,
+                                                         Map<Long, Long> ledgerTaskIdByFinding) {
         Map<Long, FindingSnapshotFacts> facts = new HashMap<Long, FindingSnapshotFacts>();
         if (findingIds == null || findingIds.isEmpty()) {
             return facts;
@@ -135,8 +203,9 @@ public class FindingRowEnhancer {
                 continue;
             }
             Object[] representative = rows.get(0);
+            Long ledgerTaskId = ledgerTaskIdByFinding == null ? null : ledgerTaskIdByFinding.get(findingId);
             for (Object[] row : rows) {
-                if (compareRecency(row, representative) < 0) {
+                if (representativeRow(row, representative, ledgerTaskId) == row) {
                     representative = row;
                 }
             }
@@ -151,6 +220,65 @@ public class FindingRowEnhancer {
                     screeningFlagged.contains(findingId)));
         }
         return facts;
+    }
+
+    /**
+     * 两条快照行里该当代表行的那一条：给了台账口径任务时，该任务里的行优先（范围内再按新旧）；其余按 {@link #compareRecency}。
+     *
+     * @return a 或 b
+     */
+    static Object[] representativeRow(Object[] a, Object[] b, Long ledgerTaskId) {
+        if (ledgerTaskId != null) {
+            boolean aInScope = ledgerTaskId.equals(longValue(a[7]));
+            boolean bInScope = ledgerTaskId.equals(longValue(b[7]));
+            if (aInScope != bInScope) {
+                return aInScope ? a : b;
+            }
+        }
+        return compareRecency(a, b) < 0 ? a : b;
+    }
+
+    /**
+     * 每条台账所在项目的「台账口径任务」：项目配置引擎的最近一次成功扫描任务，和漏洞台账、批次审计的候选同一口径
+     * （{@link AuditedDefectScope#resolveEngine}）；该引擎没有成功任务时退回不限引擎的最近一次成功扫描任务。
+     * 取不到配置、没有成功任务或查询失败就不给（该项目的台账代表行按最新任务取）。当页每个项目至多一次配置读取、两次任务查询。
+     */
+    private Map<Long, Long> ledgerTaskIdByFinding(List<ProjectFindingDTO> rows) {
+        Map<Long, Long> taskIdByProject = new HashMap<Long, Long>();
+        Map<Long, Long> byFinding = new HashMap<Long, Long>();
+        for (ProjectFindingDTO row : rows) {
+            if (row == null || row.getId() == null || row.getProjectId() == null) {
+                continue;
+            }
+            Long projectId = row.getProjectId();
+            if (!taskIdByProject.containsKey(projectId)) {
+                taskIdByProject.put(projectId, ledgerTaskIdOf(projectId));
+            }
+            Long taskId = taskIdByProject.get(projectId);
+            if (taskId != null) {
+                byFinding.put(row.getId(), taskId);
+            }
+        }
+        return byFinding;
+    }
+
+    private Long ledgerTaskIdOf(Long projectId) {
+        try {
+            String engine = AuditedDefectScope.resolveEngine(projectConfigService, projectId);
+            Optional<AuditTask> task = StringUtils.hasText(engine)
+                    ? auditTaskRepository.findTopByProjectIdAndEngineAndStatusAndTaskKindOrderByEndTimeDescIdDesc(
+                            projectId, AnalysisEngineCodes.normalize(engine),
+                            AuditTask.TaskStatus.success, AuditTask.TaskKind.SCAN)
+                    : Optional.<AuditTask>empty();
+            if (task == null || !task.isPresent()) {
+                task = auditTaskRepository.findTopByProjectIdAndStatusAndTaskKindOrderByEndTimeDescIdDesc(
+                        projectId, AuditTask.TaskStatus.success, AuditTask.TaskKind.SCAN);
+            }
+            return task != null && task.isPresent() && task.get().getId() != null ? task.get().getId() : null;
+        } catch (Exception ex) {
+            log.warn("读取项目 {} 的台账口径任务失败，台账代表行按最新任务取: {}", projectId, ex.getMessage());
+            return null;
+        }
     }
 
     /** 批量解析负责人用户名：只回用户名，不回邮箱、角色等其它用户信息。 */

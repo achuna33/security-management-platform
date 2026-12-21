@@ -166,6 +166,40 @@ describe('BatchAuditSessionView 收尾总结', () => {
     expect(es.closed).toBe(true);
   });
 
+  // 2026-12-17 现网：目标全部审成功、批次被门禁判 failed，会话流里这一行仍是绿色的「批次结束」
+  it('实时：批次以 failed 收尾时事件行写「批次未完成」并带原因，圆点转红；总结卡标题同为未完成', async () => {
+    const { buildAiAuditTokens } = await import('../themes/aiAuditStyles');
+    const { SKIN_REGISTRY } = await import('../themes/skins');
+    const T = buildAiAuditTokens(SKIN_REGISTRY['default-light'].tokens);
+    let jobPolls = 0;
+    mockedGet.mockImplementation(async (url: string) => {
+      if (url === JOB_URL) {
+        jobPolls += 1;
+        return jobPolls === 1 ? RUNNING : { ...SUCCESS, status: 'failed', failedCount: 0 };
+      }
+      if (url === SUMMARY_URL) {
+        return { messages: [{ ...SUMMARY_ROW, summary: { ...SUMMARY_ROW.summary, status: 'failed', reason: '本批有 1 个必检项未完成审计' } }] };
+      }
+      return null;
+    });
+
+    renderView();
+    await waitFor(() => expect(mockedSubscribe).toHaveBeenCalledTimes(1));
+    const es = FakeEventSource.latest as unknown as InstanceType<typeof FakeEventSource>;
+
+    act(() => { es.emit('start'); });
+    act(() => {
+      es.emit('audit_done', {
+        processed: 2, skippedCount: 0, failedCount: 0, total: 2, status: 'failed', reason: '本批有 1 个必检项未完成审计',
+      });
+    });
+
+    const row = await screen.findByText('批次未完成：完成 2 / 跳过 0 / 失败 0 / 总数 2——本批有 1 个必检项未完成审计');
+    expect(row.previousElementSibling).toHaveStyle({ background: T.red });
+    expect(screen.queryByText(/^批次结束：完成 2/)).toBeNull();
+    expect(await screen.findByTestId('batch-summary-title')).toHaveTextContent('批次审计未完成');
+  });
+
   it('实时：总结还没落库时稍后重试一次，仍取不到就保持静默', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     let attempt = 0;

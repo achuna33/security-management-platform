@@ -103,8 +103,9 @@ const BatchExecutionPanel: React.FC<BatchExecutionPanelProps> = ({
           .find((j) => j.status === 'success' || j.status === 'partial') ?? null;
         if (!active) return;
         if (last == null) { setLastPatrolHint(null); return; }
-        // 列表行没有结束时间：取一次详情才能算用时
-        const detail = await getPatrolJobStatus(last.jobId).catch(() => null);
+        // 列表行带起止时间（2026-12-21 起的后端）就直接算用时；旧后端的列表行没有结束时间，才取一次详情
+        const hasTimes = last.createdAt != null && last.updatedAt != null;
+        const detail = hasTimes ? null : await getPatrolJobStatus(last.jobId).catch(() => null);
         if (active) setLastPatrolHint(patrolCostHint(detail ?? last));
       } catch {
         if (active) setLastPatrolHint(null);

@@ -284,6 +284,10 @@ final class BatchAuditSummaryBuilder {
         summary.put("status", "cancelled".equals(result.getStatus()) ? "cancelled"
                 : "failed".equals(result.getStatus()) ? "failed"
                 : "paused".equals(result.getStatus()) ? "paused" : "done");
+        if (result.getReason() != null) {
+            // 未完成原因（门禁未过等）：总结卡标题按 failed 显示，原因写在这里
+            summary.put("reason", snippet(result.getReason()));
+        }
         summary.put("finishedAt", finishedAtMillis);
         summary.put("durationMs", durationMs);
         summary.put("model", model);

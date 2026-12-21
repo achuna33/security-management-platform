@@ -364,9 +364,17 @@ const titleTypePart = (title?: string | null): string => {
   return match ? (match[2] || '').trim() : '';
 };
 
-/** 结论可能过期：AI 结论所基于的任务早于该漏洞最近一次被报出的任务。 */
-export const aiConclusionStale = (row: Pick<ProjectFindingRow, 'aiAuditedTaskId' | 'lastSeenTaskId'>): boolean =>
-  row.aiAuditedTaskId != null && row.lastSeenTaskId != null && row.aiAuditedTaskId < row.lastSeenTaskId;
+/**
+ * 结论可能过期：AI 结论所基于的任务早于该漏洞最近一次被报出的任务，且两个任务不是同一个代码包。
+ * 后端算好时（2026-12-21 起下发 conclusionStale）以后端为准——同一个包重扫、多引擎扇出带来的更大任务号不算过期；
+ * 旧后端不下发这个字段时，退回只按任务号比较。
+ */
+export const aiConclusionStale = (
+  row: Pick<ProjectFindingRow, 'aiAuditedTaskId' | 'lastSeenTaskId' | 'conclusionStale'>,
+): boolean =>
+  typeof row.conclusionStale === 'boolean'
+    ? row.conclusionStale
+    : row.aiAuditedTaskId != null && row.lastSeenTaskId != null && row.aiAuditedTaskId < row.lastSeenTaskId;
 
 /** 统一编号；没有编号时才回退内部数字 id。 */
 export const findingNumber = (row: Pick<ProjectFindingRow, 'id' | 'vulnNo'>): string => row.vulnNo || `#${row.id}`;

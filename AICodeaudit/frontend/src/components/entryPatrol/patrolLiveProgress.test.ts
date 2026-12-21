@@ -1,9 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import {
+  auxiliaryRowLabel,
+  auxiliaryTallyFromSummary,
   buildAiAuditQuickPrompts,
+  describeAuxiliary,
+  entryPathHints,
   estimatePatrolTiming,
   humanizePatrolDetail,
+  isAuxiliaryPatrolRow,
   patrolCostHint,
+  patrolEntryKey,
   pickPatrolPromptSourceJob,
   summarizePatrolDetail,
   tallyPatrolRows,
@@ -15,6 +21,10 @@ const row = (over: Partial<PatrolResultRow>): PatrolResultRow => ({
   id: 1, jobId: 184, projectId: 64, logicalId: 'x', verdict: 'rejected', ...over,
 });
 
+const noAuxiliary = {
+  intel: null, flows: { confirmed: 0, review: 0, rejected: 0, skipped: 0, failed: 0 }, flowTotal: 0,
+};
+
 /** 巡检进行中的实时进度：结果行随批次落库，界面不该等到结束才有数 */
 describe('tallyPatrolRows', () => {
   it('按结论分桶统计已落库的入口行', () => {
@@ -25,11 +35,105 @@ describe('tallyPatrolRows', () => {
       row({ verdict: 'rejected' }), row({ verdict: 'rejected' }),
       row({ verdict: 'skipped' }),
     ]);
-    expect(tally).toEqual({ total: 7, confirmed: 2, review: 1, rejected: 2, skipped: 1, failed: 1 });
+    expect(tally).toEqual({ total: 7, confirmed: 2, review: 1, rejected: 2, skipped: 1, failed: 1, auxiliary: noAuxiliary });
   });
 
   it('还没有结果行时全部为 0', () => {
-    expect(tallyPatrolRows([])).toEqual({ total: 0, confirmed: 0, review: 0, rejected: 0, skipped: 0, failed: 0 });
+    expect(tallyPatrolRows([])).toEqual({ total: 0, confirmed: 0, review: 0, rejected: 0, skipped: 0, failed: 0, auxiliary: noAuxiliary });
+  });
+
+  /**
+   * 项目情报 / 业务流单元不是入口：2026-12-16 现网作业 184 入口 140，五类合计 143（多出情报单元 1 个、
+   * 补跑成功后没撤回的失败 2 个）；作业 185 入口 165、跳过 165 + 控制完备 1 = 166。这里只管前者。
+   */
+  it('项目情报单元与业务流单元不进入口计数，单独记账', () => {
+    const intelRow = row({
+      id: 6182, logicalId: 'project-intel', framework: 'intel', verdict: 'rejected',
+      className: '(project)', methodName: 'known-cve-fingerprint',
+    });
+    const flowRow = row({ id: 6300, logicalId: 'flow:abc', framework: 'flow', verdict: 'confirmed' });
+    const tally = tallyPatrolRows([intelRow, flowRow, row({ id: 1, verdict: 'rejected' }), row({ id: 2, verdict: 'review' })]);
+
+    expect(tally.total).toBe(2);
+    // 情报单元的「不是漏洞」不算入口的控制完备；业务流单元的确认不算入口的确认
+    expect(tally.rejected).toBe(1);
+    expect(tally.confirmed).toBe(0);
+    expect(tally.review).toBe(1);
+    expect(tally.auxiliary).toEqual({
+      intel: 'rejected',
+      flows: { confirmed: 1, review: 0, rejected: 0, skipped: 0, failed: 0 },
+      flowTotal: 1,
+    });
+  });
+
+  it('旧批次的结果行没有 framework：按逻辑键认出辅助单元', () => {
+    expect(isAuxiliaryPatrolRow({ logicalId: 'project-intel' })).toBe(true);
+    expect(isAuxiliaryPatrolRow({ logicalId: 'flow:9f2c' })).toBe(true);
+    expect(isAuxiliaryPatrolRow({ logicalId: 'Ajax@area', framework: 'spring' })).toBe(false);
+    expect(isAuxiliaryPatrolRow({ logicalId: 'Orders.java#read#1' })).toBe(false);
+  });
+});
+
+describe('辅助单元的文案', () => {
+  it('单元名：情报单元是项目级的，业务流带资源名', () => {
+    expect(auxiliaryRowLabel({ framework: 'intel', logicalId: 'project-intel', className: '(project)', route: null }))
+      .toBe('项目情报单元（已知漏洞指纹定位）');
+    expect(auxiliaryRowLabel({
+      framework: 'flow', logicalId: 'flow:abc', className: '(flow:order)', route: '/order',
+    })).toBe('业务流 order');
+    expect(auxiliaryRowLabel({ logicalId: 'flow:abc', className: null, route: '/cart' })).toBe('业务流 cart');
+    expect(auxiliaryRowLabel({ logicalId: 'flow:abc', className: null, route: null })).toBe('业务流单元');
+  });
+
+  it('完成卡的说明行：点名入口以外有哪些单元、结论是什么；没有就不写', () => {
+    expect(describeAuxiliary({ ...noAuxiliary, intel: 'rejected' })).toBe('入口以外：项目情报单元：控制完备');
+    expect(describeAuxiliary({
+      intel: 'failed',
+      flows: { confirmed: 1, review: 0, rejected: 2, skipped: 3, failed: 0 },
+      flowTotal: 6,
+    })).toBe('入口以外：项目情报单元：失败；业务流单元 6 个（确认 1 · 控制完备 2 · 跳过 3）');
+    expect(describeAuxiliary(noAuxiliary)).toBeNull();
+  });
+
+  it('从批次摘要的 auxiliary 字段还原：旧摘要没有该字段时为空', () => {
+    expect(auxiliaryTallyFromSummary({ auxiliary: { intel: 'rejected', flows: { confirmed: 2 } } })).toEqual({
+      intel: 'rejected',
+      flows: { confirmed: 2, review: 0, rejected: 0, skipped: 0, failed: 0 },
+      flowTotal: 2,
+    });
+    expect(auxiliaryTallyFromSummary({ total: 140, rejected: 109 })).toEqual(noAuxiliary);
+    expect(auxiliaryTallyFromSummary(null)).toEqual(noAuxiliary);
+  });
+});
+
+/** PHP 入口的逻辑键是「类名@方法名」，不同模块里的同名类要分开算 */
+describe('patrolEntryKey / entryPathHints', () => {
+  it('物理入口的键 = 文件 + 逻辑键', () => {
+    expect(patrolEntryKey({ logicalId: 'Ajax@area', filePath: 'app/admin/controller/Ajax.php' }))
+      .not.toBe(patrolEntryKey({ logicalId: 'Ajax@area', filePath: 'app/api/controller/Ajax.php' }));
+    expect(patrolEntryKey({ logicalId: 'a#1', filePath: undefined })).toBe('::a#1');
+  });
+
+  it('默认取最后两段；同名入口逐段加长到能区分；路径完全相同用全路径', () => {
+    const hints = entryPathHints([
+      { id: 1, className: 'Order', methodName: 'index', filePath: 'app/index/controller/Order.php' },
+      { id: 2, className: 'Order', methodName: 'delete', filePath: 'app/admin/controller/Order.php' },
+      { id: 3, className: 'Order', methodName: 'delete', filePath: 'app/api/controller/Order.php' },
+      { id: 4, className: 'com.a.User', methodName: 'save', filePath: 'a/User.java' },
+      { id: 5, className: 'com.b.User', methodName: 'save', filePath: 'b/User.java' },
+      { id: 6, className: 'X', methodName: 'y', filePath: 'same/X.java' },
+      { id: 7, className: 'X', methodName: 'y', filePath: 'same/X.java' },
+      { id: 8, className: 'NoPath', methodName: 'run', filePath: null },
+    ]);
+    expect(hints.get(1)).toBe('controller/Order.php');
+    expect(hints.get(2)).toBe('admin/controller/Order.php');
+    expect(hints.get(3)).toBe('api/controller/Order.php');
+    // Java 全限定名取最后一段比较：两个 User 是同名入口
+    expect(hints.get(4)).toBe('a/User.java');
+    expect(hints.get(5)).toBe('b/User.java');
+    expect(hints.get(6)).toBe('same/X.java');
+    expect(hints.get(7)).toBe('same/X.java');
+    expect(hints.get(8)).toBe('');
   });
 });
 

@@ -13,6 +13,7 @@ import {
   dispositionFromServerStatus, validateRejectReason, type PatrolDisposition,
 } from './patrolDisposition';
 import { patrolJobStatusLabel } from './patrolJobStatus';
+import { entryPathHints } from './patrolLiveProgress';
 import ControlArgumentCard, { entryLabel } from './ControlArgumentCard';
 import AuditPlanV2Panel from './AuditPlanV2Panel';
 import PatrolCoverageNotice from './PatrolCoverageNotice';
@@ -77,6 +78,8 @@ const EntryPatrolCoveragePanel: React.FC<Props> = ({ projectId, initialLogicalId
     PATROL_VERDICTS.includes(initialVerdict as PatrolVerdict) ? (initialVerdict as PatrolVerdict) : 'all'
   ));
   const [selectedLogicalId, setSelectedLogicalId] = useState<string | null>(initialLogicalId ?? null);
+  /** 表格里点选的行（按行 id）：逻辑键相同的两个入口——如 admin 与 api 模块里的同名类——要能分开选 */
+  const [selectedRowId, setSelectedRowId] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
   /** 续跑后刷新批次列表（TODO-228 / W4-2） */
@@ -282,6 +285,10 @@ const EntryPatrolCoveragePanel: React.FC<Props> = ({ projectId, initialLogicalId
 
   const selectedRow = useMemo(() => {
     const list = rows ?? [];
+    if (selectedRowId != null) {
+      const hit = list.find((r) => r.id === selectedRowId);
+      if (hit) return hit;
+    }
     if (selectedLogicalId != null) {
       const hit = list.find((r) => r.logicalId === selectedLogicalId);
       if (hit) return hit;
@@ -291,7 +298,10 @@ const EntryPatrolCoveragePanel: React.FC<Props> = ({ projectId, initialLogicalId
       ?? list.find((r) => r.verdict === 'review')
       ?? list[0]
       ?? null;
-  }, [rows, selectedLogicalId]);
+  }, [rows, selectedLogicalId, selectedRowId]);
+
+  /** 「入口」列的短路径：同名入口（类#方法相同）加长到能区分模块为止 */
+  const pathHints = useMemo(() => entryPathHints(rows ?? []), [rows]);
 
   const funnelSegments = useCallback(() => {
     const segs: Array<{ key: PatrolVerdict; label: string; n: number; color: string }> = [
@@ -524,9 +534,9 @@ const EntryPatrolCoveragePanel: React.FC<Props> = ({ projectId, initialLogicalId
               {groups.map((g) => (
                 <div key={g.patternKey} style={{ fontSize: 12 }}>
                   同形态 <b>{CATEGORY_ZH[g.category] ?? g.category}</b> ×{g.entryCount} 入口
-                  （{g.entries.slice(0, 3).map((e) => (
+                  （{g.entries.slice(0, 3).map((e, i) => (
                     <a
-                      key={e.logicalId}
+                      key={`${e.logicalId}-${i}`}
                       onClick={() => setSelectedLogicalId(e.logicalId)}
                       style={{ marginInline: 2 }}
                     >
@@ -551,11 +561,11 @@ const EntryPatrolCoveragePanel: React.FC<Props> = ({ projectId, initialLogicalId
           scroll={{ x: 500 }}
           pagination={{ pageSize: 20, size: 'small', showSizeChanger: false, hideOnSinglePage: true }}
           onRow={(r) => ({
-            onClick: () => setSelectedLogicalId(r.logicalId),
+            onClick: () => setSelectedRowId(r.id),
             style: {
               cursor: 'pointer',
-              background: selectedRow?.logicalId === r.logicalId ? 'rgba(22,119,255,0.08)' : undefined,
-              boxShadow: selectedRow?.logicalId === r.logicalId ? 'inset 3px 0 0 #1677ff' : undefined,
+              background: selectedRow?.id === r.id ? 'rgba(22,119,255,0.08)' : undefined,
+              boxShadow: selectedRow?.id === r.id ? 'inset 3px 0 0 #1677ff' : undefined,
             },
           })}
           columns={[
@@ -563,7 +573,7 @@ const EntryPatrolCoveragePanel: React.FC<Props> = ({ projectId, initialLogicalId
               title: '入口',
               dataIndex: 'methodName',
               render: (_, r) => {
-                const pathShort = r.filePath ? r.filePath.split('/').slice(-2).join('/') : '';
+                const pathShort = pathHints.get(r.id) ?? '';
                 const secondary = [pathShort, r.route].filter(Boolean).join(' · ');
                 return (
                   <Tooltip

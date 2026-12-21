@@ -65,6 +65,10 @@ public interface AuditTaskRepository extends JpaRepository<AuditTask, Long> {
     @Query("select t.fileUuid as fileUuid, t.filePath as filePath from AuditTask t where t.project.id = :projectId")
     List<AuditTaskArtifactProjection> findArtifactsByProjectId(@Param("projectId") Long projectId);
 
+    /** 台账「结论是否过期」判定用：按任务号批量取代码包哈希（两列：id、artifactSha256）。 */
+    @Query("select t.id, t.artifactSha256 from AuditTask t where t.id in :ids")
+    List<Object[]> findIdAndArtifactSha256ByIdIn(@Param("ids") List<Long> ids);
+
     @Query(value = "SELECT id FROM audit_tasks WHERE id > :lastId AND result_summary IS NOT NULL "
             + "AND JSON_CONTAINS_PATH(result_summary, 'one', '$.engineResult') ORDER BY id ASC",
             nativeQuery = true)
