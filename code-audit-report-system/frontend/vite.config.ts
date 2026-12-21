@@ -2,7 +2,7 @@ import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 
 // https://vitejs.dev/config/
-export default defineConfig(({ command }) => ({
+export default defineConfig(() => ({
   plugins: [react()],
   // 统一 base：dev 与生产一致，均为 /vuln-ops-app/。
   // 历史 BUG（I1）：dev serve 用 '/' 时，经主系统 /vuln-ops-app 代理取回的 HTML
