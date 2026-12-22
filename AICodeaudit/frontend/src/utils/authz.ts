@@ -74,6 +74,10 @@ export const isSuperAdmin = (): boolean => {
   return role === 'SUPER_ADMIN' || role === 'ROLE_SUPER_ADMIN';
 };
 
+/** 系统日志（/api/system/logs）查看权限，与后端 SystemLogController 的 @PreAuthorize 对齐。 */
+export const canViewSystemLogs = (): boolean =>
+  isSuperAdmin() || hasPermission('system:logs:view');
+
 /** AI 审计日志含运维细节（操作者/模型/错误），与系统日志同查看权限。 */
 export const canViewAiAuditLogs = (): boolean =>
   isSuperAdmin() || hasPermission('system:ai-logs:view') || hasPermission('system:logs:view');

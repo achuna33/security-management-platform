@@ -168,7 +168,7 @@ const SkillEngineSettings: React.FC = () => {
 
   return (
     <Card
-      title="技能检测引擎"
+      title="技能引擎采样参数"
       extra={
         <Space>
           <Button icon={<ReloadOutlined />} onClick={loadConfig} loading={loading}>

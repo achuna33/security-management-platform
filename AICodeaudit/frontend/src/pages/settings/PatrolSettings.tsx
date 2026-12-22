@@ -72,7 +72,7 @@ const PatrolSettingsPanel: React.FC = () => {
   };
 
   return (
-    <Card hoverable style={{ borderRadius: '8px' }} title={<Text strong>AI 巡检</Text>} loading={loading}>
+    <Card hoverable style={{ borderRadius: '8px' }} title={<Text strong>巡检 Token 预算</Text>} loading={loading}>
       <Paragraph type="secondary" style={{ marginBottom: 16 }}>
         入口巡检的每任务 Token 预算：任务累计消耗（输入 + 输出）达到阈值即熔断收尾，
         剩余入口标记跳过（原因 TOKEN_BUDGET_CIRCUIT_BREAK）。不设阈值 = 不限量，任务仅受超时与模型限流约束。

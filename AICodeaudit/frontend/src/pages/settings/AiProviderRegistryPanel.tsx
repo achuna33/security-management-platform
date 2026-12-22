@@ -97,7 +97,17 @@ interface DraftTestResult {
   latencyMs?: number;
 }
 
-const AiProviderRegistryPanel: React.FC = () => {
+interface AiProviderRegistryPanelProps {
+  /** 用途绑定有变动（配置 / 解绑）时自增，触发本表刷新「被用途引用」列 */
+  reloadSignal?: number;
+  /** 条目新建 / 编辑 / 删除 / 启停 / 测试成功后回调，供同页上方的用途就绪表刷新 */
+  onEntriesChanged?: () => void;
+}
+
+const AiProviderRegistryPanel: React.FC<AiProviderRegistryPanelProps> = ({
+  reloadSignal = 0,
+  onEntriesChanged,
+}) => {
   const [entries, setEntries] = useState<ProviderEntry[]>([]);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -128,7 +138,7 @@ const AiProviderRegistryPanel: React.FC = () => {
 
   useEffect(() => {
     void load();
-  }, [load]);
+  }, [load, reloadSignal]);
 
   const openCreate = useCallback(() => {
     setEditing(null);
@@ -193,11 +203,12 @@ const AiProviderRegistryPanel: React.FC = () => {
       }
       setModalOpen(false);
       await load();
+      onEntriesChanged?.();
     } catch (error) {
       if (error && typeof error === 'object' && 'errorFields' in error) return;
       toastSettingsError('ai-providers', 'save', error instanceof Error ? error.message : '保存失败');
     }
-  }, [editing, form, load]);
+  }, [editing, form, load, onEntriesChanged]);
 
   const removeEntry = useCallback(
     async (entry: ProviderEntry) => {
@@ -205,11 +216,12 @@ const AiProviderRegistryPanel: React.FC = () => {
         await del(`/api/system/ai-providers/${entry.id}`);
         toastSettingsSuccess('ai-providers', 'delete', '条目已删除');
         await load();
+        onEntriesChanged?.();
       } catch (error) {
         toastSettingsError('ai-providers', 'delete', error instanceof Error ? error.message : '删除失败');
       }
     },
-    [load],
+    [load, onEntriesChanged],
   );
 
   const testEntry = useCallback(
@@ -226,13 +238,14 @@ const AiProviderRegistryPanel: React.FC = () => {
           toastSettingsError('ai-providers', 'test', result?.message || '连接失败');
         }
         await load();
+        onEntriesChanged?.();
       } catch (error) {
         toastSettingsError('ai-providers', 'test', error instanceof Error ? error.message : '测试失败');
       } finally {
         setTesting(null);
       }
     },
-    [load],
+    [load, onEntriesChanged],
   );
 
   /** 弹窗内草稿试连：不保存条目，直接用表单当前值发起一次最小对话探测。 */
@@ -333,11 +346,12 @@ const AiProviderRegistryPanel: React.FC = () => {
         await put<ProviderEntry>(`/api/system/ai-providers/${entry.id}`, { enabled });
         toastSettingsSuccess('ai-providers', 'toggle', enabled ? '条目已启用' : '条目已停用');
         await load();
+        onEntriesChanged?.();
       } catch (error) {
         toastSettingsError('ai-providers', 'toggle', error instanceof Error ? error.message : '操作失败');
       }
     },
-    [load],
+    [load, onEntriesChanged],
   );
 
   const columns: ColumnsType<ProviderEntry> = useMemo(
@@ -482,10 +496,10 @@ const AiProviderRegistryPanel: React.FC = () => {
     <Space direction="vertical" size={16} style={{ width: '100%' }}>
       <Card
         style={{ borderRadius: 8 }}
-        title={<Text strong>模型与密钥 · 供应商条目</Text>}
+        title={<Text strong>供应商条目</Text>}
         extra={
           <Space>
-            <Button icon={<ReloadOutlined />} onClick={() => void load()} loading={loading}>
+            <Button aria-label="刷新供应商条目" icon={<ReloadOutlined />} onClick={() => void load()} loading={loading}>
               刷新
             </Button>
             <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>
@@ -497,7 +511,7 @@ const AiProviderRegistryPanel: React.FC = () => {
         <Paragraph type="secondary" style={{ marginBottom: 12 }}>
           每个条目是一份供应商凭据（协议 + Endpoint + API Key，密钥加密存储、列表展示脱敏摘要
           {canRevealAiProviderKey() ? '，SUPER_ADMIN 可点击 Key 摘要旁的眼睛图标查看明文' : ''}）。
-          「被用途引用」列显示当前哪些用途在使用该条目，绑定关系可在「AI 配置总览」查看。
+          「被用途引用」列显示当前哪些用途在使用该条目，绑定关系在上方「用途与就绪状态」中配置。
         </Paragraph>
         {loadError ? (
           <Alert type="error" showIcon style={{ marginBottom: 12 }} message={loadError} />

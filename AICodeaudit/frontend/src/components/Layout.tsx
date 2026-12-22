@@ -87,7 +87,7 @@ const ROUTE_ONLY_PAGE_TITLES: Array<{ match: RegExp; title: string }> = [
   { match: /^\/defect-audit(\/|$)/, title: '漏洞审计' },
   { match: /^\/audit-tasks(\/|$)/, title: '扫描任务' },
   { match: /^\/projects\/[^/]+\/vulnerabilities(\/|$)/, title: '扫描结果' },
-  { match: /^\/projects(\/|$)/, title: '项目' },
+  { match: /^\/projects\/[^/]+(\/|$)/, title: '项目' },
   { match: /^\/file-upload(\/|$)/, title: '代码上传扫描' },
   { match: /^\/blackboard-chain(\/|$)/, title: '调用链视角' },
   { match: /^\/blackboard(\/|$)/, title: '项目调用图' },

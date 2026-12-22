@@ -1,763 +1,655 @@
-import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
-import {
-  Typography,
-  Input,
-  Button,
-  message,
-  Tabs,
-  Tooltip,
-  Divider,
-  Badge,
-  Select,
-  InputNumber,
-  Switch,
-  Space,
-  Alert,
-  Tag,
-  Table,
-} from 'antd';
-import {
-  PlayCircleOutlined,
-  ClearOutlined,
-  DatabaseOutlined,
-  HistoryOutlined,
-  CopyOutlined,
-  ClockCircleOutlined,
-  ApartmentOutlined,
-  NodeIndexOutlined,
-  BranchesOutlined,
-} from '@ant-design/icons';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { message, Tooltip } from 'antd';
+import { CloseOutlined, ExclamationCircleFilled, MenuUnfoldOutlined, PlayCircleOutlined } from '@ant-design/icons';
 import { get, post } from '../utils/api';
-import Neo4jRelationGraphView from '../components/Neo4jRelationGraphView';
-import { useThemeTokens } from '../hooks/useThemeTokens';
-import {
-  buildPhpGraphResults,
-  type PhpGraphQueryMode,
-} from '../utils/neo4jRelationGraphUtils';
+import { isSuperAdmin } from '../utils/authz';
+import { buildPhpGraphResults } from '../utils/neo4jRelationGraphUtils';
+import { buildRelationGraph, layoutRelationGraph, type LayoutDirection, type RelationEdge, type RelationNode } from '../utils/relationGraphModel';
+import RelationGraphCanvas from '../components/relation-graph/RelationGraphCanvas';
+import QuerySidebar, { type QueryHistoryItem, type QueryPreset } from '../components/relation-graph/QuerySidebar';
+import type { PhpGraphFormState, PhpGraphMode, QueryMode } from '../components/relation-graph/phpGraphModes';
+import type { CypherEditorHandle } from '../components/relation-graph/CypherEditor';
+import Segmented from '../components/relation-graph/Segmented';
+import ResultTable from '../components/relation-graph/ResultTable';
+import GraphStatsView, { type GraphStats } from '../components/relation-graph/GraphStatsView';
+import { KindIcon } from '../components/relation-graph/KindIcon';
+import '../components/relation-graph/relation-graph.css';
 
-const { useMessage } = message;
-const { Title, Text } = Typography;
-const { TextArea } = Input;
+const DEFAULT_CYPHER = 'MATCH (m:Method)-[r:CALLS]->(n:Method) RETURN m, r, n LIMIT 10';
+
+// execute-query 只接收字面量 Cypher（无参数绑定），带占位的预设需在语句里改。
+// 不提供 nodes(p)/relationships(p) 类路径预设：接口对路径数组只返回空对象，画不出图。
+const PRESETS: QueryPreset[] = [
+  {
+    name: '查看方法调用关系',
+    query: 'MATCH (m:Method)-[r:CALLS]->(n:Method) RETURN m, r, n LIMIT 10',
+    description: '查询方法之间的调用关系',
+  },
+  {
+    name: '谁调用了某个方法',
+    query: "MATCH (caller:Method)-[r:CALLS]->(m:Method) WHERE m.name = 'execute' RETURN caller, r, m LIMIT 25",
+    description: '把 execute 换成要查的方法名',
+  },
+  {
+    name: '按项目ID查询',
+    query: 'MATCH (m:Method) WHERE m.projectId = 1 RETURN m LIMIT 10',
+    description: '把 1 换成实际项目 ID',
+  },
+  {
+    name: '各项目方法数量',
+    query: 'MATCH (m:Method) RETURN m.projectId AS projectId, count(m) AS methods ORDER BY methods DESC LIMIT 10',
+    description: '表格视图，先确认有哪些项目 ID',
+  },
+  {
+    name: '统计方法数量',
+    query: 'MATCH (m:Method) RETURN count(m) AS methodCount',
+    description: '统计数据库中的方法总数',
+  },
+];
+
+const VIEW_LABELS = { graph: '图形', table: '表格', stats: '统计' } as const;
+type ViewMode = keyof typeof VIEW_LABELS;
+
+const HISTORY_STORAGE_KEY = 'cypherQueryHistory';
+const DIRECTION_PREF_KEY = 'rgq.direction';
+const SIDEBAR_PREF_KEY = 'rgq.sidebarCollapsed';
+const PHP_FORM_PREF_KEY = 'rgq.phpForm';
+const HISTORY_MAX = 20;
+/** 查询结果行：后端返回的对象行。 */
+type QueryRow = Record<string, unknown>;
+const EMPTY_ROWS: unknown[] = [];
+
+function toRows(value: unknown): QueryRow[] {
+  return Array.isArray(value) ? value.filter((row): row is QueryRow => !!row && typeof row === 'object' && !Array.isArray(row)) : [];
+}
+
+function errorMessage(err: unknown, fallback: string): string {
+  return err instanceof Error && err.message ? err.message : fallback;
+}
 
 type PhpGraphResponse = {
   status?: string;
   message?: string;
-  results?: any[];
+  results?: unknown[];
   meta?: Record<string, unknown>;
 };
 
-type PhpGraphStats = {
-  totalNodes?: number;
-  totalEdges?: number;
-  hotspotLimit?: number;
-  nodesByLabel?: Array<Record<string, unknown>>;
-  edgesByType?: Array<Record<string, unknown>>;
-  hotspots?: Array<Record<string, unknown>>;
+type QueryOutcome = {
+  source: 'cypher' | 'php';
+  phpMode?: PhpGraphMode;
+  /** 原始返回行（表格视图用）。 */
+  rows: QueryRow[];
+  /** 用来绘图的行（PHP 标量路径会先转成节点 / 关系行）。 */
+  graphRows: unknown[];
+  meta?: Record<string, unknown> | null;
+  elapsedMs: number;
+  ranAt: number;
 };
 
-type PhpGraphFormState = {
-  projectId: string;
-  method: string;
-  from: string;
-  to: string;
-  node: string;
-  fromBuild: string;
-  toBuild: string;
-  nodeType: 'Method' | 'PhpClass' | 'PhpRoute' | 'PhpFile';
-  maxHops: number;
-  direction: 'both' | 'out' | 'in';
-  includePolymorphic: boolean;
-};
+type ConnectionState = { state: 'checking' | 'ok' | 'error'; latencyMs?: number; message?: string };
 
-type PhpGraphMode = PhpGraphQueryMode | 'graph-diff' | 'graph-stats';
+const cc = (...parts: Array<string | false | null | undefined>): string => parts.filter(Boolean).join(' ');
 
-const phpGraphModeLabels: Record<PhpGraphMode, string> = {
-  'entry-chains': '入口链',
-  paths: '最短路径',
-  neighborhood: '方法邻域',
-  'semantic-neighborhood': '语义邻域',
-  'graph-diff': '图变更',
-  'graph-stats': '图统计',
-};
+function readPref(key: string): unknown {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writePref(key: string, value: unknown): void {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    /* 隐私模式下忽略 */
+  }
+}
+
+function isHistoryItem(value: unknown): value is QueryHistoryItem {
+  return !!value && typeof value === 'object' && typeof (value as QueryHistoryItem).query === 'string' && typeof (value as QueryHistoryItem).timestamp === 'number';
+}
+
+function initialPhpForm(): PhpGraphFormState {
+  const saved = readPref(PHP_FORM_PREF_KEY) as Partial<PhpGraphFormState> | null;
+  const urlProjectId = new URLSearchParams(window.location.search).get('projectId') ?? '';
+  const str = (value: unknown, fallback: string) => (typeof value === 'string' ? value : fallback);
+  return {
+    projectId: urlProjectId || str(saved?.projectId, ''),
+    method: str(saved?.method, ''),
+    from: str(saved?.from, ''),
+    to: str(saved?.to, ''),
+    node: str(saved?.node, ''),
+    fromBuild: str(saved?.fromBuild, ''),
+    toBuild: str(saved?.toBuild, ''),
+    nodeType: ['Method', 'PhpClass', 'PhpRoute', 'PhpFile'].includes(saved?.nodeType as string) ? (saved!.nodeType as PhpGraphFormState['nodeType']) : 'Method',
+    maxHops: typeof saved?.maxHops === 'number' && saved.maxHops >= 1 ? saved.maxHops : 3,
+    statsLimit: typeof saved?.statsLimit === 'number' && saved.statsLimit >= 1 ? saved.statsLimit : 10,
+    direction: ['both', 'out', 'in'].includes(saved?.direction as string) ? (saved!.direction as PhpGraphFormState['direction']) : 'both',
+    includePolymorphic: typeof saved?.includePolymorphic === 'boolean' ? saved.includePolymorphic : true,
+  };
+}
+
+function initialDirection(): LayoutDirection {
+  return readPref(DIRECTION_PREF_KEY) === 'TB' ? 'TB' : 'LR';
+}
+
+const numberInRange = (value: unknown, min: number, max: number): boolean =>
+  typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max;
+
+/** 让页面正好填满 Layout 内容区以下的剩余视口高度（顶部导航是 sticky 的，按实际位置量）。 */
+function useFillHeight(bottomGap: number, minHeight: number) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [height, setHeight] = useState<number | null>(null);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return undefined;
+    const measure = () => {
+      const top = el.getBoundingClientRect().top + window.scrollY;
+      setHeight(Math.max(minHeight, Math.floor(window.innerHeight - top - bottomGap)));
+    };
+    measure();
+    window.addEventListener('resize', measure);
+    let ro: ResizeObserver | undefined;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(measure);
+      ro.observe(document.body);
+    }
+    return () => {
+      window.removeEventListener('resize', measure);
+      ro?.disconnect();
+    };
+  }, [bottomGap, minHeight]);
+  return { ref, height };
+}
 
 const RelationGraphQuery: React.FC = () => {
-  const tokens = useThemeTokens();
-  const [cypherQuery, setCypherQuery] = useState<string>(`MATCH (m:Method)-[r:CALLS]->(n:Method) RETURN m, r, n LIMIT 10`);
-  const [loading, setLoading] = useState<boolean>(false);
-  const [results, setResults] = useState<any[]>([]);
-  const [phpGraphResults, setPhpGraphResults] = useState<any[]>([]);
-  const [phpGraphStats, setPhpGraphStats] = useState<PhpGraphStats | null>(null);
-  const [resultSource, setResultSource] = useState<'cypher' | 'php'>('cypher');
+  const canRunCypher = useMemo(() => isSuperAdmin(), []);
+  const [mode, setMode] = useState<QueryMode>(() => (canRunCypher ? 'cypher' : 'php'));
+  const [view, setView] = useState<ViewMode>('graph');
+  const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [displayMode, setDisplayMode] = useState<'graph' | 'table'>('graph');
-  const [messageApi, messageHolder] = useMessage();
-  const [queryHistory, setQueryHistory] = useState<{query: string, timestamp: number}[]>([]);
-  const [activeTab, setActiveTab] = useState<string>('query');
-  const [phpGraphMode, setPhpGraphMode] = useState<PhpGraphMode>('entry-chains');
-  const [phpGraphForm, setPhpGraphForm] = useState<PhpGraphFormState>(() => ({
-    projectId: new URLSearchParams(window.location.search).get('projectId') ?? '',
-    method: '',
-    from: '',
-    to: '',
-    node: '',
-    fromBuild: '',
-    toBuild: '',
-    nodeType: 'Method',
-    maxHops: 3,
-    direction: 'both',
-    includePolymorphic: true,
-  }));
-  const queryInputRef = useRef<HTMLTextAreaElement>(null);
+  const [outcome, setOutcome] = useState<QueryOutcome | null>(null);
+  const [cypher, setCypher] = useState(DEFAULT_CYPHER);
+  const [history, setHistory] = useState<QueryHistoryItem[]>(() => {
+    const saved = readPref(HISTORY_STORAGE_KEY);
+    return Array.isArray(saved) ? saved.filter(isHistoryItem).slice(0, HISTORY_MAX) : [];
+  });
+  const [phpMode, setPhpMode] = useState<PhpGraphMode>('entry-chains');
+  const [phpForm, setPhpForm] = useState<PhpGraphFormState>(initialPhpForm);
+  const [direction, setDirection] = useState<LayoutDirection>(initialDirection);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
+    const saved = readPref(SIDEBAR_PREF_KEY);
+    return typeof saved === 'boolean' ? saved : window.innerWidth < 900;
+  });
+  const [connection, setConnection] = useState<ConnectionState>({ state: 'checking' });
+  const [messageApi, messageHolder] = message.useMessage();
+  const editorRef = useRef<CypherEditorHandle>(null);
+  const requestSeq = useRef(0);
+  const { ref: rootRef, height } = useFillHeight(40, 520);
 
-  const listItemStyle = useMemo((): React.CSSProperties => ({
-    padding: '10px 12px',
-    border: `1px solid ${tokens.color.border.default}`,
-    borderRadius: tokens.radius.sm,
-    marginBottom: 8,
-    cursor: 'pointer',
-    transition: 'all 0.2s',
-    backgroundColor: tokens.color.bg.muted,
-  }), [tokens]);
+  /* 偏好持久化 */
+  useEffect(() => writePref(HISTORY_STORAGE_KEY, history), [history]);
+  useEffect(() => writePref(PHP_FORM_PREF_KEY, phpForm), [phpForm]);
+  useEffect(() => writePref(DIRECTION_PREF_KEY, direction), [direction]);
+  useEffect(() => writePref(SIDEBAR_PREF_KEY, sidebarCollapsed), [sidebarCollapsed]);
 
-  const applyListHover = useCallback((el: HTMLElement, hover: boolean) => {
-    el.style.backgroundColor = hover ? tokens.color.interactive.hoverBg : tokens.color.bg.muted;
-    el.style.borderColor = hover ? tokens.color.interactive.selectedBorder : tokens.color.border.default;
-  }, [tokens]);
-
+  /* 图数据库连接状态（真实探测，代替原先写死的「已连接」） */
   useEffect(() => {
-    const savedHistory = localStorage.getItem('cypherQueryHistory');
-    if (savedHistory) {
-      try {
-        setQueryHistory(JSON.parse(savedHistory));
-      } catch (e) {
-        console.error('Failed to parse query history:', e);
-      }
-    }
+    let cancelled = false;
+    get<{ latencyMs?: number }>('/api/neo4j/health')
+      .then((data) => {
+        if (!cancelled) setConnection({ state: 'ok', latencyMs: data?.latencyMs });
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) setConnection({ state: 'error', message: errorMessage(err, '连接失败') });
+      });
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
-  const saveQueryToHistory = (query: string) => {
-    if (!query.trim()) return;
+  const saveHistory = useCallback((query: string) => {
+    setHistory((current) => [{ query, timestamp: Date.now() }, ...current.filter((item) => item.query !== query)].slice(0, HISTORY_MAX));
+  }, []);
 
-    const newHistory = [
-      { query, timestamp: Date.now() },
-      ...queryHistory.filter(item => item.query !== query)
-    ].slice(0, 20);
-
-    setQueryHistory(newHistory);
-    localStorage.setItem('cypherQueryHistory', JSON.stringify(newHistory));
-  };
-
-  const handleExecuteQuery = async () => {
-    try {
+  const runCypher = useCallback(
+    async (query: string) => {
+      const trimmed = query.trim();
+      if (!trimmed) {
+        setError('请输入 Cypher 查询语句');
+        editorRef.current?.focus();
+        return;
+      }
+      const seq = ++requestSeq.current;
       setLoading(true);
       setError(null);
-      saveQueryToHistory(cypherQuery);
-
-      const data = await post<{ status?: string; message?: string; results?: any[] }>(
-        '/api/neo4j/execute-query',
-        { cypher: cypherQuery }
-      );
-
-      if (data.status === 'ok') {
-        setResults(data.results ?? []);
-        setPhpGraphResults([]);
-        setResultSource('cypher');
-        messageApi.success(`查询执行成功，返回 ${(data.results ?? []).length} 条结果`);
-      } else {
-        const errorMessage = data.message || '查询执行失败';
-        setError(errorMessage);
-        messageApi.error(errorMessage);
+      saveHistory(trimmed);
+      const started = performance.now();
+      try {
+        const data = await post<{ status?: string; message?: string; results?: unknown[] }>('/api/neo4j/execute-query', { cypher: trimmed });
+        if (seq !== requestSeq.current) return;
+        if (data.status !== 'ok') throw new Error(data.message || '查询执行失败');
+        const rows = toRows(data.results);
+        setOutcome({
+          source: 'cypher',
+          rows,
+          graphRows: rows,
+          meta: null,
+          elapsedMs: Math.round(performance.now() - started),
+          ranAt: Date.now(),
+        });
+        // 纯标量结果（如 count）画不出图，直接落到表格；空结果留在当前视图，由空态文案说明
+        if (rows.length > 0 && buildRelationGraph(rows).nodes.length === 0) setView('table');
+      } catch (err) {
+        if (seq !== requestSeq.current) return;
+        setError(errorMessage(err, '网络错误，请稍后重试'));
+      } finally {
+        if (seq === requestSeq.current) setLoading(false);
       }
-    } catch (err: any) {
-      const errorMessage = err.message || '网络错误，请稍后重试';
-      setError(errorMessage);
-      messageApi.error(errorMessage);
-    } finally {
-      setLoading(false);
-    }
-  };
+    },
+    [saveHistory],
+  );
 
-  const handleClearResults = () => {
-    setResults([]);
-    setPhpGraphResults([]);
-    setPhpGraphStats(null);
-    setResultSource('cypher');
-    setError(null);
-  };
-
-  const updatePhpGraphForm = <K extends keyof PhpGraphFormState>(
-    key: K,
-    value: PhpGraphFormState[K],
-  ) => {
-    setPhpGraphForm((current) => ({ ...current, [key]: value }));
-  };
-
-  const phpGraphValue = (key: keyof PhpGraphFormState): string => {
-    const value = phpGraphForm[key];
+  const phpGraphValue = useCallback((key: keyof PhpGraphFormState): string => {
+    const value = phpForm[key];
     return typeof value === 'string' ? value.trim() : '';
-  };
+  }, [phpForm]);
 
-  const buildPhpGraphUrl = (): string => {
+  const buildPhpGraphUrl = useCallback((): string => {
     const params = new URLSearchParams();
     params.set('projectId', phpGraphValue('projectId'));
-
-    if (phpGraphMode === 'entry-chains') {
+    if (phpMode === 'entry-chains') {
       params.set('method', phpGraphValue('method'));
-      params.set('maxHops', String(phpGraphForm.maxHops));
-      params.set('polymorphic', String(phpGraphForm.includePolymorphic));
+      params.set('maxHops', String(phpForm.maxHops ?? 3));
+      params.set('polymorphic', String(phpForm.includePolymorphic));
       return `/api/neo4j/php/entry-chains?${params.toString()}`;
     }
-    if (phpGraphMode === 'paths') {
+    if (phpMode === 'paths') {
       params.set('from', phpGraphValue('from'));
       params.set('to', phpGraphValue('to'));
-      params.set('maxHops', String(phpGraphForm.maxHops));
-      params.set('polymorphic', String(phpGraphForm.includePolymorphic));
+      params.set('maxHops', String(phpForm.maxHops ?? 3));
+      params.set('polymorphic', String(phpForm.includePolymorphic));
       return `/api/neo4j/php/paths?${params.toString()}`;
     }
-    if (phpGraphMode === 'neighborhood') {
+    if (phpMode === 'neighborhood') {
       params.set('method', phpGraphValue('method'));
-      params.set('hops', String(phpGraphForm.maxHops));
-      params.set('direction', phpGraphForm.direction);
-      params.set('polymorphic', String(phpGraphForm.includePolymorphic));
+      params.set('hops', String(phpForm.maxHops ?? 3));
+      params.set('direction', phpForm.direction);
+      params.set('polymorphic', String(phpForm.includePolymorphic));
       return `/api/neo4j/php/neighborhood?${params.toString()}`;
     }
-    if (phpGraphMode === 'semantic-neighborhood') {
-      params.set('nodeType', phpGraphForm.nodeType);
+    if (phpMode === 'semantic-neighborhood') {
+      params.set('nodeType', phpForm.nodeType);
       params.set('node', phpGraphValue('node'));
       return `/api/neo4j/php/semantic-neighborhood?${params.toString()}`;
     }
-    if (phpGraphMode === 'graph-stats') {
-      params.set('limit', String(phpGraphForm.maxHops));
+    if (phpMode === 'graph-stats') {
+      params.set('limit', String(phpForm.statsLimit ?? 10));
       return `/api/neo4j/php/graph-stats?${params.toString()}`;
     }
     params.set('fromBuild', phpGraphValue('fromBuild'));
     params.set('toBuild', phpGraphValue('toBuild'));
     return `/api/neo4j/php/graph-diff?${params.toString()}`;
-  };
+  }, [phpForm, phpGraphValue, phpMode]);
 
-  const phpGraphInputMissing = (): string | null => {
+  const phpGraphInputMissing = useCallback((): string | null => {
     if (!phpGraphValue('projectId')) return '请输入项目 ID';
-    if (phpGraphMode === 'entry-chains' || phpGraphMode === 'neighborhood') {
+    // 数值框被清空时 antd 给的是 null，必须在发请求前拦下，而不是等后端报「应为 int」
+    if (phpMode === 'entry-chains' || phpMode === 'paths' || phpMode === 'neighborhood') {
+      if (!numberInRange(phpForm.maxHops, 1, 8)) return '请填写 1 – 8 的最大跳数';
+    }
+    if (phpMode === 'entry-chains' || phpMode === 'neighborhood') {
       return phpGraphValue('method') ? null : '请输入方法 logicalId';
     }
-    if (phpGraphMode === 'paths') {
-      if (!phpGraphValue('from') || !phpGraphValue('to')) return '请输入起点和终点 logicalId';
-      return null;
+    if (phpMode === 'paths') {
+      return phpGraphValue('from') && phpGraphValue('to') ? null : '请输入起点和终点 logicalId';
     }
-    if (phpGraphMode === 'semantic-neighborhood') {
-      return phpGraphValue('node') ? null : `请输入 ${phpGraphForm.nodeType} 节点 ID`;
+    if (phpMode === 'semantic-neighborhood') {
+      return phpGraphValue('node') ? null : `请输入 ${phpForm.nodeType} 节点 ID`;
     }
-    if (phpGraphMode === 'graph-stats') return null;
-    if (!phpGraphValue('fromBuild') || !phpGraphValue('toBuild')) return '请输入两个 graph build ID';
-    return null;
-  };
+    if (phpMode === 'graph-stats') return numberInRange(phpForm.statsLimit, 1, 50) ? null : '请填写 1 – 50 的热点数量';
+    return phpGraphValue('fromBuild') && phpGraphValue('toBuild') ? null : '请输入两个 graph build ID';
+  }, [phpForm, phpGraphValue, phpMode]);
 
-  const handleExecutePhpGraphQuery = async () => {
+  const runPhp = useCallback(async () => {
     const missing = phpGraphInputMissing();
     if (missing) {
       setError(missing);
-      messageApi.warning(missing);
       return;
     }
+    const seq = ++requestSeq.current;
+    setLoading(true);
+    setError(null);
+    const started = performance.now();
     try {
-      setLoading(true);
-      setError(null);
       const data = await get<PhpGraphResponse>(buildPhpGraphUrl());
-      if (data.status !== 'ok') {
-        const errorMessage = data.message || 'PHP 图查询失败';
-        setResults([]);
-        setPhpGraphResults([]);
-        setError(errorMessage);
-        messageApi.error(errorMessage);
-        return;
-      }
-      const nextResults = data.results ?? [];
-      setResults(nextResults);
-      setResultSource('php');
-      setPhpGraphStats(phpGraphMode === 'graph-stats'
-        ? (data.meta as PhpGraphStats | undefined) ?? null
-        : null);
-      setPhpGraphResults(
-        phpGraphMode === 'graph-diff' || phpGraphMode === 'graph-stats'
-          ? []
-          : buildPhpGraphResults(nextResults, phpGraphMode),
-      );
-      if (phpGraphMode === 'graph-diff' || phpGraphMode === 'graph-stats') {
-        setDisplayMode('table');
-      }
-      // T-07 诚实回显：请求跳数被钳制到服务端帽时提示（入口链可能在更深处）
+      if (seq !== requestSeq.current) return;
+      if (data.status !== 'ok') throw new Error(data.message || 'PHP 图查询失败');
+      const rows = toRows(data.results);
+      const tabular = phpMode === 'graph-diff' || phpMode === 'graph-stats';
+      setOutcome({
+        source: 'php',
+        phpMode,
+        rows,
+        graphRows: tabular ? EMPTY_ROWS : buildPhpGraphResults(rows as Parameters<typeof buildPhpGraphResults>[0], phpMode),
+        meta: data.meta ?? null,
+        elapsedMs: Math.round(performance.now() - started),
+        ranAt: Date.now(),
+      });
+      setView(phpMode === 'graph-stats' ? 'stats' : tabular ? 'table' : 'graph');
+      // 诚实回显：请求跳数被钳制到服务端上限时提示（入口链可能在更深处）
       const meta = data.meta;
       if (meta && meta.truncated === true && typeof meta.hopsCap === 'number') {
         messageApi.warning(`请求跳数已超出服务端上限，已按 ${meta.hopsCap} 跳执行——入口链可能存在于更深处`);
       }
-      messageApi.success(`PHP 图查询成功，返回 ${nextResults.length} 条结果`);
-    } catch (err: any) {
-      const errorMessage = err.message || 'PHP 图请求失败';
-      setResults([]);
-      setPhpGraphResults([]);
-      setPhpGraphStats(null);
-      setError(errorMessage);
-      messageApi.error(errorMessage);
+    } catch (err) {
+      if (seq !== requestSeq.current) return;
+      setError(errorMessage(err, 'PHP 图请求失败'));
     } finally {
-      setLoading(false);
+      if (seq === requestSeq.current) setLoading(false);
     }
-  };
+  }, [buildPhpGraphUrl, messageApi, phpGraphInputMissing, phpMode]);
 
-  const phpGraphModeDescription: Record<PhpGraphMode, string> = {
-    'entry-chains': '从 sink 方法反向追踪可达入口；结果包含 route 元数据与完整节点链。',
-    paths: '查询两个 PHP 方法之间的 allShortestPaths，支持过滤多态调用边。',
-    neighborhood: '按方法展开 CALLS 邻域，支持调用方、被调用方或双向。',
-    'semantic-neighborhood': '查看 Method、Class、Route、File 之间的语义关系。',
-    'graph-diff': '比较两个 PHP graph build 的节点与边变化，结果以表格审计为主。',
-    'graph-stats': '查看当前有效图的节点/边规模，以及 fan-in/fan-out 热点方法。',
-  };
+  const handleRun = useCallback(() => {
+    if (loading) return;
+    if (mode === 'cypher') runCypher(cypher);
+    else runPhp();
+  }, [cypher, loading, mode, runCypher, runPhp]);
+  const runRef = useRef(handleRun);
+  runRef.current = handleRun;
 
-  const renderPhpGraphControls = () => (
-    <div style={{ padding: 16, overflowY: 'auto' }}>
-      <div style={{ marginBottom: 12 }}>
-        <Text strong style={{ display: 'block', marginBottom: 8 }}>
-          PHP 图查询
-        </Text>
-        <Text type="secondary" style={{ fontSize: 12, lineHeight: 1.5 }}>
-          {phpGraphModeDescription[phpGraphMode]}
-        </Text>
+  /* ⌘/Ctrl + ↵ 随时运行当前查询 */
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
+        event.preventDefault();
+        runRef.current();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  const handleLoadPreset = useCallback((query: string) => {
+    setCypher(query);
+    setMode('cypher');
+    setSidebarCollapsed(false);
+    window.setTimeout(() => editorRef.current?.focus(), 80);
+  }, []);
+
+  const handleRunCypher = useCallback((query: string) => {
+    setCypher(query);
+    setMode('cypher');
+    setSidebarCollapsed(false);
+    runCypher(query);
+  }, [runCypher]);
+
+  const updatePhpGraphForm = useCallback(<K extends keyof PhpGraphFormState>(key: K, value: PhpGraphFormState[K]) => {
+    setPhpForm((current) => ({ ...current, [key]: value }));
+  }, []);
+
+  /* 图模型与布局 */
+  const graphRows = outcome?.graphRows ?? EMPTY_ROWS;
+  const model = useMemo(() => buildRelationGraph(graphRows), [graphRows]);
+  const { nodes, edges } = useMemo<{ nodes: RelationNode[]; edges: RelationEdge[] }>(
+    () => ({ nodes: layoutRelationGraph(model.nodes, model.edges, direction), edges: model.edges }),
+    [model, direction],
+  );
+  const legendKinds = useMemo(() => Array.from(model.nodeKinds.entries()), [model]);
+  const legendTypes = useMemo(() => Array.from(model.edgeTypes.entries()).map(([type, info]) => ({ type, ...info })), [model]);
+
+  const views = useMemo<ViewMode[]>(() => {
+    if (!outcome) return ['graph'];
+    if (outcome.source === 'php' && outcome.phpMode === 'graph-stats') return ['stats', 'table'];
+    if (outcome.source === 'php' && outcome.phpMode === 'graph-diff') return ['table'];
+    return ['graph', 'table'];
+  }, [outcome]);
+
+  useEffect(() => {
+    if (!views.includes(view)) setView(views[0]);
+  }, [views, view]);
+
+  const statsMeta = outcome && outcome.phpMode === 'graph-stats' ? (outcome.meta as GraphStats | undefined) ?? null : null;
+
+  /* 图例首行的结果概况 */
+  const status = useMemo(() => {
+    if (!outcome) return <span style={{ color: 'var(--color-text-tertiary)' }}>尚无结果</span>;
+    const elapsed = (
+      <span style={{ color: 'var(--color-text-tertiary)', marginLeft: 'auto', paddingLeft: 12, whiteSpace: 'nowrap' }}>{outcome.elapsedMs} ms</span>
+    );
+    if (nodes.length === 0) {
+      return (
+        <>
+          返回 <b>{outcome.rows.length}</b> 行
+          {elapsed}
+        </>
+      );
+    }
+    return (
+      <>
+        节点 <b>{nodes.length}</b>
+        <span style={{ margin: '0 6px', color: 'var(--color-text-tertiary)' }}>·</span>
+        关系 <b>{edges.length}</b>
+        {elapsed}
+      </>
+    );
+  }, [nodes.length, edges.length, outcome]);
+
+  const emptyState = useMemo(() => {
+    if (!outcome) {
+      return {
+        title: '开始探索代码关系',
+        desc: mode === 'cypher' ? '在左侧编写 Cypher，或从下面的常用查询一键开始。' : '在左侧填写项目与查询条件，然后点击「查询」。',
+        actions: (
+          <>
+            {sidebarCollapsed && (
+              <button type="button" className="rgq-btn rgq-btn--primary" onClick={() => setSidebarCollapsed(false)}>
+                <MenuUnfoldOutlined /> 展开查询面板
+              </button>
+            )}
+            {mode === 'cypher' && canRunCypher && (
+              <>
+                {PRESETS.slice(0, 3).map((preset) => (
+                  <button key={preset.name} type="button" className="rgq-chip" onClick={() => handleRunCypher(preset.query)}>
+                    <PlayCircleOutlined /> {preset.name}
+                  </button>
+                ))}
+              </>
+            )}
+          </>
+        ),
+      };
+    }
+    if (outcome.rows.length === 0) {
+      return {
+        title: '查询没有返回数据',
+        desc:
+          outcome.source === 'cypher'
+            ? '这条语句没有匹配到任何数据，换一个条件再试试。'
+            : '这组条件没有匹配到任何数据，调整项目、方法或跳数再试试。',
+        actions: null,
+      };
+    }
+    return {
+      title: '这批结果画不成图',
+      desc: '返回内容里没有可绘制的节点（例如标量统计，或接口只回空对象的路径数组）。表格里有完整数据。',
+      actions: (
+        <button type="button" className="rgq-btn rgq-btn--primary" onClick={() => setView('table')}>
+          查看表格
+        </button>
+      ),
+    };
+  }, [canRunCypher, handleRunCypher, mode, outcome, sidebarCollapsed]);
+
+  // 画布与表格共用同一套空态
+  const emptyContent = (
+    <>
+      <div className="rgq-empty__glyph">
+        <KindIcon kind="method" size={30} />
       </div>
-      <Alert
-        type="info"
-        showIcon
-        message="图只提供结构可达性，不替代 Worker 的值流判定。"
-        style={{ marginBottom: 12 }}
-      />
-      <Space direction="vertical" size={10} style={{ width: '100%' }}>
-        <Select
-          value={phpGraphMode}
-          onChange={(value) => {
-            setPhpGraphMode(value);
-            setDisplayMode(value === 'graph-diff' ? 'table' : 'graph');
-            setError(null);
-          }}
-          options={[
-            { value: 'entry-chains', label: '入口链：sink → entry' },
-            { value: 'paths', label: '最短路径：Method → Method' },
-            { value: 'neighborhood', label: '方法邻域：CALLS' },
-            { value: 'semantic-neighborhood', label: '语义邻域：Class / Route / File' },
-            { value: 'graph-diff', label: '图变更：build diff' },
-            { value: 'graph-stats', label: '图统计：规模 / 热点' },
-          ]}
-          style={{ width: '100%' }}
-        />
-        <Input
-          value={phpGraphForm.projectId}
-          onChange={(event) => updatePhpGraphForm('projectId', event.target.value)}
-          placeholder="项目 ID，例如 34"
-          addonBefore="Project"
-        />
-
-        {(phpGraphMode === 'entry-chains' || phpGraphMode === 'neighborhood') && (
-          <Input
-            value={phpGraphForm.method}
-            onChange={(event) => updatePhpGraphForm('method', event.target.value)}
-            placeholder="php:app/Http/Controllers/UserController.php#UserController::show"
-            addonBefore="Method"
-          />
-        )}
-
-        {phpGraphMode === 'paths' && (
-          <>
-            <Input
-              value={phpGraphForm.from}
-              onChange={(event) => updatePhpGraphForm('from', event.target.value)}
-              placeholder="起点方法 logicalId"
-              addonBefore="From"
-            />
-            <Input
-              value={phpGraphForm.to}
-              onChange={(event) => updatePhpGraphForm('to', event.target.value)}
-              placeholder="终点方法 logicalId"
-              addonBefore="To"
-            />
-          </>
-        )}
-
-        {phpGraphMode === 'semantic-neighborhood' && (
-          <>
-            <Select
-              value={phpGraphForm.nodeType}
-              onChange={(value) => updatePhpGraphForm('nodeType', value)}
-              options={[
-                { value: 'Method', label: 'Method 方法' },
-                { value: 'PhpClass', label: 'PhpClass 类' },
-                { value: 'PhpRoute', label: 'PhpRoute 路由' },
-                { value: 'PhpFile', label: 'PhpFile 文件' },
-              ]}
-              style={{ width: '100%' }}
-            />
-            <Input
-              value={phpGraphForm.node}
-              onChange={(event) => updatePhpGraphForm('node', event.target.value)}
-              placeholder="输入节点 id / logicalId"
-              addonBefore={phpGraphForm.nodeType}
-            />
-          </>
-        )}
-
-        {phpGraphMode === 'graph-diff' && (
-          <>
-            <Input
-              value={phpGraphForm.fromBuild}
-              onChange={(event) => updatePhpGraphForm('fromBuild', event.target.value)}
-              placeholder="例如 php-sast:run-before"
-              addonBefore="From build"
-            />
-            <Input
-              value={phpGraphForm.toBuild}
-              onChange={(event) => updatePhpGraphForm('toBuild', event.target.value)}
-              placeholder="例如 php-sast:run-after"
-              addonBefore="To build"
-            />
-          </>
-        )}
-
-        {phpGraphMode !== 'semantic-neighborhood' && phpGraphMode !== 'graph-diff' && (
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <Text style={{ whiteSpace: 'nowrap' }}>
-              {phpGraphMode === 'graph-stats' ? '热点数量' : '最大跳数'}
-            </Text>
-            <InputNumber
-              min={1}
-              max={phpGraphMode === 'graph-stats' ? 50 : 8}
-              value={phpGraphForm.maxHops}
-              onChange={(value) => updatePhpGraphForm('maxHops', value ?? 1)}
-              style={{ flex: 1 }}
-            />
-          </div>
-        )}
-
-        {phpGraphMode === 'neighborhood' && (
-          <Select
-            value={phpGraphForm.direction}
-            onChange={(value) => updatePhpGraphForm('direction', value)}
-            options={[
-              { value: 'both', label: '双向调用' },
-              { value: 'out', label: '被调用方' },
-              { value: 'in', label: '调用方' },
-            ]}
-            style={{ width: '100%' }}
-          />
-        )}
-
-        {(phpGraphMode === 'entry-chains' ||
-          phpGraphMode === 'paths' ||
-          phpGraphMode === 'neighborhood') && (
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-            <Text>包含 polymorphic 边</Text>
-            <Switch
-              checked={phpGraphForm.includePolymorphic}
-              onChange={(checked) => updatePhpGraphForm('includePolymorphic', checked)}
-            />
-          </div>
-        )}
-
-        <Button
-          type="primary"
-          icon={<NodeIndexOutlined />}
-          onClick={handleExecutePhpGraphQuery}
-          loading={loading}
-          block
-        >
-          执行 PHP 图查询
-        </Button>
-      </Space>
-    </div>
+      <div className="rgq-empty__title">{emptyState.title}</div>
+      <div className="rgq-empty__desc">{emptyState.desc}</div>
+      {emptyState.actions && <div className="rgq-empty__actions">{emptyState.actions}</div>}
+    </>
   );
 
-  const presetQueries = [
-    { name: '查看所有方法节点', query: 'MATCH (m:Method) RETURN m LIMIT 10', description: '查询数据库中的方法节点' },
-    { name: '查看方法调用关系', query: 'MATCH (m:Method)-[r:CALLS]->(n:Method) RETURN m, r, n LIMIT 10', description: '查询方法之间的调用关系' },
-    { name: '按项目ID查询', query: 'MATCH (m:Method) WHERE m.projectId = 1 RETURN m LIMIT 10', description: '查询指定项目的方法' },
-    { name: '统计方法数量', query: 'MATCH (m:Method) RETURN count(m) AS methodCount', description: '统计数据库中的方法总数' },
-  ];
-
-  const handleLoadPresetQuery = (query: string) => {
-    setCypherQuery(query);
-    setActiveTab('query');
-  };
-
-  const handleLoadHistoryQuery = (query: string) => {
-    setCypherQuery(query);
-    setActiveTab('query');
-  };
-
-  const handleCopyQuery = () => {
-    if (queryInputRef.current) {
-      queryInputRef.current.select();
-      document.execCommand('copy');
-      messageApi.success('查询语句已复制到剪贴板');
-    }
-  };
-
-  const formatTimestamp = (timestamp: number): string => {
-    const date = new Date(timestamp);
-    return date.toLocaleString('zh-CN', {
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit'
-    });
-  };
+  const connectionText =
+    connection.state === 'ok'
+      ? `Neo4j 已连接 · ${connection.latencyMs ?? '—'} ms`
+      : connection.state === 'error'
+        ? 'Neo4j 连接失败'
+        : '正在检查连接…';
 
   return (
-    <div style={{ height: '100vh', display: 'flex', flexDirection: 'column', backgroundColor: tokens.color.bg.page }}>
+    <div ref={rootRef} className="rgq-root" style={{ height: height ?? 'calc(100vh - 140px)' }}>
       {messageHolder}
-
-      <div style={{
-        backgroundColor: tokens.color.bg.surface,
-        borderBottom: `1px solid ${tokens.color.border.default}`,
-        padding: '12px 24px',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-        boxShadow: tokens.effect.shadowSm,
-      }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <DatabaseOutlined style={{ fontSize: 24, color: tokens.color.secondary }} />
-            <Title level={3} style={{ margin: 0, fontWeight: 700, color: tokens.color.text.primary }}>
-              Neo4j Browser
-            </Title>
-          </div>
-          <Badge status="success" text="已连接" style={{ marginLeft: 8 }} />
-        </div>
-      </div>
-
-      <div style={{ flex: 1, display: 'flex', overflow: 'hidden' }}>
-        <div style={{
-          width: 320,
-          backgroundColor: tokens.color.bg.surface,
-          borderRight: `1px solid ${tokens.color.border.default}`,
-          display: 'flex',
-          flexDirection: 'column',
-          overflow: 'hidden',
-        }}>
-          <Tabs
-            activeKey={activeTab}
-            onChange={setActiveTab}
-            style={{ flex: 1, display: 'flex', flexDirection: 'column' }}
-            tabBarStyle={{ padding: '12px 16px 0' }}
-            items={[
-              {
-                key: 'query',
-                label: (
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-                    <DatabaseOutlined />
-                    <span>查询</span>
-                  </div>
-                ),
-                children: (
-                  <div style={{ padding: 16, flex: 1, display: 'flex', flexDirection: 'column' }}>
-                    <TextArea
-                      ref={queryInputRef}
-                      value={cypherQuery}
-                      onChange={(e) => setCypherQuery(e.target.value)}
-                      placeholder="输入 Cypher 查询语句，例如：MATCH (m:Method)-[r:CALLS]->(n:Method) RETURN m, r, n LIMIT 10"
-                      rows={8}
-                      style={{
-                        marginBottom: 16,
-                        fontFamily: 'monospace',
-                        fontSize: 13,
-                        lineHeight: 1.5,
-                        borderRadius: tokens.radius.sm,
-                      }}
-                    />
-
-                    <div style={{ display: 'flex', gap: 8, marginBottom: 16 }}>
-                      <Button type="primary" icon={<PlayCircleOutlined />} onClick={handleExecuteQuery} loading={loading} style={{ flex: 1 }} size="middle">
-                        执行查询
-                      </Button>
-                      <Tooltip title="复制查询">
-                        <Button icon={<CopyOutlined />} onClick={handleCopyQuery} size="middle" />
-                      </Tooltip>
-                      <Tooltip title="清空">
-                        <Button icon={<ClearOutlined />} onClick={() => setCypherQuery('')} size="middle" />
-                      </Tooltip>
-                    </div>
-
-                    <Divider style={{ margin: '16px 0' }} />
-
-                    <div>
-                      <Text strong style={{ display: 'block', marginBottom: 12, color: tokens.color.text.primary }}>
-                        预设查询
-                      </Text>
-                      <div style={{ maxHeight: 300, overflowY: 'auto' }}>
-                        {presetQueries.map((preset, index) => (
-                          <Tooltip key={index} title={preset.description} placement="right">
-                            <div
-                              style={listItemStyle}
-                              onMouseEnter={(e) => applyListHover(e.currentTarget, true)}
-                              onMouseLeave={(e) => applyListHover(e.currentTarget, false)}
-                              onClick={() => handleLoadPresetQuery(preset.query)}
-                            >
-                              <Text style={{ fontSize: 13, display: 'block', marginBottom: 4, color: tokens.color.text.primary }}>
-                                {preset.name}
-                              </Text>
-                              <Text type="secondary" style={{ fontSize: 11, lineHeight: 1.3 }}>
-                                {preset.query.length > 50 ? preset.query.substring(0, 50) + '...' : preset.query}
-                              </Text>
-                            </div>
-                          </Tooltip>
-                        ))}
-                      </div>
-                    </div>
-                  </div>
-                )
-              },
-              {
-                key: 'history',
-                label: (
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-                    <HistoryOutlined />
-                    <span>历史</span>
-                    <Badge count={queryHistory.length} size="small" style={{ backgroundColor: tokens.color.text.tertiary }} />
-                  </div>
-                ),
-                children: (
-                  <div style={{ padding: 16, flex: 1, overflowY: 'auto' }}>
-                    {queryHistory.length > 0 ? (
-                      <div>
-                        {queryHistory.map((item, index) => (
-                          <div
-                            key={index}
-                            style={{ ...listItemStyle, padding: 12 }}
-                            onMouseEnter={(e) => applyListHover(e.currentTarget, true)}
-                            onMouseLeave={(e) => applyListHover(e.currentTarget, false)}
-                            onClick={() => handleLoadHistoryQuery(item.query)}
-                          >
-                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-                              <Text style={{ fontSize: 12, color: tokens.color.text.secondary }}>
-                                <ClockCircleOutlined style={{ marginRight: 4, fontSize: 11 }} />
-                                {formatTimestamp(item.timestamp)}
-                              </Text>
-                              <Tooltip title="加载查询">
-                                <Button type="link" size="small">加载</Button>
-                              </Tooltip>
-                            </div>
-                            <Text style={{ fontSize: 12, lineHeight: 1.4, fontFamily: 'monospace', color: tokens.color.text.primary }}>
-                              {item.query.length > 100 ? item.query.substring(0, 100) + '...' : item.query}
-                            </Text>
-                          </div>
-                        ))}
-                      </div>
-                    ) : (
-                      <div style={{ textAlign: 'center', padding: '40px 20px', color: tokens.color.text.tertiary }}>
-                        <HistoryOutlined style={{ fontSize: 24, marginBottom: 8 }} />
-                        <div>暂无查询历史</div>
-                      </div>
-                    )}
-                  </div>
-                )
-              },
-              {
-                key: 'php-graph',
-                label: (
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-                    <ApartmentOutlined />
-                    <span>PHP 图</span>
-                  </div>
-                ),
-                children: renderPhpGraphControls(),
-              },
-            ]}
-          />
-        </div>
-
-        <div style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden', backgroundColor: tokens.color.bg.surface }}>
-          <div style={{ flex: 1, overflow: 'hidden', padding: '16px 24px' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
-              <Tag color="blue">
-                {phpGraphModeLabels[phpGraphMode]}
-              </Tag>
-              {phpGraphMode !== 'graph-diff' && phpGraphMode !== 'graph-stats' && (
-                <Text type="secondary" style={{ fontSize: 12 }}>
-                  polymorphic: {phpGraphForm.includePolymorphic ? 'on' : 'off'}
-                </Text>
-              )}
-              <BranchesOutlined style={{ color: tokens.color.text.tertiary }} />
+      <QuerySidebar
+        mode={mode}
+        onModeChange={setMode}
+        canRunCypher={canRunCypher}
+        collapsed={sidebarCollapsed}
+        onToggleCollapse={() => setSidebarCollapsed((v) => !v)}
+        loading={loading}
+        onRun={handleRun}
+        cypher={cypher}
+        onCypherChange={setCypher}
+        editorRef={editorRef}
+        presets={PRESETS}
+        onLoadPreset={handleLoadPreset}
+        onRunCypher={handleRunCypher}
+        history={history}
+        onClearHistory={() => setHistory([])}
+        phpMode={phpMode}
+        onPhpModeChange={setPhpMode}
+        phpForm={phpForm}
+        onPhpFormChange={updatePhpGraphForm}
+        footer={
+          <>
+            <div className="rgq-side__foot">
+              <i className={cc('rgq-dot', connection.state === 'error' && 'is-error', connection.state === 'checking' && 'is-checking')} />
+              <Tooltip title={connection.message || undefined}>
+                <span>{connectionText}</span>
+              </Tooltip>
             </div>
-            {phpGraphMode === 'graph-stats' ? (
-              <div style={{ minHeight: 'calc(100vh - 220px)', overflow: 'auto' }}>
-                {error && <Alert type="error" showIcon message={error} closable onClose={() => setError(null)} />}
-                {loading ? (
-                  <div style={{ padding: 48, textAlign: 'center' }}>正在读取 PHP 图统计...</div>
-                ) : phpGraphStats ? (
-                  <>
-                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 12, marginBottom: 16 }}>
-                      {[
-                        ['节点总数', phpGraphStats.totalNodes ?? 0],
-                        ['边总数', phpGraphStats.totalEdges ?? 0],
-                      ].map(([label, value]) => (
-                        <div key={String(label)} style={{ padding: 16, border: `1px solid ${tokens.color.border.default}`, background: tokens.color.bg.elevated }}>
-                          <Text type="secondary">{label}</Text>
-                          <div style={{ marginTop: 6, fontSize: 26, fontWeight: 650, color: tokens.color.text.primary }}>{String(value)}</div>
-                        </div>
-                      ))}
-                    </div>
-                    <Table
-                      size="small"
-                      rowKey={(row) => String(row.logicalId)}
-                      dataSource={phpGraphStats.hotspots ?? []}
-                      pagination={{ pageSize: phpGraphStats.hotspotLimit ?? 10 }}
-                      columns={[
-                        { title: '方法', dataIndex: 'logicalId', ellipsis: true },
-                        { title: '类', dataIndex: 'className', ellipsis: true },
-                        { title: '文件', dataIndex: 'file', ellipsis: true },
-                        { title: 'Fan-in', dataIndex: 'fanIn', width: 90 },
-                        { title: 'Fan-out', dataIndex: 'fanOut', width: 90 },
-                        { title: '总热度', dataIndex: 'total', width: 90 },
-                      ]}
-                    />
-                  </>
+            <div className="rgq-side__foot rgq-side__foot--hint">
+              <span className="rgq-kbd">⌘</span>
+              <span className="rgq-kbd">↵</span> 运行
+              <span className="rgq-hint-sep">·</span>
+              <span className="rgq-kbd">F</span> 适配
+              <span className="rgq-hint-sep">·</span>
+              <span className="rgq-kbd">Esc</span> 取消选中
+            </div>
+          </>
+        }
+      />
+
+      <main className="rgq-main" aria-busy={loading}>
+        {view === 'graph' && (
+          <RelationGraphCanvas
+            nodes={nodes}
+            edges={edges}
+            legendKinds={legendKinds}
+            legendTypes={legendTypes}
+            // 还没查过时不挂状态条，避免和空态抢注意力
+            status={nodes.length > 0 || outcome ? status : undefined}
+            loading={loading}
+            header={
+              outcome ? (
+                views.length > 1 ? (
+                  <Segmented<ViewMode>
+                    ghost
+                    value={view}
+                    onChange={setView}
+                    ariaLabel="结果视图"
+                    options={views.map((item) => ({ value: item, label: VIEW_LABELS[item] }))}
+                  />
                 ) : (
-                  <div style={{ padding: 48, textAlign: 'center', color: tokens.color.text.tertiary }}>
-                    输入项目 ID 后执行图统计。
-                  </div>
+                  <span style={{ padding: '0 10px', fontSize: 12.5, fontWeight: 500, color: 'var(--color-text-secondary)' }}>{VIEW_LABELS[view]}</span>
+                )
+              ) : undefined
+            }
+            empty={emptyContent}
+            sidebarCollapsed={sidebarCollapsed}
+            onExpandSidebar={() => setSidebarCollapsed(false)}
+            direction={direction}
+            onDirectionChange={setDirection}
+          />
+        )}
+
+        {view !== 'graph' && outcome && (
+          // 表格 / 统计视图没有画布，视图切换与结果概况改由这条顶栏承载，位置与画布视图一致
+          <div className="rgq-topbar">
+            <div className="rgq-float rgq-float--legend">
+              <div className="rgq-legend__head">
+                {sidebarCollapsed && (
+                  <button
+                    type="button"
+                    className="rgq-icon-btn"
+                    onClick={() => setSidebarCollapsed(false)}
+                    aria-label="展开查询面板"
+                    title="展开查询面板"
+                    style={{ width: 24, height: 24, marginLeft: -4 }}
+                  >
+                    <MenuUnfoldOutlined />
+                  </button>
                 )}
+                <span className="rgq-legend__status">{status}</span>
               </div>
-            ) : (
-              <Neo4jRelationGraphView
-                results={results}
-                graphResults={resultSource === 'php' ? phpGraphResults : undefined}
-                loading={loading}
-                error={error}
-                onErrorClose={() => setError(null)}
-                displayMode={displayMode}
-                onDisplayModeChange={setDisplayMode}
-                onClear={handleClearResults}
-                minHeight="calc(100vh - 220px)"
-                title={
-                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
-                    查询结果
-                    {results.length > 0 && (
-                      <Badge count={results.length} size="small" style={{ backgroundColor: tokens.color.secondary }} />
-                    )}
-                  </span>
-                }
-                emptyDescription='输入 Cypher 查询语句并点击左侧「执行查询」。'
-                footer={
-                  results.length === 0 && !loading ? (
-                    <div style={{ textAlign: 'center', marginTop: 12 }}>
-                      <Button type="primary" icon={<PlayCircleOutlined />} onClick={() => setActiveTab('query')}>
-                        编写查询
-                      </Button>
-                    </div>
-                  ) : undefined
-                }
-              />
+            </div>
+            {views.length > 1 && (
+              <div className="rgq-float rgq-float--view">
+                <Segmented<ViewMode>
+                  ghost
+                  value={view}
+                  onChange={setView}
+                  ariaLabel="结果视图"
+                  options={views.map((item) => ({ value: item, label: VIEW_LABELS[item] }))}
+                />
+              </div>
             )}
           </div>
-        </div>
-      </div>
+        )}
+
+        {view === 'table' && (
+          <div className="rgq-view rgq-view--table rgq-view--below-bar">
+            {outcome && outcome.rows.length > 0 ? (
+              <ResultTable rows={outcome.rows} />
+            ) : (
+              <div className="rgq-empty">{emptyContent}</div>
+            )}
+          </div>
+        )}
+
+        {view === 'stats' && (
+          <div className="rgq-view rgq-view--below-bar">
+            {statsMeta ? (
+              <GraphStatsView stats={statsMeta} />
+            ) : (
+              <div className="rgq-empty">
+                <div className="rgq-empty__glyph">
+                  <KindIcon kind="cpg" size={30} />
+                </div>
+                <div className="rgq-empty__title">还没有统计数据</div>
+                <div className="rgq-empty__desc">在左侧把查询类型切到「图统计（规模 / 热点）」后运行。</div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {loading && <div className="rgq-progress" aria-hidden />}
+
+        {error && (
+          <div className="rgq-float rgq-float--alert rgq-alert--page" role="alert">
+            <ExclamationCircleFilled />
+            <span style={{ flex: 1, minWidth: 0 }}>{error}</span>
+            <button type="button" className="rgq-icon-btn" onClick={() => setError(null)} aria-label="关闭错误提示">
+              <CloseOutlined />
+            </button>
+          </div>
+        )}
+      </main>
     </div>
   );
 };

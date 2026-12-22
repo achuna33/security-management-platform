@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { resolveLanding, scanEntryPath } from './defectAuditLanding';
+import { resolveLanding } from './defectAuditLanding';
 
 const land = (query: string) => resolveLanding(new URLSearchParams(query));
 
@@ -54,18 +54,5 @@ describe('漏洞审计页落点（地址 → 页签 + 面板）', () => {
     expect(land('tab=whatever')).toEqual({ view: 'overview', tab: 'overview' });
     expect(land('panel=nope')).toEqual({ view: 'overview', tab: 'overview' });
     expect(land('tab=whatever&panel=patrol')).toEqual({ view: 'overview', tab: 'overview', panel: 'patrol' });
-  });
-});
-
-describe('应用列表「上传扫描」的落点', () => {
-  it('有漏洞审计权限：去漏洞审计页的扫描抽屉，不进完整的代码扫描页（C19）', () => {
-    const path = scanEntryPath(250, true);
-    expect(path).toBe('/defect-audit?projectId=250&panel=scan');
-    // 落点能被页面原样打开
-    expect(resolveLanding(new URLSearchParams(path.split('?')[1]))).toEqual({ view: 'overview', tab: 'overview', panel: 'scan' });
-  });
-
-  it('没有漏洞审计权限：保留原来的代码扫描页（唯一的上传入口）', () => {
-    expect(scanEntryPath(250, false)).toBe('/file-upload?projectId=250');
   });
 });

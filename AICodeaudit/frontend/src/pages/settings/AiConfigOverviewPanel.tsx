@@ -1,5 +1,4 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
 import {
   Alert,
   AutoComplete,
@@ -75,14 +74,22 @@ const readinessOf = (record: PurposeBinding, entryById: Map<number, ProviderEntr
   return { ready: true, reason: '' };
 };
 
+interface AiConfigOverviewPanelProps {
+  /** 供应商条目有变动（新建 / 编辑 / 删除 / 启停 / 测试）时自增，触发本表重新读取就绪状态 */
+  reloadSignal?: number;
+  /** 用途绑定保存或解绑成功后回调，供同页的供应商条目表刷新「被用途引用」列 */
+  onBindingsChanged?: () => void;
+}
+
 /**
- * AI 配置总览（T7 改造）：从「多源碎片盘点」改为「注册表绑定关系视图」——
+ * AI 模型 · 用途与就绪状态：注册表绑定关系视图——
  * 一屏回答"哪个用途、用哪个条目、哪个模型、密钥是否就绪"。
- * 数据源与「模型与密钥」页一致（/api/system/ai-providers*）。
- * 简化改造 T2：作为 AI 审计组落地页，逐用途给出就绪状态灯与修复直达。
+ * 数据源与同页下方的「供应商条目」一致（/api/system/ai-providers*）。
  */
-const AiConfigOverviewPanel: React.FC = () => {
-  const navigate = useNavigate();
+const AiConfigOverviewPanel: React.FC<AiConfigOverviewPanelProps> = ({
+  reloadSignal = 0,
+  onBindingsChanged,
+}) => {
   const [loading, setLoading] = useState(false);
   const [entries, setEntries] = useState<ProviderEntry[]>([]);
   const [bindings, setBindings] = useState<PurposeBinding[]>([]);
@@ -105,8 +112,8 @@ const AiConfigOverviewPanel: React.FC = () => {
       setEntries(entryList || []);
       setBindings((bindingList || []).filter((b) => !OVERVIEW_HIDDEN_PURPOSES.has(b.purpose)));
     } catch (error) {
-      setLoadError(error instanceof Error ? error.message : '加载 AI 配置总览失败');
-      message.error('加载 AI 配置总览失败');
+      setLoadError(error instanceof Error ? error.message : '加载用途绑定失败');
+      message.error('加载用途绑定失败');
     } finally {
       setLoading(false);
     }
@@ -114,7 +121,7 @@ const AiConfigOverviewPanel: React.FC = () => {
 
   useEffect(() => {
     void loadOverview();
-  }, [loadOverview]);
+  }, [loadOverview, reloadSignal]);
 
   const entryById = useMemo(() => {
     const map = new Map<number, ProviderEntry>();
@@ -176,12 +183,13 @@ const AiConfigOverviewPanel: React.FC = () => {
       message.success(`「${bindingModal.purposeLabel}」绑定已保存`);
       setBindingModal(null);
       await loadOverview();
+      onBindingsChanged?.();
     } catch (error) {
       message.error(error instanceof Error ? error.message : '保存绑定失败');
     } finally {
       setBindingSaving(false);
     }
-  }, [bindingForm, bindingModal, loadOverview]);
+  }, [bindingForm, bindingModal, loadOverview, onBindingsChanged]);
 
   /** 行内测试：用该用途绑定的条目 + 模型发起一次最小对话探测，成功即刷新就绪状态。 */
   const testBinding = useCallback(
@@ -214,11 +222,12 @@ const AiConfigOverviewPanel: React.FC = () => {
         await del(`/api/system/ai-providers/purpose-bindings/${record.purpose}`);
         message.success(`「${record.purposeLabel}」已解除绑定`);
         await loadOverview();
+        onBindingsChanged?.();
       } catch (error) {
         message.error(error instanceof Error ? error.message : '解除绑定失败');
       }
     },
-    [loadOverview],
+    [loadOverview, onBindingsChanged],
   );
 
   const columns: ColumnsType<PurposeBinding> = useMemo(
@@ -328,7 +337,7 @@ const AiConfigOverviewPanel: React.FC = () => {
         ),
       },
     ],
-    [entryById, navigate, openBindingModal, testBinding, testingPurpose, unbindRow],
+    [entryById, openBindingModal, testBinding, testingPurpose, unbindRow],
   );
 
   const disabledEntryCount = entries.filter((e) => !e.enabled).length;
@@ -341,25 +350,21 @@ const AiConfigOverviewPanel: React.FC = () => {
     <Card
       hoverable
       style={{ borderRadius: 8 }}
-      title={<Text strong>AI 配置总览</Text>}
+      title={<Text strong>用途与就绪状态</Text>}
       extra={
-        <Space>
-          <Button
-            icon={<ReloadOutlined />}
-            onClick={() => void loadOverview()}
-            loading={loading}
-          >
-            刷新
-          </Button>
-          <Button type="primary" onClick={() => navigate('/settings?tab=ai-providers')}>
-            前往配置
-          </Button>
-        </Space>
+        <Button
+          aria-label="刷新用途绑定"
+          icon={<ReloadOutlined />}
+          onClick={() => void loadOverview()}
+          loading={loading}
+        >
+          刷新
+        </Button>
       }
     >
       <Paragraph type="secondary" style={{ marginBottom: 16 }}>
-        AI 审计各用途与供应商条目的绑定关系与就绪状态。密钥仅显示后端脱敏摘要，
-        明文查看请到「模型与密钥」Key 摘要旁的眼睛图标（仅 SUPER_ADMIN）；新增/修改同页。
+        AI 审计各用途使用哪个供应商条目与模型，以及是否就绪。供应商条目（协议、Endpoint、密钥）在下方
+        「供应商条目」中新增和修改；密钥在这里只显示脱敏摘要。
       </Paragraph>
       {loadError ? (
         <Alert type="error" showIcon style={{ marginBottom: 16 }} message={loadError} />

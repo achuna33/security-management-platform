@@ -369,3 +369,7 @@ go_vuln_scan_target/
 /gui-test-screenshots/
 /AICodeaudit/frontend/gui-test-screenshots/
 /code-audit-report-system/docs/漏洞管理平台权限功能真实账号测试记录.md
+
+# Python 字节码缓存
+__pycache__/
+*.pyc

@@ -1,11 +1,8 @@
 import { summarizeChainDispositions, type ChainDispositionView } from '../utils/chainDispositions';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
-  Alert,
   Button,
-  Input,
-  message,
-  Modal,
   Progress,
   Select,
   Space,
@@ -17,10 +14,10 @@ import {
   Tag,
 } from 'antd';
 import { ReloadOutlined, FileTextOutlined, DeleteOutlined } from '@ant-design/icons';
-import { get, post } from '../utils/api';
+import { get } from '../utils/api';
 import OpsRefreshStamp from '../components/OpsRefreshStamp';
 import { localClockTime } from '../utils/localClock';
-import { canClearSystemData } from '../utils/authz';
+import { canClearSystemData, hasMenu } from '../utils/authz';
 import WorkerLogDrawer from '../components/WorkerLogDrawer';
 import HoverExpandAlert from '../components/HoverExpandAlert';
 import { useThemeTokens } from '../hooks/useThemeTokens';
@@ -108,10 +105,8 @@ const normalizeStatus = (status: string) => {
 
 type Props = { embedded?: boolean };
 
-/** 清空任务数据的确认短语：与设置页「数据清理 → 清除审计任务数据」保持一致。 */
-const CLEAR_AUDIT_TASKS_PHRASE = '清除审计任务';
-
 const TaskMonitor: React.FC<Props> = ({ embedded = false }) => {
+  const navigate = useNavigate();
   const tokens = useThemeTokens();
   const [tasks, setTasks] = useState<TaskItem[]>([]);
   // Should-1：展开行的链契约计数（拉取 /defects/{id}/chains 的 summary）
@@ -177,38 +172,11 @@ const TaskMonitor: React.FC<Props> = ({ embedded = false }) => {
     }
   }, [fetchProgress, page, statusFilter]);
 
-  /** 清空任务数据（复用 /api/clear/audit-tasks，与设置页「数据清理」同一后端通道）。
-   *  TODO-241（运维验收 OPS-02）：与设置页保持同一种防护——数量预览 + 输入确认短语，
-   *  确认按钮在短语匹配前不可用、打开时不持有焦点；成功后重置分页/展开态并强制刷新。 */
-  const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
-  const [clearConfirmText, setClearConfirmText] = useState('');
-  const [clearing, setClearing] = useState(false);
-  const clearConfirmReady = clearConfirmText.trim() === CLEAR_AUDIT_TASKS_PHRASE;
-  const closeClearConfirm = () => {
-    if (clearing) return;
-    setClearConfirmOpen(false);
-    setClearConfirmText('');
-  };
-  const clearAuditTasks = async () => {
-    if (!clearConfirmReady) return;
-    setClearing(true);
-    try {
-      await post<void>('/api/clear/audit-tasks', undefined);
-      message.success('任务数据已清空');
-      setClearConfirmOpen(false);
-      setClearConfirmText('');
-      expandedKeysRef.current.clear();
-      setExpandedKeys([]);
-      setChainSummary(null);
-      setProgressByTask({});
-      setPage(1);
-      await loadData(true);
-    } catch (error) {
-      message.error(error instanceof Error ? error.message : '清空失败，请稍后重试');
-    } finally {
-      setClearing(false);
-    }
-  };
+  /** 「清空数据」的入口（TODO-241 / OPS-02）：清除审计任务是不可恢复操作，只在设置页「数据清理」保留一处实现；
+   *  这里带 op=audit-tasks 跳过去，设置页会直接打开同一个确认弹窗（数量预览 + 输入确认短语），
+   *  所以从任务页出发仍然是一步到达。没有设置页菜单的用户进不了 /settings（路由守卫会拦），入口不展示。 */
+  const canOpenClearData = canClearSystemData() && hasMenu('settings');
+  const openClearData = () => navigate('/settings?tab=neo4j&op=audit-tasks');
 
   useEffect(() => {
     loadData(true);
@@ -223,7 +191,6 @@ const TaskMonitor: React.FC<Props> = ({ embedded = false }) => {
   const patrolRunning = patrolMetrics?.runningCount ?? 0;
   const patrolPending = patrolMetrics?.pendingCount ?? 0;
   const patrolDeep = patrolMetrics?.deepAuditActiveProjects ?? 0;
-  const patrolActive = patrolRunning + patrolPending + patrolDeep;
 
   const kpis = [
     {
@@ -272,7 +239,7 @@ const TaskMonitor: React.FC<Props> = ({ embedded = false }) => {
     },
   ];
 
-  const { Title, Text, Paragraph } = Typography;
+  const { Title, Text } = Typography;
 
   const statusPill = (status: string) => {
     const normalized = normalizeStatus(status);
@@ -330,8 +297,13 @@ const TaskMonitor: React.FC<Props> = ({ embedded = false }) => {
           <Button icon={<ReloadOutlined />} onClick={() => loadData(true)}>
             刷新
           </Button>
-          {canClearSystemData() && (
-            <Button danger icon={<DeleteOutlined />} onClick={() => setClearConfirmOpen(true)}>
+          {canOpenClearData && (
+            <Button
+              danger
+              icon={<DeleteOutlined />}
+              onClick={openClearData}
+              title="前往设置页「数据清理」清除审计任务数据"
+            >
               清空数据
             </Button>
           )}
@@ -581,54 +553,6 @@ const TaskMonitor: React.FC<Props> = ({ embedded = false }) => {
         open={workerLogTaskId != null}
         onClose={() => setWorkerLogTaskId(null)}
       />
-      <Modal
-        title="清除审计任务数据"
-        open={clearConfirmOpen}
-        onCancel={closeClearConfirm}
-        onOk={clearAuditTasks}
-        okText="清除"
-        cancelText="取消"
-        okType="danger"
-        confirmLoading={clearing}
-        cancelButtonProps={{ autoFocus: true }}
-        okButtonProps={{ disabled: !clearConfirmReady }}
-        maskClosable={false}
-        destroyOnHidden
-      >
-        <Space direction="vertical" size={12} style={{ width: '100%' }}>
-          <Alert
-            type="error"
-            showIcon
-            title="该操作不可恢复"
-            description="将清除所有审计任务及其关联漏洞数据。系统台账、项目和凭证不会删除。"
-          />
-          {metrics?.totalCount != null && (
-            <Paragraph style={{ marginBottom: 0 }}>
-              当前共有 <Text strong>{metrics.totalCount}</Text> 条扫描任务，将连同阶段事件与关联漏洞数据一起清除。
-            </Paragraph>
-          )}
-          {(metrics?.runningCount ?? 0) > 0 && (
-            <Alert
-              type="warning"
-              showIcon
-              title={`其中 ${metrics?.runningCount} 个任务正在运行`}
-              description="清除会直接中断这些任务；如非紧急，建议等待运行结束后再清除。"
-            />
-          )}
-          <div>
-            <Paragraph style={{ marginBottom: 8 }}>
-              请输入 <Text code>{CLEAR_AUDIT_TASKS_PHRASE}</Text> 以确认执行。
-            </Paragraph>
-            <Input
-              value={clearConfirmText}
-              onChange={(event) => setClearConfirmText(event.target.value)}
-              placeholder={CLEAR_AUDIT_TASKS_PHRASE}
-              autoComplete="off"
-              disabled={clearing}
-            />
-          </div>
-        </Space>
-      </Modal>
     </div>
   );
 };

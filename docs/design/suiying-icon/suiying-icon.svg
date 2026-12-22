@@ -1,0 +1,102 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <title>随影 · 代码审计系统</title>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3A84FF"/>
+      <stop offset="0.4" stop-color="#2261F0"/>
+      <stop offset="0.78" stop-color="#153FB4"/>
+      <stop offset="1" stop-color="#0B2A86"/>
+    </linearGradient>
+    <radialGradient id="topLight" cx="0.5" cy="0" r="0.62">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.17"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="bottomShade" cx="0.5" cy="1" r="0.78">
+      <stop offset="0" stop-color="#020B2E" stop-opacity="0.38"/>
+      <stop offset="1" stop-color="#020B2E" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="glass" x1="0" y1="0" x2="0" y2="1" gradientUnits="userSpaceOnUse">
+      <stop offset="0.2705" stop-color="#F2F6FF"/>
+      <stop offset="0.5357" stop-color="#F2F6FF"/>
+      <stop offset="0.6982" stop-color="#E1EAFF"/>
+    </linearGradient>
+    <linearGradient id="rimFadeTop" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0"/>
+      <stop offset="0.26" stop-color="#FFFFFF" stop-opacity="0.5"/>
+      <stop offset="0.74" stop-color="#FFFFFF" stop-opacity="0.5"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="rimFadeBottom" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#03123F" stop-opacity="0"/>
+      <stop offset="0.26" stop-color="#03123F" stop-opacity="0.3"/>
+      <stop offset="0.74" stop-color="#03123F" stop-opacity="0.3"/>
+      <stop offset="1" stop-color="#03123F" stop-opacity="0"/>
+    </linearGradient>
+    <path id="sqd" d="M0 349.91 C0 324.96 -0.12 300.01 0.37 275.07 C0.86 250.13 2.01 225.15 5.56 200.46 C9.11 175.76 15.16 151.32 25.16 128.46 C35.15 105.6 49.16 84.44 66.8 66.8 C84.44 49.16 105.6 35.15 128.46 25.16 C151.32 15.16 175.76 9.11 200.46 5.56 C225.15 2.01 250.13 0.86 275.07 0.37 C300.01 -0.12 324.96 0 349.91 0 H674.09 C699.04 0 723.99 -0.12 748.93 0.37 C773.87 0.86 798.85 2.01 823.54 5.56 C848.24 9.11 872.68 15.16 895.54 25.16 C918.4 35.15 939.56 49.16 957.2 66.8 C974.84 84.44 988.85 105.6 998.84 128.46 C1008.84 151.32 1014.89 175.76 1018.44 200.46 C1021.99 225.15 1023.14 250.13 1023.63 275.07 C1024.12 300.01 1024 324.96 1024 349.91 V674.09 C1024 699.04 1024.12 723.99 1023.63 748.93 C1023.14 773.87 1021.99 798.85 1018.44 823.54 C1014.89 848.24 1008.84 872.68 998.84 895.54 C988.85 918.4 974.84 939.56 957.2 957.2 C939.56 974.84 918.4 988.85 895.54 998.84 C872.68 1008.84 848.24 1014.89 823.54 1018.44 C798.85 1021.99 773.87 1023.14 748.93 1023.63 C723.99 1024.12 699.04 1024 674.09 1024 H349.91 C324.96 1024 300.01 1024.12 275.07 1023.63 C250.13 1023.14 225.15 1021.99 200.46 1018.44 C175.76 1014.89 151.32 1008.84 128.46 998.84 C105.6 988.85 84.44 974.84 66.8 957.2 C49.16 939.56 35.15 918.4 25.16 895.54 C15.16 872.68 9.11 848.24 5.56 823.54 C2.01 798.85 0.86 773.87 0.37 748.93 C-0.12 723.99 0 699.04 0 674.09 Z"/>
+    <path id="gl" d="M397.64 307.88 A20.00 20.00 0 0 0 369.37 308.58 L221.25 464.30 A46.00 46.00 0 0 0 221.25 527.70 L369.37 683.42 A20.00 20.00 0 0 0 397.64 684.12 L448.36 635.88 A20.00 20.00 0 0 0 449.07 607.60 L349.46 502.89 A10.00 10.00 0 0 1 349.46 489.11 L449.07 384.40 A20.00 20.00 0 0 0 448.36 356.12 L397.64 307.88 Z"/>
+    <path id="gr" d="M575.64 356.12 A20.00 20.00 0 0 0 574.93 384.40 L650.93 464.30 A46.00 46.00 0 0 1 650.93 527.70 L574.93 607.60 A20.00 20.00 0 0 0 575.64 635.88 L626.36 684.12 A20.00 20.00 0 0 0 654.63 683.42 L826.35 502.89 A10.00 10.00 0 0 0 826.35 489.11 L654.63 308.58 A20.00 20.00 0 0 0 626.36 307.88 L575.64 356.12 Z"/>
+    <clipPath id="sq"><use href="#sqd"/></clipPath>
+
+    <filter id="penumbra" x="-60%" y="-60%" width="220%" height="220%">
+      <feGaussianBlur stdDeviation="51.0"/>
+    </filter>
+    <filter id="contact" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="17.0"/>
+    </filter>
+    <filter id="soft" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="3.2"/>
+    </filter>
+    <filter id="softTop" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="3.6"/>
+    </filter>
+
+    <!-- 字形本体的形状（白色）与用它相减得到的边带 -->
+    <mask id="glyphBottom" maskUnits="userSpaceOnUse" x="0" y="0" width="1024" height="1024">
+      <use xlink:href="#gl" href="#gl" fill="#FFFFFF"/>
+      <use xlink:href="#gr" href="#gr" fill="#FFFFFF"/>
+      <g transform="translate(0 -9.0)" filter="url(#soft)"><use xlink:href="#gl" href="#gl" fill="#000000"/>
+      <use xlink:href="#gr" href="#gr" fill="#000000"/></g>
+    </mask>
+    <mask id="glyphTop" maskUnits="userSpaceOnUse" x="0" y="0" width="1024" height="1024">
+      <use xlink:href="#gl" href="#gl" fill="#FFFFFF"/>
+      <use xlink:href="#gr" href="#gr" fill="#FFFFFF"/>
+      <g transform="translate(0 5.0)" filter="url(#softTop)"><use xlink:href="#gl" href="#gl" fill="#000000"/>
+      <use xlink:href="#gr" href="#gr" fill="#000000"/></g>
+    </mask>
+    <mask id="sqTop" maskUnits="userSpaceOnUse" x="0" y="0" width="1024" height="1024">
+      <use href="#sqd" fill="#FFFFFF"/>
+      <use href="#sqd" fill="#000000" transform="translate(0 3)" filter="url(#soft)"/>
+    </mask>
+    <mask id="sqBottom" maskUnits="userSpaceOnUse" x="0" y="0" width="1024" height="1024">
+      <use href="#sqd" fill="#FFFFFF"/>
+      <use href="#sqd" fill="#000000" transform="translate(0 -4)" filter="url(#soft)"/>
+    </mask>
+  </defs>
+
+  <g clip-path="url(#sq)">
+    <!-- 底板：纵向渐变 + 顶部受光 + 底部压暗 -->
+    <rect width="1024" height="1024" fill="url(#bg)"/>
+    <rect width="1024" height="1024" fill="url(#topLight)"/>
+    <rect width="1024" height="1024" fill="url(#bottomShade)"/>
+
+    <!-- 影：紧随其形，落向右下（外层半影 + 内层接触影） -->
+    <g transform="translate(57.0 99.0)" opacity="0.31" filter="url(#penumbra)">
+      <use xlink:href="#gl" href="#gl" fill="#061A4D"/>
+      <use xlink:href="#gr" href="#gr" fill="#061A4D"/>
+    </g>
+    <g transform="translate(38.0 66.0)" opacity="0.56" filter="url(#contact)">
+      <use xlink:href="#gl" href="#gl" fill="#041338"/>
+      <use xlink:href="#gr" href="#gr" fill="#041338"/>
+    </g>
+
+    <!-- 形：磨砂玻璃，顶光 -->
+    <use xlink:href="#gl" href="#gl" fill="url(#glass)"/>
+      <use xlink:href="#gr" href="#gr" fill="url(#glass)"/>
+    <rect width="1024" height="1024" fill="#5C8AEF" opacity="0.46" mask="url(#glyphBottom)"/>
+    <rect width="1024" height="1024" fill="#FFFFFF" opacity="0.85" mask="url(#glyphTop)"/>
+
+    <!-- 底板边缘光：上亮下暗，左右渐隐 -->
+    <rect width="1024" height="1024" fill="url(#rimFadeTop)" mask="url(#sqTop)"/>
+    <rect width="1024" height="1024" fill="url(#rimFadeBottom)" mask="url(#sqBottom)"/>
+  </g>
+</svg>

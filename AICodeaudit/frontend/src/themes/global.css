@@ -456,7 +456,8 @@ body {
 
 .ops-channels {
   display: grid;
-  grid-template-columns: repeat(var(--ops-channel-count, 4), minmax(0, 1fr));
+  /* --ops-channel-cols：每行列数；通道超过 7 个时由 OpsMonitor 折成两行（默认与通道数相同，即单行） */
+  grid-template-columns: repeat(var(--ops-channel-cols, var(--ops-channel-count, 4)), minmax(0, 1fr));
   background: var(--color-bg-muted);
   border-bottom: 1px solid var(--color-border-default);
 }
@@ -480,6 +481,17 @@ body {
 
 .ops-channel:last-child {
   border-right: none;
+}
+
+/* 两行通道条：行末不画右边线、下一行还有通道的画底线（≤720px 的两列布局由下方媒体查询自行处理） */
+@media (min-width: 721px) {
+  .ops-channel.ops-channel--row-end {
+    border-right: none;
+  }
+
+  .ops-channel.ops-channel--row-below {
+    border-bottom: 1px solid var(--color-border-subtle);
+  }
 }
 
 .ops-channel:hover:not(.is-active) {
@@ -518,6 +530,8 @@ body {
   display: flex;
   align-items: center;
   gap: 6px;
+  /* 通道增加到 8 个后每格变窄，标签文字不能在词间折行 */
+  white-space: nowrap;
   font-size: 13px;
   font-weight: 500;
   color: var(--color-text-secondary);

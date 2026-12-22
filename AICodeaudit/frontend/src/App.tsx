@@ -5,7 +5,6 @@ const Dashboard = lazy(() => import('./pages/Dashboard'));
 const AuditPlan = lazy(() => import('./pages/AuditPlan'));
 const BlackboardDemo = lazy(() => import('./pages/BlackboardDemo'));
 const BenchmarkReport = lazy(() => import('./pages/BenchmarkReport'));
-const Projects = lazy(() => import('./pages/Projects'));
 const ProjectDetail = lazy(() => import('./pages/ProjectDetail'));
 const AuditTasks = lazy(() => import('./pages/AuditTasks'));
 const AgentRecords = lazy(() => import('./pages/AgentRecords'));
@@ -97,16 +96,8 @@ const App: React.FC = () => {
             </ProtectedRoute>
           }
         />
-        <Route
-          path="/projects"
-          element={
-            <ProtectedRoute requiredMenu="projects">
-              <Layout>
-                <Projects />
-              </Layout>
-            </ProtectedRoute>
-          }
-        />
+        {/* 项目工作台已移除（侧栏一直没有入口；建项目 / 上传 / 删除都在「应用列表 → 系统 → 项目」里）：旧地址转到应用列表 */}
+        <Route path="/projects" element={<Navigate to="/system-management" replace />} />
         <Route
           path="/projects/:id"
           element={

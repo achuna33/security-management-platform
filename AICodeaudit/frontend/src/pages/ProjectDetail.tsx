@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { Card, Typography, Button, Modal, Form, Input, Select, message, Space, Table, Tag } from 'antd';
 import { PlusOutlined, LeftOutlined, DeleteOutlined, FileTextOutlined, DownloadOutlined } from '@ant-design/icons';
-import { get, post, del } from '../utils/api';
+import { get, del } from '../utils/api';
 import BatchReportModal, { downloadMarkdown } from '../components/BatchReportModal';
 
 const { Title, Text } = Typography;
@@ -15,6 +15,7 @@ interface Project {
   description: string;
   language: string;
   status: string;
+  systemId?: number;
   createTime: string;
   updateTime: string;
 }
@@ -116,9 +117,9 @@ const ProjectDetail: React.FC = () => {
     };
   }, [id]);
 
-  // 返回项目列表
+  // 返回项目所在系统的项目列表（跨系统的项目工作台已移除）；取不到归属系统时退到应用列表
   const handleBack = () => {
-    navigate('/projects');
+    navigate(project?.systemId ? `/system/${project.systemId}/projects` : '/system-management');
   };
 
   // 打开创建审计任务模态框
@@ -133,7 +134,7 @@ const ProjectDetail: React.FC = () => {
   };
 
   // 提交创建审计任务表单
-  const handleSubmit = async (values: any) => {
+  const handleSubmit = async (values: Record<string, unknown>) => {
     if (!id) return;
     
     try {
@@ -237,7 +238,7 @@ const ProjectDetail: React.FC = () => {
     {
       title: '操作',
       key: 'action',
-      render: (_: any, record: AuditTask) => (
+      render: (_: unknown, record: AuditTask) => (
         <Space size="middle">
           <Button
             danger

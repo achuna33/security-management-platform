@@ -1,5 +1,5 @@
 import { get, getPublic, put } from '../utils/api';
-import { DEFAULT_SKIN_ID, isSkinId, type SkinId } from '../themes';
+import { isSkinId, type SkinId } from '../themes';
 
 export type UserProfileWithSkin = {
   id: number;
@@ -17,7 +17,21 @@ export type UiConfig = {
 };
 
 export const DEFAULT_SYSTEM_TITLE = '随影·代码审计系统';
-export const DEFAULT_SYSTEM_ICON = '/system-icon.png';
+export const DEFAULT_SYSTEM_ICON_PATH = '/system-icon.png';
+// 静态图没有 Cache-Control，浏览器会按启发式缓存继续用旧图；更换默认图标时递增 v（index.html 的 favicon 同步改）
+export const DEFAULT_SYSTEM_ICON = `${DEFAULT_SYSTEM_ICON_PATH}?v=2`;
+
+/**
+ * 后端可能回传不带版本号的默认路径（来自常量，或库里存的旧值），统一归一到带版本号的地址；自定义图标原样保留。
+ */
+export function resolveSystemIconUrl(url: string | null | undefined): string {
+  const trimmed = url?.trim() ?? '';
+  if (!trimmed) {
+    return DEFAULT_SYSTEM_ICON;
+  }
+  const [path] = trimmed.split(/[?#]/, 1);
+  return path === DEFAULT_SYSTEM_ICON_PATH ? DEFAULT_SYSTEM_ICON : trimmed;
+}
 
 export async function fetchUiConfig(): Promise<UiConfig> {
   try {
@@ -25,7 +39,7 @@ export async function fetchUiConfig(): Promise<UiConfig> {
     return {
       defaultSkin: config.defaultSkin || 'default-light',
       systemTitle: config.systemTitle?.trim() || DEFAULT_SYSTEM_TITLE,
-      systemIconUrl: config.systemIconUrl?.trim() || DEFAULT_SYSTEM_ICON,
+      systemIconUrl: resolveSystemIconUrl(config.systemIconUrl),
     };
   } catch {
     return {
@@ -77,7 +91,7 @@ export async function uploadSystemIcon(file: File): Promise<string> {
 
 export async function resetSystemIcon(): Promise<string> {
   const body = await delJson<{ systemIconUrl?: string }>('/api/system/ui-icon');
-  return body.systemIconUrl || DEFAULT_SYSTEM_ICON;
+  return resolveSystemIconUrl(body.systemIconUrl);
 }
 
 async function delJson<T>(url: string): Promise<T> {

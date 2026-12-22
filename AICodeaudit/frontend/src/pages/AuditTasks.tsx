@@ -589,7 +589,7 @@ const AuditTasks: React.FC = () => {
         eyebrow="SCAN HISTORY"
         title="扫描任务"
         description="跟踪扫描进度，查看失败原因，并从任务进入漏洞结果与 Agent 复核。"
-        actions={<Button type="primary" icon={<UploadOutlined />} onClick={() => navigate('/projects')}>上传代码扫描</Button>}
+        actions={<Button type="primary" icon={<UploadOutlined />} onClick={() => navigate('/system-management')}>上传代码扫描</Button>}
       />
       <div className="scan-history-overview">
         <div><span>全部任务</span><strong>{isLoadingTasks ? '—' : auditTasks.length}</strong><small>已创建的扫描</small></div>

@@ -39,7 +39,7 @@ const SystemAppearanceSettings: React.FC = () => {
       title={
         <Text strong>
           <BgColorsOutlined style={{ marginRight: 6 }} />
-          界面外观
+          默认皮肤
         </Text>
       }
       style={{

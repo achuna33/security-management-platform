@@ -188,7 +188,7 @@ const AiMemDocumentSettings: React.FC = () => {
 
   return (
     <Card
-      title="AI 巡检文档"
+      title="巡检 Skill / Playbook 文档"
       extra={
         <Space wrap>
           <Button icon={<ReloadOutlined />} onClick={() => void loadDetail(selectedId)} loading={loading}>

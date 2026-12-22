@@ -1,11 +1,13 @@
 /**
- * TaskMonitor「清空数据」功能测试（vitest + @testing-library）：
- * 1. 权限可见性：无权限用户不渲染按钮，SUPER_ADMIN 渲染；
- * 2. 破坏性确认（TODO-241 / OPS-02）：数量预览 + 输入确认短语，短语匹配前确认按钮不可用；
- * 3. 确认后 POST /api/clear/audit-tasks 并刷新列表。
+ * TaskMonitor「清空数据」入口测试（vitest + @testing-library）。
+ * 清除审计任务的确认与执行只在设置页「数据清理」实现（见 Settings.dataClear.test.tsx）；
+ * 任务页保留一个入口：带 op=audit-tasks 跳到设置页，由那里直接打开同一个确认弹窗。
+ * 1. 可见性：没有数据清理权限、或进不了设置页的用户不渲染按钮；
+ * 2. 点击后跳转 /settings?tab=neo4j&op=audit-tasks，本页不弹确认框、不发清除请求。
  */
 import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import React from 'react';
 
@@ -55,87 +57,80 @@ function stubApis() {
   });
 }
 
-function loginAs(role: string, permissions: string[] = []) {
-  localStorage.setItem('user', JSON.stringify({ username: 'tester', role, permissions, menus: [] }));
+function loginAs(role: string, permissions: string[] = [], menus: string[] = ['settings']) {
+  localStorage.setItem('user', JSON.stringify({ username: 'tester', role, permissions, menus }));
 }
+
+const LocationProbe = () => {
+  const location = useLocation();
+  return <div>location:{location.pathname}{location.search}</div>;
+};
+
+const renderMonitor = () =>
+  render(
+    <MemoryRouter initialEntries={['/system-monitor']}>
+      <Routes>
+        <Route path="/system-monitor" element={<TaskMonitor embedded />} />
+        <Route path="/settings" element={<LocationProbe />} />
+      </Routes>
+    </MemoryRouter>,
+  );
+
+const fetchMock = vi.fn();
 
 beforeEach(() => {
   getMock.mockReset();
   postMock.mockReset();
+  fetchMock.mockReset();
   stubApis();
+  vi.stubGlobal('fetch', fetchMock);
   localStorage.clear();
 });
 
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
   document.body.innerHTML = '';
 });
 
-describe('TaskMonitor 清空数据', () => {
+describe('TaskMonitor 清空数据（跳转设置页）', () => {
   it('无权限用户不渲染清空按钮', async () => {
     loginAs('USER');
-    render(<TaskMonitor embedded />);
+    renderMonitor();
     expect(await screen.findByText('task-b')).toBeInTheDocument();
     // 图标带 aria-label，可达名为 "delete 清空数据"——用正则匹配
     expect(screen.queryByRole('button', { name: /清空数据/ })).not.toBeInTheDocument();
   });
 
-  it('SUPER_ADMIN 可见清空按钮，取消确认不触发请求', async () => {
+  it('有数据清理权限但进不了设置页的用户也不渲染（跳过去会被路由守卫拦下）', async () => {
+    loginAs('USER', ['perm:system:data:clear'], ['system_monitor']);
+    renderMonitor();
+    expect(await screen.findByText('task-b')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /清空数据/ })).not.toBeInTheDocument();
+  });
+
+  it('SUPER_ADMIN 点击后跳到设置页数据清理，本页不弹确认框、不发清除请求', async () => {
     loginAs('SUPER_ADMIN');
-    render(<TaskMonitor embedded />);
+    renderMonitor();
     const clearButton = await screen.findByRole('button', { name: /清空数据/ });
+    expect(clearButton).toHaveAttribute('title', expect.stringContaining('设置页'));
+
     await userEvent.click(clearButton);
-    // 确认弹窗出现且带不可恢复警告（标题节点 antd 会渲染多份，断言唯一文案）
-    expect(await screen.findByText(/不可恢复/)).toBeInTheDocument();
-    // 数量预览：任务总数来自 /api/audit-tasks/metrics，运行中的任务单独提醒
-    expect(await screen.findByText(/当前共有/)).toHaveTextContent('412');
-    expect(screen.getByText(/1 个任务正在运行/)).toBeInTheDocument();
-    // 短语未输入时确认按钮不可用；直接点击不会发起请求
-    const okButton = screen.getByRole('button', { name: '清 除' }) as HTMLButtonElement;
-    expect(okButton.disabled).toBe(true);
-    await userEvent.click(okButton);
+
+    expect(await screen.findByText('location:/settings?tab=neo4j&op=audit-tasks')).toBeInTheDocument();
+    // 确认框不再由任务页承担：这里不出现任何清除相关的确认内容
+    expect(screen.queryByText(/不可恢复/)).not.toBeInTheDocument();
+    expect(screen.queryByPlaceholderText('清除审计任务')).not.toBeInTheDocument();
     expect(postMock).not.toHaveBeenCalled();
-    // 取消：不发起清空请求
-    await userEvent.click(screen.getByRole('button', { name: '取 消' }));
-    await waitFor(() => expect(screen.queryByText(/不可恢复/)).not.toBeInTheDocument());
-    expect(postMock).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it('输入不匹配的短语仍不可确认', async () => {
-    loginAs('SUPER_ADMIN');
-    render(<TaskMonitor embedded />);
-    await userEvent.click(await screen.findByRole('button', { name: /清空数据/ }));
-
-    await userEvent.type(await screen.findByPlaceholderText('清除审计任务'), '清空');
-
-    expect((screen.getByRole('button', { name: '清 除' }) as HTMLButtonElement).disabled).toBe(true);
-    expect(postMock).not.toHaveBeenCalled();
-  });
-
-  it('输入确认短语后 POST /api/clear/audit-tasks 并刷新列表', async () => {
-    loginAs('SUPER_ADMIN');
-    render(<TaskMonitor embedded />);
-    await screen.findByText('task-b');
-    const listCallsBefore = getMock.mock.calls.filter(([u]) => String(u).startsWith('/api/audit-tasks?')).length;
-
-    await userEvent.click(screen.getByRole('button', { name: /清空数据/ }));
-    const phraseInput = await screen.findByPlaceholderText('清除审计任务');
-    expect((phraseInput as HTMLInputElement).disabled).toBe(false);
-    await userEvent.type(phraseInput, '清除审计任务');
-    await userEvent.click(await screen.findByRole('button', { name: '清 除' }));
-
-    await waitFor(() => {
-      expect(postMock).toHaveBeenCalledWith('/api/clear/audit-tasks', undefined);
-    });
-    await waitFor(() => {
-      const listCallsAfter = getMock.mock.calls.filter(([u]) => String(u).startsWith('/api/audit-tasks?')).length;
-      expect(listCallsAfter).toBeGreaterThan(listCallsBefore);
-    });
-  });
-
-  it('持有 perm:system:data:clear 权限的用户也可见清空按钮', async () => {
+  it('持有 perm:system:data:clear 的用户也可见并能跳转', async () => {
     loginAs('USER', ['perm:system:data:clear']);
-    render(<TaskMonitor embedded />);
-    expect(await screen.findByRole('button', { name: /清空数据/ })).toBeInTheDocument();
+    renderMonitor();
+    await userEvent.click(await screen.findByRole('button', { name: /清空数据/ }));
+    await waitFor(() => {
+      expect(screen.getByText('location:/settings?tab=neo4j&op=audit-tasks')).toBeInTheDocument();
+    });
   });
 });

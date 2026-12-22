@@ -1,46 +1,27 @@
-import React from 'react';
-import { useNavigate } from 'react-router-dom';
-import { Button, Card, Space, Typography } from 'antd';
-import { ArrowRightOutlined } from '@ant-design/icons';
-import HoverExpandAlert from '../../components/HoverExpandAlert';
-
-const { Paragraph, Text } = Typography;
+import React, { useCallback, useState } from 'react';
+import { Space } from 'antd';
+import AiConfigOverviewPanel from './AiConfigOverviewPanel';
+import AiProviderRegistryPanel from './AiProviderRegistryPanel';
 
 /**
- * 「AI 模型配置」旧页（T7 降级）：模型四元组与模型选择已收敛到
- * 「模型与密钥」（注册表条目 + 用途绑定）。本页保留为迁移期入口说明，
- * 避免老书签/文档链接失效；模型配置统一在「模型与密钥」页维护。
+ * 「AI 模型」页：原来拆成「AI 配置总览」和「模型与密钥」两页——
+ * 用途绑定只能在前者改、供应商条目只能在后者改，配通一次 AI 要在两页之间来回跳。
+ * 现合并为一页：上半回答"哪个用途用哪个条目和模型、是否就绪"，下半维护条目本身；
+ * 两个表通过信号互相刷新，任一处改动后另一处立即跟上。
+ * （原「AI 模型配置」四元组页已收敛到这里，深链 ?tab=ai-model 经别名跳到本页。）
  */
 const AiModelSettingsPanel: React.FC = () => {
-  const navigate = useNavigate();
+  // entriesTick：条目变了 → 上方的用途就绪表重读；bindingsTick：绑定变了 → 下方的「被用途引用」列重读
+  const [entriesTick, setEntriesTick] = useState(0);
+  const [bindingsTick, setBindingsTick] = useState(0);
+  const notifyEntriesChanged = useCallback(() => setEntriesTick((tick) => tick + 1), []);
+  const notifyBindingsChanged = useCallback(() => setBindingsTick((tick) => tick + 1), []);
+
   return (
-    <Card style={{ borderRadius: 8 }} title={<Text strong>AI 模型配置（已收敛）</Text>}>
-      <HoverExpandAlert
-        type="info"
-        message="模型配置已迁移到「模型与密钥」"
-        description={
-          <Space direction="vertical" size={8}>
-            <span>
-              Provider、Endpoint、API Key 与各用途（代码审计 / RAG 生成 / RAG 嵌入）的模型选择，
-              统一在 设置→模型与密钥 管理：密钥只录一次，用途按需绑定条目。
-            </span>
-            <span>
-              存量配置已由系统自动迁移，无需手动搬移；模型配置统一在「模型与密钥」页维护。
-            </span>
-          </Space>
-        }
-      />
-      <Paragraph type="secondary" style={{ marginTop: 16, marginBottom: 24 }}>
-        历史数据与审计用途仍可通过原 API（/api/system/ai-model/settings）读取，写入将转发到注册表。
-      </Paragraph>
-      <Button
-        type="primary"
-        icon={<ArrowRightOutlined />}
-        onClick={() => navigate('/settings?tab=ai-providers')}
-      >
-        前往「模型与密钥」
-      </Button>
-    </Card>
+    <Space orientation="vertical" size={16} style={{ width: '100%' }}>
+      <AiConfigOverviewPanel reloadSignal={entriesTick} onBindingsChanged={notifyBindingsChanged} />
+      <AiProviderRegistryPanel reloadSignal={bindingsTick} onEntriesChanged={notifyEntriesChanged} />
+    </Space>
   );
 };
 

@@ -1,6 +1,10 @@
 /// <reference types="vitest" />
+import { readFileSync } from 'node:fs'
 import { defineConfig, loadEnv } from 'vite'
 import react from '@vitejs/plugin-react'
+
+// 「关于」页的前端版本号来自 package.json，构建时间在打包时固化
+const pkg = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf-8')) as { version: string }
 
 // /api 代理目标可切换（默认单体 8082；调试 scan-orchestrator 时设 VITE_API_TARGET=http://127.0.0.1:8090）。
 // 优先级：进程环境变量 > .env.local（loadEnv 读取）——防止裸重启 dev server 时丢失代理目标。
@@ -16,6 +20,10 @@ export default defineConfig(({ mode }) => {
   return {
     // https://vite.dev/config/
     plugins: [react()],
+  define: {
+    __APP_VERSION__: JSON.stringify(pkg.version),
+    __APP_BUILD_TIME__: JSON.stringify(new Date().toISOString()),
+  },
   optimizeDeps: {
     // 避免浏览器仍请求旧 hash 时出现 504 Outdated Optimize Dep
     include: ['reactflow', 'react', 'react-dom', 'antd'],

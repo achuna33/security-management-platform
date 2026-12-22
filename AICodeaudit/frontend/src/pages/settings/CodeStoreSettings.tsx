@@ -99,7 +99,7 @@ const CodeStoreSettingsPanel: React.FC = () => {
         }),
       );
       form.setFieldsValue(values);
-    } catch (error) {
+    } catch {
       message.error('读取补码内容库设置失败');
     } finally {
       setLoading(false);
@@ -149,7 +149,7 @@ const CodeStoreSettingsPanel: React.FC = () => {
         void loadProbe();
         // 重新读取：新保存的 SecretKey 回到「已配置、不回显」状态
         void loadSettings();
-      } catch (error) {
+      } catch {
         toastSettingsError('code-store', 'save', '保存失败,请检查后端服务状态');
       } finally {
         setSaving(false);
@@ -163,7 +163,7 @@ const CodeStoreSettingsPanel: React.FC = () => {
       title={
         <Space>
           <DatabaseOutlined />
-          <span>补码内容库存储</span>
+          <span>对象存储</span>
         </Space>
       }
       extra={
@@ -191,8 +191,8 @@ const CodeStoreSettingsPanel: React.FC = () => {
       style={{ background: tokens.color.bg.muted }}
     >
       <Paragraph type="secondary">
-        AI 审计补码取码的正文存储后端。切换仅影响之后的导入与读取来源;正文为纯派生物,可随时重建。
-        对象存储桶保持私有,后端以 SigV4 签名访问,不使用匿名读写。
+        AI 审计补码取码的正文（补码内容库）存在哪里：本地文件或对象存储（MinIO / S3）。
+        切换只影响之后的导入与读取；正文是派生数据，可随时重建。对象存储桶保持私有，后端以签名访问。
       </Paragraph>
       <Form form={form} layout="vertical" onFinish={(values) => void handleSave(values)}
         initialValues={DEFAULTS}>
@@ -279,15 +279,6 @@ const CodeStoreSettingsPanel: React.FC = () => {
           }
         </Form.Item>
       </Form>
-      <Paragraph type="secondary" style={{ marginBottom: 0 }}>
-        <Text type="secondary">
-          验证入口:{' '}
-          <Text code>GET /api/ai-audit/code-store/blob-status</Text>{' '}
-          显示当前生效后端/地址与实时连通性；
-          <Text code>GET /api/ai-audit/code-store/status?projectId=&lt;id&gt;</Text>{' '}
-          另含项目导入状态与查询命中计数。
-        </Text>
-      </Paragraph>
     </Card>
   );
 };

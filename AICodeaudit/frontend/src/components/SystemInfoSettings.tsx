@@ -107,7 +107,7 @@ const SystemInfoSettings: React.FC = () => {
       title={
         <Text strong>
           <InfoCircleOutlined style={{ marginRight: 6 }} />
-          系统信息设置
+          系统名称与图标
         </Text>
       }
       style={{
