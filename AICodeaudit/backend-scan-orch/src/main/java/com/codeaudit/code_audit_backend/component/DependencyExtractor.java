@@ -22,6 +22,7 @@ import java.util.Map;
 import java.util.stream.Stream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
+import static com.codeaudit.code_audit_backend.utils.archive.ZipEntryCharsets.ZIP_ENTRY_NAMES;
 
 @Service
 @RequiredArgsConstructor
@@ -210,7 +211,7 @@ public class DependencyExtractor {
                                       long maxEntryBytes,
                                       ReadBudget budget) throws IOException {
         java.util.LinkedHashMap<String, byte[]> entries = new java.util.LinkedHashMap<String, byte[]>();
-        try (ZipInputStream zis = new ZipInputStream(in)) {
+        try (ZipInputStream zis = new ZipInputStream(in, ZIP_ENTRY_NAMES)) {
             ZipEntry entry;
             while ((entry = zis.getNextEntry()) != null) {
                 if (entry.isDirectory()) {

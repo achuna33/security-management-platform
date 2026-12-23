@@ -34,12 +34,17 @@ final class AnalysisPipeline
      * @param list<string>|null $candidateSinkMethods M-G3 图候选 logicalId；非空时仅验证
      *        候选方法上的污点 finding，空集合保持完整 Worker 扫描
      * @param int|null $maxCallDepth T-01 请求的跨方法污点深度；缺省 8，显式请求帽 14（power-user）
-     * @param bool|null $depthEscalation T-01 条件升档：Phase B 触帽丢弃前沿时加深 +4 重跑（默认关）
+     * @param bool|null $depthEscalation T-01/M-defect7 升档三态：null=未传（自适应：
+     *        首遍触帽且时间预算充裕时单次升档）/ true=强制升档 / false=显式关闭（永不升档）
+     * @param int|null $timeoutBudgetSeconds M-defect7 自适应升档时间预算（秒）；
+     *        null = 缺省 300（对齐 Java analysis.php.worker.timeout-seconds）
+     * @param bool|null $vendorSymbols M-defect6 vendor 按需符号解析开关；null = 默认开启
      * @return array<string, mixed> php-facts-v1 全量文档（含 findings）
      */
     public function run(string $projectPath, string $frameworkHint = 'auto', ?array $changedFiles = null,
                         ?string $rulePackJson = null, ?array $candidateSinkMethods = null,
-                        ?int $maxCallDepth = null, ?bool $depthEscalation = null): array
+                        ?int $maxCallDepth = null, ?bool $depthEscalation = null,
+                        ?int $timeoutBudgetSeconds = null, ?bool $vendorSymbols = null): array
     {
         $real = realpath($projectPath);
         if ($real === false || (!is_dir($real) && !is_file($real))) {
@@ -48,7 +53,8 @@ final class AnalysisPipeline
         // 三期 M-Q0：规则包外置——先应用（校验失败整包拒绝），run 结束重置（HTTP 常驻进程防跨 run 泄漏）
         \AICodeaudit\PhpAnalysisWorker\Rule\RulePack::apply($rulePackJson);
         try {
-            return $this->runExtracted($real, $frameworkHint, $changedFiles, $candidateSinkMethods, $maxCallDepth, $depthEscalation);
+            return $this->runExtracted($real, $frameworkHint, $changedFiles, $candidateSinkMethods,
+                $maxCallDepth, $depthEscalation, $timeoutBudgetSeconds, $vendorSymbols);
         } finally {
             \AICodeaudit\PhpAnalysisWorker\Rule\RulePack::apply(null);
         }
@@ -56,7 +62,8 @@ final class AnalysisPipeline
 
     private function runExtracted(string $real, string $frameworkHint, ?array $changedFiles,
                                   ?array $candidateSinkMethods, ?int $maxCallDepth = null,
-                                  ?bool $depthEscalation = null): array
+                                  ?bool $depthEscalation = null, ?int $timeoutBudgetSeconds = null,
+                                  ?bool $vendorSymbols = null): array
     {
         // zip/phar 制品（平台 uploads 的 artifactPath 形态，对齐 go-analysis-worker 契约）：
         // 安全解压到临时目录，单顶层包裹目录下钻一层，分析结束以解压根递归清理
@@ -78,7 +85,8 @@ final class AnalysisPipeline
                 $extractMs,
                 $projectDir
             ));
-            return $this->runDirectory($projectDir, $frameworkHint, $changedFiles, $candidateSinkMethods, $maxCallDepth, $depthEscalation);
+            return $this->runDirectory($projectDir, $frameworkHint, $changedFiles, $candidateSinkMethods,
+                $maxCallDepth, $depthEscalation, $timeoutBudgetSeconds, $vendorSymbols);
         } finally {
             if ($extracted !== null) {
                 ZipArtifactExtractor::remove($extracted);
@@ -93,7 +101,8 @@ final class AnalysisPipeline
      */
     private function runDirectory(string $projectPath, string $frameworkHint = 'auto', ?array $changedFiles = null,
                                   ?array $candidateSinkMethods = null, ?int $maxCallDepth = null,
-                                  ?bool $depthEscalation = null): array
+                                  ?bool $depthEscalation = null, ?int $timeoutBudgetSeconds = null,
+                                  ?bool $vendorSymbols = null): array
     {
         $real = realpath($projectPath);
         if ($real === false || !is_dir($real)) {
@@ -201,6 +210,19 @@ final class AnalysisPipeline
         }
 
         $index = (new SymbolIndexer())->build($facts);
+
+        // M-defect6 vendor 按需符号解析（M-Q0 红线兼容）：PathScanner 整目录跳过 vendor
+        // 使业务→框架链在边界截断；此处仅按 composer autoload 映射定位「被业务引用的
+        // 未解析类/接口/trait/函数」的定义文件，只解析被引用文件并登记进符号索引后重建。
+        // vendor 文件只进符号/调用 facts（行级 vendor 标记），不进污点分析文件集——
+        // vendor 永不产出 finding；无 composer 映射时不做任何额外扫描。开关可关。
+        if ($vendorSymbols === null || $vendorSymbols) {
+            $vendorResolved = $this->resolveVendorSymbols($projectPath, $facts, $parser, $extractor);
+            if ($vendorResolved > 0) {
+                error_log(sprintf('[php-analysis-worker] vendorSymbols=on resolvedFiles=%d', $vendorResolved));
+                $index = (new SymbolIndexer())->build($facts); // vendor 符号入索引后重解析调用边
+            }
+        }
 
         // ② 增量受影响文件集（SymbolIndexer build 后：calls 边已解析 callerLogicalId/calleeLogicalId）：变更 ∪ 反向调用方闭包（含多态备选）∪ 前向被调一跳——
         //    这些缓存命中文件仍需 parse（污点引擎要 AST：闭包/callable 收集与传播）；
@@ -313,7 +335,8 @@ final class AnalysisPipeline
             'affectedFiles' => $incremental !== null ? $changedSet : null,
             'candidateSinkMethods' => $candidateSinkMethods,
             'maxCallDepth' => $maxCallDepth,
-            'depthEscalation' => $depthEscalation === true,
+            'depthEscalation' => $depthEscalation, // 三态透传：null=自适应 / true / false
+            'timeoutBudgetSeconds' => $timeoutBudgetSeconds,
         ]) as $finding) {
             $facts->addFinding($finding);
         }
@@ -448,6 +471,160 @@ final class AnalysisPipeline
             }
         }
         return $keys;
+    }
+
+    /**
+     * M-defect6 vendor 按需符号解析：收集业务侧未解析符号 → composer autoload 映射定位
+     * vendor 定义文件 → 只解析被引用文件并登记进 facts（symbols/calls 行级 vendor=true
+     * 标记，Java 侧可按需过滤）。返回解析的文件数（0 = 无映射或无未解析引用）。
+     *
+     * 追踪面（may）：
+     * - class 符号的 extends/implements/use trait 未解析引用（多态与继承链关键）；
+     * - static 调用未解析目标（classLiteral FQCN）；instance 调用未解析 receiverType；
+     * - 未解析函数调用 → composer autoload_files 全表（helpers.php 形态，短名无映射）。
+     *
+     * @return int 解析的 vendor 文件数
+     */
+    private function resolveVendorSymbols(string $projectPath, FactsDocument $facts,
+                                          \PhpParser\Parser $parser, AstFactExtractor $extractor): int
+    {
+        $resolver = new \AICodeaudit\PhpAnalysisWorker\Symbol\VendorSymbolResolver($projectPath);
+        if (!$resolver->available()) {
+            return 0; // 无 composer autoload 映射：不做任何额外扫描（红线）
+        }
+        $knownClasses = [];
+        foreach ($facts->symbols() as $symbol) {
+            if (($symbol['kind'] ?? '') === 'class') {
+                $knownClasses[strtolower(ltrim((string) ($symbol['fqcn'] ?? ''), '\\'))] = true;
+            }
+        }
+        $neededClasses = [];
+        $needFunctionFiles = false;
+        foreach ($facts->symbols() as $symbol) {
+            if (($symbol['kind'] ?? '') !== 'class') {
+                continue;
+            }
+            $refs = [(string) ($symbol['parent'] ?? '')];
+            foreach ((array) ($symbol['interfaces'] ?? []) as $iface) {
+                $refs[] = (string) $iface;
+            }
+            foreach ((array) ($symbol['traits'] ?? []) as $trait) {
+                $refs[] = (string) $trait;
+            }
+            foreach ($refs as $ref) {
+                $lower = strtolower(ltrim($ref, '\\'));
+                if ($lower === '' || in_array($lower, ['self', 'static', 'parent'], true)
+                    || isset($knownClasses[$lower])) {
+                    continue;
+                }
+                if (str_contains($lower, '\\')) {
+                    // 仅追 FQCN 引用（use 导入后主形态）；裸短名无映射依据，不猜
+                    $neededClasses[$lower] = true;
+                }
+            }
+        }
+        foreach ($facts->calls() as $call) {
+            if ((string) ($call['calleeLogicalId'] ?? '') !== '') {
+                continue; // 已解析
+            }
+            $kind = (string) ($call['kind'] ?? '');
+            if ($kind === 'static') {
+                $class = (string) ($call['classLiteral'] ?? '');
+                $to = (string) ($call['to'] ?? '');
+                if ($class === '' && ($sep = strpos($to, '::')) !== false) {
+                    $class = substr($to, 0, $sep);
+                }
+                $lower = strtolower(ltrim($class, '\\'));
+                if ($lower !== '' && str_contains($lower, '\\') && !isset($knownClasses[$lower])) {
+                    $neededClasses[$lower] = true;
+                }
+            } elseif ($kind === 'function') {
+                // 未解析函数调用（config()/app() 等 helpers 短名）：触发 autoload_files
+                // 全表追踪（函数无 PSR 映射）；全表受 MAX_VENDOR_FILES 上限约束
+                $target = (string) ($call['functionNameLiteral'] ?? '');
+                if ($target === '' || $target === '<dynamic>') {
+                    $target = (string) ($call['to'] ?? '');
+                }
+                if ($target !== '' && $target !== '<dynamic>' && !str_starts_with($target, '\\')) {
+                    $needFunctionFiles = true;
+                }
+            } elseif ($kind === 'instance') {
+                $receiverType = strtolower(ltrim((string) ($call['receiverType'] ?? ''), '\\'));
+                if ($receiverType !== '' && str_contains($receiverType, '\\')
+                    && !isset($knownClasses[$receiverType])) {
+                    $neededClasses[$receiverType] = true;
+                }
+            }
+        }
+        $files = [];
+        foreach (array_keys($neededClasses) as $fqcnLower) {
+            $file = $resolver->resolveClassFile($fqcnLower);
+            if ($file !== null) {
+                $files[$file] = true;
+            }
+        }
+        if ($needFunctionFiles) {
+            foreach ($resolver->functionFiles() as $file) {
+                $files[$file] = true;
+            }
+        }
+        if ($files === []) {
+            return 0;
+        }
+        $ordered = array_keys($files);
+        sort($ordered);
+        $cap = \AICodeaudit\PhpAnalysisWorker\Symbol\VendorSymbolResolver::MAX_VENDOR_FILES;
+        $parsed = 0;
+        foreach (array_slice($ordered, 0, $cap) as $file) {
+            $code = @file_get_contents($file);
+            if ($code === false || strlen($code) > self::DEFAULT_MAX_FILE_BYTES) {
+                continue;
+            }
+            try {
+                $ast = $parser->parse($code);
+                if ($ast === null) {
+                    continue;
+                }
+                // vendor 文件解析错误只记日志（不进 parseErrors——vendor 失败不应把
+                // 业务扫描 completeness 降为 PARTIAL）；vendor 只进符号/调用 facts
+                $extractor->extractAstInto($extractor->relativePath($file), $ast, $facts);
+                $parsed++;
+            } catch (\PhpParser\Error $e) {
+                error_log(sprintf('[php-analysis-worker] vendor file parse failed: %s (%s)', $file, $e->getMessage()));
+            }
+        }
+        if (count($ordered) > $cap) {
+            error_log(sprintf(
+                '[php-analysis-worker] vendorSymbols 需求文件 %d 超单 run 上限 %d，余量符号保持未解析',
+                count($ordered),
+                $cap
+            ));
+        }
+        $this->markVendorRows($facts);
+        return $parsed;
+    }
+
+    /** M-defect6：vendor 文件来源的 symbols/calls 行打 vendor=true（Java 侧过滤依据）。 */
+    private function markVendorRows(FactsDocument $facts): void
+    {
+        $isVendorRow = static fn(array $row): bool =>
+            str_starts_with(str_replace('\\', '/', (string) ($row['file'] ?? '')), 'vendor/');
+        $symbols = $facts->symbols();
+        foreach ($symbols as &$row) {
+            if ($isVendorRow($row)) {
+                $row['vendor'] = true;
+            }
+        }
+        unset($row);
+        $facts->replaceSymbols($symbols);
+        $calls = $facts->calls();
+        foreach ($calls as &$row) {
+            if ($isVendorRow($row)) {
+                $row['vendor'] = true;
+            }
+        }
+        unset($row);
+        $facts->replaceCalls($calls);
     }
 
     /**

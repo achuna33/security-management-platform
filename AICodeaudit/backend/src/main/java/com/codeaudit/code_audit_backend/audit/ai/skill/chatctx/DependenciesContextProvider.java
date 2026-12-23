@@ -23,6 +23,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.zip.ZipFile;
 import java.util.zip.ZipEntry;
+import com.codeaudit.code_audit_backend.utils.archive.ArchiveZips;
 
 /**
  * 数据域 dependencies：项目依赖清单与组件漏洞。
@@ -320,7 +321,7 @@ public class DependenciesContextProvider implements ProjectContextProvider {
     /** zip-slip 防护解压：条目名必须是根内相对路径。 */
     private static void extractZipSafely(Path zipPath, Path target) throws IOException {
         java.nio.file.Path resolvedTarget = target.toAbsolutePath().normalize();
-        try (ZipFile zip = new ZipFile(zipPath.toFile())) {
+        try (ZipFile zip = ArchiveZips.open(zipPath.toFile())) {
             java.util.Enumeration<? extends ZipEntry> entries = zip.entries();
             while (entries.hasMoreElements()) {
                 ZipEntry entry = entries.nextElement();

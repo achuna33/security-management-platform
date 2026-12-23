@@ -13,6 +13,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
+import com.codeaudit.code_audit_backend.utils.archive.ArchiveZips;
 
 /**
  * M3/TODO-098：制品语言事实探测（提交时轻量执行，不做完整解包）。
@@ -130,7 +131,7 @@ public class ArtifactLanguageDetectionService {
 
     private void detectZip(Path zipPath, DetectionResult result) throws IOException {
         Map<String, Long> fileCounts = new LinkedHashMap<String, Long>();
-        try (ZipFile zip = new ZipFile(zipPath.toFile())) {
+        try (ZipFile zip = ArchiveZips.open(zipPath.toFile())) {
             Enumeration<? extends ZipEntry> entries = zip.entries();
             while (entries.hasMoreElements()) {
                 ZipEntry entry = entries.nextElement();

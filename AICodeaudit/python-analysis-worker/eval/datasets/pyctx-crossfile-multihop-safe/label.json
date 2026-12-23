@@ -1,0 +1,8 @@
+{
+  "sampleId": "pyctx-crossfile-multihop-safe",
+  "countsTowardMetrics": false,
+  "category": "pyctx",
+  "vulnerable": false,
+  "expectedFinding": "全链参数化绑定，跨文件链不产出 PROVEN/CANDIDATE",
+  "generatedBy": "manual@pyctx-interprocedural-2026-12"
+}

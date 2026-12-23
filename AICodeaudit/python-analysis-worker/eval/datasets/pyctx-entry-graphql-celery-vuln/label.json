@@ -1,0 +1,8 @@
+{
+  "sampleId": "pyctx-entry-graphql-celery-vuln",
+  "countsTowardMetrics": false,
+  "category": "pyctx",
+  "vulnerable": true,
+  "expectedFinding": "graphene resolver 参数与 celery 任务载荷触达 sink",
+  "generatedBy": "manual@pyctx-interprocedural-2026-12"
+}

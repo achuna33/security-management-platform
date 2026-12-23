@@ -13,6 +13,7 @@ export const TOOL_NAME_LABELS: Record<string, string> = {
   supplement_methods: '补充方法体',
   expand_frontier: '扩展调用边界',
   query_callers: '查询调用方',
+  query_callees: '查询被调用方',
   verify_no_callers: '复核调用方',
   run_sast_rules: '运行检测规则',
   're-grep': '复核证据',

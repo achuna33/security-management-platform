@@ -108,6 +108,59 @@ class PhpCallGraphPersistenceServiceTest {
     }
 
     @Test
+    void vendorSymbolsAreFlaggedOnTheGraphAndBusinessNodesAreNot() {
+        // Worker 按需解析的 vendor 符号（如 Illuminate\Database\Query\Builder::raw）只进图、不产 finding。
+        // 标记必须一路透传到落图行：图查询 / 链上下文的邻域据此把 vendor 与业务代码区分开。
+        MethodCallGraphService methodCallGraphService = mock(MethodCallGraphService.class);
+        PhpCallGraphPersistenceService service = new PhpCallGraphPersistenceService(
+                methodCallGraphService, mock(PhpSemanticGraphPersistenceService.class),
+                mock(PhpGraphSnapshotService.class));
+
+        Map<String, Object> business = new java.util.HashMap<String, Object>();
+        business.put("logicalId", "php:app/Order.php#total");
+        business.put("name", "total");
+        business.put("file", "app/Order.php");
+        business.put("kind", "method");
+        Map<String, Object> vendor = new java.util.HashMap<String, Object>();
+        vendor.put("logicalId", "php:vendor/illuminate/db/Builder.php#raw");
+        vendor.put("name", "raw");
+        vendor.put("file", "vendor/illuminate/db/Builder.php");
+        vendor.put("kind", "method");
+        vendor.put("vendor", true);
+        Map<String, Object> call = new java.util.HashMap<String, Object>();
+        call.put("callerLogicalId", "php:app/Order.php#total");
+        call.put("calleeLogicalId", "php:vendor/illuminate/db/Builder.php#raw");
+        call.put("kind", "static");
+        call.put("line", 12);
+
+        PhpFactsIndex index = PhpFactsIndex.builder()
+                .framework("LARAVEL")
+                .callableSymbols(java.util.Arrays.asList(business, vendor))
+                .resolvedCalls(java.util.Collections.singletonList(call))
+                .build();
+        service.persist(11L, "run-vendor", service.buildGraph(index));
+
+        ArgumentCaptor<CallGraphProjectAccumulator> accumulatorCaptor =
+                ArgumentCaptor.forClass(CallGraphProjectAccumulator.class);
+        verify(methodCallGraphService).persistProjectCallGraph(
+                eq(11L), accumulatorCaptor.capture(), isNull(), eq("php-sast:run-vendor"));
+        List<Map<String, Object>> nodes = accumulatorCaptor.getValue().getMethodNodesList();
+        Map<String, Object> vendorRow = null;
+        Map<String, Object> businessRow = null;
+        for (Map<String, Object> node : nodes) {
+            if (String.valueOf(node.get("logicalId")).contains("vendor/illuminate")) {
+                vendorRow = node;
+            } else if ("php:app/Order.php#total".equals(node.get("logicalId"))) {
+                businessRow = node;
+            }
+        }
+        assertTrue(vendorRow != null, "vendor 符号节点应落图");
+        assertEquals(Boolean.TRUE, vendorRow.get("vendor"));
+        assertTrue(businessRow != null, "业务节点应落图");
+        assertTrue(!businessRow.containsKey("vendor"), "业务节点不得被打上 vendor 标记");
+    }
+
+    @Test
     void persistsAccumulatorWithGraphBuildIdAndCleansUp() {
         MethodCallGraphService methodCallGraphService = mock(MethodCallGraphService.class);
         PhpCallGraphPersistenceService service = new PhpCallGraphPersistenceService(methodCallGraphService, mock(PhpSemanticGraphPersistenceService.class), mock(PhpGraphSnapshotService.class));

@@ -23,12 +23,17 @@ import java.util.stream.Stream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
+import static com.codeaudit.verifier.common.ZipEntryCharsets.ZIP_ENTRY_NAMES;
+
 @Component
 public class SourceReader {
 
+    // Verify 模板按源码文本取证，与语言无关。PHP / Go 制品此前不在扩展名表里，候选一律 SOURCE_NOT_FOUND
+    // （「未找到候选源码文件」）——不是模板不支持，而是源码根本没读进来。
     private static final Set<String> DEFAULT_EXTENSIONS = Collections.unmodifiableSet(
             new LinkedHashSet<String>(Arrays.asList(
-                    ".java", ".kt", ".groovy", ".js", ".jsx", ".ts", ".tsx", ".py", ".yml", ".yaml", ".properties")));
+                    ".java", ".kt", ".groovy", ".js", ".jsx", ".ts", ".tsx", ".py", ".php", ".go",
+                    ".yml", ".yaml", ".properties")));
 
     @Value("${security-agent-verifier.max-source-files:10000}")
     private int maxSourceFiles;
@@ -107,7 +112,7 @@ public class SourceReader {
     private List<SourceFile> readZip(Path artifactPath) throws IOException {
         List<SourceFile> files = new ArrayList<SourceFile>();
         try (InputStream input = Files.newInputStream(artifactPath);
-             ZipInputStream zip = new ZipInputStream(input)) {
+             ZipInputStream zip = new ZipInputStream(input, ZIP_ENTRY_NAMES)) {
             ZipEntry entry;
             long totalBytes = 0L;
             while ((entry = zip.getNextEntry()) != null && files.size() < maxSourceFiles) {

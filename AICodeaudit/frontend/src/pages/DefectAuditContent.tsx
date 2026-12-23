@@ -129,6 +129,12 @@ import {
   resolveNavigateTarget,
   type NavigateTarget,
 } from '../utils/javaSymbolNavigate';
+import {
+  fetchPythonDefinition,
+  formatPythonDefinitionCandidates,
+  isPythonSourcePath,
+  pythonDefinitionNotice,
+} from '../utils/pythonSymbolNavigate';
 import { resolveDefectDisplayLocation, isFileScopeMethod } from '../utils/defectLocation';
 import {
   describeCallSiteNotice,
@@ -168,10 +174,11 @@ const resolveViewerLanguage = (path: string | null | undefined): string => {
 const goByteOffset = (content: string, utf16Offset: number): number =>
   new TextEncoder().encode(content.slice(0, utf16Offset)).length;
 
-/** 「跳转到定义」目标：Java 走 javaSymbolNavigate 启发式；Go 记录字节偏移交由后端解析 */
+/** 「跳转到定义」目标：Java 走 javaSymbolNavigate 启发式；Go / Python 记录字节偏移交由后端解析 */
 type DefectGotoTarget =
   | NavigateTarget
-  | { kind: 'go-symbol'; byteOffset: number };
+  | { kind: 'go-symbol'; byteOffset: number }
+  | { kind: 'python-symbol'; byteOffset: number };
 
 /** /api/files/go-definition 响应（Server 聚合 Worker symbol-at + Neo4j 消歧） */
 type GoDefinitionResponse = {
@@ -945,9 +952,48 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
         gotoTargetRef.current = { kind: 'go-symbol', byteOffset: goByteOffset(currentSourceCode, offset) };
         return;
       }
+      if (isPythonSourcePath(props.currentSourceClass)) {
+        // Python：同样交由后端（worker symbol-at + 本文件声明 / 图消歧）；Java 启发式按类名规则找定义，
+        // 对 .py 是假成功
+        gotoTargetRef.current = { kind: 'python-symbol', byteOffset: goByteOffset(currentSourceCode, offset) };
+        return;
+      }
       gotoTargetRef.current = resolveNavigateTarget(currentSourceCode, offset);
     },
     [currentSourceCode, props.currentSourceClass]
+  );
+
+  /** Python「跳转到定义」：Server 聚合（Worker symbol-at + 本文件声明 / Neo4j 消歧）；定不了就如实提示，不猜 */
+  const handleGoToPythonDefinition = useCallback(
+    async (byteOffset: number) => {
+      const projectId = currentSearchParams.get('projectId');
+      const fileUuid = currentSearchParams.get('fileUuid');
+      const entryName = props.currentSourceClass;
+      if (!projectId || !fileUuid || !entryName) {
+        message.warning('缺少 projectId / fileUuid / 当前文件信息，无法解析 Python 符号');
+        return;
+      }
+      try {
+        const data = await fetchPythonDefinition({ filename: fileUuid, entryName, byteOffset, projectId });
+        if (data.found && data.line) {
+          if (!data.sameFile && data.entryName && data.entryName !== entryName) {
+            await fetchSourceCodeForProject(projectId, data.entryName);
+          }
+          applyCodeHighlight(data.line);
+          return;
+        }
+        if (data.reason === 'ambiguous' && data.candidates?.length) {
+          message.warning(
+            `符号 ${data.symbol ?? ''} 存在多个定义：${formatPythonDefinitionCandidates(data.candidates)}`
+          );
+          return;
+        }
+        message.info(pythonDefinitionNotice(data));
+      } catch (err) {
+        message.warning(`跳转失败：${err instanceof Error ? err.message : '未知错误'}`);
+      }
+    },
+    [currentSearchParams, props.currentSourceClass, fetchSourceCodeForProject]
   );
 
   /** Go「跳转到定义」：Server 聚合（Worker symbol-at + Neo4j 消歧） */
@@ -1009,6 +1055,11 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
       return;
     }
 
+    if (target.kind === 'python-symbol') {
+      await handleGoToPythonDefinition(target.byteOffset);
+      return;
+    }
+
     if (target.kind === 'same-file-method') {
       // 「跳转到定义」要的是定义行：只认定义形态，不落到同名调用上
       const line = findMethodDefinitionLine(currentSourceCode, { methodName: target.methodName });
@@ -1051,7 +1102,14 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
         message.info(`未在 ${target.className} 中找到类型声明`);
       }
     }
-  }, [currentSearchParams, currentSourceCode, fetchSourceCodeForProject, handleGoToGoDefinition, loadedSourceRef]);
+  }, [
+    currentSearchParams,
+    currentSourceCode,
+    fetchSourceCodeForProject,
+    handleGoToGoDefinition,
+    handleGoToPythonDefinition,
+    loadedSourceRef,
+  ]);
 
   const navigateCallChainHop = (
     projectId: string,

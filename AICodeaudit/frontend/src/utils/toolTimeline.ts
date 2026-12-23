@@ -24,6 +24,7 @@ export const TOOL_META: Record<string, { label: string; icon: string }> = {
   supplement_methods: { label: '补码', icon: '📄' },
   expand_frontier: { label: '展开前沿', icon: '🔍' },
   query_callers: { label: '查调用者', icon: '🔗' },
+  query_callees: { label: '查被调用者', icon: '🔗' },
   run_sast_rules: { label: 'SAST 传感器', icon: '🛡️' },
   read: { label: '读文件', icon: '📖' },
   grep: { label: '搜代码', icon: '🔎' },

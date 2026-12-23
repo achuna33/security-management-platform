@@ -183,3 +183,57 @@ docker compose -f docker-compose.yml -f docker-compose.python-deep.yml up -d
 
 分析深度：函数内数据流（赋值/拼接/f-string/下标/with/for/分支合流）+ 同文件过程间
 （深度帽 `--max-call-depth`，默认 8）。跨文件调用链由主控 Neo4j 调用图（calls facts）承载。
+
+## 上下文调用链过程间重构（2026-12）
+
+引擎升级为**项目级过程间污点分析**（入口 → 中间方法 → Sink 的真实调用链证据，非 k-CFA，
+`contextSensitive` 保持 false）：
+
+- **pass0 项目符号索引**（`ProjectIndex`）：模块名 → 文件、模块级函数/类方法（`Class::m` 键）、
+  全项目唯一性索引与基类关系。import 覆盖绝对/相对（`from . import x`）/星号（`from pkg import *`）/
+  别名/函数体内 import；`site-packages` 等第三方文件按 sys.path 根重推模块名（`requests/api.py`
+  → `requests.api`）。解析不到的被调方如实留空（`calleeLogicalId: null`），由主控
+  `backfillEdgesByCalleeName` 兜底。
+- **嵌套函数**：函数体内的 `def` 入 `symbols`（`python:<rel>#外层.内层`，带 `sourceBoundary`），
+  可作 calls 边终点；函数体在**调用点**按当时环境内联展开（闭包变量 + 形参实参），定义之后才拿到
+  污点的闭包变量也能覆盖。同签名调用点不重复展开，直接/互相递归不展开；从未被调用的（工厂/
+  装饰器返回）按定义点快照分析。命中与链帧归属外层函数，行号是函数体里的真实行。
+- **round1 摘要 + worklist 不动点**（`SummaryEngine`）：每函数以参数符号污跑摘要
+  （`param_sinks[param] = [{ruleCode, line, expr, chain, depth, resolution}]`，chain 是从本函数
+  到 sink 的真实调用帧链）；某函数摘要变化后其调用方**当轮**入队重算（工作表），线性调用链一轮
+  收敛；受 `MAX_SUMMARY_ROUNDS=16`、`MAX_CHAIN_FRAMES=17` 双帽约束，超限/截断显式写 `debts`
+  （`SUMMARY_FIXED_POINT_LIMIT` / `CALL_DEPTH_LIMIT`），不静默丢弃。递归/互递归靠深度帽+帧帽+
+  命中去重保证终止。摘要还记「形参净化后流出」：调用方拿到净化标记，sink 处出 SANITIZED 证据；
+  多值返回（`return opts, args`）逐元素记源头形参。
+- **round2 真实污点**：handler 参数播种驱动；解析到的被调方按摘要出**多跳过程间 finding**，
+  链 = 入口函数帧 → 中间帧 → sink 帧，每帧 `file/line/methodName/logicalId` 都是该函数自己的，
+  sink 帧行号是 sink 调用所在行。`maxCallDepth` 是真实跳数上限（链帧数 ≤ maxCallDepth+1）。
+- **被调方解析置信**：import 符号/同文件/self-cls 同类与基类链/接收者类型推断（构造器赋值、
+  注解）→ `EXACT`（finding PROVEN）；基类按派生类定义文件的 import 表还原（别名、点分路径、
+  相对导入、`import x as m`），项目里有同名类时按定义文件取对；receiver 类型不可判定时按全项目
+  唯一叶子名兜底 → `BY_NAME`（finding 降 CANDIDATE，calls 行带 `resolution: "BY_NAME"`），
+  不冒充 PROVEN；兜底不解析回当前函数自己（库方法与项目方法同名时不造自环边）。
+- **入口形态**（B6）：在 flask/django/fastapi 之外新增 websocket（`@app.websocket`、
+  `@sock.route`，连接对象首参播种）、gRPC servicer（基类名 `*Servicer`，播种 `request`）、
+  GraphQL（graphene `resolve_*`/strawberry `@field`，播种 info 之后参数）、Celery 任务
+  （`@shared_task`/`@app.task`/`@task`，需 celery import 信号，播种载荷参数）。django 约定视图
+  收窄为「文件有 django import 信号 + 模块级公开函数 + 首参 request」，helper/方法不再误登记
+  路由 `/`；fastapi handler 播种不再含 `self`（B5）。
+- **绑定与传播**：`*args`/`**kwargs` 溢出实参绑定（C7）；属性写（`self.x = t`）与常量下标写
+  （`d['k'] = t`）经 env 键传播到后续读取，`async for`/`async with` 目标绑定（C9）；
+  sanitizer 命中保留一步证据（C10）——引擎出 `verdict=SANITIZED` 记录（trace 含
+  source→sanitizer→sink 三帧 + `sanitizers` 字段），facts 信封将其放 `sanitizedEvidence`
+  字段（平台口径 SANITIZED=不报告，`findings` 不含）。
+- **第三方目录口径**（D12，`collector.py`）：`site-packages`/`dist-packages`/`.venv`/`venv`/
+  `env`/`.env`/`__pypackages__`/`node_modules`/`vendor` 内的代码**收集但不产 finding**——符号入
+  `symbols`/项目索引（被调方参与解析、识别 sink），findings/routes/calls/framework hints 不输出；
+  链终点在第三方文件时写债 `THIRD_PARTY_SINK_SUPPRESSED:<rel>`。`tests/`、`test/`、`migrations/`
+  属于项目代码，照常收集分析（此前误跳过）。项目文件优先占满 20000 文件预算，第三方只用余量。
+- **candidateSinkMethods 语义**（D11）：来自主控的候选 sink 名**只用于摘要同轮探索优先排序**
+  与 facts `hints` 回显，**绝不据此产 finding**——漏洞判定仍由规则与代码证据独立得出；
+  「候选为空/非空行为一致」有专门测试。
+- **facts 输出契约**：`python-facts-v1` 信封与 `symbols/routes/calls/findings/parseErrors` 字段
+  形态不变（findings `verdict`→主控 proofStatus 映射不变）；新增字段全部 additive：
+  `debts`（引擎级留债）、`hints`（候选/maxCallDepth 回显）、`sanitizedEvidence`（SANITIZED 证据）、
+  calls 行 `resolution`、chains `resolution`、链节点 `methodName`。逻辑 ID 形态不变
+  （`python:<rel>#<函数名 或 Class.method>`）。

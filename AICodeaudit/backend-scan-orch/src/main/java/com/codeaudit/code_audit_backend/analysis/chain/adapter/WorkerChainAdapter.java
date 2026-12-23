@@ -300,13 +300,12 @@ public final class WorkerChainAdapter {
         return index;
     }
 
-    /** entry.type 枚举严格映射；非法值回 UNKNOWN（留 ref 原文）。 */
+    /** entry.type → 入口族：枚举名直接命中，worker 的语义类型（WEBSOCKET / GRPC …）按最近族归并；其余回 UNKNOWN（留 ref 原文）。 */
     private static EntryPoint readEntry(JsonNode entryNode) {
         if (entryNode == null || !entryNode.isObject()) {
             return EntryPoint.builder().type(EntryPointType.UNKNOWN).ref(null).build();
         }
-        EntryPointType type = enumValue(EntryPointType.class,
-                entryNode.path("type").asText(null), EntryPointType.UNKNOWN);
+        EntryPointType type = EntryPointType.fromWire(entryNode.path("type").asText(null));
         return EntryPoint.builder()
                 .type(type)
                 .ref(textOrNull(entryNode.path("ref").asText(null)))

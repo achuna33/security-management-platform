@@ -61,10 +61,25 @@ final class MaxCallDepthAndDynamicFnTest extends TestCase
         self::assertTrue(TaintEngine::resolveDepthEscalation(['depthEscalation' => '1']));
     }
 
-    public function testDefaultCapStillMissesDeepSink(): void
+    public function testExplicitEscalationOffKeepsDefaultCapMiss(): void
     {
+        // M-defect7 三态：depthEscalation=false 显式关闭时永不升档——默认帽 8 的漏检
+        // 行为按显式关闭语义保留（修复前默认即关，本用例为升级后的负例锚点）
+        $facts = $this->cliFacts('vanilla/depth-chain', [
+            '--depth-escalation', 'false',
+        ]);
+        self::assertSame([], $this->proven($facts), '显式 depthEscalation=false，hop9 不得 PROVEN');
+    }
+
+    public function testAdaptiveEscalationReachesDeepSinkByDefault(): void
+    {
+        // M-defect7 自适应升档：未传 depthEscalation 且首遍触帽、前沿非空、耗时低于
+        // 预算 × 50%（小项目恒满足）→ 单次升档重跑收口 hop9（修复前默认帽 8 漏检）
         $facts = $this->cliFacts('vanilla/depth-chain');
-        self::assertSame([], $this->proven($facts), '默认帽 8，hop9 不得 PROVEN');
+        $proven = $this->proven($facts);
+        self::assertCount(1, $proven, '自适应升档应收口 hop9');
+        self::assertSame(self::SINK, $proven[0]['logicalId']);
+        self::assertSame('php-sql-injection-raw-query', $proven[0]['ruleCode']);
     }
 
     public function testExplicitDepthWithoutCandidatesReachesDeepSink(): void
@@ -94,11 +109,15 @@ final class MaxCallDepthAndDynamicFnTest extends TestCase
 
     public function testCandidatesAndDepthTwelveReachDeepSinkViaCli(): void
     {
+        // M-defect7 三态后负例改挂显式关闭：有候选 + depthEscalation=false + 默认帽 8
+        // → hop9 仍不可达（升档关闭语义锚点；修复前默认即关，原用例直接负例）
         $shallow = $this->cliFacts('vanilla/depth-chain', [
             '--candidate-sinks', self::SINK,
+            '--depth-escalation', 'false',
         ]);
-        self::assertSame([], $this->proven($shallow), '有候选但未加深时 hop9 仍不可达');
+        self::assertSame([], $this->proven($shallow), '升档显式关闭且有候选时 hop9 仍不可达');
 
+        // T-01 解钳守卫保持：显式 --max-call-depth 12 无条件生效
         $deep = $this->cliFacts('vanilla/depth-chain', [
             '--candidate-sinks', self::SINK,
             '--max-call-depth', '12',
@@ -128,6 +147,37 @@ final class MaxCallDepthAndDynamicFnTest extends TestCase
         $proven = $this->proven($result['facts'] ?? []);
         self::assertCount(1, $proven, 'HTTP maxCallDepth=12 + 候选应收口 hop9');
         self::assertSame('php-sql-injection-raw-query', $proven[0]['ruleCode']);
+    }
+
+    public function testHttpDepthEscalationTriState(): void
+    {
+        // M-defect7 HTTP 三态接线：depthEscalation=false 显式关闭（默认帽漏检语义保留）；
+        // 未传 = 自适应（首遍触帽且预算充裕 → 单次升档收口 hop9）
+        $store = new RunStore(sys_get_temp_dir() . '/aicodeaudit-php-worker-runs-test-' . uniqid('', true));
+        $router = new ServerRouter(new AnalysisPipeline(), $store);
+
+        [$status] = $router->handle('POST', '/worker/v2/analysis-runs', [
+            'analysisRunId' => 'depth-http-off',
+            'engine' => 'PHP_SAST',
+            'artifactPath' => __DIR__ . '/fixtures/vanilla/depth-chain',
+            'depthEscalation' => false,
+        ]);
+        self::assertSame(202, $status);
+        $this->waitForCompleted($router, 'depth-http-off');
+        [, $resultOff] = $router->handle('GET', '/worker/v2/analysis-runs/depth-http-off/result', null);
+        self::assertSame([], $this->proven($resultOff['facts'] ?? []), '显式 false 永不升档（hop9 不得 PROVEN）');
+
+        [$status2] = $router->handle('POST', '/worker/v2/analysis-runs', [
+            'analysisRunId' => 'depth-http-auto',
+            'engine' => 'PHP_SAST',
+            'artifactPath' => __DIR__ . '/fixtures/vanilla/depth-chain',
+        ]);
+        self::assertSame(202, $status2);
+        $this->waitForCompleted($router, 'depth-http-auto');
+        [, $resultAuto] = $router->handle('GET', '/worker/v2/analysis-runs/depth-http-auto/result', null);
+        $provenAuto = $this->proven($resultAuto['facts'] ?? []);
+        self::assertCount(1, $provenAuto, '未传 depthEscalation 走自适应升档（hop9 应收口）');
+        self::assertSame(self::SINK, $provenAuto[0]['logicalId']);
     }
 
     public function testLiteralFnResolvesToTargetNotCandidate(): void

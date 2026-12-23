@@ -113,6 +113,7 @@
 | GET | `/files/jar-file-content` | JAR 内文件内容 🔒 |
 | GET | `/files/jar-file-ast` | AST（`.class`/`.java` 原链路 + `.go` 走 worker ast-dump） 🔒 |
 | GET | `/files/go-definition` | Go 跳转到定义（Server 读归档 → worker symbol-at → Neo4j 候选消歧；found/ambiguous/not-found 带内返回） 🔒 |
+| GET | `/files/python-definition` | Python 跳转到定义（Server 读归档 → python worker symbol-at → 本文件声明 / Neo4j 候选消歧；found/ambiguous/not-found/not-navigable/worker-unavailable 带内返回；参数同 go-definition） 🔒 |
 | GET | `/files/jar-file-method-call-graph` | 方法调用图 🔒 |
 
 ---

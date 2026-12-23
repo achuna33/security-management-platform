@@ -6,8 +6,10 @@ import com.codeaudit.code_audit_backend.model.ProjectConfig;
 import com.codeaudit.code_audit_backend.repository.ProjectConfigRepository;
 import com.codeaudit.code_audit_backend.service.FileInfoService;
 import com.codeaudit.code_audit_backend.service.UploadArtifactIntegrityService;
+import com.codeaudit.code_audit_backend.service.UploadLimitResolver;
 import com.codeaudit.code_audit_backend.utils.FileContentHashUtil;
 import com.codeaudit.common.artifact.ArtifactStore;
+import com.codeaudit.common.error.AppException;
 import lombok.RequiredArgsConstructor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -44,6 +46,7 @@ public class ScanArtifactIngestService {
     private final ScanPipelineService scanPipelineService;
     private final ArtifactStoredDualPublisher artifactStoredDualPublisher;
     private final ArtifactStore artifactStore;
+    private final UploadLimitResolver uploadLimitResolver;
 
     public ScanTaskCreateResult ingest(
             MultipartFile file,
@@ -162,6 +165,13 @@ public class ScanArtifactIngestService {
         // 写经 ArtifactStore（local=本地；s3=写穿对象存储+本地缓存），路径仅为本地缓存布局
         Path filePath = Paths.get(uploadFilePath, uniqueFilename);
 
+        // 平台上限（平台设置「上传限制」）：与 ArtifactIngestServiceImpl 同口径——声明大小超限未写盘即拒，
+        // 拿不到可信声明大小时按实际读到的字节数在拷贝循环里熔断。
+        long limitBytes = uploadLimitResolver.maxBytes();
+        if (file.getSize() > limitBytes) {
+            throw uploadLimitResolver.limitExceeded(file.getSize());
+        }
+
         MessageDigest digest = FileContentHashUtil.newDigest();
         long totalBytesRead = 0;
         try (InputStream inputStream = file.getInputStream();
@@ -169,10 +179,16 @@ public class ScanArtifactIngestService {
             byte[] buffer = new byte[8192];
             int bytesRead;
             while ((bytesRead = inputStream.read(buffer)) != -1) {
+                if (totalBytesRead + bytesRead > limitBytes) {
+                    throw uploadLimitResolver.limitExceeded(totalBytesRead + bytesRead);
+                }
                 outputStream.write(buffer, 0, bytesRead);
                 FileContentHashUtil.updateDigest(digest, buffer, 0, bytesRead);
                 totalBytesRead += bytesRead;
             }
+        } catch (AppException limitExceeded) {
+            deleteArtifactQuietly(uniqueFilename);
+            throw limitExceeded;
         }
 
         String contentSha256 = FileContentHashUtil.toHex(digest.digest());
@@ -196,6 +212,13 @@ public class ScanArtifactIngestService {
         fileInfoService.saveFileInfo(fileInfo);
 
         return new StoredArtifact(uniqueFilename, contentSha256, totalBytesRead);
+    }
+
+    private void deleteArtifactQuietly(String key) {
+        try {
+            artifactStore.delete(key);
+        } catch (Exception ignored) {
+        }
     }
 
     private FileInfo buildFileInfoRecord(

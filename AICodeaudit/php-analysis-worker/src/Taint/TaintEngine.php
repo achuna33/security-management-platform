@@ -39,14 +39,32 @@ final class TaintEngine
     /** T-01 条件升档步长：截断前沿非空且开关开启时 maxCallDepth += 4（帽 ABSOLUTE）。 */
     private const DEPTH_ESCALATION_STEP = 4;
 
+    /**
+     * M-defect7 自适应升档时间预算系数：depthEscalation 未显式传入时（三态 auto），
+     * 首遍 Phase B 触帽且耗时 < 请求超时预算 × 0.5 才执行一次升档重跑。
+     * 取 0.5 的理由：升档重跑成本 ≈ 单遍 Phase B 成本（seeds 重放 + 深链增量），
+     * 首遍低于预算一半时重跑大概率不超时（2 倍安全系数，另为 findings 编码/传输留余量）。
+     */
+    private const ADAPTIVE_BUDGET_FRACTION = 0.5;
+
+    /** M-defect7 自适应升档默认超时预算（秒）：对齐 Java 侧 analysis.php.worker.timeout-seconds 默认 300。 */
+    private const DEFAULT_TIMEOUT_BUDGET_SECONDS = 300;
+
     /** TODO-066 ADR-D：include 内联深度帽（同链去重之外的总深防线，防模板链嵌套爆炸）。 */
     private const INCLUDE_INLINE_MAX_DEPTH = 4;
 
     /** 本 run 生效的跨方法深度帽（analyze 入口按候选与请求解析）。 */
     private int $maxCallDepth = self::DEFAULT_MAX_CALL_DEPTH;
 
-    /** T-01 条件升档开关（默认关；CLI --depth-escalation / HTTP depthEscalation）。 */
-    private bool $depthEscalation = false;
+    /**
+     * T-01/M-defect7 条件升档三态：'on' 显式开启（触帽即升档，可多跳）/ 'off' 显式关闭
+     * （永不升档）/ 'auto' 未传（自适应：首遍触帽且时间预算充裕时单次升档）。
+     * CLI --depth-escalation / HTTP depthEscalation。
+     */
+    private string $depthEscalationMode = 'off';
+
+    /** M-defect7 自适应升档的时间预算（秒；请求 timeoutBudgetSeconds 可覆盖，缺省 300）。 */
+    private int $timeoutBudgetSeconds = self::DEFAULT_TIMEOUT_BUDGET_SECONDS;
 
     private const FIX_ADVICE = [
         'php-sql-injection-raw-query' => '使用 PDO prepare+bind、Laravel/ThinkPHP Query Builder 参数绑定，禁止拼接 Raw SQL。',
@@ -88,6 +106,19 @@ final class TaintEngine
 
     /** @var array<string, list<string>> 静态属性读者：键 => 读取该键的 callable logicalId（Q2 写后读重分析） */
     private array $staticPropReaders = [];
+
+    /**
+     * M-defect2 引擎级全局污点存储（上下文不敏感 may 语义）：
+     * 键 '$g'（小写）=> {kinds, trace}。写入面：`global $g; $g = <tainted>`（global 引用
+     * 赋值写穿透）与 `$GLOBALS['g'] = <tainted>`（字面键写穿透）；读取面：`global $g`
+     * 声明变量读与 `$GLOBALS['g']` 精确键读。跨函数/跨文件共享一份存储。
+     *
+     * @var array<string, array{kinds: list<string>, trace: list<array<string, mixed>>}>
+     */
+    private array $globalTaint = [];
+
+    /** @var array<string, array<string, true>> 全局污点读者：键 => 读取该键的 callable logicalId（写后读重分析） */
+    private array $globalTaintReaders = [];
 
     /** @var array<string, list<Node\Stmt>> TODO-066：relativePath => 顶层可执行语句（内联目标，声明语句跳过） */
     private array $includeTopLevels = [];
@@ -157,6 +188,46 @@ final class TaintEngine
     }
 
     /**
+     * M-defect7 升档三态解析：未传（null）→ 'auto'（自适应升档，带时间预算保护）；
+     * true / 'true' / '1' / 'on' → 'on'（T-01 显式开启，现行为）；false / 'false' / '0' /
+     * 'off' / '' / 0 → 'off'（显式关闭，语义不变：永不升档）；其余未知值按未传处理。
+     *
+     * @param array<string, mixed> $context
+     */
+    public static function resolveDepthEscalationMode(array $context): string
+    {
+        if (!array_key_exists('depthEscalation', $context) || $context['depthEscalation'] === null) {
+            return 'auto';
+        }
+        $flag = $context['depthEscalation'];
+        if (is_bool($flag)) {
+            return $flag ? 'on' : 'off';
+        }
+        if (in_array($flag, [1, '1', 'true', 'on'], true)) {
+            return 'on';
+        }
+        if (in_array($flag, [0, '0', 'false', 'off', ''], true)) {
+            return 'off';
+        }
+        return 'auto';
+    }
+
+    /**
+     * M-defect7 自适应升档时间预算（秒）：请求 timeoutBudgetSeconds（数值且 >0）覆盖；
+     * 缺省 300（对齐 Java 侧 analysis.php.worker.timeout-seconds 出厂值）。
+     *
+     * @param array<string, mixed> $context
+     */
+    public static function resolveTimeoutBudgetSeconds(array $context): int
+    {
+        $raw = $context['timeoutBudgetSeconds'] ?? null;
+        if ((is_int($raw) || (is_string($raw) && is_numeric($raw))) && (int) $raw > 0) {
+            return (int) $raw;
+        }
+        return self::DEFAULT_TIMEOUT_BUDGET_SECONDS;
+    }
+
+    /**
      * @param list<string> $files 绝对路径
      * @param array{routes?: list<array<string, mixed>>, calls?: list<array<string, mixed>>, framework?: string,
      *        asts?: array<string, ?list<PhpParser\Node\Stmt>>} $context
@@ -175,8 +246,11 @@ final class TaintEngine
         $this->callsContext = $context['calls'] ?? [];
         $this->resolvedCallsBySite = $this->buildResolvedCallsBySite($this->callsContext);
         $this->includeTopLevels = []; // TODO-066：内联目标表随 run 重建（防常驻进程跨 run 泄漏）
+        $this->globalTaint = []; // M-defect2：全局污点存储随 run 重建（防常驻进程跨 run 泄漏）
+        $this->globalTaintReaders = [];
         $this->maxCallDepth = self::resolveMaxCallDepth($context);
-        $this->depthEscalation = self::resolveDepthEscalation($context);
+        $this->depthEscalationMode = self::resolveDepthEscalationMode($context);
+        $this->timeoutBudgetSeconds = self::resolveTimeoutBudgetSeconds($context);
         foreach ($files as $file) {
             if (array_key_exists($file, $asts)) {
                 $ast = $asts[$file] ?? [];
@@ -271,10 +345,14 @@ final class TaintEngine
         }
 
         // Phase B：沿污点实参重分析被调方法（状态去重 + 深度帽）。
-        // T-01 条件升档：触帽丢弃前沿非空且 depthEscalation 开启时加深 +4 重跑
+        // T-01 条件升档：触帽丢弃前沿非空且 depthEscalation='on' 时加深 +4 重跑
         // （visited 重置、seeds 重放；findings 跨轮叠加由 dedup 按 ruleCode|file|line
-        // 收敛；步进帽 ABSOLUTE，8→12→14 两跳封顶；关时行为与单轮逐字节一致）
+        // 收敛；步进帽 ABSOLUTE，8→12→14 两跳封顶；'off' 时行为与单轮逐字节一致）。
+        // M-defect7 'auto'（请求未传 depthEscalation）：首遍触帽且首遍耗时 < 预算 × 50%
+        // 时执行一次升档重跑（自适应），预算紧张不升档（防超时回退）。
         $seeds = $queue;
+        $phaseBStartedAt = microtime(true);
+        $autoEscalations = 0;
         while (true) {
             $truncatedFrontiers = 0;
             $visited = [];
@@ -330,8 +408,19 @@ final class TaintEngine
                 }
             }
             $nextCap = min(self::ABSOLUTE_MAX_CALL_DEPTH, $this->maxCallDepth + self::DEPTH_ESCALATION_STEP);
-            if ($truncatedFrontiers === 0 || !$this->depthEscalation || $nextCap <= $this->maxCallDepth) {
+            if ($this->depthEscalationMode === 'off'
+                || $truncatedFrontiers === 0
+                || $nextCap <= $this->maxCallDepth) {
                 break;
+            }
+            if ($this->depthEscalationMode === 'auto') {
+                // 自适应：只允许一次升档；首遍累计耗时超预算一半 → 放弃升档（预算保护）
+                $elapsed = microtime(true) - $phaseBStartedAt;
+                if ($autoEscalations > 0
+                    || $elapsed > $this->timeoutBudgetSeconds * self::ADAPTIVE_BUDGET_FRACTION) {
+                    break;
+                }
+                $autoEscalations++;
             }
             $this->maxCallDepth = $nextCap;
         }
@@ -339,6 +428,21 @@ final class TaintEngine
         // Q2 静态属性写后读：Phase B 使槽污染时，重分析读取该槽的 callables（跨方法状态完成闭环）
         foreach ($this->staticPropTaint as $key => $_entry) {
             foreach (array_keys($this->staticPropReaders[$key] ?? []) as $readerId) {
+                $meta = $this->callables[$readerId] ?? null;
+                if ($meta === null) {
+                    continue;
+                }
+                $rf = $this->analyzeCallable($meta, [])['findings'];
+                foreach ($rf as $finding) {
+                    $findings[] = $finding;
+                }
+            }
+        }
+        // M-defect2 全局污点写后读：与 Q2 静态属性同构——Phase A/B 期间全局存储被写入
+        // （global 赋值 / $GLOBALS 写穿透），且读者（global 声明 / $GLOBALS 精确键读）
+        // 分析先于写者时 A1 首遍看不到污点 → run 末尾重分析读者补上 may 传播
+        foreach (array_keys($this->globalTaint) as $key) {
+            foreach (array_keys($this->globalTaintReaders[$key] ?? []) as $readerId) {
                 $meta = $this->callables[$readerId] ?? null;
                 if ($meta === null) {
                     continue;
@@ -1057,7 +1161,18 @@ final class TaintEngine
             'arrayLiterals' => [],
             'htmlTainted' => [],
             'visibility' => $meta['visibility'] ?? 'public',
+            // M-defect2：global $g 声明集（键 '$g'，赋值写穿透全局存储）
+            'globalVars' => [],
+            // M-defect2：extract($_GET) 后未知变量读取的 may 污点档（null = 未见 extract）
+            'extractedTaint' => null,
+            // M-defect2：extract 污点不作用于形参（形参符号表优先于导入键）
+            'extractedSkip' => [],
         ];
+        foreach (($meta['params'] ?? []) as $paramName) {
+            if (is_string($paramName) && $paramName !== '') {
+                $state['extractedSkip']['$' . strtolower($paramName)] = true;
+            }
+        }
         $stmts = $meta['node']->stmts ?? [];
         $this->walkStmts($stmts, $state);
         return [
@@ -1283,6 +1398,23 @@ final class TaintEngine
                             unset($state['tainted'][$k]);
                         }
                     }
+                }
+            }
+            return;
+        }
+        if ($stmt instanceof Node\Stmt\Global_) {
+            // M-defect2：`global $g;` 声明——变量绑定为全局引用。登记声明集（赋值写穿透），
+            // 并 may 读入引擎级全局存储现存污点（上下文不敏感：别的函数先写过即视为可能污点）
+            foreach ($stmt->vars as $var) {
+                if (!$var instanceof Node\Expr\Variable || !is_string($var->name)) {
+                    continue;
+                }
+                $key = '$' . strtolower($var->name);
+                $state['globalVars'][$key] = true;
+                $this->globalTaintReaders[$key][(string) ($state['logicalId'] ?? '')] = true;
+                $entry = $this->globalTaint[$key] ?? null;
+                if ($entry !== null) {
+                    $state['tainted'][$key] = ['kinds' => $entry['kinds'], 'trace' => $entry['trace']];
                 }
             }
             return;
@@ -1820,12 +1952,47 @@ final class TaintEngine
                     return $read;
                 }
             }
+            // M-defect2：`global $g` 声明变量的 may 读——本作用域未赋值时并引擎级全局存储
+            if (isset($state['globalVars'][$key]) && isset($this->globalTaint[$key])) {
+                return $this->result($this->globalTaint[$key]['kinds']);
+            }
+            // M-defect2：extract($_GET) 之后当前作用域的未知变量读取按污点 may 处理
+            //（键集合静态不可枚举）；形参/闭包形参在 extractedSkip 白名单内不受影响
+            if ($state['extractedTaint'] !== null && !isset($state['extractedSkip'][$key])) {
+                return $this->result($state['extractedTaint']);
+            }
             return $clean;
         }
         if ($node instanceof Node\Expr\ArrayDimFetch) {
             // $_FILES[...]['tmp_name']：服务端生成的临时路径（/tmp/phpXXXX），非攻击者可控；
             // name/type 等其余下标仍按污点处理（评测集 syn-safe-unsafe-file-upload 暴露的误报）
             if ($this->isFilesTmpName($node)) {
+                return $clean;
+            }
+            // M-defect2：$GLOBALS['key'] 精确键读经引擎级全局存储（写入穿透点回读 +
+            // 其他作用域 `global`/$GLOBALS 写入可见）；动态键读回退超全局粗粒度
+            $globalsDim = $this->globalsDimLiteral($node);
+            if ($globalsDim !== null) {
+                if ($globalsDim === '*') {
+                    // 动态键读：键表达式本身污点（攻击者选键，可命中 _get 等）→ 粗粒度；
+                    // 否则仅并入动态键写入标记（$globals[*]）污点
+                    $dimKinds = isset($node->dim) ? $this->evalExpr($node->dim, $state)['kinds'] : [];
+                    $kinds = array_merge(
+                        $dimKinds !== [] ? self::KINDS : [],
+                        $this->globalTaint['$globals[*]']['kinds'] ?? []
+                    );
+                    return $this->result($kinds);
+                }
+                $storeKey = '$' . strtolower($globalsDim);
+                $this->globalTaintReaders[$storeKey][(string) ($state['logicalId'] ?? '')] = true;
+                if (isset($this->globalTaint[$storeKey])) {
+                    return $this->result($this->globalTaint[$storeKey]['kinds']);
+                }
+                // 键名即超全局（$GLOBALS['_GET']）→ 粗粒度 Source；其余未跟踪键不合成污点
+                //（避免 $GLOBALS['db'] 等常规容器读取全量误报；写入面已被存储接管）
+                if (in_array(strtolower($globalsDim), TaintRules::SUPER_GLOBALS, true)) {
+                    return $this->result(self::KINDS);
+                }
                 return $clean;
             }
             // 下标敏感读取：基座语义（超全局 Source/接收者污点/整组键，不含槽聚合）∪ 槽位路径污染
@@ -2075,6 +2242,13 @@ final class TaintEngine
             'enclosing' => (string) ($state['logicalId'] ?? ''),
         ];
         $closureState = $state;
+        // M-defect2：闭包形参不受宿主 extract 污染面影响（形参符号表优先）
+        foreach ($node->params as $param) {
+            if ($param instanceof Node\Param
+                && $param->var instanceof Node\Expr\Variable && is_string($param->var->name)) {
+                $closureState['extractedSkip']['$' . strtolower($param->var->name)] = true;
+            }
+        }
         // TODO-065 批次 B（ADR-2）：闭包形参类型注入 varTypes（形参遮蔽同名）——
         // 与图侧 pushClosureScope 同规则；修复前闭包内 `$s->method()` 接收者
         // 类型不可知 → 调用链断（HOF 形参接收者的跨方法传播漏检）
@@ -2087,6 +2261,9 @@ final class TaintEngine
             }
         }
         if ($node instanceof Node\Expr\Closure) {
+            // M-defect2：显式 use 白名单语义——宿主 extract 污染面不进闭包
+            //（未 use 变量在闭包作用域内未定义）；捕获污点已由 kept 带入
+            $closureState['extractedTaint'] = null;
             $captured = [];
             $byRefKeys = [];
             foreach ($node->uses as $use) {
@@ -2332,10 +2509,27 @@ final class TaintEngine
             }
         }
 
-        $argResults = [];
+        // M-defect1 展开实参静态展开（仅字面量数组可确定）：展开后序列与 argResults 同构，
+        // 命名/位置槽位绑定基于此序列；不可确定的展开保留 unpack 标记（bindArgsToParams 保守处理）
         $nodeArgs = CallArgs::of($node);
-        foreach ($nodeArgs as $arg) {
-            $argResults[] = $this->evalExpr($arg->value, $state);
+        $effectiveArgs = [];
+        foreach ($nodeArgs as $sourceIndex => $arg) {
+            if ($arg->unpack) {
+                $expanded = CallArgs::expandLiteralArray($arg->value);
+                if ($expanded === null) {
+                    $effectiveArgs[] = ['arg' => $arg, 'unknownUnpack' => true];
+                } else {
+                    foreach ($expanded as $expandedArg) {
+                        $effectiveArgs[] = ['arg' => $expandedArg, 'unknownUnpack' => false];
+                    }
+                }
+                continue;
+            }
+            $effectiveArgs[] = ['arg' => $arg, 'unknownUnpack' => false];
+        }
+        $argResults = [];
+        foreach ($effectiveArgs as $entry) {
+            $argResults[] = $this->evalExpr($entry['arg']->value, $state);
         }
         $unionKinds = [];
         $unionSanitized = [];
@@ -2365,6 +2559,14 @@ final class TaintEngine
                 // 登记函数名（§15.2 Sanitizer 判断展示：生效名单/未覆盖名单共用此字段）
                 $unionSanitizers[] = $short;
             }
+        }
+
+        // M-defect2 extract($arr)：$arr 带源（如 extract($_GET)）时当前作用域的未知变量
+        // 读取按污点 may 处理（extract 将数组键导入符号表，键集合静态不可枚举）。
+        // 无实参污点不标记（extract($clean) 不合成污点）。
+        if ($short === 'extract' && $unionKinds !== []) {
+            $state['extractedTaint'] = array_values(array_unique(array_merge(
+                (array) ($state['extractedTaint'] ?? []), $unionKinds)));
         }
 
         // M1.2c 点号归一净化：str_replace('.', '/', $path) / str_replace(['.','/','\\','_'], '/', $path)
@@ -2432,29 +2634,45 @@ final class TaintEngine
                 continue;
             }
             $magicCall = $this->isMagicCallCallee($callee);
+            $meta = $this->callables[$callee];
+            // M-defect1 实参槽位绑定：命名实参按名、展开实参按展开序；magic/dispatch/
+            // Reflection 的下标偏移语义不变（固定槽位逐实参偏移，不走槽位绑定）。
+            // 注意 dispatch/Reflection 形态下 target spec 实参（index 0）本就不是被调方
+            // 形参——槽位绑定对其无意义，必须保留旧的全实参偏移口径。
+            $paramNames = is_array($meta['params'] ?? null) ? $meta['params'] : null;
+            $fixedSlot = $magicCall || $isDispatch || $isReflectionInvoke;
+            $bindings = $fixedSlot ? [] : $this->bindArgsToParams($effectiveArgs, $paramNames);
             // T-05 参数档位返回摘要：被调方有摘要且本站点带污点实参时，以
             // 「实参档 ∩ 幸存档」替换实参透传（净化包装判净）；形参缺行保守透传
             if ($argUnion !== []) {
                 $rows = $this->paramReturnsOf($callee);
                 if ($rows !== null) {
                     $surviving = [];
-                    foreach ($argResults as $index => $res) {
-                        if ($res['kinds'] === [] || !isset($nodeArgs[$index])) {
-                            continue;
+                    if ($fixedSlot) {
+                        foreach ($argResults as $index => $res) {
+                            if ($res['kinds'] === []) {
+                                continue;
+                            }
+                            $surviveIndex = $magicCall ? 1 : $index - 1;
+                            if ($surviveIndex < 0) {
+                                continue;
+                            }
+                            $row = $rows[$surviveIndex] ?? null;
+                            $surviving = array_merge($surviving, $row === null
+                                ? $res['kinds']
+                                : array_intersect($res['kinds'], $row));
                         }
-                        $surviveIndex = $index;
-                        if ($magicCall) {
-                            $surviveIndex = 1;
-                        } elseif ($isDispatch || $isReflectionInvoke) {
-                            $surviveIndex = $index - 1;
+                    } else {
+                        foreach ($bindings as $binding) {
+                            $res = $argResults[$binding['argIndex']] ?? null;
+                            if ($res === null || $res['kinds'] === []) {
+                                continue;
+                            }
+                            $row = $rows[$binding['slot']] ?? null;
+                            $surviving = array_merge($surviving, $row === null
+                                ? $res['kinds']
+                                : array_intersect($res['kinds'], $row));
                         }
-                        if ($surviveIndex < 0) {
-                            continue;
-                        }
-                        $row = $rows[$surviveIndex] ?? null;
-                        $surviving = array_merge($surviving, $row === null
-                            ? $res['kinds']
-                            : array_intersect($res['kinds'], $row));
                     }
                     $unionKinds = array_merge(array_diff($unionKinds, $argUnion), $surviving);
                 }
@@ -2464,27 +2682,39 @@ final class TaintEngine
                 $unionKinds = array_merge($unionKinds, $this->returnsTaint[$callee]);
             }
             $taintedArgs = [];
-            foreach ($argResults as $index => $res) {
-                if ($res['kinds'] === [] || !isset($nodeArgs[$index])) {
-                    continue;
+            if ($fixedSlot) {
+                foreach ($argResults as $index => $res) {
+                    if ($res['kinds'] === []) {
+                        continue;
+                    }
+                    $paramIndex = $magicCall ? 1 : $index - 1;
+                    if ($paramIndex < 0) {
+                        continue;
+                    }
+                    $argExpr = $effectiveArgs[$index]['arg']->value;
+                    $argKey = $this->varKeyOf($argExpr);
+                    $taintedArgs[] = [
+                        'index' => $paramIndex,
+                        'kinds' => $res['kinds'],
+                        'sanitizers' => $res['sanitizers'] ?? [],
+                        'trace' => $argKey !== null ? ($state['tainted'][$argKey]['trace'] ?? []) : [],
+                    ];
                 }
-                $paramIndex = $index;
-                if ($magicCall) {
-                    $paramIndex = 1;
-                } elseif ($isDispatch || $isReflectionInvoke) {
-                    $paramIndex = $index - 1;
+            } else {
+                foreach ($bindings as $binding) {
+                    $res = $argResults[$binding['argIndex']] ?? null;
+                    if ($res === null || $res['kinds'] === []) {
+                        continue;
+                    }
+                    $argExpr = $effectiveArgs[$binding['argIndex']]['arg']->value;
+                    $argKey = $this->varKeyOf($argExpr);
+                    $taintedArgs[] = [
+                        'index' => $binding['slot'],
+                        'kinds' => $res['kinds'],
+                        'sanitizers' => $res['sanitizers'] ?? [],
+                        'trace' => $argKey !== null ? ($state['tainted'][$argKey]['trace'] ?? []) : [],
+                    ];
                 }
-                if ($paramIndex < 0) {
-                    continue;
-                }
-                $argExpr = $nodeArgs[$index]->value;
-                $argKey = $this->varKeyOf($argExpr);
-                $taintedArgs[] = [
-                    'index' => $paramIndex,
-                    'kinds' => $res['kinds'],
-                    'sanitizers' => $res['sanitizers'] ?? [],
-                    'trace' => $argKey !== null ? ($state['tainted'][$argKey]['trace'] ?? []) : [],
-                ];
             }
             if ($taintedArgs !== []) {
                 $state['callSites'][] = [
@@ -2593,6 +2823,69 @@ final class TaintEngine
         ];
     }
 
+    /**
+     * M-defect1 实参 → 形参槽位绑定（命名/展开实参语义）。
+     * - 位置实参：按位置序绑定（PHP 8 位置实参不可后置于命名实参——位置序即出现序；
+     *   已被命名实参占用的槽位按 PHP 绑定语义跳过）；
+     * - 命名实参：按形参名精确映射（foo(second: $t, first: $c) → second 落槽 1）；
+     *   形参名未知或未命中不绑定（不猜测，避免错绑漏/误报）；
+     * - 不可确定的展开实参（...$args 非字面量数组）：may 保守绑定到「当前位置序起、
+     *   尚未占用」的全部槽位（一个实参对多个槽）——高估不漏；对 verdict 的影响：
+     *   被调方可能多登记污点形参（候选面扩大），不会产生假 PROVEN（登记的实参污点
+     *   本身为真）。
+     * 槽位超出形参数量不绑定（沿用旧口径：无 variadic 打包信息，超位实参丢弃）。
+     *
+     * @param list<array{arg: Node\Arg, unknownUnpack: bool}> $effectiveArgs 展开后实参
+     * @param list<?string>|null $paramNames 被调方形参名（小写化比对；null = 签名未知）
+     * @return list<array{argIndex: int, slot: int}> 实参下标 => 形参槽位对
+     */
+    private function bindArgsToParams(array $effectiveArgs, ?array $paramNames): array
+    {
+        if ($paramNames === null || $paramNames === []) {
+            return [];
+        }
+        $count = count($paramNames);
+        $pairs = [];
+        $positional = 0;
+        $used = [];
+        $pendingUnknown = [];
+        foreach ($effectiveArgs as $i => $entry) {
+            if ($entry['unknownUnpack']) {
+                $pendingUnknown[] = $i;
+                continue;
+            }
+            $arg = $entry['arg'];
+            if ($arg->name instanceof Node\Identifier && (string) $arg->name->toString() !== '') {
+                $nameLower = strtolower($arg->name->toString());
+                foreach ($paramNames as $slot => $param) {
+                    if ($param !== null && strtolower($param) === $nameLower) {
+                        $pairs[] = ['argIndex' => $i, 'slot' => $slot];
+                        $used[$slot] = true;
+                        break;
+                    }
+                }
+                continue;
+            }
+            while (isset($used[$positional])) {
+                $positional++;
+            }
+            if ($positional >= $count) {
+                continue;
+            }
+            $pairs[] = ['argIndex' => $i, 'slot' => $positional];
+            $used[$positional] = true;
+            $positional++;
+        }
+        foreach ($pendingUnknown as $i) {
+            for ($slot = $positional; $slot < $count; $slot++) {
+                if (!isset($used[$slot])) {
+                    $pairs[] = ['argIndex' => $i, 'slot' => $slot];
+                }
+            }
+        }
+        return $pairs;
+    }
+
     /** 赋值目标接收污点；数组字面量整组赋值按下标分槽（下标敏感），动态/缺键回退整组。 */
     private function assignTo(Node\Expr $var, Node\Expr $rhs, array $result, array &$state, int $line): void
     {
@@ -2629,6 +2922,16 @@ final class TaintEngine
                     }
                     $itemResult = $this->evalExpr($item->value, $state);
                     $slot = $item->key !== null ? $this->dimLiteral($item->key) : null;
+                    // M-defect5 数组字面量内嵌闭包：槽位键绑定 closureOf——
+                    // $cfg = ['run' => function($x){...}] 后 $cfg['run']($tainted) 经
+                    // FuncCall 名 ArrayDimFetch → closureOf 槽位键解析出 pseudo-callee。
+                    // closureDefs 已在上方 evalExpr(Array_) 遍历元素时由 runClosure 注册。
+                    if ($slot !== null
+                        && ($item->value instanceof Node\Expr\Closure
+                            || $item->value instanceof Node\Expr\ArrowFunction)) {
+                        $state['closureOf'][$baseKey . '[' . $slot . ']']
+                            = $this->closureIdOf($item->value, $state);
+                    }
                     if ($slot !== null && $itemResult['kinds'] !== []) {
                         $this->setTaint($baseKey . '[' . $slot . ']', $itemResult['kinds'],
                             array_merge($originTrace, [$step]), $state);
@@ -2659,6 +2962,31 @@ final class TaintEngine
                 }
             }
             return;
+        }
+        // M-defect2 $GLOBALS['g'] = tainted：字面键写穿透引擎级全局存储（他函数
+        // `global $g` / `$GLOBALS['g']` 回读可见）；动态键写整表 may 污染（$globals[*]）
+        if ($var instanceof Node\Expr\ArrayDimFetch
+            && $var->var instanceof Node\Expr\Variable
+            && is_string($var->var->name)
+            && strtolower($var->var->name) === 'globals') {
+            $globalsDim = $var->dim !== null ? $this->dimLiteral($var->dim) : null;
+            if ($globalsDim !== null) {
+                $storeKey = '$' . strtolower($globalsDim);
+                if ($result['kinds'] !== []) {
+                    $this->globalTaint[$storeKey] = [
+                        'kinds' => $result['kinds'],
+                        'trace' => array_merge($originTrace, [$step]),
+                    ];
+                } else {
+                    unset($this->globalTaint[$storeKey]);
+                }
+            } elseif ($result['kinds'] !== []) {
+                $this->globalTaint['$globals[*]'] = [
+                    'kinds' => $result['kinds'],
+                    'trace' => array_merge($originTrace, [$step]),
+                ];
+            }
+            // 不 return：继续通用槽位记录（本作用域 $GLOBALS['g'] 槽位读保持原语义）
         }
         $targets = [];
         if ($var instanceof Node\Expr\List_ || $var instanceof Node\Expr\Array_) {
@@ -2737,6 +3065,21 @@ final class TaintEngine
         foreach ($targets as $key) {
             if ($rhsCallee !== null) {
                 $state['varCallSources'][$key][] = $rhsCallee;
+            }
+            // M-defect2：写穿透全局存储——(a) `global $g` 声明下的赋值（global 引用
+            // 语义）；(b) 文件顶层作用域（file-scope 伪 callable 即全局作用域，裸赋值
+            // 本就是全局写入）。清洁赋值同步清存储，读者重分析收敛。
+            if ($var instanceof Node\Expr\Variable
+                && (isset($state['globalVars'][$key])
+                    || str_ends_with((string) ($state['logicalId'] ?? ''), '#file-scope'))) {
+                if ($result['kinds'] !== []) {
+                    $this->globalTaint[$key] = [
+                        'kinds' => $result['kinds'],
+                        'trace' => array_merge($originTrace, [$step]),
+                    ];
+                } else {
+                    unset($this->globalTaint[$key]);
+                }
             }
             $existing = $state['tainted'][$key] ?? null;
             $trace = array_merge($originTrace, [$step]);
@@ -2923,54 +3266,66 @@ final class TaintEngine
             // M1.2e HTTP 客户端语义：request($method, $uri, $options)——URL 控制面只在
             // args[1]；options（query/headers/json）携带污点是请求数据而非 SSRF
             // （buildadmin logStart 的固定 base_uri + 字面路径 + 污点 query 误报样本 15372）
-            if (!isset($args[1])) {
+            $urlArgs = $this->sinkArgCandidates($args, 'httpClientUrl');
+            if ($urlArgs === []) {
                 return;
             }
-            $urlResult = $this->evalExpr($args[1]->value, $state);
-            $this->checkSinkKinds($rule, $sinkKind, $urlResult, $state, $line, $args[1]->value);
+            foreach ($urlArgs as $urlArg) {
+                $urlResult = $this->evalExpr($urlArg->value, $state);
+                $this->checkSinkKinds($rule, $sinkKind, $urlResult, $state, $line, $urlArg->value);
+            }
             return;
         }
         if (($rule['argFilter'] ?? null) === 'fgcScheme') {
             // file_get_contents：实参/来源链含 URL scheme 字面量证据（http://、gopher://、php://filter 等）
             // 改判 php-ssrf，否则维持路径读取——区分「用户可控 URL」与「用户可控路径」两种攻击面
-            if (!isset($args[0])) {
+            $fileArgs = $this->sinkArgCandidates($args, 'fgcScheme');
+            if ($fileArgs === []) {
                 return;
             }
-            $effRule = $this->hasUrlSchemeEvidence($args[0]->value, $state)
-                ? $this->rule('php-ssrf', 'SSRF', 'high')
-                : $rule;
-            $result = $this->evalExpr($args[0]->value, $state);
-            $this->checkSinkKinds($effRule, $this->sinkKind((string) $effRule['type']), $result, $state, $line, $args[0]->value);
+            foreach ($fileArgs as $fileArg) {
+                $effRule = $this->hasUrlSchemeEvidence($fileArg->value, $state)
+                    ? $this->rule('php-ssrf', 'SSRF', 'high')
+                    : $rule;
+                $result = $this->evalExpr($fileArg->value, $state);
+                $this->checkSinkKinds($effRule, $this->sinkKind((string) $effRule['type']), $result, $state, $line, $fileArg->value);
+            }
             return;
         }
 
         if (($rule['argFilter'] ?? null) === 'sqlFirstArg' || ($rule['argFilter'] ?? null) === 'sqlSecondArg') {
             // M1 参数绑定语义：只检查 SQL 文本实参位（think-orm Db::query($sql, $bind)、
             // PDO::query、Laravel selectRaw($sql, $bindings) 等主形态）；其余实参为绑定
-            // 参数/驱动选项——绑定位带源时产出 SANITIZED 证据行（bind-param-position）
-            $sqlPos = ($rule['argFilter'] === 'sqlSecondArg') ? (count($args) > 1 ? 1 : 0) : 0;
-            if (!isset($args[$sqlPos])) {
+            // 参数/驱动选项——绑定位带源时产出 SANITIZED 证据行（bind-param-position）。
+            // M-defect1：命名实参形态（query: $sql）下 SQL 位不固定——按惯用形参名补候选
+            $sqlArgs = $this->sinkArgCandidates($args, (string) $rule['argFilter']);
+            $sqlHit = false;
+            foreach ($sqlArgs as $sqlArg) {
+                $sqlResult = $this->evalExpr($sqlArg->value, $state);
+                if ($sqlResult['kinds'] !== []) {
+                    $sqlHit = true;
+                }
+                $this->checkSinkKinds($rule, $sinkKind, $sqlResult, $state, $line, $sqlArg->value);
+            }
+            if ($sqlArgs === [] || $sqlHit) {
                 return;
             }
-            $sqlResult = $this->evalExpr($args[$sqlPos]->value, $state);
-            $this->checkSinkKinds($rule, $sinkKind, $sqlResult, $state, $line, $args[$sqlPos]->value);
-            if ($sqlResult['kinds'] === []) {
-                foreach ($args as $bindIndex => $bindArg) {
-                    if ($bindIndex === $sqlPos) {
-                        continue;
-                    }
-                    $bindResult = $this->evalExpr($bindArg->value, $state);
-                    if ($bindResult['kinds'] === []) {
-                        continue;
-                    }
-                    $bindOrigin = $this->exprOriginTrace($bindArg->value, $state);
-                    if (!$this->hasSourceStep($bindOrigin)) {
-                        continue;
-                    }
-                    $state['findings'][] = $this->finding($rule, 'SANITIZED', ConfidenceScale::NEGATIVE,
-                        $state, $line, $bindArg->value, $bindOrigin, ['bind-param-position']);
-                    break;
+            // SQL 位全净：绑定位带源产出 SANITIZED 证据行
+            foreach ($args as $bindArg) {
+                if (in_array($bindArg, $sqlArgs, true)) {
+                    continue;
                 }
+                $bindResult = $this->evalExpr($bindArg->value, $state);
+                if ($bindResult['kinds'] === []) {
+                    continue;
+                }
+                $bindOrigin = $this->exprOriginTrace($bindArg->value, $state);
+                if (!$this->hasSourceStep($bindOrigin)) {
+                    continue;
+                }
+                $state['findings'][] = $this->finding($rule, 'SANITIZED', ConfidenceScale::NEGATIVE,
+                    $state, $line, $bindArg->value, $bindOrigin, ['bind-param-position']);
+                break;
             }
             return;
         }
@@ -2979,6 +3334,38 @@ final class TaintEngine
             $result = $this->evalExpr($arg->value, $state);
             $this->checkSinkKinds($rule, $sinkKind, $result, $state, $line, $arg->value);
         }
+    }
+
+    /**
+     * M-defect1 位置过滤 Sink 的候选实参位：位置实参（原口径）∪ 命名实参按惯用
+     * 内置形参名补充（PHP 8 命名实参使 SQL/URL 位不再固定首位；只认显式命名，
+     * 不猜其他名字——不引入误报面）。
+     *
+     * @param list<Node\Arg> $args
+     * @return list<Node\Arg>
+     */
+    private function sinkArgCandidates(array $args, string $filter): array
+    {
+        $positional = match ($filter) {
+            'sqlSecondArg' => count($args) > 1 ? 1 : 0,
+            'httpClientUrl' => 1,
+            default => 0, // sqlFirstArg / fgcScheme
+        };
+        $names = match ($filter) {
+            'sqlFirstArg', 'sqlSecondArg' => ['query', 'sql', 'statement'],
+            'httpClientUrl' => ['uri', 'url'],
+            'fgcScheme' => ['filename', 'path'],
+            default => [],
+        };
+        $candidates = isset($args[$positional]) ? [$args[$positional]] : [];
+        foreach ($args as $arg) {
+            if ($arg->name instanceof Node\Identifier
+                && in_array(strtolower($arg->name->toString()), $names, true)
+                && !in_array($arg, $candidates, true)) {
+                $candidates[] = $arg;
+            }
+        }
+        return $candidates;
     }
 
     /** preg_replace('/x/e', ...) 的 /e 修饰符识别（PHP<7 才执行）。 */
@@ -3298,6 +3685,11 @@ final class TaintEngine
             if (str_contains($expr, '_server') || str_contains($expr, '->server')) {
                 return ['kind' => 'WEB_REQUEST', 'base' => self::SOURCE_KIND_BASE_PERCENT['WEB_REQUEST'], 'category' => 'SERVER_META'];
             }
+            // M-defect2：$_ENV 环境变量读取按 SERVER_META 档（运行环境元数据面，
+            // 非 WEB 请求参数面）——与 $_SERVER 非 HTTP 项同口径
+            if (str_contains($expr, '_env')) {
+                return ['kind' => 'WEB_REQUEST', 'base' => self::SOURCE_KIND_BASE_PERCENT['WEB_REQUEST'], 'category' => 'SERVER_META'];
+            }
             if (str_contains($expr, '_get') || str_contains($expr, '_request')
                 || str_contains($expr, '->query(') || str_contains($expr, '->input(')
                 || str_contains($expr, 'request::')
@@ -3467,8 +3859,20 @@ final class TaintEngine
             if ($sep === false) {
                 return [];
             }
-            $id = $this->index->resolveStaticTarget(substr($target, 0, $sep), substr($target, $sep + 2));
-            return $id !== null ? [$id] : [];
+            $classText = substr($target, 0, $sep);
+            $method = substr($target, $sep + 2);
+            // M-defect3 static:: LSB：与图侧同口径 may 并集（定义类+子类覆写）。
+            // target 串里 static 已被 staticClassName() 换成定义类，须按原节点语法判定。
+            if ($node->class instanceof Node\Name
+                && strtolower($node->class->toString()) === 'static') {
+                return $this->index->resolveLateStaticBindingTargets($classText, $method);
+            }
+            $id = $this->index->resolveStaticTarget($classText, $method);
+            if ($id !== null) {
+                return [$id];
+            }
+            // M-defect4 __callStatic 兜底：未定义静态方法 → 最近祖先的 __callStatic
+            return $this->index->magicCallStaticFallback($classText, $method);
         }
         if ($node instanceof Node\Expr\MethodCall || $node instanceof Node\Expr\NullsafeMethodCall) {
             // T-03 Reflection invoke：字面量目标已登记 → 直接返回目标（数据实参从 index 1 起）
@@ -3554,11 +3958,17 @@ final class TaintEngine
         return str_contains($lower, '\\') ? substr($lower, strrpos($lower, '\\') + 1) : $lower;
     }
 
-    /** __call 魔术兜底目标（logicalId 尾段 #Class::__call / #__call）。 */
+    /**
+     * __call/__callStatic 魔术兜底目标（logicalId 尾段 #Class::__call / #__call /
+     * #Class::__callStatic / #__callStatic，大小写不敏感——logicalId 保留源码大小写）。
+     * M-defect4：静态未命中兜底到 __callStatic 后数据实参同落第二形参（$name, $args）
+     * ——静态调用 C::m($x) 的 $x 进 $args 数组。
+     */
     private function isMagicCallCallee(string $logicalId): bool
     {
-        $tail = substr($logicalId, (int) strrpos($logicalId, '#') + 1);
-        return $tail === '__call' || str_ends_with($tail, '::__call');
+        $tail = strtolower(substr($logicalId, (int) strrpos($logicalId, '#') + 1));
+        return $tail === '__call' || $tail === '__callstatic'
+            || str_ends_with($tail, '::__call') || str_ends_with($tail, '::__callstatic');
     }
 
     /**
@@ -3898,6 +4308,25 @@ final class TaintEngine
             && strtolower($node->var->var->name) === '_files'
             && $node->dim instanceof Node\Scalar\String_
             && strtolower($node->dim->value) === 'tmp_name';
+    }
+
+    /**
+     * M-defect2：$GLOBALS[...] 顶层取键识别（仅一层下标；嵌套 $GLOBALS['a']['b'] 的
+     * 顶层键 a 仍按存储接管，内层由槽位语义处理）。返回键字面量；动态键返回 '*'；
+     * 非 $GLOBALS 取值返回 null。
+     */
+    private function globalsDimLiteral(Node\Expr\ArrayDimFetch $node): ?string
+    {
+        if (!$node->var instanceof Node\Expr\Variable
+            || !is_string($node->var->name)
+            || strtolower($node->var->name) !== 'globals') {
+            return null;
+        }
+        if ($node->dim === null) {
+            return null; // 空下标（追加语义）不在读路径出现，按非键形态处理
+        }
+        $dim = $this->dimLiteral($node->dim);
+        return $dim ?? '*';
     }
 
     private function sinkKind(string $type): string

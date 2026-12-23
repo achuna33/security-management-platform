@@ -14,6 +14,7 @@ import java.util.Locale;
 import java.util.Set;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
+import com.codeaudit.code_audit_backend.utils.archive.ArchiveZips;
 
 final class SecurityAgentSourceReader {
 
@@ -42,7 +43,7 @@ final class SecurityAgentSourceReader {
                                 int maxEntries,
                                 long maxFileBytes,
                                 List<SourceFile> sources) throws IOException {
-        try (ZipFile zip = new ZipFile(artifactPath.toFile())) {
+        try (ZipFile zip = ArchiveZips.open(artifactPath.toFile())) {
             java.util.Enumeration<? extends ZipEntry> entries = zip.entries();
             int count = 0;
             while (entries.hasMoreElements() && count < maxEntries) {

@@ -15,6 +15,7 @@ import java.nio.file.attribute.BasicFileAttributes;
 import java.security.MessageDigest;
 import java.util.*;
 import java.util.zip.*;
+import com.codeaudit.code_audit_backend.utils.archive.ArchiveZips;
 
 @Service
 public class EvidenceSnapshotBuilder {
@@ -229,7 +230,7 @@ public class EvidenceSnapshotBuilder {
         List<SourceFile> manifest = new ArrayList<SourceFile>();
         Set<String> paths = new HashSet<String>();
         long remaining = MAX_EXPANDED_BYTES;
-        try (ZipFile zip = new ZipFile(archive.toFile())) {
+        try (ZipFile zip = ArchiveZips.open(archive.toFile())) {
             Enumeration<? extends ZipEntry> entries = zip.entries();
             while (entries.hasMoreElements()) {
                 ZipEntry entry = entries.nextElement();

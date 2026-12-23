@@ -24,6 +24,8 @@ import java.util.Set;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 import java.util.zip.ZipInputStream;
+import static com.codeaudit.code_audit_backend.utils.archive.ZipEntryCharsets.ZIP_ENTRY_NAMES;
+import com.codeaudit.code_audit_backend.utils.archive.ArchiveZips;
 
 /**
  * 从制品中抽取给 LLM 的源码/配置摘录。WAR/JAR 按审计价值排序，避免 zip 顺序把
@@ -150,7 +152,7 @@ final class AiMemSourceInventory {
     }
 
     private static void readZip(Path artifactPath, long maxBytes, List<Candidate> candidates) throws IOException {
-        try (ZipFile zip = new ZipFile(artifactPath.toFile())) {
+        try (ZipFile zip = ArchiveZips.open(artifactPath.toFile())) {
             java.util.Enumeration<? extends ZipEntry> entries = zip.entries();
             int[] visited = new int[]{0};
             while (entries.hasMoreElements()) {
@@ -191,7 +193,7 @@ final class AiMemSourceInventory {
         if (archive == null || depth > MAX_ARCHIVE_DEPTH) {
             return;
         }
-        try (ZipInputStream input = new ZipInputStream(new ByteArrayInputStream(archive))) {
+        try (ZipInputStream input = new ZipInputStream(new ByteArrayInputStream(archive), ZIP_ENTRY_NAMES)) {
             ZipEntry entry;
             while ((entry = input.getNextEntry()) != null) {
                 if (entry.isDirectory() || ++visited[0] > MAX_ARCHIVE_ENTRIES) {

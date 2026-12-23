@@ -105,6 +105,32 @@ class SastRuleSchemaValidatorTest {
     }
 
     @Test
+    void acceptsStructuredPatternWhoseCommasBelongToQuantifiers() {
+        // 「硬编码凭据检测」的 sourcePattern：整段是一条合法正则，拆分后仍是一段
+        SastRule rule = javaRule("硬编码凭据检测", "compat", true);
+        rule.setMethodSinkPattern("(?:java\\.lang\\.String\\.<init>).*");
+        rule.setSourcePattern("(?:\"[A-Za-z0-9+/]{20,}={0,2}\"|\"[A-Fa-f0-9]{32,}\")");
+
+        validator.prepareForWrite(rule);
+
+        assertEquals(SastRuleSchemaValidator.MigrationStatus.MIGRATED, validator.assess(rule).getStatus());
+    }
+
+    @Test
+    void rejectsStructuredPatternThatSplitsIntoInvalidFragments() {
+        // 整段是合法正则（字符类），按逗号拆开后第一段不合法——worker 加载时会丢弃，保存时就该拦下
+        SastRule rule = javaRule("坏 Source 列表", "compat", true);
+        rule.setMethodSinkPattern("java\\.sql\\.Statement\\.execute.*");
+        rule.setSourcePattern("[{,}]");
+
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> validator.prepareForWrite(rule));
+        org.junit.jupiter.api.Assertions.assertTrue(error.getMessage().contains("拆分后"));
+        assertEquals(SastRuleSchemaValidator.MigrationStatus.DISABLED,
+                validator.assess(rule).getStatus());
+    }
+
+    @Test
     void nonJavaRuleDefaultsLegacySchemaVersion() {
         SastRule rule = javaRule("Go规则", "go-ssrf", true);
         rule.setLanguage("go");

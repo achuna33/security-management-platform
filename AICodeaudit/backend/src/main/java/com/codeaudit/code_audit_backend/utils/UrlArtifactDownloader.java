@@ -1,6 +1,8 @@
 package com.codeaudit.code_audit_backend.utils;
 
+import com.codeaudit.code_audit_backend.service.UploadLimitResolver;
 import lombok.Getter;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
@@ -44,6 +46,10 @@ public class UrlArtifactDownloader {
     /** 回环/链路本地/通配地址默认拒绝；本机文件服务场景可显式放开。 */
     @Value("${url-source.allow-loopback:false}")
     private boolean allowLoopback;
+
+    /** 代码包平台上限（平台设置「上传限制」）；与 url-source.max-download-size-mb 取较小值。 */
+    @Autowired
+    private UploadLimitResolver uploadLimitResolver;
 
     /** 下载结果：临时文件（调用方负责删除）与推导出的文件名（用于格式白名单判定与回显）。 */
     @Getter
@@ -112,10 +118,20 @@ public class UrlArtifactDownloader {
         }
 
         String filename = resolveFilename(connection, url);
+        // 平台上限（平台设置「上传限制」）与 URL 拉取自身的固定上限取较小值：平台上限调低时 URL 导入同步收紧；
+        // 默认（2048MB）时仍是 url-source.max-download-size-mb 说了算，行为与此前一致
+        long platformLimit = uploadLimitResolver != null ? uploadLimitResolver.maxBytes() : Long.MAX_VALUE;
+        boolean platformBound = platformLimit <= maxDownloadSizeMb * MB;
+        long limitBytes = Math.min(platformLimit, maxDownloadSizeMb * MB);
+        long declaredLength = connection.getContentLengthLong();
+        if (declaredLength > limitBytes) {
+            // 远端给了 Content-Length：还没开始下载就拒，不必先把超限内容拉回来
+            connection.disconnect();
+            throwExceedsLimit(declaredLength, platformBound);
+        }
         Path tempFile = Files.createTempFile("url-source-", "-download");
         try {
             long total = 0L;
-            long limitBytes = maxDownloadSizeMb * MB;
             try (InputStream input = connection.getInputStream();
                  OutputStream output = Files.newOutputStream(tempFile)) {
                 byte[] buffer = new byte[8192];
@@ -123,7 +139,7 @@ public class UrlArtifactDownloader {
                 while ((read = input.read(buffer)) != -1) {
                     total += read;
                     if (total > limitBytes) {
-                        throw new IOException("URL 拉取内容超过上限（" + maxDownloadSizeMb + "MB），已中止");
+                        throwExceedsLimit(total, platformBound);
                     }
                     output.write(buffer, 0, read);
                 }
@@ -141,6 +157,18 @@ public class UrlArtifactDownloader {
             }
             throw failure;
         }
+    }
+
+    /**
+     * 超过的是平台上限 → 413（文案指向「平台设置 → 上传限制」，由 UrlSourceController 透传）；
+     * 超过的是 URL 拉取固定上限 → 沿用既有的 400 通道。两者异常类型不同，调用点按 if/else 各自抛。
+     */
+    private void throwExceedsLimit(long actualBytes, boolean platformBound) throws IOException {
+        if (platformBound) {
+            // platformBound 为真时 resolver 必非空（resolver 为空时平台上限视为无穷大）
+            throw uploadLimitResolver.limitExceeded(actualBytes);
+        }
+        throw new IOException("URL 拉取内容超过上限（" + maxDownloadSizeMb + "MB），已中止");
     }
 
     private URL parseAndGuard(String rawUrl) throws IOException {

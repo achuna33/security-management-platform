@@ -273,6 +273,7 @@ public class SystemSettingController {
         try {
             // 初始化所有默认设置
             for (String key : new String[]{
+                "upload.max-size-mb",
                 "audit.maxFileSize", "audit.maxClassCount", "audit.timeoutMinutes", "audit.threadPoolSize",
                 "storage.uploadDir", "storage.maxTotalSize", "storage.retentionDays",
                 "notification.enabled", "notification.emailServer", "notification.emailPort", "notification.emailUsername", "notification.emailPassword",

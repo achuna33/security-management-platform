@@ -30,8 +30,8 @@ import java.util.Map;
  * <p>
  * TODO-130：另提供 {@code /defects/{id}/chain-context}——链图统一直读上下文：
  * ①链节点一跳 CALLERS 邻域（实时 Neo4j，带 origin/kind/heuristic 溯源）；
- * ②审计轨迹（agent_conversation_log 中 expand_frontier/查调用者/verify_no_callers
- * 的结构化查询记录）。小图快照保留为检测证据层，实时图景以本端点为准。
+ * ②审计轨迹（agent_conversation_log 中 expand_frontier/query_callers/query_callees/
+ * verify_no_callers 的结构化查询记录）。小图快照保留为检测证据层，实时图景以本端点为准。
  */
 @RestController
 @RequestMapping("/api/ai-audit")
@@ -179,8 +179,8 @@ public class AuditChainViewController {
     /**
      * TODO-130：链图统一直读上下文——「确定性的图」的实时侧。
      * ①邻域：该缺陷全部链节点的一跳 CALLERS（实时 Neo4j，origin 透传——SAST_SEEDED/LLM_PROPOSED
-     * 前端可溯源标注）；②轨迹：审计中模型的图查询记录（expand_frontier/查调用者/verify_no_callers
-     * 的 nodeKey/direction/total/返回边），供轨迹叠加层。两项失败均降级为空（不阻塞链图渲染）。
+     * 前端可溯源标注）；②轨迹：审计中模型的图查询记录（expand_frontier/query_callers/query_callees/
+     * verify_no_callers 的 nodeKey/direction/total/返回边），供轨迹叠加层。两项失败均降级为空（不阻塞链图渲染）。
      */
     @GetMapping("/defects/{defectId}/chain-context")
     public ResponseEntity<Map<String, Object>> defectChainContext(@PathVariable("defectId") Long defectId,
@@ -294,8 +294,10 @@ public class AuditChainViewController {
                         continue;
                     }
                     String tool = toolName.toLowerCase();
+                    // 工具名按子串归族：frontier（expand_frontier）、callers（query_callers）、
+                    // callees（query_callees）、verify_no_callers；其余工具的输出不是图查询记录
                     if (!tool.contains("frontier") && !tool.contains("verify_no_callers")
-                            && !tool.contains("callers")) {
+                            && !tool.contains("callers") && !tool.contains("callees")) {
                         continue;
                     }
                     Map<String, Object> entry = parseTraceEntry(logRow, toolName);
@@ -822,8 +824,12 @@ public class AuditChainViewController {
         return null;
     }
 
-    /** 轨迹条目解析：expand_frontier 结果 {nodeKey,direction,total,edges[]} / verify_no_callers {method,zeroHit,...}。 */
-    private Map<String, Object> parseTraceEntry(
+    /**
+     * 轨迹条目解析：expand_frontier / query_callers / query_callees 结果 {nodeKey,direction,total,edges[]} /
+     * verify_no_callers {method,zeroHit,...}。图查询按方向分列：CALLERS 的对端进 fromKeys，
+     * CALLEES 的对端进 toKeys（边方向相反，不能混进同一个列表）。
+     */
+    static Map<String, Object> parseTraceEntry(
             com.codeaudit.code_audit_backend.model.AgentConversationLogEntity row, String toolName) {
         try {
             com.alibaba.fastjson2.JSONObject obj = com.alibaba.fastjson2.JSON.parseObject(row.getContent());
@@ -839,17 +845,30 @@ public class AuditChainViewController {
                 entry.put("direction", obj.getString("direction"));
                 entry.put("total", obj.getInteger("total"));
                 com.alibaba.fastjson2.JSONArray edges = obj.getJSONArray("edges");
+                boolean callees = "CALLEES".equalsIgnoreCase(obj.getString("direction"));
                 List<String> fromKeys = new ArrayList<String>();
+                List<String> toKeys = new ArrayList<String>();
                 if (edges != null) {
-                    for (int i = 0; i < edges.size() && fromKeys.size() < 10; i++) {
-                        String from = edges.getJSONObject(i) == null ? null
-                                : edges.getJSONObject(i).getString("from");
-                        if (from != null) {
+                    for (int i = 0; i < edges.size(); i++) {
+                        com.alibaba.fastjson2.JSONObject edge = edges.getJSONObject(i);
+                        if (edge == null) {
+                            continue;
+                        }
+                        String from = edge.getString("from");
+                        String to = edge.getString("to");
+                        // CALLERS：对端在 from（旧记录只有 from；自调用也如实保留）；CALLEES：对端在 to
+                        if (!callees && from != null && fromKeys.size() < 10) {
                             fromKeys.add(from);
+                        }
+                        if (callees && to != null && toKeys.size() < 10) {
+                            toKeys.add(to);
                         }
                     }
                 }
                 entry.put("fromKeys", fromKeys);
+                if (callees) {
+                    entry.put("toKeys", toKeys);
+                }
                 return entry;
             }
             if (obj.containsKey("method")) {

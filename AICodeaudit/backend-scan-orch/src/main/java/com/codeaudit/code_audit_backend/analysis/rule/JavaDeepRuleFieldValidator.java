@@ -7,7 +7,6 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.regex.Pattern;
 import java.util.regex.PatternSyntaxException;
@@ -57,7 +56,7 @@ public class JavaDeepRuleFieldValidator {
         if (!StringUtils.hasText(raw)) {
             return;
         }
-        for (String pattern : parsePatterns(fieldName, raw)) {
+        for (String pattern : parsePatterns(raw)) {
             validateRegex(fieldName, pattern);
         }
     }
@@ -71,30 +70,8 @@ public class JavaDeepRuleFieldValidator {
         }
     }
 
-    private List<String> parsePatterns(String fieldName, String raw) {
-        List<String> result = new ArrayList<String>();
-        String trimmed = raw.trim();
-        if (trimmed.startsWith("[")) {
-            JsonNode node;
-            try {
-                node = OBJECT_MAPPER.readTree(trimmed);
-            } catch (Exception e) {
-                node = null;
-            }
-            if (node != null && node.isArray()) {
-                for (JsonNode item : node) {
-                    if (item != null && item.isTextual() && StringUtils.hasText(item.asText())) {
-                        result.add(item.asText().trim());
-                    }
-                }
-                return result;
-            }
-        }
-        for (String part : trimmed.split("[\\r\\n,]+")) {
-            if (StringUtils.hasText(part)) {
-                result.add(part.trim());
-            }
-        }
-        return result;
+    /** 与 JavaDeepRulePackService 同一口径：校验器逐段校验的，要正好是打包服务发给 worker 的那几段。 */
+    private List<String> parsePatterns(String raw) {
+        return RulePatternLists.parse(raw);
     }
 }

@@ -1,0 +1,8 @@
+{
+  "sampleId": "pyctx-sanitizer-evidence-vuln",
+  "countsTowardMetrics": false,
+  "category": "pyctx",
+  "vulnerable": true,
+  "expectedFinding": "部分净化：raw 段为原始输入，仍应 PROVEN",
+  "generatedBy": "manual@pyctx-interprocedural-2026-12"
+}

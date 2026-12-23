@@ -1,0 +1,68 @@
+{
+ "schemaVersion": "python-facts-v1",
+ "symbols": [
+  {
+   "file": "app.py",
+   "kind": "function",
+   "logicalId": "python:app.py#place_order",
+   "name": "place_order",
+   "signature": "place_order()",
+   "sourceBoundary": {
+    "bodyState": "BODY_PRESENT",
+    "byteEndExclusive": 247,
+    "byteStart": 159,
+    "contractVersion": 2,
+    "file": "app.py",
+    "methodName": "place_order",
+    "parseStatus": "PARSED",
+    "parser": "python/ast",
+    "parserVersion": "3.14.0",
+    "qualifiedName": "place_order",
+    "sourceSha256": "33181d922dcf93713cf8c4cd9844f7d8c32692bbb3923529f70a526794e9b90c"
+   },
+   "startLine": 7
+  },
+  {
+   "file": "repo.py",
+   "kind": "function",
+   "logicalId": "python:repo.py#execute_report",
+   "name": "execute_report",
+   "signature": "execute_report(query)",
+   "sourceBoundary": {
+    "bodyState": "BODY_PRESENT",
+    "byteEndExclusive": 177,
+    "byteStart": 17,
+    "contractVersion": 2,
+    "file": "repo.py",
+    "methodName": "execute_report",
+    "parseStatus": "PARSED",
+    "parser": "python/ast",
+    "parserVersion": "3.14.0",
+    "qualifiedName": "execute_report",
+    "sourceSha256": "3830b131287da7df9cf1cde82e96ce78e46160d46ac2c3f31f622aebd8d58807"
+   },
+   "startLine": 4
+  },
+  {
+   "file": "svc.py",
+   "kind": "function",
+   "logicalId": "python:svc.py#process_order",
+   "name": "process_order",
+   "signature": "process_order(buyer)",
+   "sourceBoundary": {
+    "bodyState": "BODY_PRESENT",
+    "byteEndExclusive": 157,
+    "byteStart": 34,
+    "contractVersion": 2,
+    "file": "svc.py",
+    "methodName": "process_order",
+    "parseStatus": "PARSED",
+    "parser": "python/ast",
+    "parserVersion": "3.14.0",
+    "qualifiedName": "process_order",
+    "sourceSha256": "a5b264d21c2e6f6c8f5b796d414a26a0c71796a05e1e6f164ae7f956bd78bf0d"
+   },
+   "startLine": 4
+  }
+ ]
+}

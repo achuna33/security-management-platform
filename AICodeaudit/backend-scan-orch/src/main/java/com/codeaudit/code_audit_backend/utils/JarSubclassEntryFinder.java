@@ -8,8 +8,8 @@ import org.objectweb.asm.Opcodes;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.Enumeration;
-import java.util.jar.JarEntry;
-import java.util.jar.JarFile;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
 
 /**
  * 在 JAR 中查找直接继承指定父类且声明了指定方法的子类 entry。
@@ -27,7 +27,7 @@ public final class JarSubclassEntryFinder {
      * @param methodName       需在子类中声明的方法名；为空时仅匹配直接子类
      * @return 命中的 entry 路径，未找到时返回 {@code null}
      */
-    public static String findDirectSubclassWithMethod(JarFile jarFile, String parentClassName, String methodName)
+    public static String findDirectSubclassWithMethod(ZipFile jarFile, String parentClassName, String methodName)
             throws IOException {
         if (jarFile == null || parentClassName == null || parentClassName.isEmpty()) {
             return null;
@@ -36,9 +36,9 @@ public final class JarSubclassEntryFinder {
         boolean requireMethod = methodName != null && !methodName.isEmpty();
 
         String bestEntry = null;
-        Enumeration<JarEntry> entries = jarFile.entries();
+        Enumeration<? extends ZipEntry> entries = jarFile.entries();
         while (entries.hasMoreElements()) {
-            JarEntry entry = entries.nextElement();
+            ZipEntry entry = entries.nextElement();
             if (entry.isDirectory() || !entry.getName().endsWith(".class")) {
                 continue;
             }

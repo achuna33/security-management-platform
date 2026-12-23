@@ -18,8 +18,11 @@ final class TaintRules
     /**
      * 超全局 Source：$_GET/$_POST/... 任意下标取值即污点（数组粗粒度）。统一小写比较。
      * TODO-205/P1：$argv（register_argc_argv CLI 参数）——裸变量引用即污点（CLI 输入面）。
+     * M-defect2：$_ENV（环境变量，taxonomy 归 SERVER_META 档，非 WEB 请求面）；
+     * $GLOBALS（暴露全部超全局——裸读粗粒度污点；`$GLOBALS['key']` 精确键读与写入
+     * 由 TaintEngine 的引擎级全局污点存储接管，见 walkStmt/assignTo/evalExpr）。
      */
-    public const SUPER_GLOBALS = ['_get', '_post', '_request', '_cookie', '_files', '_server', 'argv'];
+    public const SUPER_GLOBALS = ['_get', '_post', '_request', '_cookie', '_files', '_server', '_env', 'argv', 'globals'];
 
     /**
      * 方法调用 Source：接收者变量名（小写，含 $this->request 属性链）=> 允许的方法名（小写）。

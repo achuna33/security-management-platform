@@ -1,0 +1,8 @@
+{
+  "sampleId": "pyctx-helper-sanitize-safe",
+  "countsTowardMetrics": false,
+  "category": "pyctx",
+  "vulnerable": false,
+  "expectedFinding": "被调方把形参净化后返回：不报漏洞，保留过程间 SANITIZED 证据",
+  "generatedBy": "manual@pyctx-interprocedural-2026-12"
+}

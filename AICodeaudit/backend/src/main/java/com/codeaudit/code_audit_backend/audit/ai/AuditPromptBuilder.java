@@ -227,9 +227,15 @@ public class AuditPromptBuilder {
         return prompt.toString();
     }
 
-    /** M-R2b：PHP 方言下追加图邻域；source 缺失或非 PHP 时不追加。 */
+    /**
+     * M-R2b：PHP / Go / Python 方言下追加图邻域（结构事实：sink 的调用方与入口可达）；
+     * source 缺失或其它语言时不追加。只陈述图中存在的调用关系，不含任何判断性措辞。
+     */
     private static void appendPhpGraphNeighborhood(StringBuilder prompt, CallChainAuditContext ctx) {
-        if (ctx == null || !AuditLanguageResolver.PHP.equals(ctx.getLanguage())) {
+        if (ctx == null || ctx.getPhpGraphNeighborhood() == null
+                || !AuditLanguageResolver.PHP.equals(ctx.getLanguage())
+                && !AuditLanguageResolver.GO.equals(ctx.getLanguage())
+                && !AuditLanguageResolver.PYTHON.equals(ctx.getLanguage())) {
             return;
         }
         Map<String, Object> neighborhood = ctx.getPhpGraphNeighborhood();

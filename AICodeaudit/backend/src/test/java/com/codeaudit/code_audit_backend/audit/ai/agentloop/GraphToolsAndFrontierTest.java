@@ -32,6 +32,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * S4/TODO-072 深接线：图工具（expand_frontier/query_callers 经 AgentToolbox 分发、
  * 方向限制与预算）、proposed_edges 解析、断点前沿注入段文案。
+ * CALLEES 方向见 {@link GraphToolsCalleesTest}；本类的 ADJACENCY 只实现上游，CALLEES 必须得到
+ * UNSUPPORTED 引导语而不是空结果。
  */
 class GraphToolsAndFrontierTest {
 
@@ -84,9 +86,14 @@ class GraphToolsAndFrontierTest {
     void expandFrontier_方向限制与预算护栏_缺图诚实引导() {
         AgentToolbox toolbox = new AgentToolbox()
                 .register(GraphTools.expandFrontierTool(ADJACENCY));
+        // 本邻接不提供下游方向：响亮说明，不伪装成「没有调用任何方法」
+        String callees = toolbox.dispatch("expand_frontier",
+                args("nodeKey", "sink", "direction", "CALLEES"));
+        assertTrue(callees.startsWith("UNSUPPORTED"));
+        assertTrue(callees.contains("不提供该方向"));
         assertTrue(toolbox.dispatch("expand_frontier",
-                args("nodeKey", "sink", "direction", "CALLEES"))
-                .startsWith("UNSUPPORTED"));
+                args("nodeKey", "sink", "direction", "NEIGHBORS"))
+                .startsWith("UNSUPPORTED: direction=NEIGHBORS"));
         assertTrue(toolbox.dispatch("expand_frontier", Collections.<String, Object>emptyMap())
                 .startsWith("BAD_REQUEST"));
 

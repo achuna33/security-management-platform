@@ -19,6 +19,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
+import com.codeaudit.code_audit_backend.utils.archive.ArchiveZips;
 
 /**
  * 项目级入口清单服务（TODO-191 PR-A）——扫描后从制品提取入口清单并覆盖写
@@ -232,7 +233,7 @@ public class EntryInventoryService {
     private void rebuildCoverage(Long projectId, Long taskId, Path zipPath, List<EntryRecord> entries)
             throws Exception {
         AuthzControlRegistry registry;
-        try (ZipFile zip = new ZipFile(zipPath.toFile())) {
+        try (ZipFile zip = ArchiveZips.open(zipPath.toFile())) {
             registry = AuthzControlRegistry.extractZip(zip);
         }
         jdbcTemplate.update("delete from authz_control_coverage where project_id = ?", projectId);
@@ -320,7 +321,7 @@ public class EntryInventoryService {
 
     private void collectZip(Path zipPath, List<EntryRecord> entries, List<String> debts) throws Exception {
         int[] fileCount = {0};
-        try (ZipFile zip = new ZipFile(zipPath.toFile())) {
+        try (ZipFile zip = ArchiveZips.open(zipPath.toFile())) {
             Enumeration<? extends ZipEntry> zipEntries = zip.entries();
             while (zipEntries.hasMoreElements()) {
                 ZipEntry entry = zipEntries.nextElement();

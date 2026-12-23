@@ -18,6 +18,7 @@ import javax.tools.JavaCompiler;
 import javax.tools.ToolProvider;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -450,6 +451,121 @@ class ProjectArchiveSessionTest {
             assertNotNull(hinted.getMethodBlock());
             assertTrue(hinted.getMethodBlock().contains("opts"));
         }
+    }
+
+    // ---- 链外按名查定义：PHP / Python / Go 的源码定义索引 ----
+
+    @Test
+    void lookupDefinitions_locatesPhpPythonAndGoDefinitionsByName() throws Exception {
+        Path artifact = tempDir.resolve("definitions.zip");
+        java.nio.charset.Charset utf8 = java.nio.charset.StandardCharsets.UTF_8;
+        try (ZipOutputStream zos = new ZipOutputStream(Files.newOutputStream(artifact))) {
+            putEntry(zos, "app/helpers.php", ("<?php\n"
+                    + "function get_user_by_id($id) {\n"              // line 2
+                    + "    return q($id);\n"
+                    + "}\n").getBytes(utf8));
+            putEntry(zos, "app/models/Order.php", ("<?php\n"
+                    + "namespace App\\Models;\n"
+                    + "class Order {\n"                                 // line 3
+                    + "    public function getUser($id) { return $id; }\n"   // line 4
+                    + "}\n"
+                    + "class Meta {\n"                                  // line 6
+                    + "    public function getUser($id) { return (int) $id; }\n"
+                    + "}\n").getBytes(utf8));
+            putEntry(zos, "users/views.py", ("class UserService:\n"       // line 1
+                    + "    def query(self, uid):\n"                     // line 2
+                    + "        return db.execute(uid)\n").getBytes(utf8));
+            putEntry(zos, "internal/service/service.go", ("package service\n\n"
+                    + "func (s *Store) Get(k string) string { return s.m[k] }\n").getBytes(utf8));
+            putEntry(zos, "README.md", "not source\n".getBytes(utf8));
+        }
+
+        try (ProjectArchiveSession session = ProjectArchiveSession.open(
+                tempDir.toString(), artifact.getFileName().toString(), null)) {
+            assertTrue(session.definitionIndex().getIndexedFiles() >= 4);
+
+            // PHP：文件级函数
+            ProjectArchiveSession.DefinitionLookup fn = session.lookupPhpDefinition(null, null, "get_user_by_id");
+            assertTrue(fn.isSearched());
+            assertFalse(fn.isDefinitelyAbsent());
+            assertEquals("app/helpers.php", fn.getEntry());
+            assertEquals(Integer.valueOf(2), fn.getLine());
+            assertTrue(fn.getBlock().startsWith("function get_user_by_id($id) {"));
+            assertTrue(fn.getBlock().trim().endsWith("}"));
+
+            // PHP：类限定收窄到类里的方法（方法名大小写不敏感）
+            ProjectArchiveSession.DefinitionLookup method = session.lookupPhpDefinition(null, "order", "GETUSER");
+            assertEquals("App\\Models\\Order::getUser", method.getLabel());
+            assertEquals(Integer.valueOf(4), method.getLine());
+            assertEquals("    public function getUser($id) { return $id; }", method.getBlock());
+
+            // PHP：同名方法两处、没有限定 → 列候选，不猜
+            ProjectArchiveSession.DefinitionLookup candidates = session.lookupPhpDefinition(null, null, "getUser");
+            assertNull(candidates.getBlock());
+            assertEquals(2, candidates.getCandidates().size());
+            assertTrue(candidates.getCandidates().get(0).contains("app/models/Order.php:4"));
+
+            // PHP：文件提示写错时不拿文件名推出的类名把真定义滤掉
+            ProjectArchiveSession.DefinitionLookup corrected =
+                    session.lookupPhpDefinition("app/Wrong.php", null, "get_user_by_id");
+            assertEquals("app/helpers.php", corrected.getEntry());
+
+            // PHP：类型声明块
+            ProjectArchiveSession.DefinitionLookup type = session.lookupPhpType(null, "Order");
+            assertTrue(type.isType());
+            assertEquals(Integer.valueOf(3), type.getLine());
+            assertTrue(type.getBlock().startsWith("class Order {"));
+            assertTrue(type.getBlock().trim().endsWith("}"));
+            assertFalse(type.getBlock().contains("class Meta"));
+
+            // Python：限定名取方法；裸类名取整个类块
+            ProjectArchiveSession.DefinitionLookup py = session.lookupPythonDefinition(null, "UserService.query");
+            assertEquals("    def query(self, uid):\n        return db.execute(uid)", py.getBlock());
+            ProjectArchiveSession.DefinitionLookup pyType = session.lookupPythonDefinition(null, "UserService");
+            assertTrue(pyType.isType());
+            assertTrue(pyType.getBlock().startsWith("class UserService:"));
+
+            // Go：方法（带接收者）复用 Go 方法体解析
+            ProjectArchiveSession.DefinitionLookup go = session.lookupGoDefinition(null, "Store", "Get");
+            assertEquals("internal/service/service.go", go.getEntry());
+            assertEquals("func (s *Store) Get(k string) string { return s.m[k] }", go.getBlock());
+
+            // 不存在：索引完整 → 明确的「未找到」；索引不可用 → 不算数
+            assertTrue(session.lookupPythonDefinition(null, "nope").isDefinitelyAbsent());
+            assertTrue(session.lookupGoDefinition(null, "Store", "Missing").isDefinitelyAbsent());
+            assertFalse(ProjectArchiveSession.DefinitionLookup.notSearched().isDefinitelyAbsent());
+            assertFalse(ProjectArchiveSession.DefinitionLookup.notSearched().isSearched());
+        }
+    }
+
+    @Test
+    void lookupDefinitions_reusesTheIndexAcrossSessionsOfTheSameArchive() throws Exception {
+        Path artifact = tempDir.resolve("definition-cache.zip");
+        try (ZipOutputStream zos = new ZipOutputStream(Files.newOutputStream(artifact))) {
+            putEntry(zos, "app/helpers.php", "<?php\nfunction cached_fn() { return 1; }\n"
+                    .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        }
+        ProjectArchiveSession.DefinitionLookup first;
+        ProjectArchiveSession.DefinitionLookup second;
+        try (ProjectArchiveSession session = ProjectArchiveSession.open(
+                tempDir.toString(), artifact.getFileName().toString(), null)) {
+            first = session.lookupPhpDefinition(null, null, "cached_fn");
+        }
+        try (ProjectArchiveSession session = ProjectArchiveSession.open(
+                tempDir.toString(), artifact.getFileName().toString(), null)) {
+            second = session.lookupPhpDefinition(null, null, "cached_fn");
+        }
+        // 同一制品每条漏洞都会新开会话：索引跨会话复用，结果一致
+        assertEquals(first.getBlock(), second.getBlock());
+        assertTrue(first.getBlock().contains("function cached_fn()"));
+    }
+
+    @Test
+    void formatScriptSourceSupplementChunk_usesPythonFenceForPyEntries() {
+        String chunk = ProjectArchiveSession.formatScriptSourceSupplementChunk(
+                "app/views.py", "def f():\n    pass\n");
+        assertTrue(chunk.contains("```python\n"));
+        assertTrue(!chunk.contains("```javascript"));
     }
 
     @Test

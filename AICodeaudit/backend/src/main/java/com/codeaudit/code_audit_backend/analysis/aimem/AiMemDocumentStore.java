@@ -25,6 +25,7 @@ import java.util.Scanner;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 import java.util.zip.ZipOutputStream;
+import static com.codeaudit.code_audit_backend.utils.archive.ZipEntryCharsets.ZIP_ENTRY_NAMES;
 
 /**
  * AI 技能引擎文档库：classpath 内置 + {@code config/ai-audit-engine/} 覆盖。
@@ -147,7 +148,7 @@ public class AiMemDocumentStore {
         byte[] zipBytes = readCapped(file.getInputStream(), MAX_ZIP_BYTES);
         Map<String, Spec> byRel = indexByOverrideRel();
         int imported = 0;
-        ZipInputStream zip = new ZipInputStream(new java.io.ByteArrayInputStream(zipBytes));
+        ZipInputStream zip = new ZipInputStream(new java.io.ByteArrayInputStream(zipBytes), ZIP_ENTRY_NAMES);
         try {
             ZipEntry entry;
             while ((entry = zip.getNextEntry()) != null) {

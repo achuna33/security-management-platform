@@ -31,6 +31,8 @@ import java.util.zip.ZipInputStream;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import static com.codeaudit.code_audit_backend.utils.archive.ZipEntryCharsets.ZIP_ENTRY_NAMES;
+import com.codeaudit.code_audit_backend.utils.archive.ArchiveZips;
 
 /**
  * 单次污点追踪扫描的制品会话：共享 ZipFile 与类级 ParseResult 缓存，避免重复 IO/反编译/解析。
@@ -154,7 +156,7 @@ public final class TaintArtifactSession implements AutoCloseable {
         ArchiveReadHandle handle = ArchiveResolver.resolveForRead(filePath);
         try {
             // M7 修复：new ZipFile 抛异常时必须关闭 handle（可能持有解压临时目录），否则资源泄漏
-            ZipFile zipFile = new ZipFile(handle.getEffectivePath().toFile());
+            ZipFile zipFile = ArchiveZips.open(handle.getEffectivePath().toFile());
             return new TaintArtifactSession(handle, zipFile, filename, classDecompileCacheService,
                     inflightSourceCharsBudget);
         } catch (IOException openFailure) {
@@ -374,7 +376,7 @@ public final class TaintArtifactSession implements AutoCloseable {
         String javaEntryName = null;
         Map<String, byte[]> companions = new HashMap<String, byte[]>();
 
-        try (ZipInputStream zis = new ZipInputStream(nestedInput)) {
+        try (ZipInputStream zis = new ZipInputStream(nestedInput, ZIP_ENTRY_NAMES)) {
             ZipEntry entry;
             while ((entry = zis.getNextEntry()) != null) {
                 if (entry.isDirectory()) {

@@ -13,7 +13,7 @@ import com.alibaba.fastjson2.JSONObject;
  * <ul>
  *   <li>supplement_methods：{@code ### Frame N …} 头行、{@code 签名: } 签名行、
  *       {@code 【…】} 未找到/引导标记（CallChainCodeExtractor）</li>
- *   <li>expand_frontier / query_callers：JSON（nodeKey/total/truncated/edges[].from）</li>
+ *   <li>expand_frontier / query_callers / query_callees：JSON（nodeKey/direction/total/truncated/edges[]）</li>
  *   <li>verify_no_callers：JSON（method/callSites/zeroHit/hits[].file:lineNo）</li>
  *   <li>read / grep / find（巡检）：首行行尾的 {@code receiptId=<id>} 引用——
  *       audit_pass 收据只存在于 tool 输出文本中，丢了模型被迫重读文件</li>
@@ -61,6 +61,7 @@ final class ToolSkeletonExtractor {
                 return supplementSkeleton(content, budget);
             case "expand_frontier":
             case "query_callers":
+            case "query_callees":
                 return graphSkeleton(content, budget);
             case "verify_no_callers":
                 return verifySkeleton(content, budget);
@@ -96,14 +97,19 @@ final class ToolSkeletonExtractor {
         return joinAnchors(anchors, budget);
     }
 
-    /** expand_frontier / query_callers 骨架：nodeKey + 调用方签名对（前 MAX_GRAPH_EDGES 条）。 */
+    /**
+     * expand_frontier / query_callers / query_callees 骨架：nodeKey + 方向 + 邻接对端签名对（前 MAX_GRAPH_EDGES 条）。
+     * 方向箭头与结果 JSON 一致：CALLERS「← 调用者」，CALLEES「→ 被调用者」；缺 direction 的旧结果按 CALLERS 读。
+     */
     private static String graphSkeleton(String content, int budget) {
         JSONObject json = parseObjectOrNull(content);
         if (json == null) {
             return null;
         }
+        boolean callees = "CALLEES".equalsIgnoreCase(json.getString("direction"));
         java.util.List<String> anchors = new java.util.ArrayList<String>();
         anchors.add("nodeKey=" + json.getString("nodeKey")
+                + (callees ? " direction=CALLEES" : "")
                 + " total=" + json.getIntValue("total")
                 + " truncated=" + json.getBooleanValue("truncated"));
         JSONArray edges = json.getJSONArray("edges");
@@ -113,7 +119,9 @@ final class ToolSkeletonExtractor {
                 if (edge == null) {
                     continue;
                 }
-                anchors.add("← " + edge.getString("from") + " kind=" + edge.getString("kind"));
+                // 被调用者方向取 to；调用者方向优先取 from（旧结果只有 from，to 即 nodeKey 本身）
+                String peer = callees ? edge.getString("to") : edge.getString("from");
+                anchors.add((callees ? "→ " : "← ") + peer + " kind=" + edge.getString("kind"));
             }
         }
         return joinAnchors(anchors, budget);

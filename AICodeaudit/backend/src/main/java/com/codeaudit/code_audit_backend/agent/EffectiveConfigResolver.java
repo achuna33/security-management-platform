@@ -34,6 +34,7 @@ import org.w3c.dom.Element;
 import org.w3c.dom.NamedNodeMap;
 import org.w3c.dom.Node;
 import org.w3c.dom.NodeList;
+import com.codeaudit.code_audit_backend.utils.archive.ArchiveZips;
 
 final class EffectiveConfigResolver {
 
@@ -270,7 +271,7 @@ final class EffectiveConfigResolver {
             walkDirectory(artifactPath, artifactPath, entries, new int[]{0});
             return entries;
         }
-        try (ZipFile zip = new ZipFile(artifactPath.toFile())) {
+        try (ZipFile zip = ArchiveZips.open(artifactPath.toFile())) {
             java.util.Enumeration<? extends ZipEntry> zipEntries = zip.entries();
             int count = 0;
             while (zipEntries.hasMoreElements() && count < MAX_ENTRIES) {

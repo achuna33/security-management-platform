@@ -65,6 +65,10 @@ public class PhpCallGraphPersistenceService {
             node.put("endLine", symbol.get("endLine"));
             node.put("sourceBoundary", symbol.get("sourceBoundary"));
             node.put("framework", index.getFramework());
+            // worker 按需解析的 vendor 符号（只进图、不产 finding）：标记透传，图查询侧据此与业务代码区分
+            if (Boolean.TRUE.equals(symbol.get("vendor"))) {
+                node.put("vendor", Boolean.TRUE);
+            }
             nodes.add(node);
         }
         // M-R2a：主边 / 备选 / 扇出溢出聚合（PhpCallGraphEdgeBuilder）
@@ -211,7 +215,7 @@ public class PhpCallGraphPersistenceService {
             row.put("signature", defaultText(text(source.get("signature")), logicalId));
             row.put("projectId", projectId);
             row.put("language", defaultText(text(source.get("language")), "php"));
-            copy(row, source, "file", "startLine", "endLine", "framework", "synthetic");
+            copy(row, source, "file", "startLine", "endLine", "framework", "synthetic", "vendor");
             result.add(row);
         }
         return result;

@@ -57,6 +57,7 @@ import java.util.Iterator;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
+import com.codeaudit.code_audit_backend.utils.archive.ArchiveJars;
 
 /**
  * 调用图解析：制品加载、策略选择、并发解析与 Neo4j 落库。
@@ -1290,10 +1291,10 @@ public class CallGraphParseService {
     @Deprecated
     private Map<String, byte[]> readJarEntries(File jarFile, List<String> blackList) throws Exception {
         Map<String, byte[]> result = new HashMap<String, byte[]>();
-        try (java.util.jar.JarFile jar = new java.util.jar.JarFile(jarFile)) {
-            java.util.Enumeration<java.util.jar.JarEntry> entries = jar.entries();
+        try (java.util.zip.ZipFile jar = ArchiveJars.open(jarFile)) {
+            java.util.Enumeration<? extends java.util.zip.ZipEntry> entries = jar.entries();
             while (entries.hasMoreElements()) {
-                java.util.jar.JarEntry entry = entries.nextElement();
+                java.util.zip.ZipEntry entry = entries.nextElement();
                 String name = entry.getName();
                 if (entry.isDirectory()) {
                     continue;

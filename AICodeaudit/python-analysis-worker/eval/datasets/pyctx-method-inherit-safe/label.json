@@ -1,0 +1,8 @@
+{
+  "sampleId": "pyctx-method-inherit-safe",
+  "countsTowardMetrics": false,
+  "category": "pyctx",
+  "vulnerable": false,
+  "expectedFinding": "继承链终点参数化查询，不产出",
+  "generatedBy": "manual@pyctx-interprocedural-2026-12"
+}

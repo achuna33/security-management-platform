@@ -202,12 +202,25 @@ final class SymbolIndexer
                 return [];
             }
             $callerClass = $this->classOfCaller($index, $from);
+            // M-defect3 static:: 晚静态绑定：运行时类不可静态确定 → 与实例多态同口径，
+            // 返回定义类+子类覆写的 may 并集（alternateCallees 扇出）。extractor 侧
+            // qualifyName 保留 'static' 字面（self/parent 绑定定义类，不走 LSB）。
+            if (strtolower($class) === 'static') {
+                if ($callerClass === null) {
+                    return [];
+                }
+                return $index->resolveLateStaticBindingTargets($callerClass, $method);
+            }
             $classFqcn = $index->resolveTypeHintToFqcn($class, $callerClass);
             $id = $this->resolveStaticClass($index, $classFqcn, $method);
             if ($id === null && $classFqcn !== $class) {
                 $id = $this->resolveStaticClass($index, $class, $method);
             }
-            return $id !== null ? [$id] : [];
+            if ($id === null) {
+                // M-defect4 __callStatic 兜底：未定义静态方法 → 最近祖先的 __callStatic
+                return $index->magicCallStaticFallback($classFqcn !== '' ? $classFqcn : $class, $method);
+            }
+            return [$id];
         }
         if ($kind === 'instance') {
             // 1) $this->method()（类内，含 trait 合并与父类）

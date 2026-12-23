@@ -10,6 +10,7 @@ import java.nio.file.Paths;
 import java.util.Arrays;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -53,6 +54,10 @@ class ScanCliTest {
         assertTrue(markdown.contains("AICodeaudit Java 扫描报告"), "Markdown 应含标题");
         assertTrue(markdown.contains("Runtime") || markdown.contains("exec"),
                 "命令注入样例应出现在报告中:\n" + markdown);
+
+        // 内置规则包的每个模式都要能被引擎加载（曾有一条规则的 source 正则被按逗号切碎，带 4 条 INVALID_RULE_PATTERN）
+        String json = new String(Files.readAllBytes(jsonReport), StandardCharsets.UTF_8);
+        assertFalse(json.contains("INVALID_RULE_PATTERN"), "内置规则包不应有无法编译的模式");
 
         // 有发现 → 退出码 1（扫描器惯例）
         assertEquals(1, exitCode);

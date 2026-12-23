@@ -54,6 +54,47 @@ class PythonPhpEntryExtractorTest {
         assertEquals("django", entries.get(0).getFramework());
         assertEquals("ANY", entries.get(0).getHttpMethod());
         assertEquals("order_detail", entries.get(0).getMethodName());
+        assertEquals("orders/<int:order_id>", entries.get(0).getRoute(), "Django 注册的路由串随条目记录");
+        // 函数视图：没有类，逻辑 ID 仍是「注册文件#函数名」
+        assertNull(entries.get(0).getClassName());
+        assertEquals("python:urls.py#order_detail", entries.get(0).getLogicalId());
+    }
+
+    @Test
+    void djangoClassBasedViewIsRecordedAsClassPlusDispatch() {
+        String src = "from app import views\n"                                  // 1
+            + "from cart import views as cart_views\n"                          // 2
+            + "urlpatterns = [\n"                                               // 3
+            + "    path('orders/<int:pk>', views.OrderView.as_view()),\n"       // 4
+            + "    re_path(r'^carts/$', cart_views.CartView.as_view()),\n"      // 5
+            + "    path('home/', views.HomeView.as_view(template_name='home.html')),\n"   // 6：as_view 带关键字参数
+            + "    path('items/', include('app.items.urls')),\n"               // 7
+            + "    path('admin/', admin.site.urls),\n"                          // 8
+            + "]\n";
+        List<EntryRecord> entries = PythonSourceEntryExtractor.extract(src, "app/urls.py");
+
+        // 类视图不再是「名为 as_view 的函数」（此前贪婪前缀吃掉 views.OrderView.，叶子名落到 as_view）：
+        // 类 + dispatch（Django View.as_view 的入口方法）
+        assertEquals(3, entries.size());
+        EntryRecord order = entries.get(0);
+        assertEquals("django", order.getFramework());
+        assertEquals("OrderView", order.getClassName());
+        assertEquals("views.OrderView", order.getClassFqn());
+        assertEquals("dispatch", order.getMethodName());
+        assertEquals("python:app/urls.py#OrderView.dispatch", order.getLogicalId());
+        assertEquals("app/urls.py", order.getFilePath());
+        assertEquals(4, order.getLine());
+        assertEquals("orders/<int:pk>", order.getRoute());
+        assertTrue(order.getProvenance().contains("django-as-view"));
+        assertTrue(order.getParamProfile().isTakesExternalId(), "路由含 <int:pk>");
+
+        EntryRecord cart = entries.get(1);
+        assertEquals("CartView", cart.getClassName());
+        assertEquals("cart_views.CartView", cart.getClassFqn());
+        assertEquals("python:app/urls.py#CartView.dispatch", cart.getLogicalId());
+
+        assertEquals("HomeView", entries.get(2).getClassName());
+        assertEquals(6, entries.get(2).getLine());
     }
 
     @Test

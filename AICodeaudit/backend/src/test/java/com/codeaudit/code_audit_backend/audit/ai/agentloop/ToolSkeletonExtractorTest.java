@@ -62,6 +62,28 @@ class ToolSkeletonExtractorTest {
     }
 
     @Test
+    void 图工具骨架_被调用者方向按to提取并保留方向标记() {
+        String content = "{\"nodeKey\":\"com.foo.Bar.handle(Ljava/lang/String;)\",\"direction\":\"CALLEES\","
+                + "\"total\":3,\"edges\":["
+                + "{\"from\":\"com.foo.Bar.handle(Ljava/lang/String;)\",\"to\":\"com.foo.Dao.save()V\",\"kind\":\"STATIC\",\"origin\":\"CALLGRAPH\",\"heuristic\":false},"
+                + "{\"from\":\"com.foo.Bar.handle(Ljava/lang/String;)\",\"to\":\"com.foo.Log.info()V\",\"kind\":\"DYNAMIC\",\"origin\":\"SIBLING\",\"heuristic\":true}"
+                + "],\"truncated\":true}";
+        String skeleton = ToolSkeletonExtractor.extract("query_callees", content,
+                ToolSkeletonExtractor.SKELETON_PER_MESSAGE_MAX_CHARS);
+        assertNotNull(skeleton);
+        assertTrue(skeleton.contains("direction=CALLEES"), "方向进骨架，压缩后模型不把下游当上游");
+        assertTrue(skeleton.contains("→ com.foo.Dao.save()V kind=STATIC"));
+        assertTrue(skeleton.contains("→ com.foo.Log.info()V kind=DYNAMIC"));
+        // 中枢节点自身不当作对端出现
+        assertFalse(skeleton.contains("← "), "被调用者方向不出现上游箭头");
+
+        // expand_frontier 带 direction=CALLEES 的结果同样按下游读
+        String viaExpand = ToolSkeletonExtractor.extract("expand_frontier", content,
+                ToolSkeletonExtractor.SKELETON_PER_MESSAGE_MAX_CHARS);
+        assertTrue(viaExpand.contains("→ com.foo.Dao.save()V"));
+    }
+
+    @Test
     void 核查骨架_结论与命中点保留() {
         String content = "{\"method\":\"com.foo.Bar.handle\",\"methodName\":\"handle\","
                 + "\"scannedFiles\":120,\"callSites\":2,\"ambiguousMentions\":1,\"zeroHit\":false,"

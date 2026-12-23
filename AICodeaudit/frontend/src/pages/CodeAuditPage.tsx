@@ -74,6 +74,11 @@ import {
   resolveNavigateTarget,
   type NavigateTarget,
 } from '../utils/javaSymbolNavigate';
+import {
+  fetchPythonDefinition,
+  formatPythonDefinitionCandidates,
+  pythonDefinitionNotice,
+} from '../utils/pythonSymbolNavigate';
 import { useThemeTokens } from '../hooks/useThemeTokens';
 import type { ThemeTokens } from '../themes';
 
@@ -318,10 +323,11 @@ function goByteOffset(content: string, utf16Offset: number): number {
   return new TextEncoder().encode(content.slice(0, utf16Offset)).length;
 }
 
-/** 「跳转到定义」目标：Java 走 javaSymbolNavigate 启发式；Go 记录字节偏移交由后端解析 */
+/** 「跳转到定义」目标：Java 走 javaSymbolNavigate 启发式；Go / Python 记录字节偏移交由后端解析 */
 type GotoTarget =
   | NavigateTarget
-  | { kind: 'go-symbol'; byteOffset: number };
+  | { kind: 'go-symbol'; byteOffset: number }
+  | { kind: 'python-symbol'; byteOffset: number };
 
 /** /api/files/go-definition 响应（Server 聚合 Worker symbol-at + Neo4j 消歧） */
 interface GoDefinitionResponse {
@@ -1653,6 +1659,51 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled, onView
     [uploadedFile, projectId, selectedFile, applyHighlightLine, openGoEntryAtLine]
   );
 
+  /** Python「跳转到定义」：Server 聚合（Worker symbol-at + 本文件声明 / Neo4j 消歧）；定不了就如实提示，不猜 */
+  const handleGoToPythonDefinition = useCallback(
+    async (byteOffset: number) => {
+      if (!uploadedFile) {
+        message.warning('请先加载项目文件');
+        return;
+      }
+      if (!projectId || !selectedFile) {
+        message.warning('缺少 projectId 或选中文件，无法解析 Python 符号');
+        return;
+      }
+      setLoading(true);
+      try {
+        const data = await fetchPythonDefinition({
+          filename: uploadedFile.filename,
+          entryName: selectedFile,
+          byteOffset,
+          projectId,
+        });
+        if (data.found && data.line) {
+          if (data.sameFile || data.entryName === selectedFile) {
+            applyHighlightLine(data.line);
+            return;
+          }
+          if (data.entryName) {
+            await openGoEntryAtLine(data.entryName, data.line);
+          }
+          return;
+        }
+        if (data.reason === 'ambiguous' && data.candidates?.length) {
+          message.warning(
+            `符号 ${data.symbol ?? ''} 存在多个定义：${formatPythonDefinitionCandidates(data.candidates)}`
+          );
+          return;
+        }
+        message.info(pythonDefinitionNotice(data));
+      } catch (err) {
+        message.warning(`跳转失败：${err instanceof Error ? err.message : '未知错误'}`);
+      } finally {
+        setLoading(false);
+      }
+    },
+    [uploadedFile, projectId, selectedFile, applyHighlightLine, openGoEntryAtLine]
+  );
+
   const handleGoToDefinition = useCallback(async () => {
     const target = gotoTargetRef.current;
     if (!target) {
@@ -1661,6 +1712,10 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled, onView
     }
     if (target.kind === 'go-symbol') {
       await handleGoToGoDefinition(target.byteOffset);
+      return;
+    }
+    if (target.kind === 'python-symbol') {
+      await handleGoToPythonDefinition(target.byteOffset);
       return;
     }
     if (target.kind === 'same-file-method') {
@@ -1679,7 +1734,7 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled, onView
     if (target.kind === 'class-method') {
       await openClassByName(target.className, target.methodName);
     }
-  }, [fileContent, applyHighlightLine, openClassByName, handleGoToGoDefinition]);
+  }, [fileContent, applyHighlightLine, openClassByName, handleGoToGoDefinition, handleGoToPythonDefinition]);
 
   const handleCodeContextMenuCapture = useCallback(
     (e: React.MouseEvent) => {
@@ -1697,6 +1752,13 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled, onView
         // Go：记录 UTF-8 字节偏移（Worker 侧 go/parser 按字节定位，中文注释不漂移）
         const byteOffset = goByteOffset(fileContent, offset);
         gotoTargetRef.current = { kind: 'go-symbol', byteOffset };
+        return;
+      }
+      if (selectedFile && isPythonSourceFile(selectedFile)) {
+        // Python：同样记录字节偏移交由后端（worker symbol-at + 本文件声明 / 图消歧）；
+        // Java 启发式按类名规则找定义，对 .py 是假成功
+        const byteOffset = goByteOffset(fileContent, offset);
+        gotoTargetRef.current = { kind: 'python-symbol', byteOffset };
         return;
       }
       const currentFqcn = selectedFile ? entryNameToJvmClassName(selectedFile) : null;

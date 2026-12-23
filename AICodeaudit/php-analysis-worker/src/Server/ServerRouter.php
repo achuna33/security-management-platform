@@ -256,8 +256,39 @@ final class ServerRouter
                 $maxCallDepth = $parsedDepth;
             }
         }
-        // T-01 条件升档：body depthEscalation（bool）
-        $depthEscalation = ($body['depthEscalation'] ?? false) === true;
+        // T-01/M-defect7 条件升档三态：未传（null）=自适应升档（首遍触帽且时间预算充裕时
+        // 单次升档）；true/'true'/'1'/'on' = 强制升档（触帽即升档，可多跳）；
+        // false/'false'/'0'/'off' = 显式关闭（永不升档，语义不变）；未知值按未传处理
+        $depthEscalation = null;
+        if (array_key_exists('depthEscalation', $body)) {
+            $flag = $body['depthEscalation'];
+            $depthEscalation = is_bool($flag)
+                ? $flag
+                : (in_array($flag, [1, '1', 'true', 'on'], true)
+                    ? true
+                    : (in_array($flag, [0, '0', 'false', 'off', ''], true) ? false : null));
+        }
+        // M-defect7 自适应升档时间预算（秒）：缺省 worker 内部默认 300
+        $timeoutBudgetSeconds = null;
+        if (isset($body['timeoutBudgetSeconds']) && is_numeric($body['timeoutBudgetSeconds'])
+            && (int) $body['timeoutBudgetSeconds'] > 0) {
+            $timeoutBudgetSeconds = (int) $body['timeoutBudgetSeconds'];
+        }
+        // M-defect6 vendor 按需符号解析开关：默认开启；analyzerOptions.vendorSymbols
+        // （或顶层 vendorSymbols）= false 显式关闭
+        $vendorSymbols = null;
+        if (isset($body['analyzerOptions']['vendorSymbols'])) {
+            $vendorFlag = $body['analyzerOptions']['vendorSymbols'];
+        } elseif (isset($body['vendorSymbols'])) {
+            $vendorFlag = $body['vendorSymbols'];
+        } else {
+            $vendorFlag = null;
+        }
+        if ($vendorFlag !== null) {
+            $vendorSymbols = is_bool($vendorFlag)
+                ? $vendorFlag
+                : !in_array($vendorFlag, [0, '0', 'false', 'off', ''], true);
+        }
         // M-P3③ 分片协商：analyzerOptions.factsSharding.enabled=true（大项目 facts 按文件组分片）
         $shardingEnabled = (bool) ($body['analyzerOptions']['factsSharding']['enabled'] ?? false);
         $shardFiles = (int) ($body['analyzerOptions']['factsSharding']['targetShardFiles'] ?? 100);
@@ -288,7 +319,9 @@ final class ServerRouter
             'changedFiles' => $changedFiles,
             'candidateSinkMethods' => $candidateSinkMethods,
             'maxCallDepth' => $maxCallDepth,
-            'depthEscalation' => $depthEscalation,
+            'depthEscalation' => $depthEscalation, // 三态：null=自适应 / true / false
+            'timeoutBudgetSeconds' => $timeoutBudgetSeconds,
+            'vendorSymbols' => $vendorSymbols,
             'rulePack' => $rulePack,
             'shardingEnabled' => $shardingEnabled,
             'targetShardFiles' => $shardFiles,

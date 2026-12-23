@@ -30,6 +30,8 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipException;
 import java.util.zip.ZipInputStream;
 
+import static com.codeaudit.javaanalysisworker.common.ZipEntryCharsets.ZIP_ENTRY_NAMES;
+
 @Component
 public class ArtifactTextExtractor {
 
@@ -319,7 +321,7 @@ public class ArtifactTextExtractor {
                             ScanContext context,
                             CancellationSignal cancellationSignal) throws IOException {
         int entries = 0;
-        try (ZipInputStream zip = new ZipInputStream(input, StandardCharsets.UTF_8)) {
+        try (ZipInputStream zip = new ZipInputStream(input, ZIP_ENTRY_NAMES)) {
             ZipEntry entry;
             while ((entry = zip.getNextEntry()) != null) {
                 ensureNotCancelled(cancellationSignal);

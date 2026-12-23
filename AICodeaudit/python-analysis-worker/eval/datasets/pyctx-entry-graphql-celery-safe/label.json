@@ -1,0 +1,8 @@
+{
+  "sampleId": "pyctx-entry-graphql-celery-safe",
+  "countsTowardMetrics": false,
+  "category": "pyctx",
+  "vulnerable": false,
+  "expectedFinding": "graphene 参数化 / celery shlex.quote 净化，不产出",
+  "generatedBy": "manual@pyctx-interprocedural-2026-12"
+}

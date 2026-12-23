@@ -52,9 +52,34 @@ final class CliApplication
                 }
             }
 
-            // T-01 条件升档：--depth-escalation（无值 flag）
-            $depthEscalation = isset($options['depth-escalation'])
-                && !in_array($options['depth-escalation'], ['false', '0', ''], true);
+            // T-01/M-defect7 条件升档三态：无 flag = 自适应（首遍触帽且时间预算充裕时
+            // 单次升档）；--depth-escalation = 强制开启（触帽即升档）；
+            // --depth-escalation false|0 = 显式关闭（永不升档，语义与旧版默认一致）
+            $depthEscalation = null;
+            if (isset($options['depth-escalation'])) {
+                $depthEscalation = in_array($options['depth-escalation'], ['false', '0', ''], true)
+                    ? false : true;
+            }
+
+            // M-defect7 自适应升档时间预算（秒）：缺省 300（对齐 Java 侧 timeout 配置）
+            $timeoutBudgetSeconds = null;
+            if (isset($options['timeout-budget-seconds']) && is_numeric($options['timeout-budget-seconds'])) {
+                $parsedBudget = (int) $options['timeout-budget-seconds'];
+                if ($parsedBudget > 0) {
+                    $timeoutBudgetSeconds = $parsedBudget;
+                }
+            }
+
+            // M-defect6 vendor 按需符号解析开关：默认开启；--vendor-symbols=0|false 关闭；
+            // 环境变量 PHP_WORKER_VENDOR_SYMBOLS=0 作为运维侧总闸
+            $vendorSymbols = null;
+            if (isset($options['vendor-symbols'])) {
+                $vendorSymbols = in_array($options['vendor-symbols'], ['false', '0', ''], true) ? false : true;
+            }
+            if (in_array(strtolower(trim((string) getenv('PHP_WORKER_VENDOR_SYMBOLS'))),
+                ['0', 'false', 'off', 'no'], true)) {
+                $vendorSymbols = false;
+            }
 
             // 三期 M-Q0：--rule-pack <file>（JSON 文件；校验失败 fail-closed）
             $rulePack = null;
@@ -75,7 +100,9 @@ final class CliApplication
                 $rulePack,
                 $candidateSinkMethods,
                 $maxCallDepth,
-                $depthEscalation
+                $depthEscalation,
+                $timeoutBudgetSeconds,
+                $vendorSymbols
             );
 
             $json = json_encode($facts, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT);
@@ -122,7 +149,7 @@ final class CliApplication
 
     private function usage(): string
     {
-        return "Usage: php bin/php-analyze --project <dir|zip|phar> --output <facts.json> [--framework auto|laravel|thinkphp|symfony|yii|none] [--changed rel/path1.php,rel/path2.php] [--candidate-sinks logicalId1,logicalId2] [--max-call-depth N] [--depth-escalation] [--rule-pack pack.json]\n";
+        return "Usage: php bin/php-analyze --project <dir|zip|phar> --output <facts.json> [--framework auto|laravel|thinkphp|symfony|yii|none] [--changed rel/path1.php,rel/path2.php] [--candidate-sinks logicalId1,logicalId2] [--max-call-depth N] [--depth-escalation[=true|false]] [--timeout-budget-seconds N] [--vendor-symbols[=true|false]] [--rule-pack pack.json]\n";
     }
 
     /** CLI 门闸：目录，或 .zip/.phar 文件（解压只发生在 AnalysisPipeline/ZipArtifactExtractor）。 */

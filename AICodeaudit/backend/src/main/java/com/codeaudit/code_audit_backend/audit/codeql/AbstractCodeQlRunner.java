@@ -19,6 +19,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
+import com.codeaudit.code_audit_backend.utils.archive.ArchiveZips;
 
 @Slf4j
 public abstract class AbstractCodeQlRunner implements CodeQlRunner {
@@ -190,6 +191,6 @@ public abstract class AbstractCodeQlRunner implements CodeQlRunner {
             throw new IllegalArgumentException(
                     "Unsupported archive format for CodeQL scan: " + handle.getEffectiveFormat());
         }
-        return new ZipFile(handle.getEffectivePath().toFile());
+        return ArchiveZips.open(handle.getEffectivePath().toFile());
     }
 }

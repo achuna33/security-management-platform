@@ -136,6 +136,9 @@ type function struct {
 	paramTypes      map[string]string
 	localVarTypes   map[string]string
 	resultParams    []string
+	// variadic 形参表是否变参（`args ...string`）：超出形参个数的实参按
+	// 最后一个形参绑定传播，不再直接跳过。
+	variadic        bool
 	synthetic       bool
 	syntheticReason string
 }
@@ -193,8 +196,34 @@ type analysisState struct {
 	sinkCatalog   *sinkCatalog
 	sanitizers    *sanitizerCatalog
 	packageVars   map[string]bool
-	partial       bool
-	unresolved    int
+	// packageVarTypes 包级变量声明类型（packagePath -> varName -> 类型名），
+	// 供 variableTypeName 解析 `var db *sql.DB` 的接收者静态类型（sink 身份可证）。
+	packageVarTypes map[string]map[string]string
+	// globalVarTaint 包级变量污点池（上下文不敏感）：任一函数把包级变量写脏后，
+	// 其余函数读取同名包级变量即可获得污点（只增不杀的保守合并）。
+	globalVarTaint map[string]map[string]sourceOrigin
+	// closureHosts 闭包合成函数 id → 直接外层函数（nil = 包级变量持有的闭包）。
+	closureHosts map[string]*function
+	// closureCaptures 闭包合成函数 id → 捕获的自由标识符集合（外层链上可见的变量名）。
+	closureCaptures map[string]map[string]bool
+	// captureTaint 闭包捕获污点不动点状态：closureID -> 捕获变量名 -> origins。
+	captureTaint map[string]map[string]map[string]sourceOrigin
+	// localDeclsCache 函数局部声明名缓存（污点不动点逐轮复用，避免重复扫描）。
+	localDeclsCache map[string]map[string]bool
+	// entryParamSources 入口形参源（fnID -> paramIndex -> origin）：gRPC servicer
+	// request 形参、GraphQL resolver 输入形参等"形参即污点源"的非 Web 入口。
+	entryParamSources map[string]map[int]sourceOrigin
+	// registeredHandlerTypes 经 RegisterXxxServer/Handler 注册的接收者类型简单名。
+	registeredHandlerTypes map[string]bool
+	// parsedFiles 解析后的文件集（gRPC 注册扫描等后置阶段复用）。
+	parsedFiles []*parsedFile
+	// routes 路由注册 facts（8a，落在 callGraph["routes"]）。
+	routes []routeFact
+	// entryFunctions 被注册为入口的 handler 函数 id 集（路由注册等），
+	// classifySource 的 Web 上下文兜底据此放行框架入口。
+	entryFunctions map[string]bool
+	partial        bool
+	unresolved     int
 	// varTypeInFlight 正在经 typeOfAssignedCall 推断类型的变量（key=caller.id+"#"+name）。
 	// `x := x.M(...)` 自引用与 a/b 互引赋值会让
 	// typeOfAssignedCall→resolveCall→resolveMethodCall→typeOfAssignedCall 成环，
@@ -209,13 +238,35 @@ type closureRange struct {
 }
 
 // ownedByOtherClosure 位置属于另一函数拥有的闭包体（当前函数应跳过）。
+// 嵌套闭包下按"最内层包含区间"归属：内层闭包体的位置同时落在外层区间内，
+// 必须归最内层闭包所有，否则内层闭包分析自身函数体时会被外层区间误跳过。
 func (s *analysisState) ownedByOtherClosure(owner *function, pos token.Pos) bool {
-	for _, current := range s.closureRanges {
-		if pos >= current.start && pos < current.end && current.fn != owner {
-			return true
+	var innermost *closureRange
+	for index := range s.closureRanges {
+		current := &s.closureRanges[index]
+		if pos >= current.start && pos < current.end &&
+			(innermost == nil || current.start >= innermost.start) {
+			innermost = current
 		}
 	}
-	return false
+	return innermost != nil && innermost.fn != owner
+}
+
+// localDeclarations 函数局部声明名（参数/结果/:=/var），带缓存供污点不动点
+// 逐轮复用；用于包级变量遮蔽判定（raceLocalDeclarations 同源口径）。
+func (s *analysisState) localDeclarations(function *function) map[string]bool {
+	if function == nil || function.id == "" {
+		return map[string]bool{}
+	}
+	if cached, ok := s.localDeclsCache[function.id]; ok {
+		return cached
+	}
+	decls := map[string]bool{}
+	if function.decl != nil {
+		decls = raceLocalDeclarations(function)
+	}
+	s.localDeclsCache[function.id] = decls
+	return decls
 }
 
 type unknownCall struct {
@@ -284,11 +335,18 @@ func (a *astAnalyzer) Analyze(ctx context.Context, request model.AnalysisRequest
 		warnings:         warnings,
 		rules:            rules,
 		options:          options,
-		sinkCatalog:      sinks,
-		sanitizers:       sanitizers,
-		packageVars:      make(map[string]bool),
-		varTypeInFlight:  make(map[string]bool),
-		modulePaths:      findModulePaths(files),
+		sinkCatalog:       sinks,
+		sanitizers:        sanitizers,
+		packageVars:       make(map[string]bool),
+		packageVarTypes:   make(map[string]map[string]string),
+		globalVarTaint:    make(map[string]map[string]sourceOrigin),
+		closureHosts:      make(map[string]*function),
+		closureCaptures:   make(map[string]map[string]bool),
+		localDeclsCache:   make(map[string]map[string]bool),
+		entryFunctions:    make(map[string]bool),
+		entryParamSources: make(map[string]map[int]sourceOrigin),
+		varTypeInFlight:   make(map[string]bool),
+		modulePaths:       findModulePaths(files),
 	}
 	if len(files) == 0 {
 		return nil, errors.New("no Go source files found in artifact")
@@ -307,6 +365,7 @@ func (a *astAnalyzer) Analyze(ctx context.Context, request model.AnalysisRequest
 	if err := state.handleContext(ctx); err != nil {
 		return nil, err
 	}
+	state.parsedFiles = parsedFiles
 	state.indexTypeDecls(parsedFiles)
 	state.indexFunctions(parsedFiles)
 	state.indexClosures(parsedFiles)
@@ -315,6 +374,8 @@ func (a *astAnalyzer) Analyze(ctx context.Context, request model.AnalysisRequest
 	if err := state.handleContext(ctx); err != nil {
 		return nil, err
 	}
+	state.indexEntryParamSources(ctx, parsedFiles)
+	state.routes = state.extractRouteFacts(ctx)
 	findings := state.taintFindings(ctx)
 	if err := state.handleContext(ctx); err != nil {
 		return nil, err
@@ -332,6 +393,20 @@ func (a *astAnalyzer) Analyze(ctx context.Context, request model.AnalysisRequest
 		"nodes": state.graphNodes(),
 		"edges": state.graphEdges(),
 	}
+	// 路由注册 facts（8a 新增键；worker-v2 schema 对 callGraph 允许附加属性）：
+	// [{method, path, handlerLogicalId, framework, file, line}]。
+	graphRoutes := make([]map[string]any, 0, len(state.routes))
+	for _, route := range state.routes {
+		graphRoutes = append(graphRoutes, map[string]any{
+			"method":           route.Method,
+			"path":             route.Path,
+			"handlerLogicalId": route.HandlerLogicalID,
+			"framework":        route.Framework,
+			"file":             route.File,
+			"line":             route.Line,
+		})
+	}
+	graph["routes"] = graphRoutes
 	completeness := "COMPLETE"
 	if state.partial || len(state.warnings) > 0 {
 		completeness = "PARTIAL"
@@ -568,7 +643,7 @@ func versionSegment(segment string) bool {
 
 func ignoredDirectory(name string) bool {
 	switch name {
-	case ".git", ".idea", ".vscode", "vendor", "node_modules", "testdata":
+	case ".git", ".idea", ".vscode", "node_modules", "testdata":
 		return true
 	default:
 		return false
@@ -707,12 +782,25 @@ func (s *analysisState) indexFunctions(files []*parsedFile) {
 		packagePath := s.packagePath(parsed.path)
 		modulePath, _ := s.moduleForFile(parsed.path)
 		for _, decl := range parsed.ast.Decls {
-			// 收集包级变量名（含无初始化的 var 声明），供 go-race-condition 检测 read-modify-write。
+			// 收集包级变量名（含无初始化的 var 声明），供 go-race-condition 检测
+			// read-modify-write；显式类型的声明同时登记类型，供接收者静态类型解析。
 			if generic, ok := decl.(*ast.GenDecl); ok && generic.Tok == token.VAR {
 				for _, spec := range generic.Specs {
 					if valueSpec, specOK := spec.(*ast.ValueSpec); specOK {
+						typeName := ""
+						if valueSpec.Type != nil {
+							typeName = formatNode(s.fset, valueSpec.Type)
+						} else if len(valueSpec.Values) == 1 {
+							typeName = inferredTypeOfValue(nil, valueSpec.Values[0])
+						}
 						for _, name := range valueSpec.Names {
 							s.packageVars[name.Name] = true
+							if typeName != "" {
+								if s.packageVarTypes[packagePath] == nil {
+									s.packageVarTypes[packagePath] = make(map[string]string)
+								}
+								s.packageVarTypes[packagePath][name.Name] = typeName
+							}
 						}
 					}
 				}
@@ -740,6 +828,7 @@ func (s *analysisState) indexFunctions(files []*parsedFile) {
 				paramIndexes: make(map[string]int),
 			}
 			fn.params = parameterNames(funcDecl.Type.Params)
+			fn.variadic = variadicParams(funcDecl.Type.Params)
 			for index, name := range fn.params {
 				fn.paramIndexes[name] = index
 			}
@@ -840,6 +929,11 @@ func (s *analysisState) indexCalls(ctx context.Context) {
 			if node == nil || contextError(ctx) != nil {
 				return false
 			}
+			// 闭包体内的调用归闭包合成函数（宿主上下文的绑定/状态不适用）；
+			// 不跳过会产生 host→callee 与 closure→callee 双边，调用边重复归属。
+			if s.ownedByOtherClosure(caller, node.Pos()) {
+				return false
+			}
 			call, ok := node.(*ast.CallExpr)
 			if !ok {
 				return true
@@ -915,6 +1009,13 @@ func (s *analysisState) resolveCall(caller *function, call *ast.CallExpr) ([]*fu
 			return nil, "unresolved", "LOW"
 		}
 		return s.resolveMethodCall(caller, receiver.Name, fun.Sel.Name)
+	case *ast.FuncLit:
+		// 立即调用的闭包字面量 `func(s string){...}(tainted)`：被调目标即
+		// 该闭包合成函数，形参按实参位传播（否则实参污点整体丢失）。
+		if closure := s.closuresByNode[fun]; closure != nil {
+			return []*function{closure}, "function_value", "MEDIUM"
+		}
+		return nil, "unresolved", "LOW"
 	}
 	return nil, "unresolved", "LOW"
 }
@@ -1057,6 +1158,13 @@ func (s *analysisState) resolveMethodByType(caller *function, typeName, methodNa
 		}
 	}
 	if len(matched) == 0 {
+		// 直属方法未命中：沿嵌入链找提升方法（`s.Embedded.M()` 经嵌入以 `s.M()` 调用）。
+		if promoted := s.promotedMethodCandidates(caller, base, methodName); len(promoted) > 0 {
+			if len(promoted) == 1 {
+				return promoted, "method", "HIGH"
+			}
+			return promoted, "method_ambiguous", "LOW"
+		}
 		return nil, "unresolved", "LOW"
 	}
 	if len(matched) == 1 {
@@ -1091,11 +1199,14 @@ func mightBeLocalCall(call *ast.CallExpr) bool {
 // taintFindings 跨函数污点不动点（GO-004/007）：
 //   - paramTaint[callee][index] 为 origin 集合（多来源并存，按键去重）；
 //   - returnSummaries[fn][index] 为返回值摘要（GO-004），同轮即可被后续函数消费；
+//   - captureTaint[closure][name] 为闭包捕获污点（宿主变量 → 闭包体）；
+//   - globalVarTaint[name] 为包级变量污点池（上下文不敏感，只增不杀）；
 //   - 迭代至集合不再增长（固定点），finding 每轮以最新状态整体重建。
 func (s *analysisState) taintFindings(ctx context.Context) []model.UnifiedFinding {
 	paramTaint := make(map[string]map[int]map[string]sourceOrigin)
 	returnSummaries := make(map[string]map[int]map[string]sourceOrigin)
 	s.returnSummaries = returnSummaries
+	s.captureTaint = make(map[string]map[string]map[string]sourceOrigin)
 	seenFindings := make(map[string]model.UnifiedFinding)
 	changed := true
 	for iteration := 0; iteration < len(s.functions)+1 && changed; iteration++ {
@@ -1104,11 +1215,11 @@ func (s *analysisState) taintFindings(ctx context.Context) []model.UnifiedFindin
 			if err := contextError(ctx); err != nil {
 				return mapFindings(seenFindings)
 			}
-			findings, propagation, returns := s.analyzeFunction(function, paramTaint[function.id])
-			for _, finding := range findings {
+			analysis := s.analyzeFunction(function, paramTaint[function.id])
+			for _, finding := range analysis.findings {
 				seenFindings[finding.FindingKey] = finding
 			}
-			for calleeID, indexes := range propagation {
+			for calleeID, indexes := range analysis.propagation {
 				if paramTaint[calleeID] == nil {
 					paramTaint[calleeID] = make(map[int]map[string]sourceOrigin)
 				}
@@ -1124,10 +1235,37 @@ func (s *analysisState) taintFindings(ctx context.Context) []model.UnifiedFindin
 					}
 				}
 			}
-			if !originIndexSetsEqual(returnSummaries[function.id], returns) {
+			for closureID, captured := range analysis.captureSeeds {
+				if s.captureTaint[closureID] == nil {
+					s.captureTaint[closureID] = make(map[string]map[string]sourceOrigin)
+				}
+				for name, origins := range captured {
+					if s.captureTaint[closureID][name] == nil {
+						s.captureTaint[closureID][name] = newOriginSet()
+					}
+					for key, origin := range origins {
+						if _, exists := s.captureTaint[closureID][name][key]; !exists {
+							s.captureTaint[closureID][name][key] = origin
+							changed = true
+						}
+					}
+				}
+			}
+			for name, origins := range analysis.globalWrites {
+				if s.globalVarTaint[name] == nil {
+					s.globalVarTaint[name] = newOriginSet()
+				}
+				for key, origin := range origins {
+					if _, exists := s.globalVarTaint[name][key]; !exists {
+						s.globalVarTaint[name][key] = origin
+						changed = true
+					}
+				}
+			}
+			if !originIndexSetsEqual(returnSummaries[function.id], analysis.returns) {
 				changed = true
 			}
-			returnSummaries[function.id] = returns
+			returnSummaries[function.id] = analysis.returns
 		}
 	}
 	return mapFindings(seenFindings)
@@ -1151,12 +1289,23 @@ func originIndexSetsEqual(left, right map[int]map[string]sourceOrigin) bool {
 	return true
 }
 
+// functionAnalysis 单函数分析产物（污点不动点的本轮输出）。
+type functionAnalysis struct {
+	findings    []model.UnifiedFinding
+	propagation map[string]map[int]map[string]sourceOrigin
+	returns     map[int]map[string]sourceOrigin
+	// captureSeeds 闭包捕获种子：closureID -> 捕获变量名 -> origins
+	//（宿主分析终态中外层闭包可见的污点，下一轮喂给闭包合成函数）。
+	captureSeeds map[string]map[string]map[string]sourceOrigin
+	// globalWrites 分析终态中包级变量的污点（含子路径提升到基础名）。
+	globalWrites map[string]map[string]sourceOrigin
+}
+
 // analyzeFunction 函数内污点分析（GO-005/006）：
 // access-path 状态 + 分支 copy/join + 循环弱并入 + 返回值摘要。
-func (s *analysisState) analyzeFunction(
-	function *function,
-	paramOrigins map[int]map[string]sourceOrigin,
-) ([]model.UnifiedFinding, map[string]map[int]map[string]sourceOrigin, map[int]map[string]sourceOrigin) {
+// 种子来源（按序叠加）：跨函数实参污点 → 入口形参源（gRPC/GraphQL 等）→
+// 包级变量污点池 → 闭包捕获污点。
+func (s *analysisState) analyzeFunction(function *function, paramOrigins map[int]map[string]sourceOrigin) functionAnalysis {
 	taints := make(taintState)
 	for index, origins := range paramOrigins {
 		if index >= 0 && index < len(function.params) {
@@ -1165,11 +1314,99 @@ func (s *analysisState) analyzeFunction(
 			}
 		}
 	}
+	// 入口形参即污点源（gRPC servicer request / GraphQL resolver 输入）。
+	for index, origin := range s.entryParamSources[function.id] {
+		if index >= 0 && index < len(function.params) {
+			taints.add(function.params[index], origin)
+		}
+	}
+	localDecls := s.localDeclarations(function)
+	// 包级变量污点池（保守、上下文不敏感）：函数内被局部同名声明遮蔽的包级
+	// 变量不播种，避免把遮蔽写入误并进全局池。播种 origin 一律按 may-taint
+	//（possible）呈现——上下文不敏感的"有写即可能脏"，封顶 CANDIDATE。
+	for name, origins := range s.globalVarTaint {
+		if localDecls[name] {
+			continue
+		}
+		for _, origin := range origins {
+			origin.possible = true
+			taints.add(name, origin)
+		}
+	}
+	// 闭包捕获污点：闭包合成函数从宿主链的捕获变量获得污点（宿主上一轮终态）。
+	if function.synthetic {
+		for name, origins := range s.captureTaint[function.id] {
+			for _, origin := range origins {
+				taints.add(name, origin)
+			}
+		}
+	}
 	var findings []model.UnifiedFinding
-	propagation := make(map[string]map[int]map[string]sourceOrigin)
-	returns := make(map[int]map[string]sourceOrigin)
-	s.walkStatement(function, function.decl.Body, taints, &findings, propagation, returns)
-	return findings, propagation, returns
+	analysis := functionAnalysis{
+		propagation:  make(map[string]map[int]map[string]sourceOrigin),
+		returns:      make(map[int]map[string]sourceOrigin),
+		captureSeeds: make(map[string]map[string]map[string]sourceOrigin),
+		globalWrites: make(map[string]map[string]sourceOrigin),
+	}
+	s.walkStatement(function, function.decl.Body, taints, &findings, analysis.propagation, analysis.returns)
+	analysis.findings = findings
+	// 闭包捕获种子：直接外层为本函数的闭包，按捕获名读取宿主终态污点。
+	for closureID, captured := range s.closureCaptures {
+		host := s.closureHosts[closureID]
+		if host == nil || host.id != function.id {
+			continue
+		}
+		for name := range captured {
+			origins := taints.read(name)
+			if len(origins) == 0 {
+				continue
+			}
+			if analysis.captureSeeds[closureID] == nil {
+				analysis.captureSeeds[closureID] = make(map[string]map[string]sourceOrigin)
+			}
+			analysis.captureSeeds[closureID][name] = s.withCaptureEvidence(function, name, origins)
+		}
+	}
+	// 包级变量污点终态：基础名（含子路径污染提升）写回全局池（空白标识符不是变量）。
+	for path, origins := range taints {
+		base, _ := splitAccessBase(path)
+		if base == "_" || !s.packageVars[base] || localDecls[base] {
+			continue
+		}
+		if analysis.globalWrites[base] == nil {
+			analysis.globalWrites[base] = newOriginSet()
+		}
+		mergeOriginSet(analysis.globalWrites[base], origins)
+	}
+	return analysis
+}
+
+// withCaptureEvidence 捕获传播标注：depth+1（与实参传播同级计数，maxCallDepth
+// 同样约束捕获链），追加 PROPAGATION_CAPTURE 证据步。
+func (s *analysisState) withCaptureEvidence(
+	host *function,
+	name string,
+	origins map[string]sourceOrigin,
+) map[string]sourceOrigin {
+	annotated := newOriginSet()
+	for key, origin := range origins {
+		if origin.depth >= s.options.maxCallDepth {
+			// 深度帽：不再向更深层闭包展开（防嵌套闭包链无限增长）。
+			continue
+		}
+		next := origin
+		next.depth = origin.depth + 1
+		next.evidence = appendEvidence(next.evidence, model.EvidenceStep{
+			Kind: "PROPAGATION_CAPTURE", Role: "PROPAGATION",
+			File: host.file, Line: host.startLine, MethodName: host.name,
+			MethodSignature: host.signature, LogicalID: host.id,
+			Variable:   name,
+			TaintState: "TAINTED",
+			Description: "污点随闭包捕获变量传播: " + name + "。",
+		})
+		annotated[key] = next
+	}
+	return annotated
 }
 
 // walkStatement 语句级污点转移。分支/循环语义：
@@ -1373,6 +1610,13 @@ func (s *analysisState) applyAssignments(
 		if path == "" {
 			continue
 		}
+		// comma-ok 断言的 ok 位（第 2 个左值）是类型判定布尔，不承载数据污点。
+		if index > 0 && len(node.Lhs) > 1 {
+			if _, isAssert := right.(*ast.TypeAssertExpr); isAssert {
+				taints.kill(path)
+				continue
+			}
+		}
 		origins := s.expressionOriginSet(function, right, taints)
 		if call, ok := right.(*ast.CallExpr); ok && len(origins) > 0 {
 			// 仅当污点确实来自被调函数返回值摘要时记 PROPAGATION_RETURN；
@@ -1562,9 +1806,11 @@ func (s *analysisState) inspectCallEffects(
 		// 调研 §10-2：binding 调用（c.ShouldBindJSON(&payload) 族）是 Web 输入源，但污点
 		// 此前只随调用返回值（err）走——框架实际把请求体写进指针实参指向的结构体，
 		// payload.Name 流到 sink 的链路整体漏判。这里把源 origin 写入 &x 实参的目标变量。
+		// WebSocket ReadJSON(&data) 同语义：消息体写进指针指向的对象。
 		if origins, ok := s.sourceOriginsForCall(function, call); ok {
 			compactCall := strings.ToLower(strings.ReplaceAll(formatNode(s.fset, call), " ", ""))
-			if strings.Contains(compactCall, ".bind(") || strings.Contains(compactCall, ".shouldbind") {
+			if strings.Contains(compactCall, ".bind(") || strings.Contains(compactCall, ".shouldbind") ||
+				strings.Contains(compactCall, ".readjson(") {
 				for _, arg := range call.Args {
 					if unary, isAddr := arg.(*ast.UnaryExpr); isAddr && unary.Op == token.AND {
 						if path := accessPath(unary.X); path != "" {
@@ -1574,26 +1820,35 @@ func (s *analysisState) inspectCallEffects(
 				}
 			}
 		}
-		if len(candidates) > 0 {
-			for _, local := range candidates {
-				if local.callee.id == function.id {
-					continue
-				}
-				for index, arg := range call.Args {
-					origins := s.expressionOriginSet(function, arg, taints)
-					if len(origins) == 0 || index >= len(local.callee.params) {
+			if len(candidates) > 0 {
+				for _, local := range candidates {
+					if local.callee.id == function.id {
 						continue
 					}
-					propagated := make(map[string]sourceOrigin, len(origins))
-					truncated := false
-					for _, key := range sortedOriginKeys(origins) {
-						origin := origins[key]
-						if origin.depth >= s.options.maxCallDepth {
-							truncated = true
+					for index, arg := range call.Args {
+						origins := s.expressionOriginSet(function, arg, taints)
+						if len(origins) == 0 {
 							continue
 						}
-						propagated[key] = origin.withPropagation(local, index)
-					}
+						// 变参形参：第 2+ 个实参不再丢弃，全部绑定到最后一个形参
+						//（`func f(args ...string)` 逐个承载污点）。
+						bindingIndex := index
+						if bindingIndex >= len(local.callee.params) {
+							if !local.callee.variadic {
+								continue
+							}
+							bindingIndex = len(local.callee.params) - 1
+						}
+						propagated := make(map[string]sourceOrigin, len(origins))
+						truncated := false
+						for _, key := range sortedOriginKeys(origins) {
+							origin := origins[key]
+							if origin.depth >= s.options.maxCallDepth {
+								truncated = true
+								continue
+							}
+							propagated[key] = origin.withPropagation(local, bindingIndex)
+						}
 					if truncated {
 						s.markPartial("GO_MAX_CALL_DEPTH_REACHED",
 							fmt.Sprintf("taint propagation stopped at maxCallDepth=%d", s.options.maxCallDepth),
@@ -1608,10 +1863,10 @@ func (s *analysisState) inspectCallEffects(
 					if propagation[local.callee.id] == nil {
 						propagation[local.callee.id] = make(map[int]map[string]sourceOrigin)
 					}
-					if propagation[local.callee.id][index] == nil {
-						propagation[local.callee.id][index] = newOriginSet()
+					if propagation[local.callee.id][bindingIndex] == nil {
+						propagation[local.callee.id][bindingIndex] = newOriginSet()
 					}
-					mergeOriginSet(propagation[local.callee.id][index], propagated)
+					mergeOriginSet(propagation[local.callee.id][bindingIndex], propagated)
 				}
 			}
 		} else if mightBeLocalCall(call) && !sinkMatched {
@@ -1770,6 +2025,11 @@ func (s *analysisState) expressionOrigins(
 		return s.expressionOrigins(function, node.X, taints)
 	case *ast.SliceExpr:
 		return s.expressionOrigins(function, node.X, taints)
+	case *ast.TypeAssertExpr:
+		// 类型断言结果继承被断言表达式的污点（`v, ok := x.(T)` 后 v 被当成
+		// 干净值会整体断链——websocket/ctx.Value 后接断言是常见读取形态）；
+		// comma-ok 的 ok 位是布尔判定，不承载数据污点（applyAssignments 已排除）。
+		return s.expressionOrigins(function, node.X, taints)
 	case *ast.CompositeLit:
 		// 复合字面量：任一元素污点 → 整体弱污点（possible）。
 		var collected map[string]sourceOrigin
@@ -1905,6 +2165,12 @@ func (s *analysisState) isSourceCall(function *function, call *ast.CallExpr) (st
 	if bodyReadSourceCall(compact) {
 		return "", true
 	}
+	// ctx.Value(key) 的类型证据形态（`ctx.Value(k)`，接收者为 context.Context）：
+	// RPC/service 层经 context 传值的取数面；`.context().value(` 文本形态已由
+	// 指示器覆盖，这里补非请求派生命名（`ctx`/`c` 等）的形态。
+	if s.contextValueCall(function, call) {
+		return "", true
+	}
 	// go-information-leak 规则作用域的敏感数据源（非"不可信输入"，而是
 	// "不应离开服务端的内部细节"）：完整堆栈、含内部错误详情的格式化串。
 	if strings.Contains(compact, "debug.stack(") {
@@ -1920,6 +2186,20 @@ func (s *analysisState) isSourceCall(function *function, call *ast.CallExpr) (st
 		}
 	}
 	return "", false
+}
+
+// contextValueCall `ctx.Value(key)`：接收者静态类型为 context.Context 的取值调用
+//（key 形态自选，不做键名白名单——保守视为请求侧数据源）。
+func (s *analysisState) contextValueCall(function *function, call *ast.CallExpr) bool {
+	selector, ok := unwrapCallFun(call).(*ast.SelectorExpr)
+	if !ok || selector.Sel.Name != "Value" {
+		return false
+	}
+	ident, ok := selector.X.(*ast.Ident)
+	if !ok || s.isPackageName(function, ident.Name) {
+		return false
+	}
+	return strings.Contains(s.variableTypeName(function, ident.Name), "context.Context")
 }
 
 // sensitiveErrorFormatCall 识别"把内部错误详情拼进字符串"的形态：
@@ -2946,6 +3226,12 @@ var webSourceIndicators = []string{
 	".postform(", ".getheader(", ".bind(", ".shouldbind", ".bindjson(",
 	".queryparam(", ".queryparams(", ".getstring(", ".getstrings(",
 	".input().query(", ".input().get(",
+	// WebSocket 消息读取（gorilla ReadMessage/ReadJSON 族）：升级后的连接消息
+	// 是攻击者可控输入面，与 HTTP 参数同档。
+	".readmessage(", ".readjson(",
+	// 请求上下文取值（r.Context().Value(key)）：中间件经 context 注入的请求侧
+	// 数据（token/user 等）回流读取，归属 Web 输入面。
+	".context().value(",
 }
 
 var fileUploadSourceIndicators = []string{
@@ -3049,14 +3335,15 @@ func (s *analysisState) classifySource(function *function, call *ast.CallExpr) s
 		if strings.Contains(compact, indicator) {
 			// TODO-204/G3 receiver 证据约束：指示器命中但函数无 Web 上下文形参（.query( 撞
 			// ORM 查询包装/自定义 Form 结构体）→ 降 UNKNOWN(20) 不删源——召回由 isSourceCall
-			// 无条件保，档位由签名证据保（与 hasWebHandlerSignature 兜底同源判定）
-			if hasWebHandlerSignature(function) {
+			// 无条件保，档位由签名证据保（与 hasWebHandlerSignature 兜底同源判定）；
+			// 路由注册入口（8a）即使签名缺 http.Request 形参也按 Web 入口档。
+			if hasWebHandlerSignature(function) || s.entryFunctions[function.id] {
 				return sourceKindWebRequest
 			}
 			return sourceKindUnknown
 		}
 	}
-	if hasWebHandlerSignature(function) {
+	if hasWebHandlerSignature(function) || s.entryFunctions[function.id] {
 		return sourceKindWebRequest
 	}
 	return sourceKindUnknown

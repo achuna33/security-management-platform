@@ -72,19 +72,15 @@ def analyze_project(root, options=None):
 
 def _analyze_directory(root, options):
     authorization = AuthorizationFacts(entry_discovery=options.get('authorizationFactsVersion', 5) == 5)
-    files, truncated = collector.collect_python_files(root, authorization.debt)
+    files, third_party_files, truncated = collector.collect_python_files(root, authorization.debt)
     if truncated:
         authorization.debt('SOURCE_FILE_LIMIT')
     if options.get('changedFiles'):
         authorization.debt('CHANGED_FILES_REQUESTED')
 
-    symbols = []
-    routes = []
-    calls = []
-    findings = []
+    # 读源：项目文件 + 第三方文件（D12 口径：第三方收集入索引/摘要，不产 finding）
+    entries = []
     parse_errors = []
-    import_hints = set()
-
     for rel in files:
         try:
             source = collector.read_source(root, rel, strict=True)
@@ -93,11 +89,35 @@ def _analyze_directory(root, options):
             parse_errors.append({'file': rel, 'message': 'ReadError: %s' % err})
             continue
         authorization.register_source(rel, source)
-        analysis, errors = taint_engine.analyze_file(rel, source, options, authorization)
-        if errors:
-            authorization.debt('PARSE_ERROR:' + rel)
-        parse_errors.extend(errors)
+        entries.append((rel, source, False))
+    for rel in third_party_files:
+        try:
+            source = collector.read_source(root, rel, strict=True)
+        except (OSError, UnicodeError) as err:
+            authorization.debt('SOURCE_READ_OR_ENCODING_UNRESOLVED:' + rel)
+            parse_errors.append({'file': rel, 'message': 'ReadError: %s' % err})
+            continue
+        entries.append((rel, source, True))
+
+    analyses, errors = taint_engine.analyze_files(entries, options, authorization)
+    parse_errors.extend(errors)
+    for err in errors:
+        if err.get('file'):
+            authorization.debt('PARSE_ERROR:' + err['file'])
+
+    symbols = []
+    routes = []
+    calls = []
+    findings = []
+    import_hints = set()
+    debts = set()
+    for analysis in analyses:
+        # D12：第三方文件只输出 symbols（供跨文件解析/Java 按名补边），不输出
+        # findings/routes/calls/framework hints
+        debts.update(analysis.debts)
         symbols.extend(analysis.symbols)
+        if analysis.is_third_party:
+            continue
         routes.extend(analysis.routes)
         calls.extend(analysis.calls)
         findings.extend(analysis.findings)
@@ -109,8 +129,15 @@ def _analyze_directory(root, options):
         changed_set = set(changed)
         findings = [f for f in findings if f.get('file') in changed_set] or findings
 
+    # C10 净化证据：SANITIZED verdict 的记录不进 findings（平台口径 SANITIZED=不报告，
+    # 且引擎契约门禁要求 findings 零净化误报），移入新增的 sanitizedEvidence 字段显式保留
+    # （trace 含 source → sanitizer → sink 三帧 + sanitizers 字段），不再静默丢弃。
+    sanitized_evidence = [f for f in findings if f.get('verdict') == 'SANITIZED']
+    findings = [f for f in findings if f.get('verdict') != 'SANITIZED']
+
     findings = rulepack.filter_findings(findings, options)
     findings.sort(key=lambda f: (f.get('file') or '', f.get('line') or 0))
+    sanitized_evidence.sort(key=lambda f: (f.get('file') or '', f.get('line') or 0))
 
     framework = detect_framework(root, import_hints)
     business = authorization.finish()
@@ -131,6 +158,8 @@ def _analyze_directory(root, options):
             if binding['kind'] == 'HANDLER_DECLARATION':
                 projected['method'] = None
                 projected['path'] = None
+    max_call_depth = options.get('maxCallDepth') or taint_engine.MAX_CALL_DEPTH
+    candidates = options.get('candidateSinkMethods') or []
     return {
         'schemaVersion': SCHEMA_VERSION,
         'project': {
@@ -145,6 +174,16 @@ def _analyze_directory(root, options):
         'calls': calls,
         'findings': findings,
         'parseErrors': parse_errors,
+        # 新增（additive）：净化证据（verdict=SANITIZED 的完整链，findings 不含）
+        'sanitizedEvidence': sanitized_evidence,
+        # 新增（additive）：引擎级留债与提示回显（D11/D13：candidateSinkMethods 仅探索
+        # 优先级、maxCallDepth 真实跳数上限、三方目录/深度/不动点帽的显式留债）
+        'debts': sorted(debts),
+        'hints': {
+            'candidateSinkMethods': len(candidates),
+            'candidateSinkUse': 'exploration-priority-only',
+            'maxCallDepth': max_call_depth,
+        },
         'businessRelationFacts': business,
     }
 

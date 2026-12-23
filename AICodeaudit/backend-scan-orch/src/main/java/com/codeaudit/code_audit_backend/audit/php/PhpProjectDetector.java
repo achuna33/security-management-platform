@@ -15,6 +15,7 @@ import java.util.Set;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 import java.util.stream.Stream;
+import static com.codeaudit.code_audit_backend.utils.archive.ZipEntryCharsets.ZIP_ENTRY_NAMES;
 
 @Component
 @Slf4j
@@ -57,7 +58,7 @@ public class PhpProjectDetector {
 
     private MutableSignals scanArchive(Path archivePath) throws IOException {
         MutableSignals signals = new MutableSignals();
-        ZipInputStream zis = new ZipInputStream(new FileInputStream(archivePath.toFile()));
+        ZipInputStream zis = new ZipInputStream(new FileInputStream(archivePath.toFile()), ZIP_ENTRY_NAMES);
         try {
             ZipEntry entry;
             while ((entry = zis.getNextEntry()) != null) {

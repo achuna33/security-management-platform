@@ -1,6 +1,6 @@
 {
   "schemaVersion" : "java-deep-rule-pack/v1",
-  "version" : "sast-rules-b2ad011b584625a8",
+  "version" : "sast-rules-b1c124f1d8e5618e",
   "source" : "sast_rules",
   "rules" : [ {
     "ruleCode" : "sast:SQL____",
@@ -291,14 +291,14 @@
   }, {
     "ruleCode" : "sast:Zip_Slip__",
     "name" : "Zip Slip检测",
-    "description" : "检测压缩包条目名称直接拼接到解压目标路径导致的目录穿越写入风险",
+    "description" : "检测压缩包条目名称直接拼接到解压目标路径导致的目录穿越写入风险；源语义强制（sourceRequired）：污点必须来自压缩包条目 API，普通文件上传链（MultipartFile → Files.copy）不命中本规则",
     "severity" : "HIGH",
     "type" : "ARBITRARY_FILE_WRITE",
     "kind" : "SINK_TAINT",
     "version" : "1",
     "sourceKinds" : [ "web.request" ],
     "sourcePatterns" : [ "(?:ZipEntry\\.getName|JarEntry\\.getName|getNextEntry)" ],
-    "sinkPatterns" : [ "(?:ZipEntry\\.getName|JarEntry\\.getName|new File\\(.*getName\\()", "(?:java\\.util\\.zip\\.ZipEntry\\.getName|java\\.util\\.jar\\.JarEntry\\.getName|java\\.nio\\.file\\.Files\\.(?:copy|write|newOutputStream)|java\\.io\\.FileOutputStream\\.<init>).*" ],
+    "sinkPatterns" : [ "(?:ZipEntry\\.getName|JarEntry\\.getName|new File\\(.*getName\\()", "(?:java\\.nio\\.file\\.Files\\.(?:copy|write|newOutputStream)|java\\.io\\.FileOutputStream\\.<init>).*" ],
     "sanitizerPatterns" : [ "(?:normalize|toRealPath|getCanonicalPath|PathUtils\\.safeJoin|startsWith)" ],
     "options" : { }
   }, {
@@ -401,7 +401,7 @@
     "kind" : "SINK_TAINT",
     "version" : "1",
     "sourceKinds" : [ "web.request" ],
-    "sourcePatterns" : [ "(?:\"[A-Za-z0-9+/]{20", "}={0", "2}\"|\"[A-Fa-f0-9]{32", "}\")" ],
+    "sourcePatterns" : [ "(?:\"[A-Za-z0-9+/]{20,}={0,2}\"|\"[A-Fa-f0-9]{32,}\")" ],
     "sinkPatterns" : [ "(?:password\\s*=\\s*\"|secret\\s*=\\s*\"|apiKey\\s*=\\s*\"|token\\s*=\\s*\")", "(?:java\\.lang\\.String\\.<init>|java\\.util\\.Properties\\.setProperty|org\\.springframework\\.security\\..*\\.password|javax\\.crypto\\.spec\\.SecretKeySpec\\.<init>).*" ],
     "sanitizerPatterns" : [ "(?:System\\.getenv|System\\.getProperty|@Value|Vault|SecretsManager|KeyStore\\.getInstance)" ],
     "options" : { }

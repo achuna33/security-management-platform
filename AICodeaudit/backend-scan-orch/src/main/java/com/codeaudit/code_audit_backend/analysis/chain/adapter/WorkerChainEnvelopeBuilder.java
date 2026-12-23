@@ -52,10 +52,11 @@ public final class WorkerChainEnvelopeBuilder {
      *
      * @param workerGraph 项目级调用图（result.getCallGraph()，可为 null——信封仍可产链）
      * @param finding     统一 finding（chains/evidence/sanitizers 携带链证据）
-     * @param language    csharp | javascript | go
-     * @param engine      CSHARP_SAST | NODE_SAST | GO_DEEP
-     * @param routes      入口索引（facts.routes：Node {method,path,handlerLogicalId} /
-     *                    C# {httpMethod,uri,action,file}；可为 null）
+     * @param language    csharp | javascript | go | python | cpp
+     * @param engine      CSHARP_SAST | NODE_SAST | GO_DEEP | PYTHON_SAST | CPP_SAST
+     * @param routes      入口索引（facts.routes：Node / Go / Python {method,path,handlerLogicalId} /
+     *                    C# {httpMethod,uri,action,file}；可为 null）。链首节点命中 handlerLogicalId 时，
+     *                    入口取具体路由（HTTP_ROUTE + "GET /path"），优先于 evidence sourceKind 的粗粒度入口
      */
     public static Map<String, Object> buildEnvelope(Map<String, Object> workerGraph,
                                                     UnifiedFinding finding,
@@ -425,7 +426,7 @@ public final class WorkerChainEnvelopeBuilder {
     }
 
     /**
-     * 入口解析优先级：链自带 entry（Node 结构化）→ routes 精确匹配首节点（C3/N 路由表）
+     * 入口解析优先级：链自带 entry（Node 结构化）→ routes 精确匹配首节点（C3/N/Go/Python 路由表）
      * → evidence[0].attributes.sourceKind 映射（G2 Go）→ UNKNOWN。
      */
     private static Map<String, Object> resolveEntry(ChainDraft draft,
@@ -490,16 +491,30 @@ public final class WorkerChainEnvelopeBuilder {
         return normalizedRoute.equals(normalizedNode);
     }
 
+    private static final Set<String> HTTP_VERBS = new HashSet<String>(java.util.Arrays.asList(
+            "GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS", "TRACE", "CONNECT", "ANY"));
+
+    /**
+     * 路由行 → 入口。HTTP 动词记 HTTP_ROUTE；非 HTTP 动词的路由行（Python worker：GRAPHQL / WEBSOCKET / GRPC /
+     * TASK）保留各自的类型——此前一律记成 HTTP_ROUTE，入口族信息在这里就丢了。
+     */
     private static Map<String, Object> routeEntry(String method, String path) {
         Map<String, Object> entry = new LinkedHashMap<String, Object>();
-        entry.put("type", "HTTP_ROUTE");
+        String verb = method == null ? null : method.trim().toUpperCase(Locale.ROOT);
+        String type = "HTTP_ROUTE";
+        if (verb != null && !HTTP_VERBS.contains(verb)
+                && com.codeaudit.code_audit_backend.analysis.chain.model.EntryPointType.fromWire(verb)
+                        != com.codeaudit.code_audit_backend.analysis.chain.model.EntryPointType.UNKNOWN) {
+            type = verb;
+        }
+        entry.put("type", type);
         String ref = null;
         if (method != null && path != null) {
-            ref = method.toUpperCase(Locale.ROOT) + " " + path;
+            ref = verb + " " + path;
         } else if (path != null) {
             ref = path;
         } else if (method != null) {
-            ref = method.toUpperCase(Locale.ROOT);
+            ref = verb;
         }
         entry.put("ref", ref);
         return entry;
@@ -508,10 +523,12 @@ public final class WorkerChainEnvelopeBuilder {
     /** sourceKind → EntryPointType（宽松映射，未知保持 UNKNOWN 留 ref）。 */
     private static String entryTypeFromSourceKind(String sourceKind) {
         String lowered = sourceKind.trim().toLowerCase(Locale.ROOT);
-        if (lowered.contains("web") || lowered.contains("http") || lowered.contains("upload")) {
+        if (lowered.contains("web") || lowered.contains("http") || lowered.contains("upload")
+                || lowered.contains("graphql")) {
             return "HTTP_ROUTE";
         }
-        if (lowered.contains("mq") || lowered.contains("kafka") || lowered.contains("rabbit")) {
+        if (lowered.contains("mq") || lowered.contains("kafka") || lowered.contains("rabbit")
+                || lowered.contains("celery")) {
             return "MQ_LISTENER";
         }
         if (lowered.contains("sched") || lowered.contains("cron")) {

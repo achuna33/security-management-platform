@@ -2,6 +2,8 @@ package com.codeaudit.code_audit_backend.audit.ai.codestore;
 
 import com.codeaudit.code_audit_backend.audit.ai.CallChainSignatureUtils;
 import com.codeaudit.code_audit_backend.audit.ai.ProjectArchiveSession;
+import com.codeaudit.code_audit_backend.audit.ai.ScriptDefinitionIndex;
+import com.codeaudit.code_audit_backend.audit.ai.ScriptMethodExtractor;
 import com.codeaudit.code_audit_backend.audit.parser.CodeParser;
 import com.codeaudit.code_audit_backend.utils.archive.ArchiveEntryUtils;
 import com.codeaudit.code_audit_backend.entity.CodeStoreImportState;
@@ -192,6 +194,10 @@ public class ArtifactContentImporter {
                     // 2026-11-14 sitecms 车次：C# 方法块入库（此前走 other 文件级，
                     // sitecms block_count=0，supplement_methods 全线 0 命中）
                     stat = importCsharpEntry(blobs, session, projectId, fileUuid, name);
+                } else if ("php".equals(language) || "python".equals(language)) {
+                    // PHP / Python 方法块入库：此前同样只走 other 文件级，脚本语言的帧签名在内容库里
+                    // 永远查不到方法块（全落归档兜底，命中率为 0、每次补码都要解档读文件）
+                    stat = importScriptEntry(blobs, session, projectId, fileUuid, name, language);
                 } else {
                     importOtherEntry(blobs, session, projectId, fileUuid, name, language);
                     stat = new long[] {0, 0};
@@ -344,6 +350,65 @@ public class ArtifactContentImporter {
         replaceBlocks(projectId, fileUuid, entryName, rows);
         return new long[] {rows.size(), newBytes};
     }
+
+    /**
+     * PHP / Python 条目方法块入库。声明扫描与取码都复用归档侧同一套实现
+     * （{@link ScriptDefinitionIndex#phpDeclarations} / {@link ScriptDefinitionIndex#pythonDeclarations}
+     * 定位声明行，{@link ScriptMethodExtractor} 取整段块），保证「内容库命中」与「归档兜底」正文同源。
+     * 索引键见 {@link SignatureKeys#phpIndexKeys} / {@link SignatureKeys#pythonIndexKeys}。
+     * 返回 {新增方法块行数, blob 新写字节}。
+     */
+    private long[] importScriptEntry(ContentBlobStore blobs, ProjectArchiveSession session,
+                                     long projectId, String fileUuid, String entryName, String language) {
+        boolean php = "php".equals(language);
+        String content = session.readEntryText(entryName, fileSizeCap);
+        List<ScriptDefinitionIndex.Decl> decls = content == null
+                ? new ArrayList<ScriptDefinitionIndex.Decl>()
+                : php ? ScriptDefinitionIndex.phpDeclarations(content)
+                      : ScriptDefinitionIndex.pythonDeclarations(content);
+        CodeStoreSourceFile fileRow = upsertSourceFile(blobs, projectId, fileUuid, entryName, language, content);
+        if (decls.isEmpty() || fileRow == null || unchangedSkipBlocks(projectId, fileUuid, entryName,
+                content != null ? SignatureKeys.sha256Hex(content) : null, fileRow)) {
+            return new long[] {0, 0};
+        }
+        String normalizedEntry = ArchiveEntryUtils.normalizeEntryPath(entryName);
+        List<CodeStoreMethodBlock> rows = new ArrayList<>();
+        long newBytes = 0;
+        for (ScriptDefinitionIndex.Decl decl : decls) {
+            if (rows.size() >= maxBlocksPerFile) {
+                log.warn("单文件方法块超过护栏,截断 entry={} projectId={}", entryName, projectId);
+                break;
+            }
+            Integer declarationLine = Integer.valueOf(decl.getLine());
+            // 声明行做行号提示：同名声明（一个文件里多个类的同名方法）各取各的块
+            ScriptMethodExtractor.Block block = php
+                    ? ScriptMethodExtractor.extractPhp(content, decl.getName(), declarationLine)
+                    : ScriptMethodExtractor.extractPython(content, decl.qualifiedName(), declarationLine);
+            if (block == null || block.getText() == null || block.getText().trim().isEmpty()) {
+                continue;
+            }
+            String blockText = block.getText();
+            String contentKey;
+            if (blobs.containsText(projectId, SignatureKeys.sha256Hex(blockText))) {
+                contentKey = SignatureKeys.sha256Hex(blockText);
+            } else {
+                contentKey = blobs.putText(projectId, blockText);
+                newBytes += blockText.getBytes(StandardCharsets.UTF_8).length;
+            }
+            List<String> keys = php
+                    ? SignatureKeys.phpIndexKeys(normalizedEntry, decl.getOwner(), decl.getName(), decl.getLine())
+                    : SignatureKeys.pythonIndexKeys(normalizedEntry, decl.qualifiedName());
+            for (int i = 0; i < keys.size(); i++) {
+                rows.add(blockRow(projectId, fileUuid, fileRow.getId(), entryName, language,
+                        keys.get(i), i == 0 ? CodeStoreMethodBlock.KIND_CANONICAL : CodeStoreMethodBlock.KIND_VARIANT,
+                        decl.getOwner(), block.getStartLine(), block.getEndLine(), contentKey,
+                        blockText.getBytes(StandardCharsets.UTF_8).length));
+            }
+        }
+        replaceBlocks(projectId, fileUuid, entryName, rows);
+        return new long[] {rows.size(), newBytes};
+    }
+
     private void importOtherEntry(ContentBlobStore blobs, ProjectArchiveSession session,
                                   long projectId, String fileUuid, String entryName, String language) {
         String content = isTextResourceEntry(entryName)

@@ -4,8 +4,8 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.Enumeration;
-import java.util.jar.JarEntry;
-import java.util.jar.JarFile;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 import java.util.Objects;
@@ -63,24 +63,24 @@ public final class ArchiveEntryUtils {
         return null;
     }
 
-    public static JarEntry findJarEntry(JarFile jarFile, String path) {
+    public static ZipEntry findJarEntry(ZipFile jarFile, String path) {
         String normalizedPath = normalizeEntryPath(path);
         if (jarFile == null || normalizedPath.isEmpty() || containsTraversal(normalizedPath)) {
             return null;
         }
-        JarEntry entry = jarFile.getJarEntry(normalizedPath);
+        ZipEntry entry = jarFile.getEntry(normalizedPath);
         if (entry != null && !entry.isDirectory()) {
             return entry;
         }
         if (!path.equals(normalizedPath)) {
-            entry = jarFile.getJarEntry(path);
+            entry = jarFile.getEntry(path);
             if (entry != null && !entry.isDirectory()) {
                 return entry;
             }
         }
-        Enumeration<JarEntry> entries = jarFile.entries();
+        Enumeration<? extends ZipEntry> entries = jarFile.entries();
         while (entries.hasMoreElements()) {
-            JarEntry je = entries.nextElement();
+            ZipEntry je = entries.nextElement();
             if (je.isDirectory()) {
                 continue;
             }

@@ -13,7 +13,7 @@ import java.util.Set;
  *
  * <p>Java 侧不另造规则:导入键 = {@link com.codeaudit.code_audit_backend.audit.ai.CallChainSignatureUtils#indexKeysForMethod},
  * 查询键 = {@link com.codeaudit.code_audit_backend.audit.ai.CallChainSignatureUtils#allLookupKeys}。
- * 本类只补 Go 侧的键形态,并统一 sha256 哈希。
+ * 本类补 Go / C# / PHP / Python 侧的键形态,并统一 sha256 哈希。
  *
  * <p>Go 键形态(与 GoMethodHintResolver 匹配矩阵对齐,最具体在前):
  * <ul>
@@ -244,6 +244,169 @@ public final class SignatureKeys {
                     keys.add(h.substring(prevDot + 1));
                 }
             }
+        }
+        return new ArrayList<>(keys);
+    }
+
+    // ── PHP / Python 脚本语言键族 ──────────────────────────────────────────────
+    //
+    // canonical 与 worker 的 logicalId 权威形态对齐（见 PHP SymbolIndex::logicalId、
+    // python worker taint engine 的 logical_id），最具体在前。
+
+    /** PHP / Python 的帧签名：带语言前缀，或无前缀的 {@code file.php#…} / {@code file.py#…} 路径形态。 */
+    public static boolean isScriptFamily(String signature) {
+        if (signature == null || signature.trim().isEmpty()) {
+            return false;
+        }
+        String s = signature.trim();
+        return s.startsWith("php:") || s.startsWith("python:")
+                || isUnprefixedScriptPath(s, ".php") || isUnprefixedScriptPath(s, ".py");
+    }
+
+    /** 无语言前缀、但 {@code #} 之前是指定扩展名文件路径的签名（如 {@code app/helpers.php#name}）。 */
+    public static boolean isUnprefixedScriptPath(String signature, String extension) {
+        if (signature == null || signature.trim().isEmpty()) {
+            return false;
+        }
+        String s = signature.trim();
+        int hash = s.indexOf('#');
+        return hash > 0 && s.substring(0, hash).toLowerCase(Locale.ROOT).endsWith(extension);
+    }
+
+    /**
+     * 导入侧：为一个 PHP 函数 / 方法声明生成键。
+     * <ul>
+     *   <li>canonical: {@code php:<相对路径>#<方法名>}（worker logicalId 形态；同名方法分散在多个类时由查询侧
+     *       判歧义后走归档）</li>
+     *   <li>variant: {@code php:<相对路径>#<方法名>#<声明行>}、类限定量态
+     *       {@code php:<相对路径>#<类>::<方法名>[#<声明行>]}</li>
+     * </ul>
+     */
+    public static List<String> phpIndexKeys(String relativePath, String className, String methodName,
+                                            int declarationLine) {
+        Set<String> keys = new LinkedHashSet<>();
+        if (methodName == null || methodName.trim().isEmpty()) {
+            return new ArrayList<>(keys);
+        }
+        String rel = relativePath == null ? "" : relativePath.trim();
+        if (rel.isEmpty()) {
+            return new ArrayList<>(keys);
+        }
+        String method = methodName.trim();
+        String base = "php:" + rel + "#" + method;
+        keys.add(base);
+        if (declarationLine > 0) {
+            keys.add(base + "#" + declarationLine);
+        }
+        if (className != null && !className.trim().isEmpty()) {
+            String qualified = "php:" + rel + "#" + className.trim() + "::" + method;
+            keys.add(qualified);
+            if (declarationLine > 0) {
+                keys.add(qualified + "#" + declarationLine);
+            }
+        }
+        return new ArrayList<>(keys);
+    }
+
+    /**
+     * 查询侧：PHP hint 归一为候选键（与 {@link #phpIndexKeys} 形态镜像）。
+     * 接受 {@code php:<文件>#<方法>[#<行>]}、{@code php:<文件>#<类>::<方法>[#<行>]}，以及无前缀的
+     * {@code file.php#<方法>[#<行>]}；其余形态（裸名、纯文件路径）不产生键——它们走帧解析 / 归档回退。
+     */
+    public static List<String> phpLookupKeys(String hint) {
+        Set<String> keys = new LinkedHashSet<>();
+        if (hint == null || hint.trim().isEmpty()) {
+            return new ArrayList<>(keys);
+        }
+        String h = hint.trim().replaceAll("@L\\d+$", "");
+        if (!h.startsWith("php:")) {
+            // 无前缀的 file.php#method[#line] 形态：# 之前必须是 .php 文件路径
+            int fileEnd = h.indexOf('#');
+            if (fileEnd <= 0 || !h.substring(0, fileEnd).toLowerCase(Locale.ROOT).endsWith(".php")) {
+                return new ArrayList<>(keys);
+            }
+            h = "php:" + h;
+        }
+        String body = h.substring("php:".length());
+        int hash = body.indexOf('#');
+        if (hash <= 0 || hash == body.length() - 1) {
+            return new ArrayList<>(keys);
+        }
+        String file = body.substring(0, hash);
+        String member = body.substring(hash + 1).trim();
+        int lastHash = member.lastIndexOf('#');
+        if (lastHash > 0 && member.substring(lastHash + 1).matches("\\d{1,9}")) {
+            keys.add("php:" + file + "#" + member.substring(0, lastHash).trim() + "#"
+                    + member.substring(lastHash + 1));
+            member = member.substring(0, lastHash).trim();
+        }
+        if (!member.isEmpty()) {
+            keys.add("php:" + file + "#" + member);
+        }
+        return new ArrayList<>(keys);
+    }
+
+    /**
+     * 导入侧：为一个 Python def 声明生成键。
+     * <ul>
+     *   <li>canonical: {@code python:<相对路径>#<限定名>}（{@code func} / {@code Class.method}，worker logicalId 形态）</li>
+     *   <li>variant: {@code python:<相对路径>#<末段名>}（方法名；多个类有同名方法时由查询侧判歧义后走归档）</li>
+     * </ul>
+     */
+    public static List<String> pythonIndexKeys(String relativePath, String qualifiedName) {
+        Set<String> keys = new LinkedHashSet<>();
+        if (qualifiedName == null || qualifiedName.trim().isEmpty()) {
+            return new ArrayList<>(keys);
+        }
+        String rel = relativePath == null ? "" : relativePath.trim();
+        if (rel.isEmpty()) {
+            return new ArrayList<>(keys);
+        }
+        String qualified = qualifiedName.trim();
+        keys.add("python:" + rel + "#" + qualified);
+        int dot = qualified.lastIndexOf('.');
+        if (dot > 0) {
+            keys.add("python:" + rel + "#" + qualified.substring(dot + 1));
+        }
+        return new ArrayList<>(keys);
+    }
+
+    /**
+     * 查询侧：Python hint 归一为候选键（与 {@link #pythonIndexKeys} 形态镜像）。
+     * 接受 {@code python:<文件>#<限定名>[#<行>]} 与无前缀的 {@code file.py#<限定名>[#<行>]}。
+     */
+    public static List<String> pythonLookupKeys(String hint) {
+        Set<String> keys = new LinkedHashSet<>();
+        if (hint == null || hint.trim().isEmpty()) {
+            return new ArrayList<>(keys);
+        }
+        String h = hint.trim().replaceAll("@L\\d+$", "");
+        if (!h.startsWith("python:")) {
+            // 无前缀的 file.py#name[#line] 形态
+            int fileEnd = h.indexOf('#');
+            if (fileEnd <= 0 || !h.substring(0, fileEnd).toLowerCase(Locale.ROOT).endsWith(".py")) {
+                return new ArrayList<>(keys);
+            }
+            h = "python:" + h;
+        }
+        String body = h.substring("python:".length());
+        int hash = body.indexOf('#');
+        if (hash <= 0 || hash == body.length() - 1) {
+            return new ArrayList<>(keys);
+        }
+        String file = body.substring(0, hash);
+        String member = body.substring(hash + 1).trim();
+        int lastHash = member.lastIndexOf('#');
+        if (lastHash > 0 && member.substring(lastHash + 1).matches("\\d{1,9}")) {
+            member = member.substring(0, lastHash).trim();
+        }
+        if (member.isEmpty()) {
+            return new ArrayList<>(keys);
+        }
+        keys.add("python:" + file + "#" + member);
+        int dot = member.lastIndexOf('.');
+        if (dot > 0) {
+            keys.add("python:" + file + "#" + member.substring(dot + 1));
         }
         return new ArrayList<>(keys);
     }

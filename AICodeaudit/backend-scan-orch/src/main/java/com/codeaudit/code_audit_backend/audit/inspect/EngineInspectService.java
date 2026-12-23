@@ -29,8 +29,9 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.jar.JarEntry;
-import java.util.jar.JarFile;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
+import com.codeaudit.code_audit_backend.utils.archive.ArchiveJars;
 
 /**
  * 代码审计页四 Tab（结构树/语法树/属性图/调用链路）统一路由：
@@ -710,8 +711,8 @@ public class EngineInspectService {
                 return new EntryBytes(null, ResponseEntity.badRequest().body("Jar file not found"));
             }
             try (ArchiveReadHandle handle = ArchiveResolver.resolveForRead(archivePath);
-                    JarFile jarFile = new JarFile(handle.getEffectivePath().toFile())) {
-                JarEntry entry = ArchiveEntryUtils.findJarEntry(jarFile, entryName);
+                    ZipFile jarFile = ArchiveJars.open(handle.getEffectivePath().toFile())) {
+                ZipEntry entry = ArchiveEntryUtils.findJarEntry(jarFile, entryName);
                 if (entry == null) {
                     return new EntryBytes(null, ResponseEntity.badRequest().body("File not found in archive"));
                 }

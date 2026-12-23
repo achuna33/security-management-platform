@@ -9,7 +9,6 @@ import com.google.re2j.PatternSyntaxException;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 
-import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -101,37 +100,9 @@ public class GoDeepRuleFieldValidator {
         }
     }
 
-    /**
-     * 与 GoDeepRulePackService.parsePatternList 保持一致的多正则解析：
-     * JSON 数组 / 换行 / 逗号分隔。
-     */
+    /** 与 GoDeepRulePackService 同一口径：校验器逐段校验的，要正好是打包服务发给 worker 的那几段。 */
     private List<String> parsePatternList(String raw) {
-        List<String> result = new ArrayList<String>();
-        if (!StringUtils.hasText(raw)) {
-            return result;
-        }
-        String trimmed = raw.trim();
-        if (trimmed.startsWith("[")) {
-            try {
-                JsonNode node = OBJECT_MAPPER.readTree(trimmed);
-                if (node != null && node.isArray()) {
-                    for (JsonNode item : node) {
-                        if (item != null && item.isTextual() && StringUtils.hasText(item.asText())) {
-                            result.add(item.asText().trim());
-                        }
-                    }
-                    return result;
-                }
-            } catch (Exception ignored) {
-                // Fall through to line/comma parsing.
-            }
-        }
-        for (String part : trimmed.split("[\\r\\n,]+")) {
-            if (StringUtils.hasText(part)) {
-                result.add(part.trim());
-            }
-        }
-        return result;
+        return RulePatternLists.parse(raw);
     }
 
     private String trimToNull(String value) {

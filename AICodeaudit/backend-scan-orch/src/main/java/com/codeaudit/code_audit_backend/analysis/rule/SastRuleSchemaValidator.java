@@ -6,6 +6,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 
+import java.util.List;
 import java.util.Locale;
 import java.util.regex.Pattern;
 import java.util.regex.PatternSyntaxException;
@@ -43,6 +44,8 @@ public class SastRuleSchemaValidator {
         validateRegex("Method Sink", rule.getMethodSinkPattern());
         validateOptionalRegex("Source", rule.getSourcePattern());
         validateOptionalRegex("Sanitizer", rule.getSanitizerPattern());
+        validatePatternList("Source", rule.getSourcePattern());
+        validatePatternList("Sanitizer", rule.getSanitizerPattern());
         validateOptionalRegex("源码文本", rule.getSourceCodePattern());
         warnOnSourcePatternSinkLeak(rule);
 
@@ -122,6 +125,8 @@ public class SastRuleSchemaValidator {
                 validateRegex("Method Sink", configuredSink);
                 validateOptionalRegex("Source", rule.getSourcePattern());
                 validateOptionalRegex("Sanitizer", rule.getSanitizerPattern());
+                validatePatternList("Source", rule.getSourcePattern());
+                validatePatternList("Sanitizer", rule.getSanitizerPattern());
                 validateOptionalRegex("源码文本", rule.getSourceCodePattern());
                 return Assessment.migrated(configuredSink,
                         trimToNull(rule.getSourcePattern()),
@@ -246,6 +251,26 @@ public class SastRuleSchemaValidator {
     private void validateOptionalRegex(String fieldName, String pattern) {
         if (StringUtils.hasText(pattern)) {
             validateRegex(fieldName, pattern);
+        }
+    }
+
+    /**
+     * Source / Sanitizer 会按换行 / 逗号拆成多段发给 worker，整段是合法正则不代表拆开后每段都是
+     * （量词里的逗号不算分隔符，字符类里的算）。拆开后有非法正则的，保存时就报出来，
+     * 而不是等 worker 加载规则时把这几段静默丢弃。
+     */
+    private void validatePatternList(String fieldName, String pattern) {
+        if (!StringUtils.hasText(pattern)) {
+            return;
+        }
+        List<String> parts = RulePatternLists.parse(pattern);
+        for (int i = 0; i < parts.size(); i++) {
+            try {
+                Pattern.compile(parts.get(i));
+            } catch (PatternSyntaxException e) {
+                throw new IllegalArgumentException(fieldName + " 按换行/逗号拆分后第 " + (i + 1) + " 段不是合法正则: "
+                        + parts.get(i) + " (" + e.getDescription() + ")；含分隔逗号的正则请改写，或使用 JSON 数组格式");
+            }
         }
     }
 

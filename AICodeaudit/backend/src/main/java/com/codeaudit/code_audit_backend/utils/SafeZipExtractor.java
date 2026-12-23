@@ -10,6 +10,7 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
+import static com.codeaudit.code_audit_backend.utils.archive.ZipEntryCharsets.ZIP_ENTRY_NAMES;
 
 /**
  * zip-slip 防护解压：条目路径规范化后必须落在目标目录内，拒绝绝对路径与 ../ 穿越。
@@ -37,7 +38,7 @@ public final class SafeZipExtractor {
         Path normalizedTarget = targetDir.toAbsolutePath().normalize();
         long totalBytes = 0L;
         int entryCount = 0;
-        try (ZipInputStream input = new ZipInputStream(Files.newInputStream(zipPath))) {
+        try (ZipInputStream input = new ZipInputStream(Files.newInputStream(zipPath), ZIP_ENTRY_NAMES)) {
             ZipEntry entry;
             while ((entry = input.getNextEntry()) != null) {
                 if (++entryCount > maxEntries) {

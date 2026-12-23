@@ -1,5 +1,6 @@
 package com.codeaudit.code_audit_backend.controller;
 
+import com.codeaudit.common.error.AppException;
 import com.codeaudit.common.error.ErrorCode;
 import com.codeaudit.common.error.ErrorResponses;
 
@@ -94,6 +95,9 @@ public class ScanTaskController {
                     scanMode, baseTaskId, baseRevision,
                     branchName, parentRevision, parentTaskId, changedFiles);
             return buildCreateResponse(result);
+        } catch (AppException ex) {
+            // 业务异常（如平台上传上限 413）带自己的状态码与统一失败体，不能被下面的兜底压成 500
+            throw ex;
         } catch (IllegalArgumentException | IllegalStateException ex) {
             return badRequest(ex.getMessage());
         } catch (Exception ex) {

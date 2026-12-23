@@ -23,6 +23,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Paths;
+import com.codeaudit.code_audit_backend.utils.archive.ArchiveZips;
 
 /**
  * CPG Flow Controller
@@ -156,7 +157,7 @@ public class CPGFlowController {
                     // 从JAR文件中提取指定类文件
                     log.info("Extracting class {} from JAR file {}", entryName, filename);
                     try (ArchiveReadHandle handle = ArchiveResolver.resolveForRead(Paths.get(filePath));
-                         java.util.zip.ZipFile jarFile = new java.util.zip.ZipFile(handle.getEffectivePath().toFile())) {
+                         java.util.zip.ZipFile jarFile = ArchiveZips.open(handle.getEffectivePath().toFile())) {
                         // 将类名转换为JAR中的路径格式
                         String classPath = entryName.replace('.', '/') + ".class";
                         java.util.zip.ZipEntry jarEntry = ArchiveEntryUtils.findZipEntry(jarFile, classPath);

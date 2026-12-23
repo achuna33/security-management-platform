@@ -1,0 +1,8 @@
+{
+  "sampleId": "pyctx-vararg-kwarg-safe",
+  "countsTowardMetrics": false,
+  "category": "pyctx",
+  "vulnerable": false,
+  "expectedFinding": "*args/**kwargs 形参未触达危险调用",
+  "generatedBy": "manual@pyctx-interprocedural-2026-12"
+}

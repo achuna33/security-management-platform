@@ -85,7 +85,8 @@ public class PhpGraphQueryService {
     }
 
     /**
-     * N 跳邻域展开：前端关系图页的展开查询原语。
+     * N 跳邻域展开：前端关系图页的展开查询原语。语言中立——PHP / Go / Python 的方法都在同一张
+     * Method 图里（polymorphic 属性仅 PHP 边有，其余语言恒 false）。
      * direction: both（双向，默认）| out（被调方）| in（调用方）
      */
     public List<Map<String, Object>> queryNeighborhood(Long projectId, String logicalId,
@@ -98,9 +99,13 @@ public class PhpGraphQueryService {
                 + "WHERE coalesce(neighbor.pendingGraphBuildNew, false) = false "
                 + "  AND all(n IN nodes(p) WHERE coalesce(n.pendingGraphBuildNew, false) = false) "
                 + "  AND all(r IN relationships(p) WHERE $includePolymorphic OR coalesce(r.polymorphic, false) = false) "
+                // vendor / synthetic：路由合成节点（python-route: / go-route:）与 vendor 符号不是业务调用方，
+                // 调用方（含审计上下文的「调用方 Top5」）按标记自行过滤
                 + "RETURN DISTINCT m.logicalId AS rootLogicalId, m.name AS rootName, "
-                + "       neighbor.logicalId AS logicalId, neighbor.name AS name, "
-                + "       neighbor.file AS file, neighbor.className AS className "
+                + "       coalesce(neighbor.logicalId, neighbor.id) AS logicalId, neighbor.name AS name, "
+                + "       neighbor.file AS file, neighbor.className AS className, "
+                + "       coalesce(neighbor.vendor, false) AS vendor, "
+                + "       coalesce(neighbor.synthetic, false) AS synthetic "
                 + "LIMIT " + NEIGHBORHOOD_ROW_LIMIT;
         Map<String, Object> params = new HashMap<>();
         params.put("projectId", projectId);

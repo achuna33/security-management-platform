@@ -6,10 +6,13 @@ import com.codeaudit.common.error.ErrorCode;
 import com.codeaudit.common.error.ErrorResponses;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.autoconfigure.web.servlet.MultipartProperties;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.lang.Nullable;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.validation.BindException;
 import org.springframework.validation.BindingResult;
@@ -19,11 +22,15 @@ import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.context.request.RequestContextHolder;
+import org.springframework.web.context.request.ServletRequestAttributes;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
+import org.springframework.web.multipart.MaxUploadSizeExceededException;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.stream.Collectors;
 
@@ -34,6 +41,19 @@ import java.util.stream.Collectors;
 public class GlobalExceptionHandler {
 
     private static final Logger log = LoggerFactory.getLogger(GlobalExceptionHandler.class);
+
+    /** spring.servlet.multipart 上限，仅用于 413 文案；standalone MockMvc 直接 new 本类时为 null。 */
+    private final MultipartProperties multipartProperties;
+
+    public GlobalExceptionHandler() {
+        this(null);
+    }
+
+    /** Spring 选用的构造：multipart 自动配置开启时必有该 bean。 */
+    @Autowired
+    public GlobalExceptionHandler(@Nullable MultipartProperties multipartProperties) {
+        this.multipartProperties = multipartProperties;
+    }
 
     @ExceptionHandler(AppException.class)
     public ResponseEntity<Map<String, Object>> handleAppException(AppException ex) {
@@ -124,6 +144,34 @@ public class GlobalExceptionHandler {
                 headers, HttpStatus.METHOD_NOT_ALLOWED);
     }
 
+    /**
+     * 上传体超过 spring.servlet.multipart 上限——请求在进控制器之前就被拒（过滤器取参数时 Tomcat 即解析
+     * multipart，DispatcherServlet.checkMultipart 再包成此异常）。此前它落到兜底的 Exception 处理器：返回 500
+     * 「服务器内部错误」，error 日志里多一条带堆栈的「Unhandled exception」（2026-12-22 现网实测：981MB 代码包
+     * 对 500MB 上限，两次尝试两条）。按 413 / PAYLOAD_TOO_LARGE 回，日志 WARN 一行、不带堆栈。
+     */
+    @ExceptionHandler(MaxUploadSizeExceededException.class)
+    public ResponseEntity<Map<String, Object>> handleMaxUploadSize(MaxUploadSizeExceededException ex) {
+        Map<String, Object> details = new LinkedHashMap<String, Object>();
+        String message = "上传文件过大，超过服务器允许的上限";
+        long requestBytes = currentRequestContentLength();
+        if (multipartProperties != null) {
+            long maxFileBytes = multipartProperties.getMaxFileSize().toBytes();
+            long maxRequestBytes = multipartProperties.getMaxRequestSize().toBytes();
+            details.put("maxFileSizeBytes", Long.valueOf(maxFileBytes));
+            details.put("maxRequestSizeBytes", Long.valueOf(maxRequestBytes));
+            if (requestBytes >= 0) {
+                details.put("requestSizeBytes", Long.valueOf(requestBytes));
+            }
+            message = "上传文件过大" + (requestBytes >= 0 ? "：本次上传 " + toMegabytes(requestBytes) : "")
+                    + "，超过上限（单文件 " + toMegabytes(maxFileBytes) + "，整个请求 " + toMegabytes(maxRequestBytes) + "）";
+        }
+        message += "。请精简上传内容（如去掉与代码无关的依赖、日志、二进制文件）后重试";
+        log.warn("Upload size exceeded: requestBytes={} requestId={}", requestBytes, MdcUtils.getRequestId());
+        return respond(ErrorResponses.toHttpBody(ErrorCode.PAYLOAD_TOO_LARGE, message, details),
+                ErrorCode.PAYLOAD_TOO_LARGE.getHttpStatus());
+    }
+
     @ExceptionHandler(Exception.class)
     public ResponseEntity<Map<String, Object>> handleGeneric(Exception ex) {
         log.error("Unhandled exception requestId={}", MdcUtils.getRequestId(), ex);
@@ -133,6 +181,19 @@ public class GlobalExceptionHandler {
 
     private static ResponseEntity<Map<String, Object>> respond(Map<String, Object> body, int status) {
         return ResponseEntity.status(HttpStatus.valueOf(status)).body(body);
+    }
+
+    /** 当前请求的 Content-Length；取不到请求上下文或长度未知时为 -1。 */
+    private static long currentRequestContentLength() {
+        if (RequestContextHolder.getRequestAttributes() instanceof ServletRequestAttributes) {
+            return ((ServletRequestAttributes) RequestContextHolder.getRequestAttributes())
+                    .getRequest().getContentLengthLong();
+        }
+        return -1L;
+    }
+
+    private static String toMegabytes(long bytes) {
+        return String.format(Locale.ROOT, "%.1fMB", bytes / (1024.0 * 1024.0));
     }
 
     /** 请求体校验失败的响应体：message 为「字段: 原因」串，details 为逐字段明细。 */

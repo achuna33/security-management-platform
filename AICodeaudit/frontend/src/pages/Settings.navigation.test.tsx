@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('./settings/AboutLicenseSettings', () => ({ default: () => <div>panel:license</div> }));
 vi.mock('./settings/BrandingAppearanceSettings', () => ({ default: () => <div>panel:system-info</div> }));
 vi.mock('./settings/AuthSettings', () => ({ default: () => <div>panel:auth-security</div> }));
+vi.mock('./settings/UploadLimitSettings', () => ({ default: () => <div>panel:upload-limit</div> }));
 vi.mock('./settings/SastSettings', () => ({ default: () => <div>panel:sast</div> }));
 vi.mock('./settings/ScaSettings', () => ({
   default: ({ onOpenIntelLibrary }: { onOpenIntelLibrary?: () => void }) => (
@@ -104,14 +105,14 @@ describe('Settings 导航与深链', () => {
   });
   afterEach(cleanup);
 
-  it('直接进入设置页：落在「关于与授权」，导航是 5 组 15 项', () => {
+  it('直接进入设置页：落在「关于与授权」，导航是 5 组 16 项', () => {
     const { container } = renderAt('/settings');
     expect(screen.getByText('panel:license')).toBeInTheDocument();
     expect(selectedLabel(container)).toBe('关于与授权');
     expect(groupTitles(container)).toEqual(['通用', '扫描', 'AI 审计', '集成', '维护']);
     expect(navLabels(container)).toEqual([
       '关于与授权', '外观与品牌', '登录会话',
-      'SAST 设置', 'SCA 设置', '漏洞情报库', '组件忽略名单',
+      '上传限制', 'SAST 设置', 'SCA 设置', '漏洞情报库', '组件忽略名单',
       'AI 模型', '审计技能', '运行参数',
       '仓库凭证', 'Webhook 通知', '漏洞运营集成', '对象存储',
       '数据清理',
@@ -143,6 +144,7 @@ describe('Settings 导航与深链', () => {
     ['?tab=appearance', '外观与品牌', 'panel:system-info'],
     ['?tab=skill-engine', '运行参数', 'panel:ai-patrol'],
     ['?tab=codeql', 'SAST 设置', 'panel:sast'],
+    ['?tab=upload-limit', '上传限制', 'panel:upload-limit'],
     ['?tab=ai-mem-docs', '审计技能', 'hub:docs'],
     ['?tab=audit-skills', '审计技能', 'hub:skills'],
     ['?tab=not-a-tab', '关于与授权', 'panel:license'],
@@ -174,9 +176,9 @@ describe('Settings 导航与深链', () => {
     expect(screen.getByText('location:/settings?tab=vuln-intel')).toBeInTheDocument();
   });
 
-  it('没有数据清理权限时导航只有 14 项，没有「维护」分组', () => {
+  it('没有数据清理权限时导航只有 15 项，没有「维护」分组', () => {
     const { container } = renderAt('/settings', false);
-    expect(navLabels(container)).toHaveLength(14);
+    expect(navLabels(container)).toHaveLength(15);
     expect(groupTitles(container)).toEqual(['通用', '扫描', 'AI 审计', '集成']);
     expect(screen.queryByText('数据清理')).not.toBeInTheDocument();
   });

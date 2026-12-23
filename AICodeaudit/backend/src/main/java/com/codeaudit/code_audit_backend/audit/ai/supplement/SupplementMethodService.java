@@ -212,6 +212,19 @@ public class SupplementMethodService {
                         .chunk(chunk)
                         .build());
             } else {
+                // 帧取码没拿到正文（文件超限、名字不是具名声明等）：按帧的逻辑签名走一次按名查定义，
+                // 定义索引的单文件上限比整文件补码通道大，可救回一部分超限文件
+                DefinitionLookupService.Outcome definition = DefinitionLookupService.lookup(
+                        archiveSession, ctx.getLanguage(), frame.getLogicalSignature(), supplemented);
+                if (definition.hasChunk()) {
+                    appendSupplementLine(chunks, definition.getChunk());
+                    boolean found = definition.getStatus() == DefinitionLookupService.Status.FOUND;
+                    if (found) {
+                        sentThisRound++;
+                    }
+                    items.add(definitionItem(hint, frame.getLogicalSignature(), definition));
+                    continue;
+                }
                 String missing = callChainCodeExtractor.buildMissingNotice(frame);
                 appendSupplementLine(chunks, missing);
                 items.add(SupplementMethodItem.builder()
@@ -321,6 +334,15 @@ public class SupplementMethodService {
                     .chunk(block)
                     .build();
         }
+        // 链外按名字查定义（PHP / Python / Go 的函数 / 方法 / 类）：精确签名候选都未命中时，
+        // 按 hint 里的名字去归档源码的定义索引里找。先于类名 basename 模糊回退——它更精确，
+        // 且 basename 索引只认 .class/.java/.cs/.php 的类名，对函数名和 .py/.go 里的类都不覆盖
+        DefinitionLookupService.Outcome definition = DefinitionLookupService.lookup(
+                archiveSession, ctx != null ? ctx.getLanguage() : null, methodHint, supplementedSignatures);
+        SupplementMethodItem definitionHit = definitionItem(methodHint, null, definition);
+        if (definitionHit != null) {
+            return definitionHit;
+        }
         // TODO-121 S1/S2：精确链全部未命中 → 按类名 basename 模糊回退（模型猜错包路径的纠正）
         SupplementMethodItem fuzzyItem = resolveViaClassBasename(archiveSession, methodHint, supplementedSignatures);
         if (fuzzyItem != null) {
@@ -329,6 +351,17 @@ public class SupplementMethodService {
         // 证据闭包未命中帧：归档也无 → OUT_OF_CLOSURE（禁止当「不是漏洞」的未知）
         // TODO-121 S3：零命中时附相近类名候选，把模型从盲猜变定向重试
         String near = nearClassCandidatesGuidance(archiveSession, methodHint);
+        // 「找不到」的口径：PHP / Python / Go 的定义按名字查过——只有索引完整且无同名定义才明说不存在，
+        // 否则保持「未定位到，不据此推定」（见 DefinitionLookupService.notFoundNotice）
+        String definitionNotice = DefinitionLookupService.notFoundNotice(methodHint, definition, near);
+        if (definitionNotice != null) {
+            return SupplementMethodItem.builder()
+                    .requested(methodHint)
+                    .status(SupplementMethodStatus.OUT_OF_CLOSURE)
+                    .message(definitionNotice)
+                    .chunk(definitionNotice)
+                    .build();
+        }
         String lookupLimitation = near.isEmpty() && archiveSession != null && archiveSession.isZipReady()
                 ? "；本次条目检索未定位到该请求，仍需核实其他命名、生成代码或外部策略；不据此推定适用控制"
                 : "";
@@ -339,6 +372,42 @@ public class SupplementMethodService {
                 .status(SupplementMethodStatus.OUT_OF_CLOSURE)
                 .message(msg)
                 .chunk(msg)
+                .build();
+    }
+
+    /** 按名查定义的结果转补码项；没有可发的块（未找到 / 未检索 / 不适用）返回 null，交后续回退。 */
+    private static SupplementMethodItem definitionItem(String methodHint, String frameSignature,
+                                                      DefinitionLookupService.Outcome outcome) {
+        if (outcome == null || !outcome.hasChunk()) {
+            return null;
+        }
+        SupplementMethodStatus status;
+        String message;
+        switch (outcome.getStatus()) {
+            case FOUND:
+                status = SupplementMethodStatus.FOUND;
+                message = "按名字定位到定义: " + outcome.getLocation();
+                break;
+            case ALREADY_SENT:
+                status = SupplementMethodStatus.ALREADY_SENT;
+                message = "该定义本会话已补发过（重发既有块）";
+                break;
+            case CANDIDATES:
+                status = SupplementMethodStatus.FOUND;
+                message = "同名定义（多候选）";
+                break;
+            default:
+                status = SupplementMethodStatus.MISSING;
+                message = "已定位定义位置，但正文不可读";
+                break;
+        }
+        return SupplementMethodItem.builder()
+                .requested(methodHint)
+                .resolvedSignature(outcome.getDedupeKey() != null ? outcome.getDedupeKey()
+                        : frameSignature != null ? frameSignature : "def:" + methodHint)
+                .status(status)
+                .message(message)
+                .chunk(outcome.getChunk())
                 .build();
     }
 
@@ -840,7 +909,8 @@ public class SupplementMethodService {
                 supplementedSignatures.add(candidate);
                 String label = candidate.equals(hint) ? hint : hint + " → " + candidate;
                 String fence = ctx != null ? ctx.supplementFence() : "java";
-                if (block.indexOf('{') >= 0) {
+                // Python 按缩进定界、没有花括号：不能套用「无 { 即声明」的判断（见 isDeclarationOnly）
+                if (!DefinitionLookupService.isDeclarationOnly(block, ctx != null ? ctx.getLanguage() : null, hint)) {
                     return "### 补充方法实现: " + label + "\n```" + fence + "\n" + block + "\n```";
                 }
                 if (declarationOnly == null) {

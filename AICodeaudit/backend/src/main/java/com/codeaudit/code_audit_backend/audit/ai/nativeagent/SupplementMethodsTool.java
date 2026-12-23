@@ -39,11 +39,21 @@ public final class SupplementMethodsTool implements AgentTool {
     /** 补码服务缺席（容器装配缺陷）。 */
     static final String TOOL_ERROR_NO_SERVICE = "TOOL_ERROR: 补码服务未装配";
 
+    /**
+     * methods 每项可接受的形态（工具描述 / 参数说明 / 引导文案共用一份措辞）。
+     * 只描述取码方法，不涉及任何判断倾向。按名字查定义对 PHP / Python / Go 生效：被点名的定义不在调用链上时，
+     * 按名字在归档源码里定位（带文件 / 类限定可收窄；多处同名返回候选；检索不完整时不给「不存在」结论）。
+     */
+    static final String METHOD_FORMS =
+            "每项可以是：调用栈「签名:」行的完整签名（优先）；类 FQN（回传整类源码）；源码文件路径（回传文件全文）；"
+                    + "或某个定义的名字——PHP 的函数名 / Class::method，Python 的函数名 / Class.method，"
+                    + "Go 的 函数名 / Recv.Method（被点名的定义不在调用链上时，按名字在项目源码里定位；"
+                    + "可带文件路径或类名 / 接收者收窄；多处同名会返回候选，检索不完整时只说明未定位到）";
+
     /** 裸调且会话无可解析 requested_methods、引擎侧亦无缺口清单时的引导（function-call 语境）。 */
     static final String TOOL_EMPTY_METHODS_GUIDANCE =
             "【supplement_methods 本轮未收到方法点名：methods 参数为空，会话中亦未解析到 requested_methods。"
-                    + "下一轮请以 methods 参数传入 1–8 个完整方法签名（优先从调用栈「签名:」行原样复制；"
-                    + "也可传类 FQN 回传整类源码、传源码文件路径回传文件全文），"
+                    + "下一轮请以 methods 参数传入 1–" + MAX_METHODS_PER_CALL + " 项（" + METHOD_FORMS + "），"
                     + "或先输出含 requested_methods 的严格 JSON 后再调用。"
                     + "不得推测结论；仍无法定位时保留未解析项并说明缺失事实】";
 
@@ -67,8 +77,9 @@ public final class SupplementMethodsTool implements AgentTool {
 
     @Override
     public String description() {
-        return "按 methods 参数（或缺席时取会话最近 requested_methods）从调用链/制品取码，进程内执行；"
-                + "每轮最多 " + MAX_METHODS_PER_CALL + " 个方法；结构化 sources 的范围和回执说明实际取得的内容";
+        return "按 methods 参数（或缺席时取会话最近 requested_methods）从调用链/项目源码取码，进程内执行；"
+                + "每轮最多 " + MAX_METHODS_PER_CALL + " 项。" + METHOD_FORMS
+                + "；结构化 sources 的范围和回执说明实际取得的内容";
     }
 
     @Override
@@ -82,8 +93,7 @@ public final class SupplementMethodsTool implements AgentTool {
         items.put("type", "string");
         methods.put("items", items);
         methods.put("maxItems", MAX_METHODS_PER_CALL);
-        methods.put("description", "需要补码的完整方法签名列表（优先从调用栈「签名:」行原样复制）；"
-                + "也可传类 FQN 回传整类源码，或传源码文件路径回传文件全文");
+        methods.put("description", "需要取码的方法列表。" + METHOD_FORMS);
         properties.put(ARG_METHODS, methods);
         schema.put("properties", properties);
         return schema;
@@ -278,6 +288,6 @@ public final class SupplementMethodsTool implements AgentTool {
             return chunk;
         }
         return "TOOL_ERROR: 补码未返回内容（requested=" + methods + "）；"
-                + "请换更精确的完整签名（优先从调用栈「签名:」行原样复制），或改传类 FQN / 源码文件路径";
+                + "请换更精确的完整签名（优先从调用栈「签名:」行原样复制），或改传类 FQN / 源码文件路径 / 定义的名字";
     }
 }

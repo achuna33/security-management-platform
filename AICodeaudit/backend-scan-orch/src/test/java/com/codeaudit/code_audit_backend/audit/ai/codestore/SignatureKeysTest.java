@@ -167,6 +167,90 @@ class SignatureKeysTest {
         assertTrue(overlap(index, SignatureKeys.csharpLookupKeys("FooController.Bar")));
     }
 
+    // ── PHP / Python 键族 ─────────────────────────────────────────────────────
+
+    @Test
+    void phpIndexKeys_canonicalAlignsWithWorkerLogicalId() {
+        List<String> keys = SignatureKeys.phpIndexKeys(
+                "app/Http/Controllers/UserController.php", "UserController", "show", 20);
+        // canonical 与 PHP worker logicalId（php:<路径>#<方法名>）权威形态一致
+        assertEquals("php:app/Http/Controllers/UserController.php#show", keys.get(0));
+        assertTrue(keys.contains("php:app/Http/Controllers/UserController.php#show#20"));
+        // worker 的类限定量态 php:<路径>#<类>::<方法名>
+        assertTrue(keys.contains("php:app/Http/Controllers/UserController.php#UserController::show"));
+        assertTrue(keys.contains("php:app/Http/Controllers/UserController.php#UserController::show#20"));
+        assertEquals(4, keys.size());
+        // 顶层函数没有类限定量态
+        List<String> function = SignatureKeys.phpIndexKeys("app/helpers.php", null, "get_user_by_id", 5);
+        assertEquals(java.util.Arrays.asList("php:app/helpers.php#get_user_by_id",
+                "php:app/helpers.php#get_user_by_id#5"), function);
+        assertTrue(SignatureKeys.phpIndexKeys("", "Foo", "bar", 1).isEmpty());
+    }
+
+    @Test
+    void phpLookupKeys_workerFormsLineSegmentAndUnprefixedPath() {
+        // worker 的两种 logicalId 形态原样命中
+        assertEquals(java.util.Collections.singletonList("php:app/Services/Order.php#total"),
+                SignatureKeys.phpLookupKeys("php:app/Services/Order.php#total"));
+        assertEquals(java.util.Collections.singletonList("php:app/Services/Order.php#Order::total"),
+                SignatureKeys.phpLookupKeys("php:app/Services/Order.php#Order::total"));
+        // 带行号段：行键在前，无行键兜底；@L 后缀同样剥离
+        assertEquals(java.util.Arrays.asList("php:app/Services/Order.php#total#31",
+                "php:app/Services/Order.php#total"),
+                SignatureKeys.phpLookupKeys("php:app/Services/Order.php#total#31"));
+        assertEquals(java.util.Collections.singletonList("php:app/Services/Order.php#total"),
+                SignatureKeys.phpLookupKeys("php:app/Services/Order.php#total@L31"));
+        // 无前缀的 file.php#method 形态
+        assertEquals(java.util.Collections.singletonList("php:app/helpers.php#get_user_by_id"),
+                SignatureKeys.phpLookupKeys("app/helpers.php#get_user_by_id"));
+        // 裸名、纯文件路径不是方法块键（走帧解析 / 归档回退）
+        assertTrue(SignatureKeys.phpLookupKeys("total").isEmpty());
+        assertTrue(SignatureKeys.phpLookupKeys("Order::total").isEmpty());
+        assertTrue(SignatureKeys.phpLookupKeys("app/Services/Order.php").isEmpty());
+    }
+
+    @Test
+    void pythonIndexKeys_canonicalAlignsWithWorkerLogicalId() {
+        List<String> keys = SignatureKeys.pythonIndexKeys("users/views.py", "UserService.query");
+        // canonical 与 Python worker logicalId（python:<路径>#<限定名>）一致；末段名为 variant
+        assertEquals(java.util.Arrays.asList("python:users/views.py#UserService.query",
+                "python:users/views.py#query"), keys);
+        assertEquals(java.util.Collections.singletonList("python:app/helpers.py#load_user"),
+                SignatureKeys.pythonIndexKeys("app/helpers.py", "load_user"));
+    }
+
+    @Test
+    void pythonLookupKeys_workerFormsAndLineSuffixes() {
+        assertEquals(java.util.Arrays.asList("python:users/views.py#UserService.query",
+                "python:users/views.py#query"),
+                SignatureKeys.pythonLookupKeys("python:users/views.py#UserService.query"));
+        // 行号段 / @L 后缀剥离（Python logicalId 不带行号，但 hint 可带）
+        assertEquals(java.util.Arrays.asList("python:users/views.py#UserService.query",
+                "python:users/views.py#query"),
+                SignatureKeys.pythonLookupKeys("python:users/views.py#UserService.query#44"));
+        assertEquals(java.util.Arrays.asList("python:users/views.py#UserService.query",
+                "python:users/views.py#query"),
+                SignatureKeys.pythonLookupKeys("python:users/views.py#UserService.query@L44"));
+        assertEquals(java.util.Collections.singletonList("python:app/helpers.py#load_user"),
+                SignatureKeys.pythonLookupKeys("app/helpers.py#load_user"));
+        assertTrue(SignatureKeys.pythonLookupKeys("UserService.query").isEmpty());
+        assertTrue(SignatureKeys.pythonLookupKeys("users/views.py").isEmpty());
+    }
+
+    @Test
+    void scriptIndexLookupMirror_workerFormsHitImportedKeys() {
+        // 镜像断言：worker 的每种 logicalId 形态至少命中该声明导入键集的一条
+        List<String> phpMethod = SignatureKeys.phpIndexKeys("a/b.php", "Foo", "bar", 10);
+        assertTrue(overlap(phpMethod, SignatureKeys.phpLookupKeys("php:a/b.php#Foo::bar")));
+        assertTrue(overlap(phpMethod, SignatureKeys.phpLookupKeys("php:a/b.php#bar")));
+        List<String> pyMethod = SignatureKeys.pythonIndexKeys("a/b.py", "Foo.bar");
+        assertTrue(overlap(pyMethod, SignatureKeys.pythonLookupKeys("python:a/b.py#Foo.bar")));
+        assertTrue(overlap(pyMethod, SignatureKeys.pythonLookupKeys("python:a/b.py#bar")));
+        // 不同声明的键集互不相交（同名方法在两个类里：类限定形态不会串到另一个类）
+        List<String> other = SignatureKeys.phpIndexKeys("a/b.php", "Baz", "bar", 40);
+        assertTrue(!overlap(java.util.Collections.singletonList("php:a/b.php#Foo::bar"), other));
+    }
+
     private static boolean overlap(List<String> a, List<String> b) {
         return a.stream().anyMatch(b::contains);
     }

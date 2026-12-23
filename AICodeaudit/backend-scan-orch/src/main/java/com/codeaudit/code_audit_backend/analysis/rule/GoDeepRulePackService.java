@@ -157,35 +157,7 @@ public class GoDeepRulePackService {
     }
 
     private List<String> parsePatternList(String raw) {
-        List<String> result = new ArrayList<String>();
-        if (!StringUtils.hasText(raw)) {
-            return result;
-        }
-        String trimmed = raw.trim();
-        if (trimmed.startsWith("[")) {
-            try {
-                JsonNode node = OBJECT_MAPPER.readTree(trimmed);
-                if (node != null && node.isArray()) {
-                    for (JsonNode item : node) {
-                        addPattern(result, item != null && !item.isNull() ? item.asText() : null);
-                    }
-                    return result;
-                }
-            } catch (Exception ignored) {
-                // Fall through to line/comma parsing for operator-entered text.
-            }
-        }
-        String[] parts = trimmed.split("[\\r\\n,]+");
-        for (String part : parts) {
-            addPattern(result, part);
-        }
-        return result;
-    }
-
-    private void addPattern(List<String> result, String value) {
-        if (StringUtils.hasText(value)) {
-            result.add(value.trim());
-        }
+        return RulePatternLists.parse(raw);
     }
 
     @SuppressWarnings("unchecked")

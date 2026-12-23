@@ -486,6 +486,175 @@ class CallChainCodeExtractorTest {
         }
     }
 
+    // ── 帧取码按语法边界（PHP 花括号 / Python 缩进）：此前是行号 ±40 的窗口 ──
+
+    @Test
+    void buildContext_phpNamedFunctionReturnsWholeMethodInsteadOfLineWindow() throws Exception {
+        Path artifact = tempDir.resolve("php-long.zip");
+        StringBuilder source = new StringBuilder("<?php\nclass UserController {\n");
+        source.append("    public function show($id) {\n");                       // line 3
+        for (int i = 0; i < 120; i++) {
+            source.append("        $step").append(i).append(" = $id;\n");
+        }
+        source.append("        return db()->query('select * from t where id = ' . $id);\n");   // line 124：sink
+        source.append("    }\n");                                                 // line 125
+        source.append("    public function other() { return 1; }\n");
+        source.append("}\n");
+        try (ZipOutputStream output = new ZipOutputStream(Files.newOutputStream(artifact))) {
+            output.putNextEntry(new ZipEntry("app/Http/Controllers/UserController.php"));
+            output.write(source.toString().getBytes(StandardCharsets.UTF_8));
+            output.closeEntry();
+        }
+        String graph = "{\"relationship\":\"php0\",\"php0\":{\"properties\":{"
+                + "\"logicalId\":\"php:app/Http/Controllers/UserController.php#show#124\","
+                + "\"name\":\"show\",\"file\":\"app/Http/Controllers/UserController.php\","
+                + "\"className\":\"app/Http/Controllers/UserController.php\","
+                + "\"language\":\"php\",\"line\":\"124\"}}}";
+        VulnerabilityDTO vulnerability = new VulnerabilityDTO();
+        vulnerability.setId(62L);
+        vulnerability.setType("SQL_INJECTION");
+        vulnerability.setCallGraph(graph);
+
+        try (ProjectArchiveSession session = ProjectArchiveSession.open(
+                tempDir.toString(), artifact.getFileName().toString(), null)) {
+            CallChainAuditContext context = extractor.buildContext(vulnerability, session);
+            assertNotNull(context);
+            String block = context.getChainFrames().get(0).getMethodBlock();
+            assertNotNull(block);
+            // sink 行与签名行同时在场：±40 行的窗口只能保住 sink、丢掉签名
+            assertTrue(block.startsWith("    public function show($id) {"));
+            assertTrue(block.contains("db()->query('select * from t where id = ' . $id)"));
+            assertTrue(block.trim().endsWith("}"));
+            assertFalse(block.contains("function other"));
+            assertEquals(CallChainFrame.CodeSource.PROJECT, context.getChainFrames().get(0).getCodeSource());
+        }
+    }
+
+    @Test
+    void buildContext_phpClassQualifiedLogicalIdResolvesTheOwningClass() throws Exception {
+        Path artifact = tempDir.resolve("php-qualified.zip");
+        String source = "<?php\n"                              // 1
+                + "class OrderService {\n"                     // 2
+                + "    public function total($id) {\n"         // 3
+                + "        return (int) $id;\n"                // 4
+                + "    }\n"                                    // 5
+                + "}\n"                                        // 6
+                + "class CartService {\n"                      // 7
+                + "    public function total($items) {\n"      // 8
+                + "        return count($items);\n"            // 9
+                + "    }\n"                                    // 10
+                + "}\n";                                       // 11
+        try (ZipOutputStream output = new ZipOutputStream(Files.newOutputStream(artifact))) {
+            writeZipEntry(output, "app/Services/Orders.php", source);
+        }
+        try (ProjectArchiveSession session = ProjectArchiveSession.open(
+                tempDir.toString(), artifact.getFileName().toString(), null)) {
+            // worker 的类限定 logicalId 形态：此前拿 Class::method 整串当方法名，匹配不到任何声明，只能退整文件
+            String cart = phpFrameBlock("php:app/Services/Orders.php#CartService::total", null);
+            assertTrue(cart.startsWith("    public function total($items) {"));
+            assertTrue(cart.contains("count($items)"));
+            assertFalse(cart.contains("(int) $id"));
+
+            // 无类限定 + 行号段：按行号落到 OrderService 的那一处
+            String byLine = phpFrameBlock("php:app/Services/Orders.php#total#3", null);
+            assertTrue(byLine.contains("(int) $id"));
+            assertFalse(byLine.contains("count($items)"));
+
+            // @L 行号写法同样生效（不让它混进方法名）
+            String atLine = phpFrameBlock("php:app/Services/Orders.php#total@L9", null);
+            assertTrue(atLine.contains("count($items)"));
+            assertFalse(atLine.contains("(int) $id"));
+
+            // 无类限定、无行号：第一个同名声明（内容库判歧义后走归档，结果与此一致）
+            String first = phpFrameBlock("php:app/Services/Orders.php#total", null);
+            assertTrue(first.startsWith("    public function total($id) {"));
+        }
+    }
+
+    private static void writeZipEntry(ZipOutputStream output, String name, String content) throws Exception {
+        output.putNextEntry(new ZipEntry(name));
+        output.write(content.getBytes(StandardCharsets.UTF_8));
+        output.closeEntry();
+    }
+
+    private String phpFrameBlock(String logicalSignature, String line) {
+        String graph = "{\"relationship\":\"n0\",\"n0\":{\"properties\":{"
+                + "\"logicalId\":\"" + logicalSignature + "\",\"name\":\"total\","
+                + "\"file\":\"app/Services/Orders.php\",\"className\":\"app/Services/Orders.php\","
+                + "\"language\":\"php\"" + (line == null ? "" : ",\"line\":\"" + line + "\"") + "}}}";
+        VulnerabilityDTO vulnerability = new VulnerabilityDTO();
+        vulnerability.setId(66L);
+        vulnerability.setType("SQL_INJECTION");
+        vulnerability.setCallGraph(graph);
+        try (ProjectArchiveSession session = ProjectArchiveSession.open(
+                tempDir.toString(), "php-qualified.zip", null)) {
+            return extractor.buildContext(vulnerability, session).getChainFrames().get(0).getMethodBlock();
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    @Test
+    void buildContext_pythonFrameUsesClassChainAndRefusesToGuessOutsideDefinitions() throws Exception {
+        Path artifact = tempDir.resolve("py-frames.zip");
+        String source = "import os\n"
+                + "\n"
+                + "class OrderService:\n"                                     // line 3
+                + "    def get(self, oid):\n"                                // line 4
+                + "        return \"order:\" + str(oid)\n"                    // line 5
+                + "\n"
+                + "class UserService:\n"                                     // line 7
+                + "    def get(self, uid):\n"                                // line 8
+                + "        return db.execute(\"select * from users where id = \" + str(uid))\n"   // line 9
+                + "\n"
+                + "config = {\"a\": 1}\n"                                    // line 11：模块级代码
+                + "\n";
+        try (ZipOutputStream output = new ZipOutputStream(Files.newOutputStream(artifact))) {
+            output.putNextEntry(new ZipEntry("app/services.py"));
+            output.write(source.getBytes(StandardCharsets.UTF_8));
+            output.closeEntry();
+        }
+        try (ProjectArchiveSession session = ProjectArchiveSession.open(
+                tempDir.toString(), artifact.getFileName().toString(), null)) {
+            // 带类链的限定名：同文件两个类的同名 def 取对类
+            VulnerabilityDTO qualified = new VulnerabilityDTO();
+            qualified.setId(63L);
+            qualified.setType("SQL_INJECTION");
+            qualified.setCallGraph("{\"relationship\":\"n0\",\"n0\":{\"properties\":{"
+                    + "\"logicalId\":\"python:app/services.py#UserService.get\","
+                    + "\"name\":\"get\",\"file\":\"app/services.py\","
+                    + "\"language\":\"python\",\"line\":\"9\"}}}");
+            String block = extractor.buildContext(qualified, session).getChainFrames().get(0).getMethodBlock();
+            assertNotNull(block);
+            assertTrue(block.startsWith("    def get(self, uid):"));
+            assertTrue(block.contains("db.execute("));
+            assertFalse(block.contains("order:"));
+
+            // 裸函数名 + 行号落在同名方法的体里：取那个方法（不是「第一个 def get」）
+            VulnerabilityDTO byLine = new VulnerabilityDTO();
+            byLine.setId(64L);
+            byLine.setType("SQL_INJECTION");
+            byLine.setCallGraph("{\"relationship\":\"n0\",\"n0\":{\"properties\":{"
+                    + "\"logicalId\":\"python:app/services.py#get\","
+                    + "\"name\":\"get\",\"file\":\"app/services.py\","
+                    + "\"language\":\"python\",\"line\":\"9\"}}}");
+            String byLineBlock = extractor.buildContext(byLine, session).getChainFrames().get(0).getMethodBlock();
+            assertTrue(byLineBlock.contains("db.execute("));
+            assertFalse(byLineBlock.contains("order:"));
+
+            // 行号不在任何同名定义里（模块级代码）：不猜成某个 def，退回窗口，sink 行仍在场
+            VulnerabilityDTO topLevel = new VulnerabilityDTO();
+            topLevel.setId(65L);
+            topLevel.setType("SQL_INJECTION");
+            topLevel.setCallGraph("{\"relationship\":\"n0\",\"n0\":{\"properties\":{"
+                    + "\"logicalId\":\"python:app/services.py#get\","
+                    + "\"name\":\"get\",\"file\":\"app/services.py\","
+                    + "\"language\":\"python\",\"line\":\"11\"}}}");
+            String topLevelBlock = extractor.buildContext(topLevel, session).getChainFrames().get(0).getMethodBlock();
+            assertTrue(topLevelBlock.contains("config = {"));
+        }
+    }
+
     // ── 整改待办第 14 条（2026-12-21）：位置型逻辑键「路径[#方法]#行号」与帧取码的定位兜底 ──
     // 现网：规则命中行的调用图节点没有 file / language（文件路径写在 className 里），帧取码落到 Java 类模型必然取空——
     // 5,805 次已完成的审计里至少 908 次上下文代码为 0 字符；.env 能进脚本分支但不在脚本扩展名名单里，同样取空。

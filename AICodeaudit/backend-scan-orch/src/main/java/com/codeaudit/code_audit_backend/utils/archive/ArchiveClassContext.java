@@ -11,6 +11,7 @@ import java.util.function.Function;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 import java.util.zip.ZipInputStream;
+import static com.codeaudit.code_audit_backend.utils.archive.ZipEntryCharsets.ZIP_ENTRY_NAMES;
 
 /**
  * TODO-140：制品归档类上下文——CFR 归档查找委托（AutoCloseable 释放持有的 ZipFile）。
@@ -179,7 +180,7 @@ public final class ArchiveClassContext implements AutoCloseable {
             nestedBytesLoaded += jarBytes.length;
             Map<String, byte[]> classes = new HashMap<>();
             try (ZipInputStream zis =
-                    new ZipInputStream(new java.io.ByteArrayInputStream(jarBytes))) {
+                    new ZipInputStream(new java.io.ByteArrayInputStream(jarBytes), ZIP_ENTRY_NAMES)) {
                 for (ZipEntry e; (e = zis.getNextEntry()) != null; ) {
                     if (e.isDirectory() || !e.getName().endsWith(".class")) {
                         continue;
@@ -228,7 +229,7 @@ public final class ArchiveClassContext implements AutoCloseable {
             return zip;
         }
         try {
-            zip = new ZipFile(archivePath.toFile());
+            zip = ArchiveZips.open(archivePath.toFile());
         } catch (IOException e) {
             zipOpenFailed = true;
         }

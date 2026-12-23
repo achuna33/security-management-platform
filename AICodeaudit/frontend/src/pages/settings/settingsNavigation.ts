@@ -4,6 +4,7 @@ export type SettingsNavIconKey =
   | 'InfoCircleOutlined'
   | 'BgColorsOutlined'
   | 'LockOutlined'
+  | 'CloudUploadOutlined'
   | 'CodeOutlined'
   | 'AppstoreOutlined'
   | 'DatabaseOutlined'
@@ -24,6 +25,7 @@ export const SETTINGS_TAB_KEYS = [
   'license',
   'system-info',
   'auth-security',
+  'upload-limit',
   'sast',
   'sca',
   'vuln-intel',
@@ -98,6 +100,7 @@ export const SETTINGS_NAV_GROUPS: { label: string; children: SettingsNavItem[] }
   {
     label: '扫描',
     children: [
+      { key: 'upload-limit', label: '上传限制', icon: 'CloudUploadOutlined' },
       { key: 'sast', label: 'SAST 设置', icon: 'CodeOutlined' },
       { key: 'sca', label: 'SCA 设置', icon: 'AppstoreOutlined' },
       { key: 'vuln-intel', label: '漏洞情报库', icon: 'DatabaseOutlined' },

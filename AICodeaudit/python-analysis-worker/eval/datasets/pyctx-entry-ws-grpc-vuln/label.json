@@ -1,0 +1,8 @@
+{
+  "sampleId": "pyctx-entry-ws-grpc-vuln",
+  "countsTowardMetrics": false,
+  "category": "pyctx",
+  "vulnerable": true,
+  "expectedFinding": "websocket 消息源与 gRPC request 源触达 SQL sink",
+  "generatedBy": "manual@pyctx-interprocedural-2026-12"
+}

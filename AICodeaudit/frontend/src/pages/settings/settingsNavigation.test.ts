@@ -14,10 +14,10 @@ import {
 const navItems = () => SETTINGS_NAV_GROUPS.flatMap((group) => group.children);
 
 describe('设置页导航结构（平台设置重构）', () => {
-  it('5 个分组、15 个标签页，原来是 7 组 21 项', () => {
+  it('5 个分组、16 个标签页，原来是 7 组 21 项', () => {
     expect(SETTINGS_NAV_GROUPS.map((group) => group.label)).toEqual(['通用', '扫描', 'AI 审计', '集成', '维护']);
-    expect(navItems()).toHaveLength(15);
-    expect(SETTINGS_TAB_KEYS).toHaveLength(15);
+    expect(navItems()).toHaveLength(16);
+    expect(SETTINGS_TAB_KEYS).toHaveLength(16);
   });
 
   it('每个标签页 key 唯一，导航与可解析的 tab 一一对应', () => {
@@ -90,7 +90,7 @@ describe('设置页导航结构（平台设置重构）', () => {
   it('没有数据清理权限时整个「维护」分组隐藏，其余不变', () => {
     const groups = visibleNavGroups(false);
     expect(groups.map((group) => group.label)).toEqual(['通用', '扫描', 'AI 审计', '集成']);
-    expect(groups.flatMap((group) => group.children)).toHaveLength(14);
+    expect(groups.flatMap((group) => group.children)).toHaveLength(15);
     expect(visibleNavGroups(true)).toBe(SETTINGS_NAV_GROUPS);
   });
 });

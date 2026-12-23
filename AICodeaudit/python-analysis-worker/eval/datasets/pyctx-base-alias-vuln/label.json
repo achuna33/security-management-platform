@@ -1,0 +1,8 @@
+{
+  "sampleId": "pyctx-base-alias-vuln",
+  "countsTowardMetrics": false,
+  "category": "pyctx",
+  "vulnerable": true,
+  "expectedFinding": "别名导入的基类 BaseRepo(as Base)：self.execute 沿基类链精确解析到 base.py（SQL 注入，EXACT/PROVEN）",
+  "generatedBy": "manual@pyctx-interprocedural-2026-12"
+}

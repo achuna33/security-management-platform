@@ -11,7 +11,7 @@ import org.springframework.context.annotation.Configuration;
 /**
  * S4/TODO-072 深接线：审计 Agent 工具箱装配——统一 AgentToolbox（S9 Phase A）注册
  * 既有 AgentTool（supplement_methods 进程内补码，AgentToolAdapter 包装）与 ∪ 图工具
- * （expand_frontier / query_callers），一份实现双宿主（NativeAgentRuntime 与
+ * （expand_frontier / query_callers / query_callees），一份实现双宿主（NativeAgentRuntime 与
  * PiAgentLoop 共用）。图设施缺席时图工具不注册（S9 Phase B 接入运行时后可改为
  * 注册但执行期返回引导语）。
  */
@@ -29,6 +29,7 @@ public class AuditAgentToolboxConfig {
         if (graphAdjacency != null) {
             toolbox.register(GraphTools.expandFrontierTool(graphAdjacency));
             toolbox.register(GraphTools.queryCallersTool(graphAdjacency));
+            toolbox.register(GraphTools.queryCalleesTool(graphAdjacency));
         }
         // TODO-123：调用点权威核查——制品全文检索，补齐「零调用者不可达」的证明能力
         toolbox.register(AgentToolAdapter.fromAgentTool(

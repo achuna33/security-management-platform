@@ -22,6 +22,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
+import static com.codeaudit.code_audit_backend.utils.archive.ZipEntryCharsets.ZIP_ENTRY_NAMES;
 
 /**
  * 技能包（ZIP）导入服务：解包校验 → 安装到 config/skills/&lt;skillId&gt;/ → 溯源元数据落盘。
@@ -245,7 +246,7 @@ public class SkillPackageService {
         int entries = 0;
         String singleRoot = null;
         boolean rootHasFiles = false;
-        try (ZipInputStream zip = new ZipInputStream(new java.io.ByteArrayInputStream(zipBytes))) {
+        try (ZipInputStream zip = new ZipInputStream(new java.io.ByteArrayInputStream(zipBytes), ZIP_ENTRY_NAMES)) {
             ZipEntry entry;
             while ((entry = zip.getNextEntry()) != null) {
                 if (++entries > MAX_ENTRIES) {

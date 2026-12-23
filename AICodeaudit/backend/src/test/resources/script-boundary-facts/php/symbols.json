@@ -1,0 +1,71 @@
+{
+ "note": "php-analysis-worker php-analyze 对 Orders.php 的真实 symbols（仅 method）",
+ "symbols": [
+  {
+   "kind": "method",
+   "name": "total",
+   "fqcn": "App\\Services\\OrderService::total",
+   "sourceBoundary": {
+    "contractVersion": 2,
+    "file": "app/Services/Orders.php",
+    "methodName": "total",
+    "qualifiedName": "App\\Services\\OrderService::total",
+    "sourceSha256": "9edacc4b69f03147b6054b8db43a220313ddfba8d144c581414e665a5d940065",
+    "byteStart": 57,
+    "byteEndExclusive": 121,
+    "parser": "nikic/php-parser",
+    "parserVersion": "v5.8.0",
+    "parseStatus": "PARSED",
+    "bodyState": "BODY_PRESENT"
+   },
+   "className": "App\\Services\\OrderService",
+   "visibility": "public",
+   "static": false,
+   "params": [
+    {
+     "index": 0,
+     "name": "$id",
+     "type": null
+    }
+   ],
+   "returnTypes": [],
+   "file": "app/Services/Orders.php",
+   "startLine": 7,
+   "endLine": 10,
+   "logicalId": "php:app/Services/Orders.php#OrderService::total"
+  },
+  {
+   "kind": "method",
+   "name": "total",
+   "fqcn": "App\\Services\\CartService::total",
+   "sourceBoundary": {
+    "contractVersion": 2,
+    "file": "app/Services/Orders.php",
+    "methodName": "total",
+    "qualifiedName": "App\\Services\\CartService::total",
+    "sourceSha256": "9edacc4b69f03147b6054b8db43a220313ddfba8d144c581414e665a5d940065",
+    "byteStart": 149,
+    "byteEndExclusive": 220,
+    "parser": "nikic/php-parser",
+    "parserVersion": "v5.8.0",
+    "parseStatus": "PARSED",
+    "bodyState": "BODY_PRESENT"
+   },
+   "className": "App\\Services\\CartService",
+   "visibility": "public",
+   "static": false,
+   "params": [
+    {
+     "index": 0,
+     "name": "$items",
+     "type": null
+    }
+   ],
+   "returnTypes": [],
+   "file": "app/Services/Orders.php",
+   "startLine": 15,
+   "endLine": 18,
+   "logicalId": "php:app/Services/Orders.php#CartService::total"
+  }
+ ]
+}

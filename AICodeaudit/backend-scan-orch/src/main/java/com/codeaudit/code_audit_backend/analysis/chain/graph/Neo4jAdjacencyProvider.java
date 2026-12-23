@@ -16,7 +16,7 @@ import java.util.Map;
 /**
  * S3/TODO-071：Neo4j 邻接适配器——把 {@code Neo4jService}（薄 Cypher 接口）适配为
  * 枚举器的 {@link CallGraphAdjacency}。节点键 = :Method.key（S1 canonical）。
- * 查询确定性：CALLS 邻域按 fromKey 字典序排序（Cypher ORDER BY）。
+ * 查询确定性：CALLS 邻域按邻接对端键字典序排序（Cypher ORDER BY：上游 fromKey、下游 toKey）。
  */
 @Slf4j
 @Component
@@ -57,6 +57,28 @@ public class Neo4jAdjacencyProvider implements CallGraphAdjacency {
                     + "r.kind AS kind, r.origin AS origin, "
                     + "r.sources AS sources, r.syntheticReason AS syntheticReason, "
                     + "r.heuristic AS heuristic ORDER BY fromKey";
+
+    /**
+     * CALLEES 方向（{@link #calleesOf}）：节点匹配口径与 {@link #CALLERS_CYPHER} 同一套
+     * （key/id/logicalId 等值 + 包限定键的 id 后缀），返回该节点直接调用的方法。
+     */
+    private static final String CALLEES_CYPHER =
+            "MATCH (from:Method) WHERE from.key = $key OR from.id = $key OR from.logicalId = $key "
+                    + "OR from.id ENDS WITH $sepKey "
+                    + "MATCH (from)-[r:CALLS]->(to) "
+                    + "RETURN coalesce(to.key, to.logicalId, to.id) AS toKey, "
+                    + "r.kind AS kind, r.origin AS origin, "
+                    + "r.sources AS sources, r.syntheticReason AS syntheticReason, "
+                    + "r.heuristic AS heuristic ORDER BY toKey";
+
+    /** CALLEES 的重载合并兜底：精确未命中时取「类.方法(」前缀下全部重载的被调用者并集。 */
+    private static final String CALLEES_PREFIX_CYPHER =
+            "MATCH (from:Method) WHERE from.logicalId STARTS WITH $prefix OR from.key STARTS WITH $prefix "
+                    + "MATCH (from)-[r:CALLS]->(to) "
+                    + "RETURN coalesce(to.key, to.logicalId, to.id) AS toKey, "
+                    + "r.kind AS kind, r.origin AS origin, "
+                    + "r.sources AS sources, r.syntheticReason AS syntheticReason, "
+                    + "r.heuristic AS heuristic ORDER BY toKey";
 
     private static final char NODE_KEY_SEPARATOR = '\u001f';
 
@@ -102,15 +124,9 @@ public class Neo4jAdjacencyProvider implements CallGraphAdjacency {
             return Collections.emptyList();
         }
         String key = nodeKey.trim();
-        Map<String, Object> params = new HashMap<String, Object>();
-        params.put("key", key);
-        // TODO-195：类段无包名的裸简名键（如 "l.c(...)"）不做后缀/前缀模糊匹配——
-        // 单字母混淆类名跨包碰撞时会把无关类的调用者拼进链；精确等值匹配保持可用
-        boolean packageQualified = isPackageQualified(key);
-        params.put("sepKey", packageQualified
-                ? String.valueOf(NODE_KEY_SEPARATOR) + key : null);
+        Map<String, Object> params = exactMatchParams(key);
         List<CallerEdge> edges = toEdges(neo4jService.executeQuery(CALLERS_CYPHER, params));
-        if (edges.isEmpty() && packageQualified) {
+        if (edges.isEmpty() && isPackageQualified(key)) {
             String prefix = overloadPrefix(key);
             if (prefix != null) {
                 Map<String, Object> prefixParams = new HashMap<String, Object>();
@@ -119,6 +135,38 @@ public class Neo4jAdjacencyProvider implements CallGraphAdjacency {
             }
         }
         return edges;
+    }
+
+    @Override
+    public List<CalleeEdge> calleesOf(String nodeKey) {
+        if (!StringUtils.hasText(nodeKey) || neo4jService == null) {
+            return Collections.emptyList();
+        }
+        String key = nodeKey.trim();
+        Map<String, Object> params = exactMatchParams(key);
+        List<CalleeEdge> edges = toCalleeEdges(neo4jService.executeQuery(CALLEES_CYPHER, params));
+        if (edges.isEmpty() && isPackageQualified(key)) {
+            String prefix = overloadPrefix(key);
+            if (prefix != null) {
+                Map<String, Object> prefixParams = new HashMap<String, Object>();
+                prefixParams.put("prefix", prefix);
+                edges = toCalleeEdges(neo4jService.executeQuery(CALLEES_PREFIX_CYPHER, prefixParams));
+            }
+        }
+        return edges;
+    }
+
+    /**
+     * 精确等值匹配的参数（上游 / 下游共用）：key/id/logicalId 三路等值 +
+     * TODO-195 的 id 后缀匹配——类段无包名的裸简名键（如 "l.c(...)"）不做后缀/前缀模糊匹配，
+     * 单字母混淆类名跨包碰撞时会把无关类拼进链；精确等值匹配保持可用（sepKey 传 null 使该路失配）。
+     */
+    private static Map<String, Object> exactMatchParams(String key) {
+        Map<String, Object> params = new HashMap<String, Object>();
+        params.put("key", key);
+        params.put("sepKey", isPackageQualified(key)
+                ? String.valueOf(NODE_KEY_SEPARATOR) + key : null);
+        return params;
     }
 
     /**
@@ -177,6 +225,36 @@ public class Neo4jAdjacencyProvider implements CallGraphAdjacency {
             @Override
             public int compare(CallerEdge a, CallerEdge b) {
                 return a.getFromKey().compareTo(b.getFromKey());
+            }
+        });
+        return edges;
+    }
+
+    /** CALLEES 行 → {@link CalleeEdge}：重载并集可能重复计入同一被调用者，按 toKey 去重保序。 */
+    private static List<CalleeEdge> toCalleeEdges(List<Map<String, Object>> rows) {
+        List<CalleeEdge> edges = new ArrayList<CalleeEdge>(rows == null ? 0 : rows.size());
+        java.util.Set<String> seenTo = new java.util.HashSet<String>();
+        if (rows != null) {
+            for (Map<String, Object> row : rows) {
+                Object toKey = row.get("toKey");
+                if (toKey == null || !seenTo.add(String.valueOf(toKey))) {
+                    continue;
+                }
+                edges.add(CalleeEdge.builder()
+                        .toKey(String.valueOf(toKey))
+                        .kind(row.get("kind") == null ? "UNKNOWN" : String.valueOf(row.get("kind")))
+                        .origin(row.get("origin") == null ? "SAST_SEEDED" : String.valueOf(row.get("origin")))
+                        .heuristic(Boolean.TRUE.equals(row.get("heuristic")))
+                        .sources(row.get("sources") == null ? null : String.valueOf(row.get("sources")))
+                        .syntheticReason(row.get("syntheticReason") == null
+                                ? null : String.valueOf(row.get("syntheticReason")))
+                        .build());
+            }
+        }
+        Collections.sort(edges, new Comparator<CalleeEdge>() {
+            @Override
+            public int compare(CalleeEdge a, CalleeEdge b) {
+                return a.getToKey().compareTo(b.getToKey());
             }
         });
         return edges;

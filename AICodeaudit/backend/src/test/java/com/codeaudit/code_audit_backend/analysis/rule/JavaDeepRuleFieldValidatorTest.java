@@ -22,6 +22,16 @@ class JavaDeepRuleFieldValidatorTest {
     }
 
     @Test
+    void acceptsQuantifierCommasInsideOnePattern() {
+        // 量词 {20,} / {0,2} 里的逗号不是分隔符：以前被切成 4 段非法正则
+        SastRule rule = new SastRule();
+        rule.setJavaDeepSinkPatterns("Runtime\\.exec");
+        rule.setJavaDeepSourcePatterns("(?:\"[A-Za-z0-9+/]{20,}={0,2}\"|\"[A-Fa-f0-9]{32,}\")");
+
+        assertDoesNotThrow(() -> validator.validate(rule));
+    }
+
+    @Test
     void rejectsInvalidRegex() {
         SastRule rule = new SastRule();
         rule.setJavaDeepSinkPatterns("Runtime[");

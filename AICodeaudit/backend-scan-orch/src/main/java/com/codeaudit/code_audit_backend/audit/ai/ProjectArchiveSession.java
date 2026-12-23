@@ -34,6 +34,8 @@ import java.util.zip.ZipFile;
 import java.util.zip.ZipInputStream;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import static com.codeaudit.code_audit_backend.utils.archive.ZipEntryCharsets.ZIP_ENTRY_NAMES;
+import com.codeaudit.code_audit_backend.utils.archive.ArchiveZips;
 
 /**
  * 批量 AI 审计期间复用同一 ZIP 与类级反编译/解析缓存，避免每条漏洞重复打开 jar 并反编译相同类。
@@ -81,7 +83,7 @@ public class ProjectArchiveSession implements AutoCloseable {
     private String boundExtractorVersion;
     private ArchiveSourceIdentity sourceIdentity;
     private volatile boolean closed;
-    private List<com.codeaudit.code_audit_backend.audit.ai.evidence.SourceMethodBoundary> methodBoundaries = java.util.Collections.emptyList();
+    private volatile List<com.codeaudit.code_audit_backend.audit.ai.evidence.SourceMethodBoundary> methodBoundaries = java.util.Collections.emptyList();
 
     private ProjectArchiveSession(String fileUuid, ArchiveReadHandle archiveHandle, ZipFile zipFile, CodeParser parser) {
         this.fileUuid = fileUuid;
@@ -116,7 +118,7 @@ public class ProjectArchiveSession implements AutoCloseable {
                 identity = ArchiveSourceIdentity.capture(handle, original);
             } catch (IOException ignored) {
             }
-            ZipFile zip = new ZipFile(handle.getEffectivePath().toFile());
+            ZipFile zip = ArchiveZips.open(handle.getEffectivePath().toFile());
             log.info("ProjectArchiveSession 已打开 fileUuid={} path={}", fileUuid, handle.getEffectivePath());
             ProjectArchiveSession session = new ProjectArchiveSession(fileUuid, handle, zip, effectiveParser);
             session.sourceIdentity = identity;
@@ -193,6 +195,42 @@ public class ProjectArchiveSession implements AutoCloseable {
         session.boundExtractorVersion = context.getExtractorVersion();
         session.methodBoundaries = java.util.Collections.unmodifiableList(new java.util.ArrayList<>(boundaries));
         return session;
+    }
+
+    /** 会话上可累积的方法边界事实上限（与 SourceMethodBoundary.fromFacts 的单批上限一致）。 */
+    static final int MAX_ATTACHED_METHOD_BOUNDARIES = 50000;
+
+    /**
+     * 追加方法边界事实（worker-boundary/2）。审计单元链路经 {@link #openSnapshot} 带快照边界；
+     * 缺陷审计用的普通归档会话不带，PHP / Python / JS 等非 Java 帧因此拿不到「完整方法」回执——
+     * {@code SourceMethodResolver} 对非 Java 文件只认边界事实，没有就回 METHOD_BOUNDARY_FACTS_MISSING，
+     * 帧恒为「取码范围 WINDOW、完整方法交付 false」，编排器随之恒判 CODE_EXTENT_UNPROVEN。
+     * 调用方从 finding 的调用图包络（{@code workerGraph.nodes[].sourceBoundary}）取出事实后挂到会话上，
+     * 后续 {@link #readEntryMethod} 一并参与匹配。每条事实在使用时仍按源文件 sha256 校验：
+     * 陈旧或对不上的事实会被拒绝，不会被当成完整方法交付。累积超上限后忽略新事实（只影响能否拿到回执，
+     * 不影响正确性：拿不到就照旧按窗口取码）。
+     */
+    public synchronized void attachMethodBoundaries(
+            List<com.codeaudit.code_audit_backend.audit.ai.evidence.SourceMethodBoundary> extra) {
+        if (extra == null || extra.isEmpty()) {
+            return;
+        }
+        java.util.Set<com.codeaudit.code_audit_backend.audit.ai.evidence.SourceMethodBoundary> merged =
+                new java.util.LinkedHashSet<com.codeaudit.code_audit_backend.audit.ai.evidence.SourceMethodBoundary>(
+                        methodBoundaries);
+        for (com.codeaudit.code_audit_backend.audit.ai.evidence.SourceMethodBoundary boundary : extra) {
+            if (boundary == null || merged.size() >= MAX_ATTACHED_METHOD_BOUNDARIES) {
+                continue;
+            }
+            merged.add(boundary);
+        }
+        methodBoundaries = java.util.Collections.unmodifiableList(
+                new java.util.ArrayList<>(merged));
+    }
+
+    /** 当前会话可见的方法边界事实（快照边界 + 追加的边界），只读。 */
+    public synchronized List<com.codeaudit.code_audit_backend.audit.ai.evidence.SourceMethodBoundary> getMethodBoundaries() {
+        return methodBoundaries;
     }
 
     /**
@@ -520,7 +558,7 @@ public class ProjectArchiveSession implements AutoCloseable {
                 continue;
             }
             try (InputStream nestedInput = zipFile.getInputStream(nestedArchiveEntry);
-                 ZipInputStream zis = new ZipInputStream(nestedInput)) {
+                 ZipInputStream zis = new ZipInputStream(nestedInput, ZIP_ENTRY_NAMES)) {
                 ZipEntry entry;
                 while ((entry = zis.getNextEntry()) != null) {
                     if (entry.isDirectory()) {
@@ -608,7 +646,7 @@ public class ProjectArchiveSession implements AutoCloseable {
                     return null;
                 }
                 try (InputStream nestedInput = zipFile.getInputStream(entry);
-                     ZipInputStream zis = new ZipInputStream(nestedInput)) {
+                     ZipInputStream zis = new ZipInputStream(nestedInput, ZIP_ENTRY_NAMES)) {
                     ZipEntry nested;
                     while ((nested = zis.getNextEntry()) != null) {
                         if (!nested.isDirectory()
@@ -1181,6 +1219,292 @@ public class ProjectArchiveSession implements AutoCloseable {
         }
     }
 
+    // ── 链外按名字查定义（PHP / Python / Go） ───────────────────────────────
+
+    /** 源码定义索引；按需构建一次，同一制品跨会话复用。 */
+    private volatile ScriptDefinitionIndex definitionIndex;
+
+    /** 按名字查定义的结果：{@code block} 非空表示取到了定义正文；否则 {@code candidates} 可能列出同名位置。 */
+    @Getter
+    public static final class DefinitionLookup {
+        private final String entry;
+        private final Integer line;
+        private final String label;
+        private final String block;
+        private final List<String> candidates;
+        /** 是否真的查过索引：false 表示索引不可用，「没找到」不能当「不存在」。 */
+        private final boolean searched;
+        /** 索引因规模超限不完整：{@code searched} 为 true 时仍不能下「不存在」结论。 */
+        private final boolean truncated;
+        /** 命中的是类型声明（类 / 接口 / trait）而不是函数 / 方法。 */
+        private final boolean type;
+
+        DefinitionLookup(String entry, Integer line, String label, String block, List<String> candidates,
+                         boolean searched, boolean truncated) {
+            this(entry, line, label, block, candidates, searched, truncated, false);
+        }
+
+        DefinitionLookup(String entry, Integer line, String label, String block, List<String> candidates,
+                         boolean searched, boolean truncated, boolean type) {
+            this.entry = entry;
+            this.line = line;
+            this.label = label;
+            this.block = block;
+            this.candidates = candidates;
+            this.searched = searched;
+            this.truncated = truncated;
+            this.type = type;
+        }
+
+        static DefinitionLookup notSearched() {
+            return new DefinitionLookup(null, null, null, null, Collections.<String>emptyList(), false, false);
+        }
+
+        /** 检索面完整且没有同名定义：只有这时才可以下「不存在」的结论。 */
+        public boolean isDefinitelyAbsent() {
+            return searched && !truncated && candidates.isEmpty() && (block == null || block.isEmpty());
+        }
+    }
+
+    /**
+     * 源码定义索引（PHP / Python / Go 的函数 / 方法 / 类名 → 条目与行号）。
+     * 首次使用时对归档内源码条目做一次线性扫描（只存名字和位置）；同一制品每条漏洞都会新开会话，
+     * 所以按「路径 + 修改时间 + 大小」跨会话缓存。会话不可用返回 null。
+     */
+    public ScriptDefinitionIndex definitionIndex() {
+        ScriptDefinitionIndex index = definitionIndex;
+        if (index != null) {
+            return index;
+        }
+        if (!isZipReady()) {
+            return null;
+        }
+        synchronized (zipLock) {
+            if (definitionIndex == null) {
+                String key = definitionIndexCacheKey();
+                ScriptDefinitionIndex built = ScriptDefinitionIndex.peekCache(key);
+                if (built == null) {
+                    long started = System.currentTimeMillis();
+                    List<String[]> entries = new ArrayList<>();
+                    Enumeration<? extends ZipEntry> en = zipFile.entries();
+                    while (en.hasMoreElements()) {
+                        ZipEntry ze = en.nextElement();
+                        if (ze.isDirectory()) {
+                            continue;
+                        }
+                        String name = ArchiveEntryUtils.normalizeEntryPath(ze.getName());
+                        String lower = name.toLowerCase(Locale.ROOT);
+                        String ext = lower.endsWith(".php") ? ".php"
+                                : lower.endsWith(".py") ? ".py"
+                                : lower.endsWith(".go") ? ".go" : null;
+                        if (ext == null) {
+                            continue;
+                        }
+                        entries.add(new String[] {name, ext, ze.getSize() < 0 ? null : String.valueOf(ze.getSize())});
+                    }
+                    built = ScriptDefinitionIndex.build(entries, (entry, size) -> readEntryText(entry,
+                            (int) Math.max(size, ScriptDefinitionIndex.MAX_INDEXED_FILE_BYTES) + 1));
+                    ScriptDefinitionIndex.cache(key, built);
+                    log.info("源码定义索引已构建 fileUuid={} files={} truncated={} ms={}",
+                            fileUuid, built.getIndexedFiles(), built.isTruncated(),
+                            System.currentTimeMillis() - started);
+                }
+                definitionIndex = built;
+            }
+            return definitionIndex;
+        }
+    }
+
+    private String definitionIndexCacheKey() {
+        if (archiveHandle == null) {
+            return null;
+        }
+        try {
+            Path path = archiveHandle.getEffectivePath();
+            java.nio.file.attribute.BasicFileAttributes attrs =
+                    Files.readAttributes(path, java.nio.file.attribute.BasicFileAttributes.class);
+            return ScriptDefinitionIndex.cacheKey(path.toString(), attrs.lastModifiedTime().toMillis(), attrs.size());
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /**
+     * PHP 函数 / 方法定义：{@code fileHint}、{@code classHint} 可为空。
+     *
+     * <p>收窄次序：文件 + 类名（两者都点名时先同时收窄）→ 文件 → 类名 → 仅名字。类提示只应是点名里
+     * 显式写出的类（{@code Class::method}）——按文件名推出的类不传进来，PSR-4 推不出时会把真定义滤掉。
+     * 带类名提示却在该类里找不到时，不悄悄换成别的类的同名方法，而是把它们列为候选。
+     */
+    public DefinitionLookup lookupPhpDefinition(String fileHint, String classHint, String method) {
+        ScriptDefinitionIndex index = definitionIndex();
+        if (index == null || method == null || method.trim().isEmpty()) {
+            return DefinitionLookup.notSearched();
+        }
+        String name = method.trim();
+        boolean hasFile = fileHint != null && !fileHint.trim().isEmpty();
+        boolean hasClass = classHint != null && !classHint.trim().isEmpty();
+        if (hasFile && hasClass) {
+            // 文件与类都点名：先同时收窄。此前这一支按文件查而忽略类名——同文件里另一个类的同名方法会被
+            // 当成点名的那个（两个类各有同名方法时又只给候选、不认类），类限定形态 php:file#Class::method 查不准
+            List<ScriptDefinitionIndex.Def> inClass = index.phpFunctions(name, fileHint.trim(), classHint.trim());
+            if (!inClass.isEmpty()) {
+                return inClass.size() > 1 ? candidateList(inClass, index)
+                        : singleDefinition(inClass.get(0), name, index);
+            }
+            List<ScriptDefinitionIndex.Def> elsewhere = index.phpFunctions(name, fileHint.trim(), null);
+            if (elsewhere.isEmpty()) {
+                elsewhere = index.phpFunctions(name, null, null);
+            }
+            return elsewhere.isEmpty() ? absent(index) : candidateList(elsewhere, index);
+        }
+        List<ScriptDefinitionIndex.Def> defs = hasFile
+                ? index.phpFunctions(name, fileHint.trim(), null)
+                : hasClass ? index.phpFunctions(name, null, classHint.trim())
+                           : index.phpFunctions(name, null, null);
+        if (defs.isEmpty() && hasFile) {
+            // 文件里没有：退到全库按名字（多语言制品里被调方常在另一个文件）
+            defs = index.phpFunctions(name, null, null);
+        }
+        if (defs.isEmpty()) {
+            if (hasClass) {
+                // 点名的类里没有：同名方法若在别的类里，列出来供模型定向重试
+                List<ScriptDefinitionIndex.Def> elsewhere = index.phpFunctions(name, null, null);
+                if (!elsewhere.isEmpty()) {
+                    return candidateList(elsewhere, index);
+                }
+            }
+            return absent(index);
+        }
+        if (defs.size() > 1) {
+            return candidateList(defs, index);
+        }
+        return singleDefinition(defs.get(0), name, index);
+    }
+
+    private DefinitionLookup singleDefinition(ScriptDefinitionIndex.Def def, String name,
+                                              ScriptDefinitionIndex index) {
+        String text = readDefinitionSource(def.getEntry());
+        String block = null;
+        if (text != null) {
+            ScriptMethodExtractor.Block extracted = ScriptMethodExtractor.extractPhp(text, name, def.getLine());
+            block = extracted != null ? extracted.getText() : null;
+        }
+        return new DefinitionLookup(def.getEntry(), def.getLine(), def.getLabel(), block,
+                Collections.<String>emptyList(), true, index.isTruncated());
+    }
+
+    /** Python 定义：{@code qualifiedName} 为 {@code func} / {@code Class.method} / {@code Outer.Inner.method}；类名本身取整个类块。 */
+    public DefinitionLookup lookupPythonDefinition(String fileHint, String qualifiedName) {
+        ScriptDefinitionIndex index = definitionIndex();
+        if (index == null || qualifiedName == null || qualifiedName.trim().isEmpty()) {
+            return DefinitionLookup.notSearched();
+        }
+        List<ScriptDefinitionIndex.Def> defs = index.pythonDefs(qualifiedName.trim(), fileHint);
+        if (defs.isEmpty()) {
+            return absent(index);
+        }
+        if (defs.size() > 1) {
+            return candidateList(defs, index);
+        }
+        ScriptDefinitionIndex.Def def = defs.get(0);
+        // owner 为 "class" 的是类头：按缩进取整个类块；其余是 def
+        boolean type = "class".equals(def.getOwner());
+        String text = readDefinitionSource(def.getEntry());
+        String block = null;
+        if (text != null) {
+            ScriptMethodExtractor.Block extracted = type
+                    ? ScriptMethodExtractor.extractPythonClass(text, def.getLabel().substring("class ".length()), def.getLine())
+                    : ScriptMethodExtractor.extractPython(text, def.getLabel(), def.getLine());
+            block = extracted != null ? extracted.getText() : null;
+        }
+        return new DefinitionLookup(def.getEntry(), def.getLine(), def.getLabel(), block,
+                Collections.<String>emptyList(), true, index.isTruncated(), type);
+    }
+
+    /** PHP 类 / 接口 / trait / enum 的声明块；{@code simpleName} 不区分大小写。 */
+    public DefinitionLookup lookupPhpType(String fileHint, String simpleName) {
+        ScriptDefinitionIndex index = definitionIndex();
+        if (index == null || simpleName == null || simpleName.trim().isEmpty()) {
+            return DefinitionLookup.notSearched();
+        }
+        String name = simpleName.trim();
+        List<ScriptDefinitionIndex.Def> defs = index.phpTypes(name, fileHint);
+        if (defs.isEmpty() && fileHint != null && !fileHint.trim().isEmpty()) {
+            defs = index.phpTypes(name, null);
+        }
+        if (defs.isEmpty()) {
+            return absent(index);
+        }
+        if (defs.size() > 1) {
+            return candidateList(defs, index);
+        }
+        ScriptDefinitionIndex.Def def = defs.get(0);
+        String text = readDefinitionSource(def.getEntry());
+        String block = null;
+        if (text != null) {
+            ScriptMethodExtractor.Block extracted = ScriptMethodExtractor.extractPhpType(text, name, def.getLine());
+            block = extracted != null ? extracted.getText() : null;
+        }
+        return new DefinitionLookup(def.getEntry(), def.getLine(), def.getLabel(), block,
+                Collections.<String>emptyList(), true, index.isTruncated(), true);
+    }
+
+    /**
+     * 读定义所在文件。上限与索引的单文件上限一致：索引收下的文件这里一定读得回
+     * （整文件补码通道的上限更小，索引命中后再被它拒掉就会出现「查到了位置却取不到正文」）。
+     */
+    private String readDefinitionSource(String entry) {
+        if (!isZipReady()) {
+            return null;
+        }
+        synchronized (zipLock) {
+            return readEntryText(entry, (long) ScriptDefinitionIndex.MAX_INDEXED_FILE_BYTES + 1);
+        }
+    }
+
+    /**
+     * Go 函数 / 方法定义：{@code receiverHint} 为空只取包级函数；{@code packageHint}（包路径或其尾段）
+     * 用于同名函数跨包时优先收窄。取到位置后复用 Go 方法体解析。
+     */
+    public DefinitionLookup lookupGoDefinition(String packageHint, String receiverHint, String method) {
+        ScriptDefinitionIndex index = definitionIndex();
+        if (index == null || method == null || method.trim().isEmpty()) {
+            return DefinitionLookup.notSearched();
+        }
+        List<ScriptDefinitionIndex.Def> defs = index.goFunctions(method.trim(), receiverHint, packageHint);
+        if (defs.isEmpty()) {
+            return absent(index);
+        }
+        if (defs.size() > 1) {
+            return candidateList(defs, index);
+        }
+        ScriptDefinitionIndex.Def def = defs.get(0);
+        String entry = def.getEntry();
+        int slash = entry.lastIndexOf('/');
+        String directory = slash >= 0 ? entry.substring(0, slash) : "";
+        String packageDir = directory.contains("/")
+                ? directory.substring(directory.lastIndexOf('/') + 1) : directory;
+        String logical = "go:" + (packageDir.isEmpty() ? "pkg" : packageDir) + "#"
+                + (def.getOwner() == null ? "" : def.getOwner() + ".") + method.trim();
+        MethodResolveResult resolved = resolveGoMethodBlock(logical, entry, String.valueOf(def.getLine()));
+        return new DefinitionLookup(entry, def.getLine(), def.getLabel(), resolved.getMethodBlock(),
+                Collections.<String>emptyList(), true, index.isTruncated());
+    }
+
+    private static DefinitionLookup absent(ScriptDefinitionIndex index) {
+        return new DefinitionLookup(null, null, null, null, Collections.<String>emptyList(), true,
+                index.isTruncated());
+    }
+
+    private static DefinitionLookup candidateList(List<ScriptDefinitionIndex.Def> defs, ScriptDefinitionIndex index) {
+        List<String> candidates = new ArrayList<>();
+        for (ScriptDefinitionIndex.Def def : defs) {
+            candidates.add(def.getLabel() + " @ " + def.getEntry() + ":" + def.getLine());
+        }
+        return new DefinitionLookup(null, null, null, null, candidates, true, index.isTruncated());
+    }
+
     /**
      * 提取归档条目的类 basename（.java/.class/.cs 条目；内部类保留 {@code Outer$Inner} 形态）。
      * 2026-11-14 sitecms 车次补码失败根因修复：.cs 此前不进 basename 索引——C# 项目
@@ -1529,6 +1853,10 @@ public class ProjectArchiveSession implements AutoCloseable {
         String lower = path.toLowerCase(Locale.ROOT);
         if (lower.endsWith(".php")) {
             return "php";
+        }
+        if (lower.endsWith(".py")) {
+            // 与 fenceForEntry 对齐：.py 整文件补码此前被标成 javascript
+            return "python";
         }
         if (lower.endsWith(".ts") || lower.endsWith(".tsx")) {
             return "typescript";
@@ -2249,7 +2577,7 @@ public class ProjectArchiveSession implements AutoCloseable {
                     return out;
                 }
                 String prefix = ArchiveEntryUtils.normalizeEntryPath(outer.getName()) + "!";
-                try (ZipInputStream zis = new ZipInputStream(zipFile.getInputStream(outer))) {
+                try (ZipInputStream zis = new ZipInputStream(zipFile.getInputStream(outer), ZIP_ENTRY_NAMES)) {
                     java.util.zip.ZipEntry inner;
                     int guard = 0;
                     while ((inner = zis.getNextEntry()) != null && guard++ < 50000) {
@@ -2742,7 +3070,7 @@ public class ProjectArchiveSession implements AutoCloseable {
         byte[] targetBytes = null;
         String targetEntryName = null;
         Map<String, byte[]> companions = new HashMap<>();
-        try (ZipInputStream zis = new ZipInputStream(nestedInput)) {
+        try (ZipInputStream zis = new ZipInputStream(nestedInput, ZIP_ENTRY_NAMES)) {
             ZipEntry entry;
             while ((entry = zis.getNextEntry()) != null) {
                 if (entry.isDirectory()) {
@@ -2875,7 +3203,7 @@ public class ProjectArchiveSession implements AutoCloseable {
         byte[] bestJavaBytes = null;
         String bestJavaEntryName = null;
         Map<String, byte[]> companions = new HashMap<>();
-        try (ZipInputStream zis = new ZipInputStream(nestedInput)) {
+        try (ZipInputStream zis = new ZipInputStream(nestedInput, ZIP_ENTRY_NAMES)) {
             ZipEntry entry;
             while ((entry = zis.getNextEntry()) != null) {
                 if (entry.isDirectory()) {

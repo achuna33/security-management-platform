@@ -53,6 +53,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 import java.util.stream.Stream;
+import static com.codeaudit.code_audit_backend.utils.archive.ZipEntryCharsets.ZIP_ENTRY_NAMES;
 
 @Service
 @Slf4j
@@ -1219,7 +1220,7 @@ public class ArtifactSimpleDetectorScanService {
                                 long maxEntryBytes,
                                 ReadBudget budget,
                                 ScanStats stats) throws IOException {
-        ZipInputStream zis = new ZipInputStream(inputStream);
+        ZipInputStream zis = new ZipInputStream(inputStream, ZIP_ENTRY_NAMES);
         try {
             ZipEntry entry;
             while ((entry = zis.getNextEntry()) != null) {

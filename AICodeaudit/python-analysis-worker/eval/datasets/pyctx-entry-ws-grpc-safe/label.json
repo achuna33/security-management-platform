@@ -1,0 +1,8 @@
+{
+  "sampleId": "pyctx-entry-ws-grpc-safe",
+  "countsTowardMetrics": false,
+  "category": "pyctx",
+  "vulnerable": false,
+  "expectedFinding": "websocket int 强转净化 / gRPC 参数化，不产出",
+  "generatedBy": "manual@pyctx-interprocedural-2026-12"
+}

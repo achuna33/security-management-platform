@@ -15,6 +15,13 @@ describe('工具名中文映射', () => {
     expect(toolNameLabel('re-grep')).toEqual({ label: '复核证据', mapped: true });
   });
 
+  it('图查询三个方向的工具都有中文名（调用者 / 被调用者 / 复核零调用者）', () => {
+    expect(toolNameLabel('query_callers')).toEqual({ label: '查询调用方', mapped: true });
+    expect(toolNameLabel('query_callees')).toEqual({ label: '查询被调用方', mapped: true });
+    expect(toolNameLabel('verify_no_callers')).toEqual({ label: '复核调用方', mapped: true });
+    expect(toolNameLabel('tool:Query_Callees')).toEqual({ label: '查询被调用方', mapped: true });
+  });
+
   it('映射表里没有任何一项把内部名漏给用户（值不能是内部标识符形态）', () => {
     for (const [key, label] of Object.entries(TOOL_NAME_LABELS)) {
       expect(label).not.toMatch(/^[a-z0-9_-]+$/);

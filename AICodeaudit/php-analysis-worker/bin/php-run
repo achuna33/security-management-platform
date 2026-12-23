@@ -51,7 +51,26 @@ try {
             $maxCallDepth = $parsedDepth;
         }
     }
-    $depthEscalation = ($request['depthEscalation'] ?? false) === true;
+    // T-01/M-defect7 升档三态：未传（null）=自适应 / true=强制 / false=显式关闭
+    $depthEscalation = null;
+    if (array_key_exists('depthEscalation', $request)) {
+        $flag = $request['depthEscalation'];
+        $depthEscalation = is_bool($flag)
+            ? $flag
+            : (in_array($flag, [1, '1', 'true', 'on'], true)
+                ? true
+                : (in_array($flag, [0, '0', 'false', 'off', ''], true) ? false : null));
+    }
+    // M-defect7 自适应升档时间预算（秒）与 M-defect6 vendor 符号开关
+    $timeoutBudgetSeconds = null;
+    if (isset($request['timeoutBudgetSeconds']) && is_numeric($request['timeoutBudgetSeconds'])
+        && (int) $request['timeoutBudgetSeconds'] > 0) {
+        $timeoutBudgetSeconds = (int) $request['timeoutBudgetSeconds'];
+    }
+    $vendorSymbols = null;
+    if (isset($request['vendorSymbols']) && is_bool($request['vendorSymbols'])) {
+        $vendorSymbols = $request['vendorSymbols'];
+    }
     $rulePack = isset($request['rulePack']) && is_string($request['rulePack'])
         ? $request['rulePack'] : null;
     fwrite(STDOUT, '[run] 开始分析 制品=' . $artifactPath . ' 框架=' . $framework . "\n");
@@ -62,7 +81,9 @@ try {
         $rulePack,
         $candidateSinkMethods,
         $maxCallDepth,
-        $depthEscalation
+        $depthEscalation,
+        $timeoutBudgetSeconds,
+        $vendorSymbols
     );
     $shardingEnabled = (bool) ($request['shardingEnabled'] ?? false);
     $targetShardFiles = max(10, min(10000, (int) ($request['targetShardFiles'] ?? 100)));

@@ -218,6 +218,9 @@ public class AuditTaskController {
                             null);
             return ResponseEntity.status(result.isReplayed()
                     ? HttpStatus.OK : HttpStatus.ACCEPTED).body(result.getTask());
+        } catch (com.codeaudit.common.error.AppException appException) {
+            // 业务异常（如平台上传上限 413）带自己的状态码与统一失败体，不能被下面的兜底压成 500
+            throw appException;
         } catch (Exception e) {
             Map<String, String> errorResponse = new HashMap<>();
             errorResponse.put("message", "文件上传失败: " + e.getMessage());

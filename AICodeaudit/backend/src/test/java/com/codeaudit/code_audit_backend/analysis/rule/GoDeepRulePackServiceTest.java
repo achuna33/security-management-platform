@@ -116,4 +116,28 @@ class GoDeepRulePackServiceTest {
         // worker 需要 sink 列表非空；模式类检测器保留规则键占位（不会匹配任何调用文本，实际由 AST 检测器生效）
         assertEquals(Collections.singletonList("go-insecure-tls"), spec.getSinkPatterns());
     }
+
+    @Test
+    void keepsQuantifierCommasInsideOnePattern() {
+        // 量词里的逗号不是分隔符，其后的逗号才是
+        SastRule rule = new SastRule();
+        rule.setRuleName("Go custom key");
+        rule.setLanguage("go");
+        rule.setSeverity("HIGH");
+        rule.setRuleType("CUSTOM");
+        rule.setPattern("go-custom-key");
+        rule.setSourcePattern("[A-Za-z0-9+/]{20,}, getParameter");
+        rule.setMethodSinkPattern("os\\.Getenv\\s*\\(");
+
+        SastRuleService ruleService = mock(SastRuleService.class);
+        when(ruleService.getEnabledRulesForLanguage("go"))
+                .thenReturn(Collections.singletonList(rule));
+
+        GoDeepRuleSpec spec = new GoDeepRulePackService(ruleService)
+                .buildEnabledRulePack()
+                .getRules()
+                .get(0);
+
+        assertEquals(Arrays.asList("[A-Za-z0-9+/]{20,}", "getParameter"), spec.getSourcePatterns());
+    }
 }

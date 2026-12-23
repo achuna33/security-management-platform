@@ -1,0 +1,59 @@
+{
+ "note": "go-analysis-worker scanlocal 对 orders.go 的真实 callGraph.nodes（去掉无 sourceBoundary 的 <unresolved> 节点）",
+ "nodes": [
+  {
+   "sourceBoundary": {
+    "contractVersion": 2,
+    "file": "code.go",
+    "methodName": "Find",
+    "qualifiedName": "*CartRepo.Find",
+    "sourceSha256": "164cd65b3bad8e4d80188e6b16f8673e22e6f5b30033e2186aa6ed3038c8b308",
+    "byteStart": 238,
+    "byteEndExclusive": 355,
+    "parser": "go/parser",
+    "parserVersion": "go1.26.1",
+    "parseStatus": "PARSED",
+    "bodyState": "BODY_PRESENT"
+   },
+   "id": "go:artifact/gofix#*CartRepo.Findfunc(id string) error",
+   "logicalId": "go:artifact/gofix#*CartRepo.Findfunc(id string) error",
+   "name": "Find",
+   "className": "artifact/gofix.*CartRepo",
+   "signature": "func func(id string) error",
+   "language": "go",
+   "file": "code.go",
+   "startLine": 18,
+   "endLine": 21,
+   "packageName": "artifact/gofix",
+   "receiverType": "*CartRepo",
+   "modulePath": "artifact/gofix"
+  },
+  {
+   "sourceBoundary": {
+    "contractVersion": 2,
+    "file": "code.go",
+    "methodName": "Find",
+    "qualifiedName": "*OrderRepo.Find",
+    "sourceSha256": "164cd65b3bad8e4d80188e6b16f8673e22e6f5b30033e2186aa6ed3038c8b308",
+    "byteStart": 116,
+    "byteEndExclusive": 236,
+    "parser": "go/parser",
+    "parserVersion": "go1.26.1",
+    "parseStatus": "PARSED",
+    "bodyState": "BODY_PRESENT"
+   },
+   "id": "go:artifact/gofix#*OrderRepo.Findfunc(id string) error",
+   "logicalId": "go:artifact/gofix#*OrderRepo.Findfunc(id string) error",
+   "name": "Find",
+   "className": "artifact/gofix.*OrderRepo",
+   "signature": "func func(id string) error",
+   "language": "go",
+   "file": "code.go",
+   "startLine": 13,
+   "endLine": 16,
+   "packageName": "artifact/gofix",
+   "receiverType": "*OrderRepo",
+   "modulePath": "artifact/gofix"
+  }
+ ]
+}

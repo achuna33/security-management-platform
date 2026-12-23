@@ -21,6 +21,7 @@ import org.springframework.util.StringUtils;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Paths;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -31,6 +32,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
+import com.codeaudit.code_audit_backend.utils.archive.ArchiveZips;
 
 /**
  * 从漏洞 call_graph 与项目代码包按序提取多帧方法代码，并按 token 预算分级。
@@ -103,6 +105,13 @@ public class CallChainCodeExtractor {
             return null;
         }
         try {
+            // 非 Java 帧的「完整方法」回执依赖 worker 的方法边界事实（worker-boundary/2）：它们随
+            // finding 的调用图包络一起落库（workerGraph.nodes[].sourceBoundary）。普通归档会话不带快照边界，
+            // 这里把包络里的事实挂到会话上，下方 loadMethodEvidence 才能对 PHP / Python / Go / JS 帧
+            // 解析出 METHOD_COMPLETE；拿不到事实（或 sha 对不上）的帧照旧按窗口取码、如实标 WINDOW。
+            if (session != null) {
+                session.attachMethodBoundaries(methodBoundariesOf(vulnerability.getCallGraph()));
+            }
             List<CallChainNode> nodes = vulnerability.getCallGraph() != null
                     && !vulnerability.getCallGraph().trim().isEmpty()
                     ? parseCallChainNodes(vulnerability.getCallGraph())
@@ -766,7 +775,8 @@ public class CallChainCodeExtractor {
 
     /**
      * PHP 帧：按 {@code loadScriptSourceResource} 读 UTF-8 全文。
-     * file-scope 用整文件；有函数名时以行号为中心 ±40 行，找不到则整文件。均为 PROJECT。
+     * file-scope 用整文件；有函数名时按语法边界取整段方法（花括号配对，行号提示用于同名消歧）；
+     * 定位不到具名声明（闭包、file-scope 以外的匿名形态）再退回 ±40 行窗口。均为 PROJECT。
      * 不从 entryReach 解析额外 pathVariants。
      */
     private String resolvePhpScriptBlock(ProjectArchiveSession session,
@@ -781,11 +791,32 @@ public class CallChainCodeExtractor {
         if (text == null || !StringUtils.hasText(text.getContent())) {
             return null;
         }
-        String method = phpMethodName(logicalSignature);
+        String raw = phpMethodName(logicalSignature);
+        // worker 的类限定量态 php:file#Class::method：类与方法拆开——拿整串当方法名匹配不到任何声明
+        String ownerClass = null;
+        String method = raw;
+        int separator = raw.indexOf("::");
+        if (separator > 0 && separator + 2 < raw.length()) {
+            ownerClass = raw.substring(0, separator);
+            method = raw.substring(separator + 2);
+        }
         if (!StringUtils.hasText(method) || "file-scope".equalsIgnoreCase(method)) {
             return text.getContent();
         }
         Integer center = parsePositiveLine(lineHint);
+        if (center == null && !isLineNumber(method)) {
+            // 帧签名自带的行号段（php:file#method#12）：与内容库的行号键同一口径。
+            // 方法段本身是行号的「文件#行号」位置形态不走这里（那是 sink 位置，不是声明行）
+            center = scriptSignatureLine(logicalSignature);
+        }
+        if (ownerClass != null && center == null) {
+            // 同一文件里多个类的同名方法：按所属类的声明行定位
+            center = owningDeclarationLine(text.getContent(), method, ownerClass);
+        }
+        ScriptMethodExtractor.Block block = ScriptMethodExtractor.extractPhp(text.getContent(), method, center);
+        if (block != null && StringUtils.hasText(block.getText())) {
+            return block.getText();
+        }
         if (center == null) {
             center = findPhpFunctionLine(text.getContent(), method);
         }
@@ -793,6 +824,42 @@ public class CallChainCodeExtractor {
             return text.getContent();
         }
         return sliceAroundLine(text.getContent(), center.intValue(), 40);
+    }
+
+    /** {@code php:file#Class::method#12} 这类帧签名尾部的 {@code #行号} 段；没有返回 null。 */
+    private static Integer scriptSignatureLine(String logicalSignature) {
+        if (!StringUtils.hasText(logicalSignature)) {
+            return null;
+        }
+        java.util.regex.Matcher matcher = HASH_LINE_SUFFIX.matcher(logicalSignature.trim());
+        if (!matcher.find()) {
+            return null;
+        }
+        try {
+            int line = Integer.parseInt(matcher.group(1));
+            return line > 0 ? Integer.valueOf(line) : null;
+        } catch (NumberFormatException ignored) {
+            return null;
+        }
+    }
+
+    private static final java.util.regex.Pattern HASH_LINE_SUFFIX =
+            java.util.regex.Pattern.compile("#(\\d{1,9})$");
+    private static final java.util.regex.Pattern AT_LINE_SUFFIX =
+            java.util.regex.Pattern.compile("@L(\\d{1,9})$");
+
+    private static boolean isLineNumber(String method) {
+        return method != null && method.matches("\\d{1,9}");
+    }
+
+    /** PHP 源码里「所属类为 {@code ownerClass} 的具名方法 {@code method}」的声明行（PHP 标识符不区分大小写）。 */
+    private static Integer owningDeclarationLine(String content, String method, String ownerClass) {
+        for (ScriptDefinitionIndex.Decl decl : ScriptDefinitionIndex.phpDeclarations(content)) {
+            if (decl.getName().equalsIgnoreCase(method) && ownerClass.equalsIgnoreCase(decl.getOwner())) {
+                return Integer.valueOf(decl.getLine());
+            }
+        }
+        return null;
     }
 
     private static String phpFilePath(String logicalSignature, String entryHint) {
@@ -828,8 +895,9 @@ public class CallChainCodeExtractor {
 
     /**
      * G2（2026-11-04）：PYTHON_SAST 方法块解析（python:相对路径#函数 或 python:相对路径#Class.method）。
-     * 与 PHP 同款：loadScriptSourceResource 取整文件 → def 行定位 → 40 行切片；
-     * 找不到 def 行退整文件（fixture 级小文件可全文回传）。
+     * 与 PHP 同款：loadScriptSourceResource 取整文件；有函数名时按缩进取整段定义（含装饰器，
+     * 带类名的限定名按类链消歧——同文件多个类的同名 def 不再恒取第一个）；定位不到再退 def 行
+     * ±40 行窗口，仍找不到退整文件。
      */
     private String resolvePythonScriptBlock(ProjectArchiveSession session,
                                             String logicalSignature,
@@ -848,6 +916,15 @@ public class CallChainCodeExtractor {
             return text.getContent();
         }
         Integer center = parsePositiveLine(lineHint);
+        if (center == null && !"file-scope".equals(method)) {
+            // 帧签名自带的行号段：与内容库的行号过滤同一口径（同类里两处同名嵌套函数各取各的块）
+            center = scriptSignatureLine(logicalSignature);
+        }
+        ScriptMethodExtractor.Block block = ScriptMethodExtractor.extractPython(text.getContent(),
+                pythonQualifiedMethodName(logicalSignature), center);
+        if (block != null && StringUtils.hasText(block.getText())) {
+            return block.getText();
+        }
         if (center == null) {
             center = findPythonDefLine(text.getContent(), method);
         }
@@ -855,6 +932,25 @@ public class CallChainCodeExtractor {
             return text.getContent();
         }
         return sliceAroundLine(text.getContent(), center.intValue(), 40);
+    }
+
+    /** `python:app/views.py#UserService.query` → `UserService.query`（保留类链，供按类消歧）。 */
+    private static String pythonQualifiedMethodName(String logicalSignature) {
+        if (!StringUtils.hasText(logicalSignature)) {
+            return "";
+        }
+        int hash = logicalSignature.lastIndexOf('#');
+        if (hash < 0 || hash + 1 >= logicalSignature.length()) {
+            return "";
+        }
+        String suffix = logicalSignature.substring(hash + 1);
+        if (suffix.matches("\\d+")) {
+            int prev = logicalSignature.lastIndexOf('#', hash - 1);
+            if (prev >= 0) {
+                return logicalSignature.substring(prev + 1, hash);
+            }
+        }
+        return suffix;
     }
 
     private static String pythonFilePath(String logicalSignature, String entryHint) {
@@ -951,6 +1047,16 @@ public class CallChainCodeExtractor {
         if (session != null && session.isZipReady()) {
             // 文件提示带行号锚（app/Services/User.php##12）时先去掉锚：各分支都按扩展名 / 路径匹配条目
             entryHint = ProjectArchiveSession.stripLineAnchor(entryHint);
+            // PHP / Python 签名尾部的 @L 行号（与 Go hint、内容库同一写法）：归档侧同样按行号定位，
+            // 不让它混进方法名（php:file#method@L7 取不到任何声明，只能退整文件）
+            if (lineHint == null && (AuditLanguageResolver.isPhpSignature(logicalSignature)
+                    || AuditLanguageResolver.isPythonSignature(logicalSignature))) {
+                java.util.regex.Matcher atLine = AT_LINE_SUFFIX.matcher(logicalSignature);
+                if (atLine.find()) {
+                    lineHint = atLine.group(1);
+                    logicalSignature = logicalSignature.substring(0, atLine.start()).trim();
+                }
+            }
             String block;
             if (logicalSignature.startsWith("go:")) {
                 block = session.resolveGoMethodBlock(logicalSignature, entryHint, lineHint).getMethodBlock();
@@ -1486,17 +1592,25 @@ public class CallChainCodeExtractor {
     }
 
     /**
-     * M-R2b：PHP 图邻域摘要。Neo4j 失败或非 PHP 时返回 null，不阻断审计。
+     * M-R2b：图邻域摘要（sink 的调用方 Top5 + 入口可达）。Neo4j 失败时返回 null，不阻断审计。
+     *
+     * <p>PHP / Go / Python 的方法都在同一张 Method 图里，三种语言共用；Java / C# 不走这张图，返回 null。
+     * 调用方里剔除两类非业务节点：vendor 符号（{@code vendor} 标记，或逻辑 ID 落在 vendor/ 目录）与
+     * 路由合成节点（{@code synthetic} 标记，{@code python-route:} / {@code go-route:} 前缀）——
+     * 它们不是代码里的调用方，混进「调用方 Top5」会让模型去找不存在的源码。
+     * {@code entryReach} 是 PHP 引擎（php-call-graph/v1）特有的入口可达投影；Go / Python 的入口在
+     * v2 信封的链里，这里不重复汇总。
      */
     Map<String, Object> buildPhpGraphNeighborhood(VulnerabilityDTO vulnerability,
                                                   List<CallChainFrame> chainFrames,
                                                   String language) {
-        if (!AuditLanguageResolver.PHP.equals(language) || vulnerability == null) {
+        if (!GRAPH_NEIGHBORHOOD_LANGUAGES.contains(language) || vulnerability == null) {
             return null;
         }
         try {
-            String sinkLogicalId = resolvePhpSinkLogicalId(chainFrames, vulnerability);
-            String entrySummary = summarizeEntryReach(vulnerability.getEntryReach());
+            String sinkLogicalId = resolveGraphSinkLogicalId(chainFrames, vulnerability, language);
+            boolean php = AuditLanguageResolver.PHP.equals(language);
+            String entrySummary = php ? summarizeEntryReach(vulnerability.getEntryReach()) : "";
             boolean hasEntry = StringUtils.hasText(entrySummary);
             List<String> callers = new ArrayList<String>();
             boolean hasNeo4j = false;
@@ -1512,6 +1626,9 @@ public class CallChainCodeExtractor {
                             }
                             Object id = row.get("logicalId");
                             if (!(id instanceof String) || !StringUtils.hasText((String) id)) {
+                                continue;
+                            }
+                            if (isNoiseNeighbor(row, (String) id)) {
                                 continue;
                             }
                             String callerId = (String) id;
@@ -1548,8 +1665,22 @@ public class CallChainCodeExtractor {
         }
     }
 
-    private static String resolvePhpSinkLogicalId(List<CallChainFrame> chainFrames,
-                                                  VulnerabilityDTO vulnerability) {
+    private static final Set<String> GRAPH_NEIGHBORHOOD_LANGUAGES = Collections.unmodifiableSet(
+            new LinkedHashSet<>(Arrays.asList(
+                    AuditLanguageResolver.PHP, AuditLanguageResolver.GO, AuditLanguageResolver.PYTHON)));
+
+    /** 图邻域里不算「调用方」的节点：vendor 符号与路由合成节点。 */
+    static boolean isNoiseNeighbor(Map<String, Object> row, String logicalId) {
+        if (Boolean.TRUE.equals(row.get("vendor")) || Boolean.TRUE.equals(row.get("synthetic"))) {
+            return true;
+        }
+        return logicalId.contains(":vendor/")
+                || logicalId.contains("python-route:") || logicalId.contains("go-route:");
+    }
+
+    /** 链上最后一个属于该语言的帧即 sink（Go / Python 的 v2 信封里可能夹带外部 sink 帧）。 */
+    private static String resolveGraphSinkLogicalId(List<CallChainFrame> chainFrames,
+                                                    VulnerabilityDTO vulnerability, String language) {
         if (chainFrames != null) {
             for (int i = chainFrames.size() - 1; i >= 0; i--) {
                 CallChainFrame frame = chainFrames.get(i);
@@ -1557,10 +1688,13 @@ public class CallChainCodeExtractor {
                     continue;
                 }
                 String sig = frame.getLogicalSignature();
-                if (AuditLanguageResolver.isPhpSignature(sig)) {
+                if (belongsLanguage(sig, language)) {
                     return sig;
                 }
             }
+        }
+        if (!AuditLanguageResolver.PHP.equals(language)) {
+            return null;
         }
         List<Map<String, Object>> entryReach = vulnerability.getEntryReach();
         if (entryReach != null) {
@@ -1575,6 +1709,19 @@ public class CallChainCodeExtractor {
             }
         }
         return null;
+    }
+
+    private static boolean belongsLanguage(String signature, String language) {
+        if (!StringUtils.hasText(signature)) {
+            return false;
+        }
+        if (AuditLanguageResolver.PHP.equals(language)) {
+            return AuditLanguageResolver.isPhpSignature(signature);
+        }
+        if (AuditLanguageResolver.GO.equals(language)) {
+            return AuditLanguageResolver.isGoSignature(signature);
+        }
+        return AuditLanguageResolver.isPythonSignature(signature);
     }
 
     private static String summarizeEntryReach(List<Map<String, Object>> entryReach) {
@@ -1665,6 +1812,53 @@ public class CallChainCodeExtractor {
         return null;
     }
 
+    /**
+     * 从 finding 的调用图包络里取出 worker 的方法边界事实：包络形态不一（v1 的 {@code workerGraph.nodes}、
+     * 组会话挂在 {@code mapperCallerGraph.chains} 下的成员链、v2 的 {@code chains[].nodes}），这里不认形态，
+     * 递归收集所有 {@code nodes} 列表里的 {@code sourceBoundary}（与 SourceMethodBoundary.fromFacts 同口径）。
+     * 坏 JSON 或事实超限返回空表——只是拿不到回执，不影响窗口取码。
+     */
+    static List<com.codeaudit.code_audit_backend.audit.ai.evidence.SourceMethodBoundary> methodBoundariesOf(
+            String callGraphJson) {
+        if (callGraphJson == null || callGraphJson.trim().isEmpty()) {
+            return Collections.emptyList();
+        }
+        try {
+            Map<String, Object> root = JSON.parseObject(callGraphJson, Map.class);
+            if (root == null) {
+                return Collections.emptyList();
+            }
+            List<Object> nodeRows = new ArrayList<>();
+            collectNodeRows(root, nodeRows, 0);
+            if (nodeRows.isEmpty()) {
+                return Collections.emptyList();
+            }
+            return com.codeaudit.code_audit_backend.audit.ai.evidence.SourceMethodBoundary.fromFacts(
+                    Collections.<String, Object>singletonMap("nodes", nodeRows));
+        } catch (Exception e) {
+            return Collections.emptyList();
+        }
+    }
+
+    private static void collectNodeRows(Object value, List<Object> sink, int depth) {
+        if (value == null || depth > 6) {
+            return;
+        }
+        if (value instanceof Map) {
+            Object nodes = ((Map<?, ?>) value).get("nodes");
+            if (nodes instanceof List) {
+                sink.addAll((List<?>) nodes);
+            }
+            for (Object child : ((Map<?, ?>) value).values()) {
+                collectNodeRows(child, sink, depth + 1);
+            }
+        } else if (value instanceof List) {
+            for (Object child : (List<?>) value) {
+                collectNodeRows(child, sink, depth + 1);
+            }
+        }
+    }
+
     public com.codeaudit.code_audit_backend.audit.ai.evidence.SourceEvidenceBundle loadMethodEvidence(
             ProjectArchiveSession session, CallChainFrame frame) {
         if (session == null || frame == null || !session.isZipReady()) return null;
@@ -1688,7 +1882,43 @@ public class CallChainCodeExtractor {
         if (frame.getLine() != null && frame.getLine().matches("[1-9][0-9]{0,8}")) anchor = Integer.valueOf(frame.getLine());
         String method = frame.getMethodName() != null ? frame.getMethodName()
                 : CallChainSignatureNormalizer.effectiveMethodName(frame.getLogicalSignature());
-        return session.readEntryMethod(candidates.get(0), method, anchor, 24000);
+        com.codeaudit.code_audit_backend.audit.ai.evidence.SourceEvidenceBundle evidence =
+                session.readEntryMethod(candidates.get(0), method, anchor, 24000);
+        if (!isFound(evidence) && requestedFile != null && !requestedFile.endsWith(".java")) {
+            // 脚本语言的帧名多为短名（PHP 的 total、Go 的 Save）。同一文件里两个类 / 两个接收者各有同名方法时，
+            // 短名在边界事实上是歧义的，拿不到回执。logicalId 的限定段（CartService::total / Service.Save）
+            // 与边界事实的 qualifiedName 同形，按它再找一次；仍找不到就保留第一次的结果，帧照旧按窗口取码。
+            String qualified = qualifiedNameOf(frame.getLogicalSignature());
+            if (qualified != null && !qualified.equals(method)) {
+                com.codeaudit.code_audit_backend.audit.ai.evidence.SourceEvidenceBundle byQualified =
+                        session.readEntryMethod(candidates.get(0), qualified, anchor, 24000);
+                if (isFound(byQualified)) evidence = byQualified;
+            }
+        }
+        return evidence;
+    }
+
+    private static boolean isFound(com.codeaudit.code_audit_backend.audit.ai.evidence.SourceEvidenceBundle evidence) {
+        return evidence != null && "FOUND".equals(evidence.getResolution());
+    }
+
+    /**
+     * logicalId 里 {@code #} 之后、签名之前的限定段：{@code php:a.php#CartService::total} → {@code CartService::total}，
+     * {@code python:m.py#OrderService.save} → {@code OrderService.save}，
+     * {@code go:p#Service.Savefunc(ctx) error} → {@code Service.Save}（Go 的方法名与 func( 直接相连）。
+     * 没有限定段的 ID 返回 null。
+     */
+    static String qualifiedNameOf(String logicalSignature) {
+        if (logicalSignature == null) return null;
+        int hash = logicalSignature.indexOf('#');
+        if (hash < 0 || hash == logicalSignature.length() - 1) return null;
+        String rest = logicalSignature.substring(hash + 1);
+        int cut = rest.length();
+        for (String stop : new String[]{"func(", " ", "(", "@", "#"}) {
+            int at = rest.indexOf(stop);
+            if (at >= 0 && at < cut) cut = at;
+        }
+        return cut == 0 ? null : rest.substring(0, cut);
     }
 
     private List<CallChainFrame> extractFramesFromArchiveLegacy(String fileUuid, List<String> stainClassTrack) {
@@ -1701,7 +1931,7 @@ public class CallChainCodeExtractor {
             return frames;
         }
         try (ArchiveReadHandle handle = ArchiveResolver.resolveForRead(Paths.get(filePath));
-             ZipFile zipFile = new ZipFile(handle.getEffectivePath().toFile())) {
+             ZipFile zipFile = ArchiveZips.open(handle.getEffectivePath().toFile())) {
             int index = 0;
             for (String sign : stainClassTrack) {
                 String className = ProjectArchiveSession.classFqnFromSignature(sign);

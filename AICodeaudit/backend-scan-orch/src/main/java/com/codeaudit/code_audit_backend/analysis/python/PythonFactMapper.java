@@ -57,43 +57,18 @@ public final class PythonFactMapper {
     public static AnalysisResult toResult(String analysisRunId, Map<String, Object> facts) {
         List<UnifiedFinding> findings = new ArrayList<UnifiedFinding>();
         for (Map<String, Object> row : listOfMaps(facts.get("findings"))) {
-            UnifiedFinding f = new UnifiedFinding();
-            f.setRuleCode(text(row.get("ruleCode")));
-            f.setType(text(row.get("type")));
-            f.setSeverity(text(row.get("severity")));
-            f.setFile(text(row.get("file")));
-            f.setLine(asInt(row.get("line")));
-            f.setMethodName(shortMethodName(text(row.get("methodName"))));
-            // worker message/fix 直达报告（title/description/recommendation）
-            String message = text(row.get("message"));
-            f.setTitle(StringUtils.hasText(message) ? message
-                    : text(row.get("type")) + "@" + text(row.get("file")));
-            f.setDescription(message);
-            f.setRecommendation(text(row.get("fix")));
-            f.setProofStatus(FindingVerdict.resolve(text(row.get("verdict")), null));
-            Object conf = row.get("confidence");
-            if (conf instanceof Number) {
-                f.setConfidenceScore(((Number) conf).doubleValue());
+            findings.add(mapFinding(row));
+        }
+        // 净化证据（worker 把 verdict=SANITIZED 的行放在 facts.sanitizedEvidence）：并入同一条落库链路。
+        // 平台口径是「负判定只落证据不落漏洞行」（FindingVerdictGate，与 PHP / Go 一致）——这里不读的话
+        // 「输入经净化」这条结论在平台侧就被丢掉了；并入后由既有闸门按 SANITIZED 落成证据行。
+        for (Map<String, Object> row : listOfMaps(facts.get("sanitizedEvidence"))) {
+            UnifiedFinding sanitized = mapFinding(row);
+            if (!StringUtils.hasText(text(row.get("verdict")))) {
+                // 这一段的行按定义就是净化证据：没写 verdict 也不能按 resolve 的缺省档（CANDIDATE）落漏洞行
+                sanitized.setProofStatus(FindingVerdict.SANITIZED);
             }
-            Map<String, Object> breakdown = ConfidenceScoreDefaults.copyBreakdown(row.get("scoreBreakdown"));
-            Object sourceKind = row.get("sourceKind");
-            if (sourceKind != null) {
-                if (breakdown == null) {
-                    breakdown = new LinkedHashMap<String, Object>();
-                }
-                breakdown.put("sourceKind", sourceKind);
-                breakdown.remove("basePercent");
-            }
-            f.setScoreBreakdown(breakdown);
-            f.setEngine("PYTHON_SAST");
-            f.setEvidence(traceToEvidence(row.get("trace"), text(row.get("sourceKind")),
-                    text(row.get("sourceCategory"))));
-            f.setChains(mapList(row.get("chains")));
-            List<String> sanitizers = stringList(row.get("sanitizers"));
-            if (sanitizers != null) {
-                f.setSanitizers(sanitizers);
-            }
-            findings.add(f);
+            findings.add(sanitized);
         }
         Map<String, Object> callGraph = new LinkedHashMap<String, Object>();
         callGraph.put("nodes", facts.get("symbols") == null ? Collections.emptyList() : facts.get("symbols"));
@@ -120,6 +95,65 @@ public final class PythonFactMapper {
                 .businessRelationFacts(facts.get("businessRelationFacts") instanceof Map ? (Map<String, Object>) facts.get("businessRelationFacts") : null)
                 .warnings(warnings)
                 .build();
+    }
+
+    /** worker 的一行 finding / 净化证据 → UnifiedFinding。 */
+    private static UnifiedFinding mapFinding(Map<String, Object> row) {
+        UnifiedFinding f = new UnifiedFinding();
+        f.setRuleCode(text(row.get("ruleCode")));
+        f.setType(text(row.get("type")));
+        f.setSeverity(text(row.get("severity")));
+        f.setFile(text(row.get("file")));
+        f.setLine(asInt(row.get("line")));
+        f.setMethodName(shortMethodName(text(row.get("methodName"))));
+        // worker message/fix 直达报告（title/description/recommendation）
+        String message = text(row.get("message"));
+        f.setTitle(StringUtils.hasText(message) ? message
+                : text(row.get("type")) + "@" + text(row.get("file")));
+        f.setDescription(message);
+        f.setRecommendation(text(row.get("fix")));
+        f.setProofStatus(FindingVerdict.resolve(text(row.get("verdict")), null));
+        Object conf = row.get("confidence");
+        if (conf instanceof Number) {
+            f.setConfidenceScore(((Number) conf).doubleValue());
+        }
+        Map<String, Object> breakdown = ConfidenceScoreDefaults.copyBreakdown(row.get("scoreBreakdown"));
+        Object sourceKind = row.get("sourceKind");
+        if (sourceKind != null) {
+            if (breakdown == null) {
+                breakdown = new LinkedHashMap<String, Object>();
+            }
+            breakdown.put("sourceKind", sourceKind);
+            breakdown.remove("basePercent");
+        }
+        f.setScoreBreakdown(breakdown);
+        f.setEngine("PYTHON_SAST");
+        f.setEvidence(traceToEvidence(row.get("trace"), text(row.get("sourceKind")),
+                text(row.get("sourceCategory"))));
+        f.setChains(mapList(row.get("chains")));
+        List<String> sanitizers = sanitizerNames(row.get("sanitizers"));
+        if (sanitizers != null) {
+            f.setSanitizers(sanitizers);
+        }
+        return f;
+    }
+
+    /**
+     * sanitizer 列表 → 函数名：worker 既给字符串，也给 {@code {name, line}} 对象
+     * （净化证据行带生效行号）；对象形态取 name，不把整张 map 转成文本。
+     */
+    private static List<String> sanitizerNames(Object raw) {
+        if (!(raw instanceof List)) {
+            return null;
+        }
+        List<String> values = new ArrayList<String>();
+        for (Object item : (List<?>) raw) {
+            Object name = item instanceof Map ? ((Map<?, ?>) item).get("name") : item;
+            if (name != null && String.valueOf(name).trim().length() > 0) {
+                values.add(String.valueOf(name));
+            }
+        }
+        return values.isEmpty() ? null : values;
     }
 
     /** python:<file>#<func>（# 后可带 .Class 链）→ 展示用短方法名。 */
@@ -197,19 +231,6 @@ public final class PythonFactMapper {
             }
         }
         return rows.isEmpty() ? null : rows;
-    }
-
-    private static List<String> stringList(Object raw) {
-        if (!(raw instanceof List)) {
-            return null;
-        }
-        List<String> values = new ArrayList<String>();
-        for (Object item : (List<?>) raw) {
-            if (item != null && String.valueOf(item).trim().length() > 0) {
-                values.add(String.valueOf(item));
-            }
-        }
-        return values.isEmpty() ? null : values;
     }
 
     private static Set<String> keys(List<Map<String, Object>> rows) {

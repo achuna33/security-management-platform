@@ -19,7 +19,7 @@
 | 能力 id | 端点 | sync | 说明 |
 |---|---|---|---|
 | `ast.dump` | `POST /worker/v1/ast-dump` | true | 单文件 AST 文本；Go 已实现 |
-| `symbol.at` | `POST /worker/v1/symbol-at` | true | 偏移处标识符解析（跳转定义第一步）；Go 已实现 |
+| `symbol.at` | `POST /worker/v1/symbol-at` | true | 偏移处标识符解析（跳转定义第一步）；Go、Python 已实现（两者 `declLine` 语义不同，见 `docs/language-analysis-inspect-spi-design.md` §4：Go 给被引用符号的定义行；Python 给最外层定义的行，Server 门面不采信它做跳转） |
 | `analysis.runs` | `POST /worker/v1/analysis-runs` | false | 全量异步分析 |
 | `callgraph.file.sync` | （预留） | true | 单文件即时调用图；未实现 |
 

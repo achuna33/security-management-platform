@@ -38,6 +38,7 @@ import com.codeaudit.code_audit_backend.audit.ai.skill.SkillScriptOutcome;
 import com.codeaudit.code_audit_backend.audit.ai.skill.SkillScriptRunner;
 import com.codeaudit.code_audit_backend.audit.ai.supplement.AuditSupplementRuntimeStore;
 import com.codeaudit.code_audit_backend.audit.ai.supplement.AuditSupplementSession;
+import com.codeaudit.code_audit_backend.audit.ai.supplement.DefinitionLookupService;
 import com.codeaudit.code_audit_backend.audit.ai.supplement.SupplementMethodService;
 import com.codeaudit.code_audit_backend.config.AuditPromptDefaults;
 import com.codeaudit.code_audit_backend.utils.LogUtils;
@@ -2950,6 +2951,22 @@ public class HitDefectAuditOrchestrator {
                     bumpStat(supplementStats, "methodHit", 1);
                     continue;
                 }
+                // 链外按名字查定义（PHP / Python / Go 的函数 / 方法 / 类）：精确签名候选都未命中时，
+                // 按 hint 里的名字去归档源码的定义索引里找。先于类名 basename 模糊回退——
+                // basename 索引只认 .class/.java/.cs/.php 的类名，对函数名和 .py/.go 里的类都不覆盖
+                // （双链路纪律：与 SupplementMethodService#resolveViaArchiveFallback 同序同语义）
+                DefinitionLookupService.Outcome definition = DefinitionLookupService.lookup(
+                        archiveSession, ctx.getLanguage(), methodHint, supplementedSignatures);
+                if (definition.getStatus() == DefinitionLookupService.Status.ALREADY_SENT) {
+                    alreadyProvided++;
+                    continue;
+                }
+                if (definition.hasChunk()) {
+                    appendSupplementLine(chunks, definition.getChunk());
+                    bumpStat(supplementStats, definition.getStatus() == DefinitionLookupService.Status.CANDIDATES
+                            ? "candidates" : "methodHit", 1);
+                    continue;
+                }
                 // TODO-121 S1/S2：精确链全部未命中 → 按类名 basename 模糊回退
                 // （双链路纪律：与 SupplementMethodService#resolveViaClassBasename 同语义）
                 String fuzzyChunk = loadClassBasenameSupplement(archiveSession, methodHint, supplementedSignatures);
@@ -2961,13 +2978,23 @@ public class HitDefectAuditOrchestrator {
                                     : fuzzyChunk.startsWith("【请求 ") ? "alreadySent" : "fuzzyHit", 1);
                 } else {
                     String near = SupplementMethodService.nearClassCandidatesGuidance(archiveSession, methodHint);
-                    // G6（双链路对齐）：零相近候选 + 制品可用 = 确认缺失（排除性证据，见 SupplementMethodService 同款注释）
-                    String confirmedAbsent = near.isEmpty() && archiveSession != null && archiveSession.isZipReady()
-                            ? "；已检索全部制品条目，确认不存在该类/文件（可作为排除性证据使用，例如确认制品内无对应鉴权/配置定义）"
-                            : "";
-                    appendSupplementLine(chunks, "【无法提供请求方法: " + methodHint
-                            + "；未在项目代码包中找到该方法的实现" + confirmedAbsent + "】"
-                            + (near.isEmpty() ? "" : "\n" + near));
+                    // PHP / Python / Go 的定义按名字查过：「找不到」的口径以查定义结果为准——只有索引完整
+                    // 且无同名定义才明说不存在，否则不下「不存在」结论（见 notFoundNotice）
+                    String definitionNotice = DefinitionLookupService.notFoundNotice(methodHint, definition, near);
+                    if (definitionNotice == null) {
+                        // hint 不是可查的定义形态（非脚本语言，或退化到无法解析）。G6（双链路对齐）的
+                        // 「确认缺失」只对类索引覆盖得到的检索面成立（Java / C# 等）：脚本语言上下文里
+                        // 类索引不覆盖 .py/.go，也没有按名字查成，不能下「确认不存在」的结论
+                        boolean scriptContext = MethodHintResolvers.isScriptLanguage(ctx.getLanguage(), methodHint);
+                        String confirmedAbsent = !scriptContext && near.isEmpty() && archiveSession != null
+                                && archiveSession.isZipReady()
+                                ? "；已检索全部制品条目，确认不存在该类/文件（可作为排除性证据使用，例如确认制品内无对应鉴权/配置定义）"
+                                : "";
+                        definitionNotice = "【无法提供请求方法: " + methodHint
+                                + "；未在项目代码包中找到该方法的实现" + confirmedAbsent + "】"
+                                + (near.isEmpty() ? "" : "\n" + near);
+                    }
+                    appendSupplementLine(chunks, definitionNotice);
                     bumpStat(supplementStats, "miss", 1);
                 }
                 continue;
@@ -3026,16 +3053,28 @@ public class HitDefectAuditOrchestrator {
                                 .index(frame.getIndex())
                                 .build());
             } else {
-                // TODO-150：方法块提取失败（嵌套 jar 反编译产物 AST 解析失败等）回退整类源码——
-                // 整类回传常可让模型自行定位目标方法，比「未找到」终局多一级台阶
-                String classChunk = loadClassSourceSupplement(
-                        archiveSession, frame.getClassName(), supplementedSignatures);
-                if (classChunk != null && !classChunk.isEmpty()) {
-                    appendSupplementLine(chunks, classChunk);
-                    bumpStat(supplementStats, "classHit", 1);
+                // 帧取码没拿到正文（文件超限、名字不是具名声明等）：按帧的逻辑签名走一次按名查定义，
+                // 定义索引的单文件上限比整文件补码通道大，可救回一部分超限文件
+                DefinitionLookupService.Outcome definition = DefinitionLookupService.lookup(
+                        archiveSession, ctx.getLanguage(), frame.getLogicalSignature(), supplementedSignatures);
+                if (definition.getStatus() == DefinitionLookupService.Status.ALREADY_SENT) {
+                    // 该定义本会话已补发过：不能再说「未找到」
+                    alreadyProvided++;
                     continue;
                 }
-                chunk = callChainCodeExtractor.buildMissingNotice(frame);
+                chunk = definition.hasChunk() ? definition.getChunk() : null;
+                if (chunk == null) {
+                    // TODO-150：方法块提取失败（嵌套 jar 反编译产物 AST 解析失败等）回退整类源码——
+                    // 整类回传常可让模型自行定位目标方法，比「未找到」终局多一级台阶
+                    String classChunk = loadClassSourceSupplement(
+                            archiveSession, frame.getClassName(), supplementedSignatures);
+                    if (classChunk != null && !classChunk.isEmpty()) {
+                        appendSupplementLine(chunks, classChunk);
+                        bumpStat(supplementStats, "classHit", 1);
+                        continue;
+                    }
+                    chunk = callChainCodeExtractor.buildMissingNotice(frame);
+                }
             }
             appendSupplementLine(chunks, chunk);
             bumpStat(supplementStats, chunk != null && chunk.contains("未在项目代码包中找到") ? "miss" : "methodHit", 1);
@@ -3334,7 +3373,8 @@ public class HitDefectAuditOrchestrator {
                 supplementedSignatures.add(candidate);
                 String label = candidate.equals(hint) ? hint : hint + " → " + candidate;
                 String fence = ctx != null ? ctx.supplementFence() : "java";
-                if (block.indexOf('{') >= 0) {
+                // Python 按缩进定界、没有花括号：不能套用「无 { 即声明」的判断（见 isDeclarationOnly）
+                if (!DefinitionLookupService.isDeclarationOnly(block, ctx != null ? ctx.getLanguage() : null, hint)) {
                     return "### 补充方法实现: " + label + "\n```" + fence + "\n" + block + "\n```";
                 }
                 if (declarationOnly == null) {

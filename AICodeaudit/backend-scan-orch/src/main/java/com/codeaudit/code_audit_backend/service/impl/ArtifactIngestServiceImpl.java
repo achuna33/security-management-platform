@@ -4,11 +4,13 @@ import com.codeaudit.code_audit_backend.entity.FileInfo;
 import com.codeaudit.code_audit_backend.service.ArtifactIngestService;
 import com.codeaudit.code_audit_backend.service.FileInfoService;
 import com.codeaudit.code_audit_backend.service.UploadArtifactIntegrityService;
+import com.codeaudit.code_audit_backend.service.UploadLimitResolver;
 import com.codeaudit.code_audit_backend.utils.FileContentHashUtil;
 import com.codeaudit.code_audit_backend.utils.archive.ArchiveFormat;
 import com.codeaudit.code_audit_backend.utils.archive.ArchiveResolver;
 import com.codeaudit.code_audit_backend.utils.archive.ArchiveTypeUtil;
 import com.codeaudit.common.artifact.ArtifactStore;
+import com.codeaudit.common.error.AppException;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
@@ -41,6 +43,7 @@ public class ArtifactIngestServiceImpl implements ArtifactIngestService {
     private final FileInfoService fileInfoService;
     private final UploadArtifactIntegrityService uploadArtifactIntegrityService;
     private final ArtifactStore artifactStore;
+    private final UploadLimitResolver uploadLimitResolver;
 
     @Value("${uploadFilePath:${user.dir}/uploads/}")
     private String uploadFilePath;
@@ -57,6 +60,13 @@ public class ArtifactIngestServiceImpl implements ArtifactIngestService {
         String uniqueFilename = uuid + fileExtension;
         Path filePath = Paths.get(uploadFilePath, uniqueFilename);
 
+        // 平台上限（平台设置「上传限制」）。声明大小已超限的还没写盘就拒；预检过滤器按 Content-Length
+        // 拦在更前面，这里兜住它漏掉的部分（chunked 传输、URL 导入拿不到声明大小）。
+        long limitBytes = uploadLimitResolver.maxBytes();
+        if (declaredSize > limitBytes) {
+            throw uploadLimitResolver.limitExceeded(declaredSize);
+        }
+
         MessageDigest digest = FileContentHashUtil.newDigest();
         long totalBytesRead = 0;
         try (InputStream inputStream = source;
@@ -64,10 +74,16 @@ public class ArtifactIngestServiceImpl implements ArtifactIngestService {
             byte[] buffer = new byte[8192];
             int bytesRead;
             while ((bytesRead = inputStream.read(buffer)) != -1) {
+                if (totalBytesRead + bytesRead > limitBytes) {
+                    throw uploadLimitResolver.limitExceeded(totalBytesRead + bytesRead);
+                }
                 outputStream.write(buffer, 0, bytesRead);
                 FileContentHashUtil.updateDigest(digest, buffer, 0, bytesRead);
                 totalBytesRead += bytesRead;
             }
+        } catch (AppException limitExceeded) {
+            deleteArtifactQuietly(uniqueFilename);
+            throw limitExceeded;
         }
 
         String contentSha256 = FileContentHashUtil.toHex(digest.digest());

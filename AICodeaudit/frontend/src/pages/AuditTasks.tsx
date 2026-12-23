@@ -28,6 +28,7 @@ import HoverExpandAlert from '../components/HoverExpandAlert';
 import { get, post, patch } from '../utils/api';
 import WorkerLogDrawer from '../components/WorkerLogDrawer';
 import { canViewAgentRecords } from '../utils/authz';
+import { checkUploadSize, loadUploadLimitBytes, readUploadErrorMessage } from '../utils/scanUpload';
 import { agentRecordsUrl } from '../utils/agentRecords';
 import WorkbenchPageHeader from '../components/WorkbenchPageHeader';
 import '../themes/scanWorkspace.css';
@@ -258,13 +259,18 @@ const AuditTasks: React.FC = () => {
   const handleFileChange = (event: React.ChangeEvent<HTMLInputElement>) => {
     if (event.target.files && event.target.files.length > 0) {
       const file = event.target.files[0];
-      if (file.name.endsWith('.jar')) {
+      const sizeError = checkUploadSize(file);
+      if (!file.name.endsWith('.jar')) {
+        setUploadStatus('请选择有效的JAR文件');
+        setSelectedFile(null);
+      } else if (sizeError) {
+        // 超限的包不进待上传态：省掉整包上传后被后端 413 拒掉
+        setUploadStatus(sizeError);
+        setSelectedFile(null);
+      } else {
         setSelectedFile(file);
         setTaskName(file.name.replace('.jar', ''));
         setUploadStatus('');
-      } else {
-        setUploadStatus('请选择有效的JAR文件');
-        setSelectedFile(null);
       }
     }
   };
@@ -436,6 +442,14 @@ const AuditTasks: React.FC = () => {
       return;
     }
 
+    // 选文件时的预检只能用同步缓存的平台上限；真正上传前按最新值再核一次
+    const sizeError = checkUploadSize(selectedFile, await loadUploadLimitBytes());
+    if (sizeError) {
+      setUploadStatus(sizeError);
+      setSelectedFile(null);
+      return;
+    }
+
     setIsUploading(true);
     setUploadProgress(0);
 
@@ -475,12 +489,7 @@ const AuditTasks: React.FC = () => {
         setSelectedFile(null);
         setTaskName('');
       } else {
-        try {
-          const error = await response.json();
-          setUploadStatus(`上传失败: ${error.message || '未知错误'}`);
-        } catch {
-          setUploadStatus(`上传失败: 服务器错误 (状态码: ${response.status})`);
-        }
+        setUploadStatus(`上传失败: ${await readUploadErrorMessage(response)}`);
       }
     } catch (error) {
       setUploadStatus('网络错误，请稍后重试');

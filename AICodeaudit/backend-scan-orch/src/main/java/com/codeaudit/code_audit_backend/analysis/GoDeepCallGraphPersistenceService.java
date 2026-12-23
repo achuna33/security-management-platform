@@ -29,6 +29,8 @@ public class GoDeepCallGraphPersistenceService {
         }
         List<Map<String, Object>> nodes = nodeRows(projectId, callGraph.get("nodes"));
         List<Map<String, Object>> edges = edgeRows(projectId, callGraph.get("edges"));
+        // routes facts：路由合成节点 + route-binding 边（与 Python 图同构）——handler 不在图上时不构造
+        int routeEdges = appendRouteEdges(projectId, callGraph.get("routes"), nodes, edges);
         if (nodes.isEmpty() && edges.isEmpty()) {
             return;
         }
@@ -50,6 +52,73 @@ public class GoDeepCallGraphPersistenceService {
             }
             throw failure;
         }
+    }
+
+    public static final String GRAPH_SOURCE = "GO_WORKER";
+    /** 路由合成节点前缀（与 Python 图的 python-route: 同构，可在图查询侧按前缀过滤）。 */
+    public static final String ROUTE_SYNTHETIC_PREFIX = "go-route:";
+
+    /**
+     * routes facts（worker 路由注册表：method / path / handlerLogicalId）落成图上的入口节点与
+     * route-binding 边：入口可达性、鉴权面与图邻域查询才能看到「哪个 handler 被注册到了哪条路由」。
+     *
+     * @return 新增的 route-binding 边数
+     */
+    private int appendRouteEdges(Long projectId, Object rawRoutes,
+                                 List<Map<String, Object>> nodes, List<Map<String, Object>> edges) {
+        if (!(rawRoutes instanceof Iterable)) {
+            return 0;
+        }
+        java.util.Set<String> nodeIds = new java.util.HashSet<String>();
+        for (Map<String, Object> row : nodes) {
+            Object id = row.get("id");
+            if (id != null) {
+                nodeIds.add(String.valueOf(id));
+            }
+        }
+        int added = 0;
+        for (Object item : (Iterable<?>) rawRoutes) {
+            if (!(item instanceof Map)) {
+                continue;
+            }
+            Map<?, ?> route = (Map<?, ?>) item;
+            String method = defaultText(text(route.get("method")), "ANY").trim()
+                    .toUpperCase(java.util.Locale.ROOT);
+            String path = defaultText(text(route.get("path")), "/");
+            String handlerLogicalId = text(route.get("handlerLogicalId"));
+            if (!StringUtils.hasText(handlerLogicalId)) {
+                continue;
+            }
+            String handlerId = MethodNeo4jIds.storageId(projectId, handlerLogicalId.trim());
+            if (!nodeIds.contains(handlerId)) {
+                continue;
+            }
+            String routeLogicalId = "ANY".equals(method) && "/".equals(path.trim())
+                    ? ROUTE_SYNTHETIC_PREFIX + "ANY /@" + handlerLogicalId.trim()
+                    : ROUTE_SYNTHETIC_PREFIX + method + " " + path.trim();
+            String routeNodeId = MethodNeo4jIds.storageId(projectId, routeLogicalId);
+            if (!nodeIds.contains(routeNodeId)) {
+                Map<String, Object> routeNode = new HashMap<String, Object>();
+                routeNode.put("id", routeNodeId);
+                routeNode.put("logicalId", routeLogicalId);
+                routeNode.put("name", (method + " " + path).trim());
+                routeNode.put("className", "http-route");
+                routeNode.put("signature", routeLogicalId);
+                routeNode.put("projectId", projectId);
+                routeNode.put("language", "go");
+                routeNode.put("synthetic", Boolean.TRUE);
+                nodes.add(routeNode);
+                nodeIds.add(routeNodeId);
+            }
+            Map<String, Object> edge = new HashMap<String, Object>();
+            edge.put("callerId", routeNodeId);
+            edge.put("calleeId", handlerId);
+            edge.put("sources", Collections.singletonList(GRAPH_SOURCE));
+            edge.put("callType", "route-binding");
+            edges.add(edge);
+            added++;
+        }
+        return added;
     }
 
     private List<Map<String, Object>> nodeRows(Long projectId, Object rawNodes) {

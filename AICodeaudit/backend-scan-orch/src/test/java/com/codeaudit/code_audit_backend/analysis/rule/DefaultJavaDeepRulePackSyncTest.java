@@ -12,9 +12,13 @@ import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.regex.Pattern;
+import java.util.regex.PatternSyntaxException;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 
 /**
  * CLI 内置默认规则包同步门禁：
@@ -49,6 +53,30 @@ class DefaultJavaDeepRulePackSyncTest {
         assertEquals(expected, actual,
                 "cli-default-rulepack.json 与 DefaultSastRuleCatalog 不同步；请运行: "
                         + "mvn -pl backend-scan-orch test -Dtest=DefaultJavaDeepRulePackSyncTest -Dcli.rulepack.regen=true");
+    }
+
+    @Test
+    void everyPatternInCatalogRulePackCompiles() {
+        // worker 加载规则时逐条编译，编译失败的模式被丢弃并记 INVALID_RULE_PATTERN；
+        // 出厂规则包里不允许有这样的模式（「硬编码凭据检测」的 source 曾被切成 4 段非法正则）
+        JavaDeepRulePack pack = buildCatalogRulePack();
+
+        assertFalse(pack.getRules().isEmpty());
+        for (JavaDeepRuleSpec rule : pack.getRules()) {
+            assertCompile(rule.getName() + " source", rule.getSourcePatterns());
+            assertCompile(rule.getName() + " sink", rule.getSinkPatterns());
+            assertCompile(rule.getName() + " sanitizer", rule.getSanitizerPatterns());
+        }
+    }
+
+    private static void assertCompile(String label, List<String> patterns) {
+        for (String pattern : patterns) {
+            try {
+                Pattern.compile(pattern, Pattern.CASE_INSENSITIVE);
+            } catch (PatternSyntaxException e) {
+                fail(label + " 模式无法编译: " + pattern + " (" + e.getDescription() + ")");
+            }
+        }
     }
 
     private JavaDeepRulePack buildCatalogRulePack() {

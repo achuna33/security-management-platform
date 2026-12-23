@@ -117,23 +117,18 @@ public class PhpAnalysisWorkerClient {
         return analyze(projectDirectory, framework, changedFiles, candidateSinkMethods, maxCallDepth, null);
     }
 
-    /** CLI 本地形态（带任务上下文：worker 日志按 taskId 归档，ADR-3）。 */
-    public Map<String, Object> analyze(Path projectDirectory, String framework,
-                                       List<String> changedFiles,
-                                       List<String> candidateSinkMethods,
-                                       Integer maxCallDepth,
-                                       AnalysisRequest request) throws IOException {
-        if (!localAvailable()) {
-            throw new IllegalStateException("PHP Worker is not enabled or scriptPath is empty");
-        }
-        // worker 已支持 zip/phar 制品安全解压（AnalysisPipeline/ZipArtifactExtractor），
-        // 此处沿用目录或 .zip/.phar 文件均放行；Java 侧不解包。
-        if (!isAcceptableCliArtifact(projectDirectory)) {
-            throw new IllegalArgumentException(
-                    "PHP Worker requires an unpacked project directory or a .zip/.phar artifact");
-        }
-
-        Path output = Files.createTempFile("php-facts-", ".json");
+    /**
+     * CLI 命令行装配。
+     *
+     * <p>条件升档三态（M-defect7）：未设置（null）不传参，Worker 侧按 auto 处理——首遍触帽且耗时不足
+     * 时间预算一半时自适应升档一次；显式 true 传 {@code --depth-escalation}（T-01 固定开启）；
+     * 显式 false 传 {@code --depth-escalation=false}（永不升档）。此前 false 时不传参，与"未设置"无法区分。
+     * 时间预算取 Worker 超时秒数：Worker 用它判断还有没有余量做升档重跑。
+     */
+    static List<String> buildCliCommand(PhpWorkerProperties properties, Path projectDirectory, Path output,
+                                        String framework, List<String> changedFiles,
+                                        List<String> candidateSinkMethods, Integer maxCallDepth,
+                                        Boolean depthEscalation) {
         List<String> command = new ArrayList<String>();
         command.add(properties.getCommand());
         command.add(properties.getScriptPath());
@@ -155,10 +150,36 @@ public class PhpAnalysisWorkerClient {
             command.add("--max-call-depth");
             command.add(String.valueOf(maxCallDepth.intValue()));
         }
-        // T-01 条件升档：触帽丢弃前沿非空时 Worker 加深重跑（默认关）
-        if (request != null && Boolean.TRUE.equals(request.getDepthEscalation())) {
+        if (Boolean.TRUE.equals(depthEscalation)) {
             command.add("--depth-escalation");
+        } else if (Boolean.FALSE.equals(depthEscalation)) {
+            command.add("--depth-escalation=false");
         }
+        command.add("--timeout-budget-seconds");
+        command.add(String.valueOf(Math.max(1, properties.getTimeoutSeconds())));
+        return command;
+    }
+
+    /** CLI 本地形态（带任务上下文：worker 日志按 taskId 归档，ADR-3）。 */
+    public Map<String, Object> analyze(Path projectDirectory, String framework,
+                                       List<String> changedFiles,
+                                       List<String> candidateSinkMethods,
+                                       Integer maxCallDepth,
+                                       AnalysisRequest request) throws IOException {
+        if (!localAvailable()) {
+            throw new IllegalStateException("PHP Worker is not enabled or scriptPath is empty");
+        }
+        // worker 已支持 zip/phar 制品安全解压（AnalysisPipeline/ZipArtifactExtractor），
+        // 此处沿用目录或 .zip/.phar 文件均放行；Java 侧不解包。
+        if (!isAcceptableCliArtifact(projectDirectory)) {
+            throw new IllegalArgumentException(
+                    "PHP Worker requires an unpacked project directory or a .zip/.phar artifact");
+        }
+
+        Path output = Files.createTempFile("php-facts-", ".json");
+        List<String> command = buildCliCommand(properties, projectDirectory, output, framework,
+                changedFiles, candidateSinkMethods, maxCallDepth,
+                request != null ? request.getDepthEscalation() : null);
 
         ProcessBuilder builder = new ProcessBuilder(command);
         builder.redirectErrorStream(true);
@@ -502,6 +523,10 @@ public class PhpAnalysisWorkerClient {
                 });
         if (body != null && StringUtils.hasText(request.getAnalysisRunId())) {
             body.put("analysisRunId", sanitizeRunId(request.getAnalysisRunId()));
+        }
+        if (body != null) {
+            // 自适应升档的时间预算（秒）：与 Java 侧等待 Worker 的超时一致，Worker 据此判断有无余量升档重跑
+            body.put("timeoutBudgetSeconds", Integer.valueOf(Math.max(1, properties.getTimeoutSeconds())));
         }
         // worker-v2 分片协商：配置开启时请求分片输出（大项目 facts 按文件组分片）
         if (body != null && properties.isFactsSharding()) {

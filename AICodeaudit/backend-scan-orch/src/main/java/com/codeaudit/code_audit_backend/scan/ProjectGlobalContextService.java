@@ -21,6 +21,7 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
+import com.codeaudit.code_audit_backend.utils.archive.ArchiveZips;
 
 /**
  * M5/TODO-100：项目全局状态上下文——扫描时采集制品的「运行时/部署事实」快照，
@@ -118,7 +119,7 @@ public class ProjectGlobalContextService {
         Map<String, Boolean> envDebug = new LinkedHashMap<String, Boolean>();
         Map<String, Boolean> manifests = new LinkedHashMap<String, Boolean>();
         FrameworkConfigEntryRegistry.Builder configEntries = FrameworkConfigEntryRegistry.builder();
-        try (ZipFile zip = new ZipFile(zipPath.toFile())) {
+        try (ZipFile zip = ArchiveZips.open(zipPath.toFile())) {
             Enumeration<? extends ZipEntry> entries = zip.entries();
             while (entries.hasMoreElements()) {
                 ZipEntry entry = entries.nextElement();

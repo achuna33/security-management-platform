@@ -502,4 +502,20 @@ public interface MethodRepository extends Neo4jRepository<Method, String> {
             @Param("projectId") Long projectId,
             @Param("name") String name);
 
+    /**
+     * Python 符号跳转候选：按叶子名取图内定义（pending 过滤），供
+     * PythonSymbolNavigationService 做同文件 / 所在类限定 / 唯一性消歧。
+     * Python 图的 :Method.name 为限定名（{@code func} / {@code Class.method} / {@code Outer.inner}），
+     * 所以叶子名既匹配整串也匹配尾段。
+     */
+    @Query("MATCH (m:Method) "
+           + "WHERE m.projectId = $projectId "
+           + "AND m.language = 'python' "
+           + "AND coalesce(m.pendingGraphBuildNew, false) = false "
+           + "AND (m.name = $name OR m.name ENDS WITH ('.' + $name)) "
+           + "RETURN m LIMIT 50")
+    List<Method> findPythonMethodCandidatesByName(
+            @Param("projectId") Long projectId,
+            @Param("name") String name);
+
 }

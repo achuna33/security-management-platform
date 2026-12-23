@@ -49,7 +49,10 @@ interface ChainContextTraceEntry {
   nodeKey: string;
   direction?: string;
   total?: number;
+  /** CALLERS 方向返回的对端（调用者） */
   fromKeys?: string[];
+  /** CALLEES 方向（query_callees / expand_frontier direction=CALLEES）返回的对端（被调用者） */
+  toKeys?: string[];
   toolKind?: string;
   zeroHit?: boolean;
   scannedFiles?: number;
@@ -299,11 +302,13 @@ const BlackboardChainPage: React.FC = () => {
           })),
         )
       : [];
+    // 调用者方向的对端在 fromKeys，被调用者方向（query_callees）的对端在 toKeys；两者都是
+    // 「模型查到过的那个邻居」，统一落在 fromKey 字段上，邻居 chip 的蓝框标记才能命中它们
     const trace = showTrace
       ? (context.trace ?? []).flatMap((t) =>
-          (t.fromKeys ?? []).map((fromKey) => ({
+          [...(t.fromKeys ?? []), ...(t.toKeys ?? [])].map((peerKey) => ({
             nodeKey: t.nodeKey,
-            fromKey,
+            fromKey: peerKey,
             tool: t.tool ?? '',
             turn: t.turn ?? undefined,
             total: t.total ?? undefined,
@@ -672,7 +677,10 @@ const BlackboardChainPage: React.FC = () => {
         {selectedNode && (() => {
           const isChain = selectedNode.source === 'chain';
           const traceHits = (context?.trace ?? []).filter(
-            (t) => t.nodeKey === selectedNode.key || (t.fromKeys ?? []).includes(selectedNode.key),
+            (t) =>
+              t.nodeKey === selectedNode.key ||
+              (t.fromKeys ?? []).includes(selectedNode.key) ||
+              (t.toKeys ?? []).includes(selectedNode.key),
           );
           const nb = (context?.neighborhood ?? []).find((n) => n.nodeKey === selectedNode.key);
           return (
@@ -701,6 +709,7 @@ const BlackboardChainPage: React.FC = () => {
                   {traceHits.slice(0, 6).map((t, i) => (
                     <div key={i} style={{ fontSize: 11, color: '#5b6472', marginTop: 2 }}>
                       第 {t.turn ?? '?'} 轮 · {t.tool}
+                      {t.direction === 'CALLEES' ? ' · 查被调用者' : ''}
                       {t.total != null ? ` · 共 ${t.total} 条` : ''}
                       {t.zeroHit ? ' · 零调用者' : ''}
                     </div>

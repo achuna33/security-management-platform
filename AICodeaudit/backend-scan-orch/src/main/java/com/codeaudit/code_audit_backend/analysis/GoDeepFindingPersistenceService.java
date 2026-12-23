@@ -135,6 +135,25 @@ public class GoDeepFindingPersistenceService {
         }
     }
 
+    /** callGraph.routes → 行列表（非列表或为空返回 null，信封按无路由表处理）。 */
+    @SuppressWarnings("unchecked")
+    static List<Map<String, Object>> routesOf(Map<String, Object> callGraph) {
+        if (callGraph == null) {
+            return null;
+        }
+        Object routes = callGraph.get("routes");
+        if (!(routes instanceof List)) {
+            return null;
+        }
+        List<Map<String, Object>> rows = new ArrayList<Map<String, Object>>();
+        for (Object item : (List<?>) routes) {
+            if (item instanceof Map) {
+                rows.add((Map<String, Object>) item);
+            }
+        }
+        return rows.isEmpty() ? null : rows;
+    }
+
     /**
      * 保留 Worker 原始 nodes/edges，同时投影一条 finding 对应的 relationship 路径。
      * 现有 AI 提取器可以继续消费 relationship 结构，Go 结果因此无需改写成 Java/JNI 签名。
@@ -146,9 +165,11 @@ public class GoDeepFindingPersistenceService {
     private String toFindingCallGraphJson(Map<String, Object> callGraph, UnifiedFinding finding) {
         if (workerChainEvidenceEnabled && goChainEvidenceEnabled) {
             // v2 不依赖全图在场：chains/evidence 也能产链（workerGraph 仅作补全与子图）
+            // routes facts（worker 路由注册表）：链首节点是注册的 handler 时，入口取具体路由而非
+            // evidence sourceKind 的粗粒度入口（与 Python / C# / Node 同口径）
             Map<String, Object> envelope = com.codeaudit.code_audit_backend.analysis.chain.adapter
                     .WorkerChainEnvelopeBuilder.buildEnvelope(callGraph, finding, "go",
-                            AnalysisEngineCodes.GO_DEEP, null);
+                            AnalysisEngineCodes.GO_DEEP, routesOf(callGraph));
             try {
                 return objectMapper.writeValueAsString(envelope);
             } catch (JsonProcessingException e) {

@@ -3,6 +3,7 @@ package com.codeaudit.code_audit_backend.service.impl;
 import com.codeaudit.code_audit_backend.entity.SystemSetting;
 import com.codeaudit.code_audit_backend.repository.SystemSettingRepository;
 import com.codeaudit.code_audit_backend.service.SystemSettingService;
+import com.codeaudit.code_audit_backend.service.UploadLimitResolver;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
@@ -14,10 +15,18 @@ public class SystemSettingServiceImpl implements SystemSettingService {
     @Autowired
     private SystemSettingRepository systemSettingRepository;
 
+    /** 仅用于上传上限保存时给出硬上限（可调范围上界）；读取侧不经过本类。 */
+    @Autowired
+    private UploadLimitResolver uploadLimitResolver;
+
     // 默认系统设置值
     private static final Map<String, Map<String, Object>> DEFAULT_SETTINGS = new HashMap<>();
 
     static {
+        // 代码包上传大小上限（平台设置「上传限制」；读取与生效见 UploadLimitResolver，缺省即硬上限）
+        DEFAULT_SETTINGS.put(UploadLimitResolver.SETTING_KEY,
+                createDefaultConfig("2048", "代码包上传大小上限(MB)", "upload"));
+
         // 审计配置
         DEFAULT_SETTINGS.put("audit.maxFileSize", createDefaultConfig("50", "最大文件大小(MB)", "audit"));
         DEFAULT_SETTINGS.put("audit.maxClassCount", createDefaultConfig("1000", "最大类数量", "audit"));
@@ -102,6 +111,7 @@ public class SystemSettingServiceImpl implements SystemSettingService {
             throw new IllegalArgumentException("Setting key already exists: " + setting.getSettingKey());
         }
         validateCodestoreBlobEndpoint(setting.getSettingKey(), setting.getSettingValue());
+        validateUploadLimit(setting.getSettingKey(), setting.getSettingValue());
         return systemSettingRepository.save(setting);
     }
 
@@ -115,6 +125,7 @@ public class SystemSettingServiceImpl implements SystemSettingService {
             existingSetting.setSettingType(setting.getSettingType());
             existingSetting.setEnabled(setting.isEnabled());
             validateCodestoreBlobEndpoint(existingSetting.getSettingKey(), existingSetting.getSettingValue());
+            validateUploadLimit(existingSetting.getSettingKey(), existingSetting.getSettingValue());
             return systemSettingRepository.save(existingSetting);
         }
         return null;
@@ -133,6 +144,7 @@ public class SystemSettingServiceImpl implements SystemSettingService {
             String value = entry.getValue();
             try {
                 validateCodestoreBlobEndpoint(key, value);
+                validateUploadLimit(key, value);
                 SystemSetting setting = systemSettingRepository.findBySettingKey(key).orElseGet(() -> createDefaultSetting(key));
                 setting.setSettingValue(value);
                 systemSettingRepository.save(setting);
@@ -165,6 +177,19 @@ public class SystemSettingServiceImpl implements SystemSettingService {
                     + probe.latencyMs + "ms): " + candidate
                     + "；请确认 MinIO/S3 已启动且地址在当前部署环境内可解析，或留空以跟随部署环境配置");
         }
+    }
+
+    /**
+     * 代码包上传上限保存防呆：必须是 1..硬上限 的整数（MB），与读取侧
+     * {@link UploadLimitResolver#parseLimitMb} 同一口径——越界值落库后读取侧只会静默回落硬上限，
+     * 设置页显示的数就对不上了，所以在写入处直接拒。
+     */
+    private void validateUploadLimit(String key, String value) {
+        if (!UploadLimitResolver.SETTING_KEY.equals(key) || value == null) {
+            return;
+        }
+        int hardLimitMb = uploadLimitResolver != null ? uploadLimitResolver.hardLimitMb() : 2048;
+        UploadLimitResolver.parseLimitMb(value, hardLimitMb);
     }
 
     @Override

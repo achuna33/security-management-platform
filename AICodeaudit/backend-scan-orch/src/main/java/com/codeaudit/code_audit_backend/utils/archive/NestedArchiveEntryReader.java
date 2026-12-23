@@ -17,9 +17,14 @@ import java.util.Map;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
+import static com.codeaudit.code_audit_backend.utils.archive.ZipEntryCharsets.ZIP_ENTRY_NAMES;
+
 /**
  * 按可配置层数递归读取 ZIP/JAR/WAR 中的 {@code .class} / {@code .java} 条目。
  * 嵌套路径使用 {@code outer.jar!inner.jar!com/example/Foo.class} 格式。
+ *
+ * <p>条目名按 {@link ZipEntryCharsets} 的口径解码：中文 Windows 压缩工具写出的 GBK 文件名
+ * 不会让读取在这里中止。
  */
 public final class NestedArchiveEntryReader {
 
@@ -109,7 +114,7 @@ public final class NestedArchiveEntryReader {
             boolean includeDependencyManifests,
             int maxEntryBytes,
             ReadBudget budget) throws IOException {
-        try (ZipInputStream zis = new ZipInputStream(inputStream)) {
+        try (ZipInputStream zis = new ZipInputStream(inputStream, ZIP_ENTRY_NAMES)) {
             ZipEntry entry;
             while ((entry = zis.getNextEntry()) != null) {
                 String name = entry.getName().replace('\\', '/');
@@ -229,8 +234,18 @@ public final class NestedArchiveEntryReader {
         } catch (IOException e) {
             throw e;
         } catch (Exception e) {
-            throw new IOException("callback processing failed", e);
+            // 这里既可能是回调处理失败，也可能是读压缩包失败（条目损坏、不支持的方法…）。
+            // 文案带上根因：以前统一写成 callback processing failed，真实原因只在后端日志的堆栈里
+            throw new IOException("处理压缩包条目失败：" + rootCause(e), e);
         }
+    }
+
+    private static String rootCause(Throwable error) {
+        Throwable root = error;
+        while (root.getCause() != null && root.getCause() != root) {
+            root = root.getCause();
+        }
+        return root.getClass().getSimpleName() + ": " + root.getMessage();
     }
 
     private static void processZipStreaming(InputStream in,
@@ -241,7 +256,7 @@ public final class NestedArchiveEntryReader {
                                             int maxDepth,
                                             int maxEntryBytes,
                                             ReadBudget budget) throws Exception {
-        try (ZipInputStream zis = new ZipInputStream(in)) {
+        try (ZipInputStream zis = new ZipInputStream(in, ZIP_ENTRY_NAMES)) {
             ZipEntry entry;
             while ((entry = zis.getNextEntry()) != null) {
                 if (entry.isDirectory()) {

@@ -14,6 +14,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
+import static com.codeaudit.code_audit_backend.utils.archive.ZipEntryCharsets.ZIP_ENTRY_NAMES;
 
 /**
  * 解析 OSV 生态 all.zip（在线下载或离线上传共用）。
@@ -51,7 +52,7 @@ public class OsvZipImporter {
         int lastNotifiedFiles = 0;
 
         try (BufferedInputStream bis = new BufferedInputStream(inputStream);
-             ZipInputStream zis = new ZipInputStream(bis)) {
+             ZipInputStream zis = new ZipInputStream(bis, ZIP_ENTRY_NAMES)) {
             ZipEntry entry;
             while ((entry = zis.getNextEntry()) != null) {
                 try {

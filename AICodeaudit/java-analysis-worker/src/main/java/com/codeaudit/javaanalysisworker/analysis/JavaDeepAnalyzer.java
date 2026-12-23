@@ -60,12 +60,14 @@ public class JavaDeepAnalyzer {
         int matchedRuleCount = 0;
 
         if (rulePack.getRules() != null) {
-            for (RuleSpec rule : rulePack.getRules()) {
+            List<Long> ruleKeys = distinctRuleKeys(rulePack.getRules());
+            for (int i = 0; i < rulePack.getRules().size(); i++) {
+                RuleSpec rule = rulePack.getRules().get(i);
                 ensureNotCancelled(cancellationSignal);
                 List<Map<String, Object>> ruleHits = matchRule(
                         rule, artifacts, sourceHits, extractionResult, cancellationSignal);
                 if (!ruleHits.isEmpty()) {
-                    legacyRuleResults.put(parseRuleKey(rule), ruleHits);
+                    legacyRuleResults.put(ruleKeys.get(i), ruleHits);
                     candidateCount += ruleHits.size();
                     matchedRuleCount++;
                 }
@@ -6834,6 +6836,25 @@ public class JavaDeepAnalyzer {
             return Math.abs((long) code.hashCode());
         }
         return 0L;
+    }
+
+    /**
+     * 每条规则一个结果键，包内唯一。ruleCode 形如 sast:&lt;id&gt; 时键就是平台规则 id；没有 id 的规则包
+     * （CLI 默认包、自定义包）按编码取哈希，而编码本身可能重复——CLI 默认包的编码由规则名转写而来，
+     * 同字数的中文名是同一个编码。键重复时后一条规则的结果会覆盖前一条，所以重复的键按出现次序换键。
+     */
+    private List<Long> distinctRuleKeys(List<RuleSpec> rules) {
+        List<Long> keys = new ArrayList<Long>(rules.size());
+        Set<Long> taken = new HashSet<Long>();
+        for (RuleSpec rule : rules) {
+            long key = parseRuleKey(rule);
+            String code = rule == null ? null : rule.getRuleCode();
+            for (int ordinal = 1; !taken.add(key); ordinal++) {
+                key = Math.abs((long) (code + "#" + ordinal).hashCode());
+            }
+            keys.add(key);
+        }
+        return keys;
     }
 
     private static final class PatternMatcher {

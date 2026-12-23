@@ -1,0 +1,8 @@
+{
+  "sampleId": "pyctx-heap-write-read-safe",
+  "countsTowardMetrics": false,
+  "category": "pyctx",
+  "vulnerable": false,
+  "expectedFinding": "堆存值为净化值或常量，不产出",
+  "generatedBy": "manual@pyctx-interprocedural-2026-12"
+}

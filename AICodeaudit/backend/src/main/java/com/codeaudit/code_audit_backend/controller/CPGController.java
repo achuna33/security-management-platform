@@ -20,6 +20,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import com.codeaudit.code_audit_backend.utils.archive.ArchiveZips;
 
 /**
  * CPG (Code Property Graph) 控制器
@@ -228,7 +229,7 @@ public class CPGController {
                     // 解析JAR文件中的单个类文件
                     log.info("Parsing specific entry {} from JAR file", entryName);
                     try (ArchiveReadHandle handle = ArchiveResolver.resolveForRead(java.nio.file.Paths.get(actualFilePath));
-                         java.util.zip.ZipFile zipFile = new java.util.zip.ZipFile(handle.getEffectivePath().toFile())) {
+                         java.util.zip.ZipFile zipFile = ArchiveZips.open(handle.getEffectivePath().toFile())) {
                         java.util.zip.ZipEntry entry = ArchiveEntryUtils.findZipEntry(zipFile, entryName);
                         if (entry == null) {
                             return ResponseEntity.badRequest().body("Entry not found in JAR file: " + entryName);

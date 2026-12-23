@@ -26,6 +26,7 @@ import {
   BellOutlined,
   BgColorsOutlined,
   CloudServerOutlined,
+  CloudUploadOutlined,
   CodeOutlined,
   DatabaseOutlined,
   DeleteOutlined,
@@ -41,6 +42,7 @@ import { createAuthHeaders, del, get, post, put } from '../utils/api';
 import AboutLicenseSettings from './settings/AboutLicenseSettings';
 import BrandingAppearanceSettings from './settings/BrandingAppearanceSettings';
 import AuthSettingsPanel from './settings/AuthSettings';
+import UploadLimitSettingsPanel from './settings/UploadLimitSettings';
 import SastSettingsPanel from './settings/SastSettings';
 import ScaSettingsPanel from './settings/ScaSettings';
 import VulnIntelLibrarySettingsPanel from './settings/VulnIntelLibrarySettings';
@@ -73,6 +75,7 @@ const SETTINGS_NAV_ICON_MAP: Record<SettingsNavIconKey, React.ReactNode> = {
   InfoCircleOutlined: <InfoCircleOutlined />,
   BgColorsOutlined: <BgColorsOutlined />,
   LockOutlined: <LockOutlined />,
+  CloudUploadOutlined: <CloudUploadOutlined />,
   CodeOutlined: <CodeOutlined />,
   AppstoreOutlined: <AppstoreOutlined />,
   DatabaseOutlined: <DatabaseOutlined />,
@@ -544,6 +547,10 @@ const Settings: React.FC = () => {
             {
               key: 'auth-security',
               content: <AuthSettingsPanel />,
+            },
+            {
+              key: 'upload-limit',
+              content: <UploadLimitSettingsPanel />,
             },
             {
               key: 'sast',

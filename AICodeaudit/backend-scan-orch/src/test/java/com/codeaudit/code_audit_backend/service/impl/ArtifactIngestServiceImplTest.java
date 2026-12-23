@@ -4,7 +4,10 @@ import com.codeaudit.code_audit_backend.entity.FileInfo;
 import com.codeaudit.code_audit_backend.service.ArtifactIngestService;
 import com.codeaudit.code_audit_backend.service.FileInfoService;
 import com.codeaudit.code_audit_backend.service.UploadArtifactIntegrityService;
+import com.codeaudit.code_audit_backend.service.UploadLimitResolver;
 import com.codeaudit.common.artifact.LocalArtifactStore;
+import com.codeaudit.common.error.AppException;
+import com.codeaudit.common.error.ErrorCode;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
 import org.apache.commons.compress.compressors.gzip.GzipCompressorOutputStream;
@@ -39,7 +42,7 @@ import static org.mockito.Mockito.when;
 
 /**
  * 制品入库统一入口测试：后缀白名单、非 zip 容器归一化（tar.gz → zip）、
- * 声明大小/SHA 校验与伪装扩展名拒绝。
+ * 声明大小/SHA 校验与伪装扩展名拒绝、平台上传上限。
  */
 @ExtendWith(MockitoExtension.class)
 @MockitoSettings(strictness = Strictness.LENIENT)
@@ -52,6 +55,8 @@ class ArtifactIngestServiceImplTest {
     private FileInfoService fileInfoService;
     @Mock
     private UploadArtifactIntegrityService uploadArtifactIntegrityService;
+    @Mock
+    private UploadLimitResolver uploadLimitResolver;
 
     private ArtifactIngestServiceImpl service;
     private Path uploadsDir;
@@ -62,10 +67,13 @@ class ArtifactIngestServiceImplTest {
         Files.createDirectories(uploadsDir);
         service = new ArtifactIngestServiceImpl(
                 fileInfoService, uploadArtifactIntegrityService,
-                new LocalArtifactStore(uploadsDir.toString()));
+                new LocalArtifactStore(uploadsDir.toString()), uploadLimitResolver);
         ReflectionTestUtils.setField(service, "uploadFilePath", uploadsDir.toString());
         ReflectionTestUtils.setField(service, "maxSourceSizeMb", 2048L);
 
+        when(uploadLimitResolver.maxBytes()).thenReturn(2048L * 1024 * 1024);
+        when(uploadLimitResolver.limitExceeded(anyLong())).thenAnswer(invocation ->
+                new AppException(ErrorCode.PAYLOAD_TOO_LARGE, "代码包超过平台上限", null));
         when(fileInfoService.getFileInfoByProjectId(anyLong())).thenReturn(Optional.<FileInfo>empty());
         doNothing().when(uploadArtifactIntegrityService).assertIntact(any(Path.class), any(FileInfo.class));
     }
@@ -121,6 +129,35 @@ class ArtifactIngestServiceImplTest {
         byte[] zip = zipBytes("a.txt", "hello");
         assertThrows(ArtifactIngestService.IntegrityMismatchException.class, () -> service.ingest(
                 new ByteArrayInputStream(zip), "src.zip", null, null, zip.length + 1));
+    }
+
+    @Test
+    void rejectsDeclaredSizeOverPlatformLimitBeforeWriting() throws Exception {
+        when(uploadLimitResolver.maxBytes()).thenReturn(1024L);
+
+        AppException ex = assertThrows(AppException.class, () -> service.ingest(
+                new ByteArrayInputStream(new byte[2048]), "src.zip", 1L, null, 2048L));
+
+        assertEquals(ErrorCode.PAYLOAD_TOO_LARGE, ex.getErrorCode());
+        assertEquals(0, countStoredFiles(), "超限的包不应落盘");
+    }
+
+    @Test
+    void abortsAndCleansUpWhenStreamExceedsPlatformLimitMidway() throws Exception {
+        when(uploadLimitResolver.maxBytes()).thenReturn(1024L);
+
+        // URL 导入口径：声明大小未知（-1），只能靠拷贝循环里的实际字节数熔断
+        AppException ex = assertThrows(AppException.class, () -> service.ingest(
+                new ByteArrayInputStream(new byte[4096]), "src.zip", 1L, null, -1L));
+
+        assertEquals(ErrorCode.PAYLOAD_TOO_LARGE, ex.getErrorCode());
+        assertEquals(0, countStoredFiles(), "半成品应被清理");
+    }
+
+    private long countStoredFiles() throws Exception {
+        try (java.util.stream.Stream<Path> files = Files.list(uploadsDir)) {
+            return files.count();
+        }
     }
 
     private long countFilesWithSuffix(String suffix) throws Exception {

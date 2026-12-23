@@ -142,7 +142,8 @@ public class LanguageInspectService {
         boolean cpg = php
                 ? (workerReachable && capabilities.contains(CAP_INSPECT_CPG))
                 : LanguageCodes.isJavaFamily(language);
-        // 跳转到定义：Java 走既有 javaSymbolNavigate；Go 需 Worker symbol.at + Server 图消歧
+        // 跳转到定义：Java 走既有 javaSymbolNavigate；Go / Python 需 Worker symbol.at + Server 门面消歧
+        // （/api/files/go-definition、/api/files/python-definition；两者 declLine 口径不同，见各自 Service）
         boolean goToDefinition = (LanguageCodes.isGo(language) || LanguageCodes.isPython(language))
                 ? (workerReachable && capabilities.contains(CAP_SYMBOL_AT))
                 : LanguageCodes.isJavaFamily(language);

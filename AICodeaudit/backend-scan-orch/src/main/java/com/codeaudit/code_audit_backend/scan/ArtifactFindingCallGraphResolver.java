@@ -31,6 +31,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
+import static com.codeaudit.code_audit_backend.utils.archive.ZipEntryCharsets.ZIP_ENTRY_NAMES;
 
 /**
  * 为制品附加 SQL 注入结果补真实调用栈。
@@ -537,7 +538,7 @@ public class ArtifactFindingCallGraphResolver {
                                          String prefix,
                                          long maxEntryBytes,
                                          ReadBudget budget) throws IOException {
-        ZipInputStream zis = new ZipInputStream(inputStream);
+        ZipInputStream zis = new ZipInputStream(inputStream, ZIP_ENTRY_NAMES);
         try {
             ZipEntry entry;
             while ((entry = zis.getNextEntry()) != null) {

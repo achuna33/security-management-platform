@@ -73,6 +73,10 @@ public class PythonStaticAnalysisEngine implements StaticAnalysisEngine {
                 .bytecodeAnalysis(false)
                 .mixedArtifactAnalysis(false)
                 .callGraph(worker)
+                // 显式声明而非依赖 builder 的缺省 false：与 Go / PHP 同口径——过程间污点跟踪 ≠ 指针 / 上下文 / 字段敏感
+                .pointsTo(false)
+                .contextSensitive(false)
+                .fieldSensitive(false)
                 .flowSensitive(worker)
                 .incremental(true)
                 .frameworkModels(false)

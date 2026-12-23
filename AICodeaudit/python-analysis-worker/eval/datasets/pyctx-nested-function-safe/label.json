@@ -1,0 +1,8 @@
+{
+  "sampleId": "pyctx-nested-function-safe",
+  "countsTowardMetrics": false,
+  "category": "pyctx",
+  "vulnerable": false,
+  "expectedFinding": "嵌套函数内参数化查询，请求值走绑定参数，不产出",
+  "generatedBy": "manual@pyctx-interprocedural-2026-12"
+}

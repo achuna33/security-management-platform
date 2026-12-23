@@ -24,8 +24,9 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Map;
-import java.util.jar.JarEntry;
-import java.util.jar.JarFile;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
+import com.codeaudit.code_audit_backend.utils.archive.ArchiveJars;
 
 /**
  * Go「跳转到定义」门面（Inspect SPI：Server 读归档字节 + 转发 Worker symbol-at +
@@ -76,8 +77,8 @@ public class GoNavigationController {
 
     private String readEntryText(Path archivePath, String entryName) throws IOException {
         try (ArchiveReadHandle handle = ArchiveResolver.resolveForRead(archivePath);
-                JarFile jarFile = new JarFile(handle.getEffectivePath().toFile())) {
-            JarEntry entry = ArchiveEntryUtils.findJarEntry(jarFile, entryName.replace('\\', '/'));
+                ZipFile jarFile = ArchiveJars.open(handle.getEffectivePath().toFile())) {
+            ZipEntry entry = ArchiveEntryUtils.findJarEntry(jarFile, entryName.replace('\\', '/'));
             if (entry == null) {
                 throw new AppException(ErrorCode.BAD_REQUEST, "归档内未找到条目: " + entryName, null, null);
             }

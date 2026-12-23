@@ -31,6 +31,8 @@ import java.util.zip.ZipFile;
 import java.util.zip.ZipInputStream;
 import com.codeaudit.code_audit_backend.audit.ai.evidence.SourceEvidenceBundle;
 import com.codeaudit.code_audit_backend.audit.ai.evidence.EvidenceDeliveryReport;
+import static com.codeaudit.code_audit_backend.utils.archive.ZipEntryCharsets.ZIP_ENTRY_NAMES;
+import com.codeaudit.code_audit_backend.utils.archive.ArchiveZips;
 
 /**
  * Pi 风格只读工具：read / grep / find / submit_findings。无 bash、无写盘。
@@ -2096,7 +2098,7 @@ public final class PiAgentTools {
             }
             return new ArtifactBytes(nested.bytes, outer.truncated || nested.truncated);
         }
-        try (ZipFile zip = new ZipFile(artifactPath.toFile())) {
+        try (ZipFile zip = ArchiveZips.open(artifactPath.toFile())) {
             int nestedMarker = relative.indexOf("!/");
             if (nestedMarker < 0) {
                 return readZipEntry(zip, relative);
@@ -2129,7 +2131,7 @@ public final class PiAgentTools {
         int nestedMarker = path.indexOf("!/");
         String wanted = nestedMarker < 0 ? path : path.substring(0, nestedMarker);
         String remainder = nestedMarker < 0 ? null : path.substring(nestedMarker + 2);
-        try (ZipInputStream in = new ZipInputStream(new ByteArrayInputStream(archive))) {
+        try (ZipInputStream in = new ZipInputStream(new ByteArrayInputStream(archive), ZIP_ENTRY_NAMES)) {
             ZipEntry entry;
             while ((entry = in.getNextEntry()) != null) {
                 if (entry.isDirectory() || !wanted.equals(entry.getName().replace('\\', '/'))) {
@@ -2205,7 +2207,7 @@ public final class PiAgentTools {
                         recording, new int[]{0});
                 return;
             }
-            try (ZipFile zip = new ZipFile(artifactPath.toFile())) {
+            try (ZipFile zip = ArchiveZips.open(artifactPath.toFile())) {
                 java.util.Enumeration<? extends ZipEntry> entries = zip.entries();
                 int[] visited = new int[]{0};
                 while (entries.hasMoreElements()) {
@@ -2327,7 +2329,7 @@ public final class PiAgentTools {
             return;
         }
         boolean sawEntry = false;
-        try (ZipInputStream in = new ZipInputStream(new ByteArrayInputStream(archive))) {
+        try (ZipInputStream in = new ZipInputStream(new ByteArrayInputStream(archive), ZIP_ENTRY_NAMES)) {
             ZipEntry entry;
             while ((entry = in.getNextEntry()) != null) {
                 if (entry.isDirectory()) {

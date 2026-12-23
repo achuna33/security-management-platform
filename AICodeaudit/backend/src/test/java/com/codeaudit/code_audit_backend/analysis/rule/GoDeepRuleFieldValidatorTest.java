@@ -68,6 +68,13 @@ class GoDeepRuleFieldValidatorTest {
     }
 
     @Test
+    void validate_acceptsQuantifierCommasInsideOnePattern() {
+        // 量词 {20,} 里的逗号不是分隔符：整段是一条约简正则，与 GoDeepRulePackService 的切分口径一致
+        SastRule rule = customGoRule("go-custom-key", "os\\.Getenv\\s*\\(", "[A-Za-z0-9+/]{20,}", null);
+        assertDoesNotThrow(() -> validator.validate(rule));
+    }
+
+    @Test
     void validate_rejectsInvalidSinkRegex() {
         SastRule rule = customGoRule("go-custom-sqli", "[", null, null);
         assertThrows(IllegalArgumentException.class, () -> validator.validate(rule));

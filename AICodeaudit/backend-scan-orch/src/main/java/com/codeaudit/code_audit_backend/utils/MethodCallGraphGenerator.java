@@ -61,10 +61,11 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Paths;
 import java.util.*;
-import java.util.jar.JarEntry;
-import java.util.jar.JarFile;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import com.codeaudit.code_audit_backend.utils.archive.ArchiveJars;
 
 public class MethodCallGraphGenerator {
 
@@ -1489,7 +1490,7 @@ public class MethodCallGraphGenerator {
     // ═══════════════════════════════════════════════════════════════════════
 
     public Map<String, Set<String>> analyzeJar(String jarFilePath) {
-        try (JarFile jarFile = new JarFile(jarFilePath)) {
+        try (ZipFile jarFile = ArchiveJars.open(jarFilePath)) {
             jarFile.stream().forEach(entry -> {
                 if (entry.getName().endsWith(".class") && !entry.isDirectory()) {
                     try {
@@ -1505,7 +1506,7 @@ public class MethodCallGraphGenerator {
         return methodCallGraph;
     }
 
-    private void analyzeClass(JarFile jarFile, JarEntry entry) throws IOException {
+    private void analyzeClass(ZipFile jarFile, ZipEntry entry) throws IOException {
         try (InputStream inputStream = jarFile.getInputStream(entry)) {
             ClassReader classReader = new ClassReader(inputStream);
             currentClassName = entry.getName().replace(".class", "").replace('/', '.');

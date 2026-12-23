@@ -37,8 +37,8 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
-import java.util.jar.JarEntry;
-import java.util.jar.JarFile;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
 import java.util.UUID;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
@@ -87,6 +87,8 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.util.StringUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import com.codeaudit.code_audit_backend.utils.archive.ArchiveJars;
+import com.codeaudit.code_audit_backend.utils.archive.ArchiveZips;
 
 @RestController
 @RequestMapping("/api/files")
@@ -171,6 +173,9 @@ public class FileUploadController {
         } catch (ArtifactIngestService.FormatMismatchException
                 | ArtifactIngestService.NormalizeFailedException e) {
             return ResponseEntity.badRequest().body(errorBody(ErrorCode.BAD_REQUEST, e.getMessage()));
+        } catch (AppException e) {
+            // 业务异常（如平台上传上限 413）带自己的状态码与统一失败体，不能被下面的兜底压成 500
+            throw e;
         } catch (IllegalArgumentException e) {
             throw new AppException(ErrorCode.BAD_REQUEST, e.getMessage(), null);
         } catch (IOException e) {
@@ -560,13 +565,13 @@ public class FileUploadController {
             try (ArchiveReadHandle handle = ArchiveResolver.resolveForRead(jarPath)) {
                 boolean useJarReader = ArchiveTypeUtil.detectByFilename(filename) == com.codeaudit.code_audit_backend.utils.archive.ArchiveFormat.JAR;
                 if (useJarReader) {
-                    try (JarFile jarFile = new JarFile(handle.getEffectivePath().toFile())) {
+                    try (ZipFile jarFile = ArchiveJars.open(handle.getEffectivePath().toFile())) {
                         log.debug("成功打开Jar文件: {}", jarPath);
-                        Enumeration<JarEntry> entries = jarFile.entries();
+                        Enumeration<? extends ZipEntry> entries = jarFile.entries();
                         int entryCount = 0;
                         while (entries.hasMoreElements()) {
                             entryCount++;
-                            JarEntry entry = entries.nextElement();
+                            ZipEntry entry = entries.nextElement();
                             String entryName = entry.getName();
 
                             if (entryName.isEmpty()) {
@@ -583,7 +588,7 @@ public class FileUploadController {
                         log.debug("处理了 {} 个条目", entryCount);
                     }
                 } else {
-                    try (ZipFile zipFile = new ZipFile(handle.getEffectivePath().toFile())) {
+                    try (ZipFile zipFile = ArchiveZips.open(handle.getEffectivePath().toFile())) {
                         Enumeration<? extends ZipEntry> entries = zipFile.entries();
                         int entryCount = 0;
                         while (entries.hasMoreElements()) {
@@ -762,7 +767,7 @@ public class FileUploadController {
                             resolvedEntry = resolveEntryNameInZip(
                                     effectivePath, className, allowNestedArchiveSearch);
                         } else {
-                            try (JarFile jarFile = new JarFile(effectivePath.toFile())) {
+                            try (ZipFile jarFile = ArchiveJars.open(effectivePath.toFile())) {
                                 resolvedEntry = resolveEntryName(
                                         jarFile, className, methodName, allowNestedArchiveSearch);
                             }
@@ -799,8 +804,8 @@ public class FileUploadController {
                 String nestedJarEntry = payload.substring(0, sep);
                 String classEntryInNested = payload.substring(sep + 1);
 
-                try (JarFile outerJar = new JarFile(effectivePath.toFile())) {
-                    JarEntry nestedJarJarEntry = outerJar.getJarEntry(nestedJarEntry);
+                try (ZipFile outerJar = ArchiveJars.open(effectivePath.toFile())) {
+                    ZipEntry nestedJarJarEntry = outerJar.getEntry(nestedJarEntry);
                     if (nestedJarJarEntry == null) {
                         return ResponseEntity.badRequest().body("Nested jar not found: " + nestedJarEntry);
                     }
@@ -808,8 +813,8 @@ public class FileUploadController {
                     try (InputStream is = outerJar.getInputStream(nestedJarJarEntry)) {
                         Files.copy(is, tempJar, StandardCopyOption.REPLACE_EXISTING);
                     }
-                    try (JarFile nestedJar = new JarFile(tempJar.toFile())) {
-                        JarEntry classEntry = nestedJar.getJarEntry(classEntryInNested);
+                    try (ZipFile nestedJar = ArchiveJars.open(tempJar.toFile())) {
+                        ZipEntry classEntry = nestedJar.getEntry(classEntryInNested);
                         if (classEntry == null) {
                             return ResponseEntity.badRequest().body("Class not found in nested jar: " + classEntryInNested);
                         }
@@ -843,8 +848,8 @@ public class FileUploadController {
             }
 
             // 普通条目
-            try (JarFile jarFile = new JarFile(effectivePath.toFile())) {
-                JarEntry entry = jarFile.getJarEntry(resolvedEntry);
+            try (ZipFile jarFile = ArchiveJars.open(effectivePath.toFile())) {
+                ZipEntry entry = jarFile.getEntry(resolvedEntry);
                 if (entry == null) {
                     return ResponseEntity.badRequest().body("File not found in jar: " + resolvedEntry);
                 }
@@ -999,8 +1004,8 @@ public class FileUploadController {
                 String nestedJarEntry = payload.substring(0, sep);
                 String classEntryInNested = payload.substring(sep + 1);
 
-                try (JarFile outerJar = new JarFile(effectivePath.toFile())) {
-                    JarEntry nestedJarJarEntry = outerJar.getJarEntry(nestedJarEntry);
+                try (ZipFile outerJar = ArchiveJars.open(effectivePath.toFile())) {
+                    ZipEntry nestedJarJarEntry = outerJar.getEntry(nestedJarEntry);
                     if (nestedJarJarEntry == null) {
                         throw new IllegalArgumentException("Nested jar not found: " + nestedJarEntry);
                     }
@@ -1008,8 +1013,8 @@ public class FileUploadController {
                     try (InputStream is = outerJar.getInputStream(nestedJarJarEntry)) {
                         Files.copy(is, tempJar, StandardCopyOption.REPLACE_EXISTING);
                     }
-                    try (JarFile nestedJar = new JarFile(tempJar.toFile())) {
-                        JarEntry classEntry = nestedJar.getJarEntry(classEntryInNested);
+                    try (ZipFile nestedJar = ArchiveJars.open(tempJar.toFile())) {
+                        ZipEntry classEntry = nestedJar.getEntry(classEntryInNested);
                         if (classEntry == null) {
                             throw new IllegalArgumentException("Class not found in nested jar: " + classEntryInNested);
                         }
@@ -1034,8 +1039,8 @@ public class FileUploadController {
                 }
             }
 
-            try (JarFile jarFile = new JarFile(effectivePath.toFile())) {
-                JarEntry entry = jarFile.getJarEntry(resolvedEntry);
+            try (ZipFile jarFile = ArchiveJars.open(effectivePath.toFile())) {
+                ZipEntry entry = jarFile.getEntry(resolvedEntry);
                 if (entry == null) {
                     throw new IllegalArgumentException("File not found in archive: " + resolvedEntry);
                 }
@@ -1068,7 +1073,7 @@ public class FileUploadController {
             return null;
         }
         String normalizedHint = normalizeArchiveEntryPath(entryHint);
-        try (ZipFile zipFile = new ZipFile(archivePath.toFile())) {
+        try (ZipFile zipFile = ArchiveZips.open(archivePath.toFile())) {
             if (zipFile.getEntry(entryHint) != null) {
                 return entryHint;
             }
@@ -1110,7 +1115,7 @@ public class FileUploadController {
                     try (InputStream is = zipFile.getInputStream(nestedJarEntry)) {
                         Files.copy(is, tempJar, StandardCopyOption.REPLACE_EXISTING);
                     }
-                    try (ZipFile nestedZip = new ZipFile(tempJar.toFile())) {
+                    try (ZipFile nestedZip = ArchiveZips.open(tempJar.toFile())) {
                         Enumeration<? extends ZipEntry> nestedEntries = nestedZip.entries();
                         while (nestedEntries.hasMoreElements()) {
                             ZipEntry nested = nestedEntries.nextElement();
@@ -1184,11 +1189,11 @@ public class FileUploadController {
      * @return 命中的 entry 路径（若为嵌套 JAR 则格式为 {@code NESTED:lib/foo.jar!com/example/Foo.class}），
      *         未找到时返回 {@code null}
      */
-    private String resolveEntryName(JarFile jarFile, String className, String methodName) throws IOException {
+    private String resolveEntryName(ZipFile jarFile, String className, String methodName) throws IOException {
         return resolveEntryName(jarFile, className, methodName, true);
     }
 
-    private String resolveEntryName(JarFile jarFile, String className, String methodName, boolean allowNestedJarSearch)
+    private String resolveEntryName(ZipFile jarFile, String className, String methodName, boolean allowNestedJarSearch)
             throws IOException {
         // 类名 → entry 路径（点换斜杠 + .class）
         String classEntry = className.replace('.', '/') + ".class";
@@ -1198,14 +1203,14 @@ public class FileUploadController {
         String[] commonPrefixes = {"BOOT-INF/classes/", "WEB-INF/classes/", "classes/"};
 
         // ── 第1级：精确路径匹配 ──
-        if (jarFile.getJarEntry(classEntry) != null) {
+        if (jarFile.getEntry(classEntry) != null) {
             return classEntry;
         }
 
         // ── 第2级：常见前缀规范化后精确匹配 ──
         for (String prefix : commonPrefixes) {
             String full = prefix + classEntry;
-            if (jarFile.getJarEntry(full) != null) {
+            if (jarFile.getEntry(full) != null) {
                 return full;
             }
         }
@@ -1218,9 +1223,9 @@ public class FileUploadController {
         List<String> nestedJarEntries = new ArrayList<>();
         String bestJavaSourceMatch = null;
 
-        Enumeration<JarEntry> entries = jarFile.entries();
+        Enumeration<? extends ZipEntry> entries = jarFile.entries();
         while (entries.hasMoreElements()) {
-            JarEntry entry = entries.nextElement();
+            ZipEntry entry = entries.nextElement();
             if (entry.isDirectory()) continue;
             String name = entry.getName();
 
@@ -1266,7 +1271,7 @@ public class FileUploadController {
         // ── 第5级：在嵌套 JAR 中搜索 ──
         if (allowNestedJarSearch) {
             for (String nestedJarName : nestedJarEntries) {
-                JarEntry nestedJarEntry = jarFile.getJarEntry(nestedJarName);
+                ZipEntry nestedJarEntry = jarFile.getEntry(nestedJarName);
                 if (nestedJarEntry == null) continue;
                 Path tempJar = null;
                 try {
@@ -1274,7 +1279,7 @@ public class FileUploadController {
                     try (InputStream is = jarFile.getInputStream(nestedJarEntry)) {
                         Files.copy(is, tempJar, StandardCopyOption.REPLACE_EXISTING);
                     }
-                    try (JarFile nestedJarFile = new JarFile(tempJar.toFile())) {
+                    try (ZipFile nestedJarFile = ArchiveJars.open(tempJar.toFile())) {
                         String found = resolveInSimpleJar(nestedJarFile, classEntry, simpleName, fqnSuffix);
                         if (found != null) {
                             return "NESTED:" + nestedJarName + "!" + found;
@@ -1302,14 +1307,14 @@ public class FileUploadController {
     /**
      * 在普通（非嵌套）JAR 中做快速多级查找，供嵌套 JAR 搜索（第5级）复用。
      */
-    private String resolveInSimpleJar(JarFile jarFile, String classEntry, String simpleName,
+    private String resolveInSimpleJar(ZipFile jarFile, String classEntry, String simpleName,
                                        String fqnSuffix) {
-        if (jarFile.getJarEntry(classEntry) != null) return classEntry;
+        if (jarFile.getEntry(classEntry) != null) return classEntry;
         String bestFqn = null;
         String bestSimple = null;
-        Enumeration<JarEntry> entries = jarFile.entries();
+        Enumeration<? extends ZipEntry> entries = jarFile.entries();
         while (entries.hasMoreElements()) {
-            JarEntry entry = entries.nextElement();
+            ZipEntry entry = entries.nextElement();
             if (entry.isDirectory() || !entry.getName().endsWith(".class")) continue;
             String name = entry.getName();
             if (name.equals(classEntry) || name.endsWith(fqnSuffix)) {
@@ -1323,7 +1328,7 @@ public class FileUploadController {
 
     /** 索引条目在顶层归档中的存在性校验（索引值为归一化路径，与真实条目名错位时返回 false）。 */
     private boolean topLevelEntryExists(Path effectivePath, String entryName) {
-        try (ZipFile zipFile = new ZipFile(effectivePath.toFile())) {
+        try (ZipFile zipFile = ArchiveZips.open(effectivePath.toFile())) {
             return zipFile.getEntry(entryName) != null;
         } catch (IOException e) {
             return false;
@@ -1348,7 +1353,7 @@ public class FileUploadController {
         String bestJavaSourceMatch = null;
         String bestSourceScriptMatch = null;
         List<String> nestedArchiveEntries = new ArrayList<String>();
-        try (ZipFile zipFile = new ZipFile(zipPath.toFile())) {
+        try (ZipFile zipFile = ArchiveZips.open(zipPath.toFile())) {
             Enumeration<? extends ZipEntry> entries = zipFile.entries();
             while (entries.hasMoreElements()) {
                 ZipEntry entry = entries.nextElement();
@@ -1435,7 +1440,7 @@ public class FileUploadController {
                         try (InputStream is = zipFile.getInputStream(nestedArchiveEntry)) {
                             Files.copy(is, tempJar, StandardCopyOption.REPLACE_EXISTING);
                         }
-                        try (ZipFile nestedZip = new ZipFile(tempJar.toFile())) {
+                        try (ZipFile nestedZip = ArchiveZips.open(tempJar.toFile())) {
                             String found = resolveFqnInSimpleZip(nestedZip, classEntry, javaEntry);
                             if (found != null) {
                                 return "NESTED:" + nestedArchiveName + "!" + found;
@@ -1662,7 +1667,7 @@ public class FileUploadController {
         return bytes;
     }
 
-    private Map<String, byte[]> loadCompanionClassBytes(JarFile jarFile, String targetEntryName)
+    private Map<String, byte[]> loadCompanionClassBytes(ZipFile jarFile, String targetEntryName)
             throws IOException {
         if (jarFile == null || !StringUtils.hasText(targetEntryName)) {
             return Collections.emptyMap();
@@ -1674,9 +1679,9 @@ public class FileUploadController {
 
         Map<String, byte[]> companions = new LinkedHashMap<String, byte[]>();
         long totalBytes = 0L;
-        Enumeration<JarEntry> entries = jarFile.entries();
+        Enumeration<? extends ZipEntry> entries = jarFile.entries();
         while (entries.hasMoreElements() && companions.size() < MAX_COMPANION_CLASS_COUNT) {
-            JarEntry entry = entries.nextElement();
+            ZipEntry entry = entries.nextElement();
             if (entry.isDirectory()) {
                 continue;
             }
@@ -1736,8 +1741,8 @@ public class FileUploadController {
             }
 
             try (ArchiveReadHandle handle = ArchiveResolver.resolveForRead(jarPath);
-                 JarFile jarFile = new JarFile(handle.getEffectivePath().toFile())) {
-                JarEntry entry = jarFile.getJarEntry(entryName);
+                 ZipFile jarFile = ArchiveJars.open(handle.getEffectivePath().toFile())) {
+                ZipEntry entry = jarFile.getEntry(entryName);
                 if (entry == null) {
                     return ResponseEntity.badRequest().body("File not found in jar");
                 }
@@ -1779,8 +1784,8 @@ public class FileUploadController {
      */
     private ResponseEntity<?> getGoAst(Path jarPath, String entryName) throws IOException {
         try (ArchiveReadHandle handle = ArchiveResolver.resolveForRead(jarPath);
-                JarFile jarFile = new JarFile(handle.getEffectivePath().toFile())) {
-            JarEntry entry = ArchiveEntryUtils.findJarEntry(jarFile, entryName);
+                ZipFile jarFile = ArchiveJars.open(handle.getEffectivePath().toFile())) {
+            ZipEntry entry = ArchiveEntryUtils.findJarEntry(jarFile, entryName);
             if (entry == null) {
                 return ResponseEntity.badRequest().body("File not found in jar");
             }
@@ -1823,8 +1828,8 @@ public class FileUploadController {
             }
 
             try (ArchiveReadHandle handle = ArchiveResolver.resolveForRead(jarPath);
-                 JarFile jarFile = new JarFile(handle.getEffectivePath().toFile())) {
-                JarEntry entry = jarFile.getJarEntry(entryName);
+                 ZipFile jarFile = ArchiveJars.open(handle.getEffectivePath().toFile())) {
+                ZipEntry entry = jarFile.getEntry(entryName);
                 if (entry == null) {
                     return ResponseEntity.badRequest().body("File not found in jar");
                 }
@@ -1870,8 +1875,8 @@ public class FileUploadController {
             }
 
             try (ArchiveReadHandle handle = ArchiveResolver.resolveForRead(jarPath);
-                 JarFile jarFile = new JarFile(handle.getEffectivePath().toFile())) {
-                JarEntry entry = ArchiveEntryUtils.findJarEntry(jarFile, entryName);
+                 ZipFile jarFile = ArchiveJars.open(handle.getEffectivePath().toFile())) {
+                ZipEntry entry = ArchiveEntryUtils.findJarEntry(jarFile, entryName);
                 if (entry == null) {
                     return ResponseEntity.badRequest().body("File not found in jar");
                 }

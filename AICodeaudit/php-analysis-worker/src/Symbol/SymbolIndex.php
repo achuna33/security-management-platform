@@ -150,6 +150,66 @@ final class SymbolIndex
             || ($symbol['abstract'] ?? false) === true;
     }
 
+    /**
+     * M-defect4 __callStatic 魔术兜底（静态调用未命中定义方法时的 PHP 魔术语义）：
+     * C::undefinedM($x) → C（或最近祖先）::__callStatic。与实例 __call 兜底同口径，
+     * 沿祖先链最近优先（继承的 __callStatic 同样触发）。
+     * @return list<string>
+     */
+    public function magicCallStaticFallback(string $class, string $method): array
+    {
+        $methodLower = strtolower($method);
+        if ($methodLower === '') {
+            return [];
+        }
+        foreach ($this->ancestorClassFqcnChain($class) as $classLower) {
+            $magic = $this->methodsByClass[$classLower]['__callstatic'] ?? null;
+            if ($magic !== null) {
+                return [$magic['logicalId']];
+            }
+        }
+        return [];
+    }
+
+    /**
+     * M-defect3 static:: 晚静态绑定目标集（may 并集，与实例方法多态同口径）：
+     * LSB 的运行时类静态不可确定——定义类（含继承最近命中）+ 全部子类闭包内的
+     * 覆写（private 不参与 LSB 分发）都按 may 登记为候选，主目标在前。
+     * 全部落空时回退 __callStatic（static::undefined 亦触发魔术兜底）。
+     * @return list<string>
+     */
+    public function resolveLateStaticBindingTargets(string $class, string $method): array
+    {
+        $targets = [];
+        $direct = $this->resolveStaticTarget($class, $method);
+        if ($direct !== null) {
+            $targets[] = $direct;
+        }
+        $methodLower = strtolower($method);
+        $root = $this->normalizeTypeFqcn($class);
+        $seen = [$root => true];
+        $queue = $this->childrenOf[$root] ?? [];
+        while ($queue !== []) {
+            $child = array_shift($queue);
+            if (isset($seen[$child])) {
+                continue;
+            }
+            $seen[$child] = true;
+            $symbol = $this->methodsByClass[$child][$methodLower] ?? null;
+            if ($symbol !== null && ($symbol['visibility'] ?? 'public') !== 'private') {
+                $targets[] = (string) $symbol['logicalId'];
+            }
+            foreach ($this->childrenOf[$child] ?? [] as $grand) {
+                $queue[] = $grand;
+            }
+        }
+        $targets = array_values(array_unique($targets));
+        if ($targets !== []) {
+            return $targets;
+        }
+        return $this->magicCallStaticFallback($class, $method);
+    }
+
     /** @return list<string> __call 魔术兜边（类自身或首个定义 __call 的实现者） */
     private function magicCallFallback(string $rootLower, string $methodLower): array
     {

@@ -18,6 +18,7 @@ import java.util.Map;
 import java.util.Properties;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
+import static com.codeaudit.code_audit_backend.utils.archive.ZipEntryCharsets.ZIP_ENTRY_NAMES;
 
 /**
  * 递归读取 ZIP/JAR/WAR/EAR 中的 Maven 组件坐标（pom.properties、仓库路径、文件名兜底）。
@@ -69,7 +70,7 @@ public final class NestedJarDependencyReader {
             Map<String, ResolvedDependency> deduped,
             int maxEntryBytes,
             ReadBudget budget) throws IOException {
-        try (ZipInputStream zis = new ZipInputStream(inputStream)) {
+        try (ZipInputStream zis = new ZipInputStream(inputStream, ZIP_ENTRY_NAMES)) {
             ZipEntry entry;
             while ((entry = zis.getNextEntry()) != null) {
                 if (entry.isDirectory()) {
@@ -127,7 +128,7 @@ public final class NestedJarDependencyReader {
             Map<String, ResolvedDependency> deduped,
             int maxEntryBytes,
             ReadBudget budget) throws IOException {
-        try (ZipInputStream zis = new ZipInputStream(inputStream)) {
+        try (ZipInputStream zis = new ZipInputStream(inputStream, ZIP_ENTRY_NAMES)) {
             ZipEntry entry;
             while ((entry = zis.getNextEntry()) != null) {
                 if (entry.isDirectory()) {

@@ -21,6 +21,7 @@ import java.util.regex.Pattern;
 import java.util.stream.Stream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
+import com.codeaudit.code_audit_backend.utils.archive.ArchiveZips;
 
 /**
  * M4/TODO-099：卫生规则组（hygiene）——配置/密码学/传输类缺陷的第二检测面。
@@ -156,7 +157,7 @@ public class HygieneRuleScanService {
     }
 
     private void scanZip(Path zipPath, Long projectId, HygieneScanResult result) throws IOException {
-        try (ZipFile zip = new ZipFile(zipPath.toFile())) {
+        try (ZipFile zip = ArchiveZips.open(zipPath.toFile())) {
             java.util.Enumeration<? extends ZipEntry> entries = zip.entries();
             while (entries.hasMoreElements() && result.scannedFiles < MAX_FILES) {
                 ZipEntry entry = entries.nextElement();

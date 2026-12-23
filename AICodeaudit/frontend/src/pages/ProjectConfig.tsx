@@ -31,6 +31,7 @@ import HoverExpandAlert from '../components/HoverExpandAlert';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import { get, post } from '../utils/api';
 import { sha256HexFromFile } from '../utils/fileContentHash';
+import { checkUploadSize, loadUploadLimitBytes, readUploadErrorMessage } from '../utils/scanUpload';
 import RagKnowledgeBaseSection from '../components/RagKnowledgeBaseSection';
 import ProjectKnowledgeSection from '../components/ProjectKnowledgeSection';
 import {
@@ -45,6 +46,7 @@ import {
 } from '../utils/analysisEngine';
 import { detectLanguageFromFile, type ArchiveLanguageDetection } from '../utils/archiveLanguageDetect';
 import { useEngineCapabilities } from '../hooks/useEngineCapabilities';
+import { useUploadLimitMb } from '../hooks/useUploadLimit';
 import { usePageStyles } from '../hooks/usePageStyles';
 import { useThemeTokens } from '../hooks/useThemeTokens';
 import WorkbenchPageHeader from '../components/WorkbenchPageHeader';
@@ -92,6 +94,7 @@ const { Text } = Typography;
 
 // 平台设置里的两个去处：模型绑定、组件忽略名单
 const SETTINGS_MODEL_PATH = '/settings?tab=ai-providers';
+const SETTINGS_UPLOAD_LIMIT_PATH = '/settings?tab=upload-limit';
 const SETTINGS_COMPONENT_IGNORE_PATH = '/settings?tab=component-ignore';
 
 // 项目接口定义
@@ -234,6 +237,8 @@ const ProjectConfig: React.FC = () => {
   const [importUrl, setImportUrl] = useState('');
   const [importCredentialId, setImportCredentialId] = useState<number | null>(null);
   const [importing, setImporting] = useState(false);
+  // 平台设置的代码包大小上限（提示文字用；预检在 handleFileSelected 里按最新值取）
+  const uploadLimitMb = useUploadLimitMb();
   // 项目级 AI 模型覆盖候选（TODO-090）：系统已保存模型 + 各槽位当前系统默认
   const [modelOptions, setModelOptions] = useState<ModelOptionsResponse | null>(null);
   // 打开下拉时自动从供应商拉取的实时候选（按槽位，用该用途系统绑定条目），与已保存候选合并展示
@@ -871,6 +876,13 @@ const ProjectConfig: React.FC = () => {
     event.target.value = '';
     if (!file) return;
 
+    // 先按大小预检：超限的包没必要走本地语言识别、SHA-256 和整包上传（服务端一律 413）。上限取平台设置的最新值
+    const sizeError = checkUploadSize(file, await loadUploadLimitBytes());
+    if (sizeError) {
+      message.error(sizeError, 10);
+      return;
+    }
+
     markDraftEligible();
     const detection = await detectLanguageFromFile(file, file.name);
     setLanguageDetection(detection);
@@ -893,10 +905,10 @@ const ProjectConfig: React.FC = () => {
         },
         body: multipart,
       });
-      const data = await response.json();
       if (!response.ok) {
-        throw new Error(data.message || data.error || '上传失败');
+        throw new Error(await readUploadErrorMessage(response));
       }
+      const data = await response.json();
 
       hide();
       message.success('文件上传成功');
@@ -1358,7 +1370,21 @@ const ProjectConfig: React.FC = () => {
       </Button>
       <Text type="secondary" style={{ fontSize: 12, textAlign: 'center', maxWidth: 720 }}>
         支持 zip / rar / tar / 7z 压缩包，以及 jar / war / ear / apk / aar；推荐 zip（rar5 可能解压失败）。
-        打包前请去掉 .git、.svn、exe、Word 等与代码无关的文件，扫描更快。
+        打包前请去掉 .git、.svn、exe、Word 等与代码无关的文件，扫描更快
+        {uploadLimitMb !== null ? `；单个代码包不超过 ${uploadLimitMb}MB` : ''}。
+        {/* 新标签打开，与模型旁的「去平台设置配置」一致：用户还在填表，不把当前页带走 */}
+        {hasMenu('settings') && (
+          <>
+            {' '}
+            <Typography.Link
+              href={SETTINGS_UPLOAD_LIMIT_PATH}
+              target="_blank"
+              style={{ fontSize: 12 }}
+            >
+              去平台设置调整上限
+            </Typography.Link>
+          </>
+        )}
       </Text>
       {showJavaPackageHint && (
         <Text type="secondary" style={{ fontSize: 12, textAlign: 'center', maxWidth: 720 }}>

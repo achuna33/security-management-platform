@@ -95,6 +95,21 @@ class PhpStaticAnalysisEngineTest {
                 sastRuleService);
     }
 
+    // ---------------------------------------------------------------- 能力声明（GO-003）
+
+    @Test
+    void capabilitiesDeclareAnalysisLevelAndDisclaimPrecision() {
+        // 此前 PHP 是唯一不声明 analysisLevel 的 worker 引擎（读出为 null）；精度口径与 Go / Python 一致
+        com.codeaudit.code_audit_backend.analysis.AnalysisCapabilities caps = engine.capabilities();
+        assertEquals("AST_HEURISTIC", caps.getAnalysisLevel());
+        assertFalse(caps.isPointsTo());
+        assertFalse(caps.isContextSensitive());
+        assertFalse(caps.isFieldSensitive());
+        assertFalse(caps.isBytecodeAnalysis());
+        assertTrue(caps.isSourceAnalysis());
+        assertTrue(caps.getLanguages().contains("php"));
+    }
+
     // ---------------------------------------------------------------- Worker 主链路
 
     @Test

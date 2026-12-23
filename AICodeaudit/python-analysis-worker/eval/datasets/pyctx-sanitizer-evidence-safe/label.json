@@ -1,0 +1,8 @@
+{
+  "sampleId": "pyctx-sanitizer-evidence-safe",
+  "countsTowardMetrics": false,
+  "category": "pyctx",
+  "vulnerable": false,
+  "expectedFinding": "全量净化：证据以 SANITIZED 保留，不计检出",
+  "generatedBy": "manual@pyctx-interprocedural-2026-12"
+}

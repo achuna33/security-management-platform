@@ -410,7 +410,9 @@ public final class AuditPromptDefaults {
             "- **requested_methods 规范**：优先从调用栈「签名:」行原样复制完整逻辑串，例如 "
                     + "`go:github.com/org/proj/internal/service#UserService.Query func(string) (*Rows, error)`；"
                     + "退化格式填 `包路径.接收者.方法`（如 `github.com/org/proj/internal/service.UserService.Query`）；"
-                    + "链上存在多个同名方法时禁止只填方法名。\n"
+                    + "链上存在多个同名方法时禁止只填方法名。"
+                    + "被点名的定义不在调用链上时，可直接填函数名或 `接收者.方法名`，系统按名字在项目源码里定位；"
+                    + "多处同名会返回候选，届时补全接收者或包路径。\n"
                     + "签名格式：Go 逻辑签名以 `go:包#接收者.方法 func(参数) 结果` 表示；"
                     + "调用点变体带 `@L行号` 后缀，复制时可保留。"
                     + "可直接请求 `.go` 源文件路径或包目录（如 `internal/service`），系统回传文件全文；"
@@ -418,15 +420,21 @@ public final class AuditPromptDefaults {
 
     /**
      * 供 LanguageSpecComposer 的 PHP 段(签名规范)。
-     * 逻辑签名与 PHP 引擎 logicalId 对齐:{@code php:相对路径#方法或函数名#行号}。
+     * 逻辑签名与 PHP 引擎 logicalId 对齐:{@code php:相对路径#方法或函数名};文件内同名方法不止一个时
+     * 带短类名限定 {@code php:相对路径#类名::方法名};文件顶层脚本代码为 {@code php:相对路径#file-scope}
+     * (worker 不产出带行号的签名;{@code php:路径#符号#行号} 只是 AI 槽位兼容的旧形态,不作为示例教给模型)。
      */
     public static final String SIGNATURE_SPEC_PHP =
             "- **requested_methods 规范**：优先从调用栈「签名:」行原样复制完整逻辑串，例如 "
-                    + "`php:app/Http/Controllers/UserController.php#show#18`；"
+                    + "`php:app/Http/Controllers/UserController.php#show`（文件内方法名唯一）或 "
+                    + "`php:app/Http/Controllers/UserController.php#UserController::show`（文件内同名方法不止一个时带类名）；"
                     + "退化格式填 `命名空间\\类名::方法名`（如 `App\\Http\\Controllers\\UserController::show`）、"
                     + "`类名::方法名`（如 `UserController::show`）或文件级函数名（如 `load_config`）；"
-                    + "链上存在多个同名方法或同名函数时禁止只填方法名。\n"
-                    + "签名格式：PHP 逻辑签名以 `php:相对路径#方法或函数名#行号` 表示；"
+                    + "链上存在多个同名方法或同名函数时禁止只填方法名。"
+                    + "被点名的定义不在调用链上时，可直接填函数名或 `类名::方法名`，系统按名字在项目源码里定位；"
+                    + "多处同名会返回候选，届时补全类名或文件路径。\n"
+                    + "签名格式：PHP 逻辑签名以 `php:相对路径#方法或函数名` 表示，文件内同名时为 "
+                    + "`php:相对路径#类名::方法名`，文件顶层脚本代码为 `php:相对路径#file-scope`；"
                     + "PHP 方法名/类名/函数名不区分大小写，但建议按源码原样填写。"
                     + "可直接请求 `.php` 源文件路径（如 `app/Services/UserService.php`），系统回传文件全文；"
                     + "每轮最多 8 个，按优先级排序：传播断点 > sanitizer/过滤函数 > helper / .php 文件。\n";
@@ -453,7 +461,9 @@ public final class AuditPromptDefaults {
             "- **requested_methods 规范**：优先从调用栈「签名:」行原样复制完整逻辑串，例如 "
                     + "`python:app/views.py#list_users` 或 `python:app/services/user_service.py#UserService.query`；"
                     + "退化格式填 `文件路径#函数名`、`模块.函数名`（如 `views.list_users`）或链上唯一的函数名；"
-                    + "链上存在多个同名函数或方法时禁止只填函数名。\n"
+                    + "链上存在多个同名函数或方法时禁止只填函数名。"
+                    + "被点名的定义不在调用链上时，可直接填函数名或 `类名.方法名`，系统按名字在项目源码里定位；"
+                    + "多处同名会返回候选，届时补全类名或文件路径。\n"
                     + "签名格式：Python 逻辑签名以 `python:相对路径#函数或类.方法` 表示，"
                     + "标识符区分大小写，请按源码原样填写。"
                     + "可直接请求 `.py` 源文件路径（如 `app/views.py`），系统回传文件全文；"

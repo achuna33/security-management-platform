@@ -9,15 +9,19 @@ import org.objectweb.asm.Opcodes;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import java.io.ByteArrayOutputStream;
+import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.jar.JarEntry;
 import java.util.jar.JarOutputStream;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -268,6 +272,32 @@ class ArtifactTextExtractorTest {
         assertEquals(1, extraction.getClassFileCount());
         assertEquals(0, extraction.getNestedArchiveCount());
         assertFalse(extraction.getClasspathEntries().contains(archive + "!/BOOT-INF/lib/dependency.jar"));
+    }
+
+    @Test
+    void readsArchiveWithGbkEntryNames() throws Exception {
+        // 中文 Windows 压缩工具写出的形态：GBK 文件名，不打 UTF-8 标志位。JDK 默认按严格 UTF-8 解码，
+        // 读到第一个中文名就抛 IllegalArgumentException（不是 ZipException），整个制品读不出来
+        Path artifact = tempDir.resolve("gbk-names.zip");
+        try (ZipOutputStream output = new ZipOutputStream(Files.newOutputStream(artifact), Charset.forName("GBK"))) {
+            zip(output, "src/main/App.java", "class App {}");
+            zip(output, "src/main/主类.java", "class Main {}");
+        }
+
+        ArtifactExtractionResult extraction = new ArtifactTextExtractor().extractDetailed(request(artifact));
+
+        List<String> paths = new ArrayList<>();
+        for (TextArtifact text : extraction.getTextArtifacts()) {
+            paths.add(text.getPath());
+        }
+        assertEquals(List.of("src/main/App.java", "src/main/主类.java"), paths);
+        assertFalse(hasWarning(extraction.getWarnings(), "ANALYSIS_ARTIFACT_CORRUPTED"));
+    }
+
+    private void zip(ZipOutputStream output, String name, String content) throws Exception {
+        output.putNextEntry(new ZipEntry(name));
+        output.write(content.getBytes(StandardCharsets.UTF_8));
+        output.closeEntry();
     }
 
     private AnalysisRequest request(Path path) {

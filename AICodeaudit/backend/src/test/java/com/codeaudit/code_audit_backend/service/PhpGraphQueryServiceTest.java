@@ -131,6 +131,16 @@ class PhpGraphQueryServiceTest {
     }
 
     @Test
+    void neighborhood_returnsVendorAndSyntheticMarkersForLanguageNeutralFiltering() {
+        service.queryNeighborhood(3L, "go:demo/internal/db.query func(string)", 1, "in", true);
+        String cypher = stub.lastCypher;
+        // Go / Python 的路由合成节点与 vendor 符号带标记返回，调用方侧据此剔除；逻辑 ID 缺失时回落存储 id
+        assertTrue(cypher.contains("coalesce(neighbor.vendor, false) AS vendor"));
+        assertTrue(cypher.contains("coalesce(neighbor.synthetic, false) AS synthetic"));
+        assertTrue(cypher.contains("coalesce(neighbor.logicalId, neighbor.id) AS logicalId"));
+    }
+
+    @Test
     void neighborhood_capsHopsAtLimit() {
         service.queryNeighborhood(1L, "php:x.php#f", 50, "both", true);
         assertTrue(stub.lastCypher.contains(".." + PhpGraphQueryService.MAX_HOPS_LIMIT),

@@ -25,6 +25,7 @@ import java.util.Locale;
 import java.util.Set;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
+import com.codeaudit.code_audit_backend.utils.archive.ArchiveZips;
 
 @Service
 @Slf4j
@@ -280,7 +281,7 @@ public class LocalRagIndexService {
     }
 
     private void collectZip(Path zipPath, List<NamedText> out) throws IOException {
-        ZipFile zip = new ZipFile(zipPath.toFile());
+        ZipFile zip = ArchiveZips.open(zipPath.toFile());
         try {
             java.util.Enumeration<? extends ZipEntry> entries = zip.entries();
             while (entries.hasMoreElements()) {

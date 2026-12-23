@@ -239,6 +239,73 @@ class PhpAnalysisWorkerClientTest {
     }
 
     @org.junit.jupiter.api.Test
+    void submitRemoteCarriesTimeoutBudgetAndLeavesUnsetEscalationToWorkerAuto() {
+        // 自适应升档的时间预算随请求下发；未显式配置升档时不写死 false——否则 Worker 永远按「显式关闭」处理
+        properties.setTimeoutSeconds(120);
+        server.expect(requestTo("http://php-worker:18087/worker/v2/analysis-runs"))
+                .andExpect(method(HttpMethod.POST))
+                .andExpect(jsonPath("$.timeoutBudgetSeconds").value(120))
+                .andExpect(jsonPath("$.depthEscalation").doesNotExist())
+                .andRespond(withSuccess("{\"analysisRunId\":\"run-77\",\"engine\":\"PHP_SAST\","
+                        + "\"state\":\"COMPLETED\"}", MediaType.APPLICATION_JSON));
+        client.submitRemote(request());
+        server.verify();
+    }
+
+    @org.junit.jupiter.api.Test
+    void submitRemoteKeepsExplicitEscalationOff() {
+        AnalysisRequest explicitOff = request();
+        explicitOff.setDepthEscalation(Boolean.FALSE);
+        server.expect(requestTo("http://php-worker:18087/worker/v2/analysis-runs"))
+                .andExpect(method(HttpMethod.POST))
+                .andExpect(jsonPath("$.depthEscalation").value(false))
+                .andExpect(jsonPath("$.timeoutBudgetSeconds").value(300))
+                .andRespond(withSuccess("{\"analysisRunId\":\"run-77\",\"engine\":\"PHP_SAST\","
+                        + "\"state\":\"COMPLETED\"}", MediaType.APPLICATION_JSON));
+        client.submitRemote(explicitOff);
+        server.verify();
+    }
+
+    @org.junit.jupiter.api.Test
+    void submitRemoteKeepsExplicitEscalationOn() {
+        AnalysisRequest explicitOn = request();
+        explicitOn.setDepthEscalation(Boolean.TRUE);
+        server.expect(requestTo("http://php-worker:18087/worker/v2/analysis-runs"))
+                .andExpect(method(HttpMethod.POST))
+                .andExpect(jsonPath("$.depthEscalation").value(true))
+                .andRespond(withSuccess("{\"analysisRunId\":\"run-77\",\"engine\":\"PHP_SAST\","
+                        + "\"state\":\"COMPLETED\"}", MediaType.APPLICATION_JSON));
+        client.submitRemote(explicitOn);
+        server.verify();
+    }
+
+    @org.junit.jupiter.api.Test
+    void cliCommandEncodesEscalationTriStateAndTimeoutBudget() {
+        properties.setTimeoutSeconds(240);
+        java.nio.file.Path project = tempDir.resolve("project");
+        java.nio.file.Path output = tempDir.resolve("facts.json");
+
+        java.util.List<String> auto = PhpAnalysisWorkerClient.buildCliCommand(
+                properties, project, output, "laravel", null, null, null, null);
+        assertFalse(auto.contains("--depth-escalation"));
+        assertFalse(auto.contains("--depth-escalation=false"));
+        int budgetFlag = auto.indexOf("--timeout-budget-seconds");
+        assertTrue(budgetFlag >= 0);
+        assertEquals("240", auto.get(budgetFlag + 1));
+        assertEquals("laravel", auto.get(auto.indexOf("--framework") + 1));
+
+        java.util.List<String> on = PhpAnalysisWorkerClient.buildCliCommand(
+                properties, project, output, null, null, null, Integer.valueOf(12), Boolean.TRUE);
+        assertTrue(on.contains("--depth-escalation"));
+        assertEquals("12", on.get(on.indexOf("--max-call-depth") + 1));
+
+        java.util.List<String> off = PhpAnalysisWorkerClient.buildCliCommand(
+                properties, project, output, null, null, null, null, Boolean.FALSE);
+        // 显式关闭必须传到 Worker：不传等于 auto
+        assertTrue(off.contains("--depth-escalation=false"));
+    }
+
+    @org.junit.jupiter.api.Test
     void sanitizeRunIdCompliesWithWorkerContract() {
         // 平台 runId 形如 "taskId:ENGINE:revision"（冒号）——worker-v2 白名单 [A-Za-z0-9._-]（TODO-021 实机联调暴露）
         org.junit.jupiter.api.Assertions.assertEquals("183_PHP_SAST_latest",

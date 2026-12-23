@@ -1,0 +1,8 @@
+{
+  "sampleId": "pyctx-vararg-kwarg-vuln",
+  "countsTowardMetrics": false,
+  "category": "pyctx",
+  "vulnerable": true,
+  "expectedFinding": "溢出位置实参进 *args、关键字实参进 **kwargs 后触达 popen（命令注入）",
+  "generatedBy": "manual@pyctx-interprocedural-2026-12"
+}

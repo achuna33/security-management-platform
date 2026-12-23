@@ -68,6 +68,7 @@ export const SETTINGS_EFFECT_COPY: Record<string, string> = {
   'audit-skills': '项目开关在下一次审计任务生效',
   'ai-mem-docs': '下一次审计任务生效',
   'code-store': '约 3 秒内热生效，无需重启后端',
+  'upload-limit': '约 3 秒内生效，对之后的代码包上传与 URL 直链导入生效',
 };
 
 const withEffectCopy = (panelKey: string, action: SettingsUsageAction, content: string) =>

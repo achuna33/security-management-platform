@@ -8,6 +8,7 @@ import java.util.Arrays;
 import java.util.Collections;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -101,6 +102,22 @@ class JavaDeepRulePackServiceTest {
         assertEquals(Collections.singletonList("@PathVariable\\b"), spec.getSourcePatterns());
         assertEquals(Collections.singletonList("normalize|toRealPath|getCanonicalPath"),
                 spec.getSanitizerPatterns());
+    }
+
+    @Test
+    void keepsStructuredSourcePatternWithQuantifierCommaAsOnePattern() {
+        // 「硬编码凭据检测」的 sourcePattern：量词里的逗号不是分隔符，整条正则原样下发
+        SastRule rule = rule(15L, "java");
+        rule.setMethodSinkPattern("(?:java\\.lang\\.String\\.<init>).*");
+        rule.setSourcePattern("(?:\"[A-Za-z0-9+/]{20,}={0,2}\"|\"[A-Fa-f0-9]{32,}\")");
+        SastRuleService sastRuleService = mock(SastRuleService.class);
+        when(sastRuleService.getEnabledRules()).thenReturn(Collections.singletonList(rule));
+
+        JavaDeepRuleSpec spec = new JavaDeepRulePackService(sastRuleService)
+                .buildEnabledRulePack().getRules().get(0);
+
+        assertEquals(Collections.singletonList(rule.getSourcePattern()), spec.getSourcePatterns());
+        assertDoesNotThrow(() -> java.util.regex.Pattern.compile(spec.getSourcePatterns().get(0)));
     }
 
     @Test

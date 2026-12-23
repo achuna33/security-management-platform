@@ -20,6 +20,7 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.zip.ZipFile;
 import java.util.zip.ZipEntry;
+import com.codeaudit.code_audit_backend.utils.archive.ArchiveZips;
 
 /**
  * 数据域 source-tree：项目源码结构概要——目录树摘要 + 文件类型统计 + 关键文件清单。
@@ -143,7 +144,7 @@ public class SourceTreeContextProvider implements ProjectContextProvider {
     }
 
     private void collectZip(Path zipPath, List<String> files, boolean[] truncated) throws IOException {
-        try (ZipFile zip = new ZipFile(zipPath.toFile())) {
+        try (ZipFile zip = ArchiveZips.open(zipPath.toFile())) {
             java.util.Enumeration<? extends ZipEntry> entries = zip.entries();
             while (entries.hasMoreElements()) {
                 ZipEntry entry = entries.nextElement();

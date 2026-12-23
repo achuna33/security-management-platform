@@ -2788,14 +2788,121 @@ class JavaDeepAnalyzerTest {
         assertEquals("ARRAY_COPY_INCOMPLETE", row.get("degradationReason"));
     }
 
-    private AnalysisResult analyze(Path source, String runSuffix) throws Exception {
+    @Test
+    void keepsFindingsOfEveryRuleWhenRuleCodesCollide() throws Exception {
+        // CLI 默认包的编码由规则名转写而来，同字数的中文名是同一个编码：
+        // 两条规则各有命中时结果不能互相覆盖（此前候选 2 条、结果只剩后一条规则的 1 条）
+        Files.write(tempDir.resolve("Cmd.java"), Arrays.asList(
+                "class Cmd {",
+                "  void run(javax.servlet.http.HttpServletRequest request) throws Exception {",
+                "    Runtime.getRuntime().exec(request.getParameter(\"host\"));",
+                "  }",
+                "}"), StandardCharsets.UTF_8);
+        Files.write(tempDir.resolve("Path.java"), Arrays.asList(
+                "class Path {",
+                "  byte[] read(javax.servlet.http.HttpServletRequest request) throws Exception {",
+                "    return java.nio.file.Files.readAllBytes(",
+                "        new java.io.File(\"/data/\" + request.getParameter(\"name\")).toPath());",
+                "  }",
+                "}"), StandardCharsets.UTF_8);
+
+        AnalysisResult result = analyzeWith(tempDir, "colliding-codes", rulePackOptions(Arrays.asList(
+                rule("sast:______", "命令注入检测", "Runtime\\.getRuntime\\(\\)\\.exec"),
+                rule("sast:______", "路径遍历检测", "java\\.nio\\.file\\.Files\\.readAllBytes"))));
+
+        assertEquals(2, result.getMetrics().getCandidateFindingCount());
+        assertEquals(2, result.getMetrics().getStageMetrics().get("matchedRuleCount"));
+        assertEquals(2, result.getLegacyRuleResults().size());
+        assertEquals(2, result.getFindings().size());
+        Map<String, Object> commandInjection = findingOfRule(result, "命令注入检测");
+        Map<String, Object> pathTraversal = findingOfRule(result, "路径遍历检测");
+        assertEquals("Cmd.java", commandInjection.get("file"));
+        assertEquals("Path.java", pathTraversal.get("file"));
+        assertFalse(commandInjection.get("ruleId").equals(pathTraversal.get("ruleId")));
+        assertFalse(commandInjection.get("findingKey").equals(pathTraversal.get("findingKey")));
+    }
+
+    @Test
+    void givesCollidingRulesDistinctKeysWhenTheyHitTheSameLine() throws Exception {
+        Path source = tempDir.resolve("Sink.java");
+        Files.write(source, Arrays.asList(
+                "class Sink {",
+                "  void write(javax.servlet.http.HttpServletRequest request) throws Exception {",
+                "    new java.io.FileOutputStream(java.nio.file.Paths.get(request.getParameter(\"name\")).toFile());",
+                "  }",
+                "}"), StandardCharsets.UTF_8);
+
+        AnalysisResult result = analyzeWith(source, "colliding-same-line", rulePackOptions(Arrays.asList(
+                rule("sast:________", "任意文件写入检测", "Paths\\.get"),
+                rule("sast:________", "脚本引擎注入检测", "FileOutputStream"))));
+
+        assertEquals(2, result.getLegacyRuleResults().size());
+        assertEquals(2, result.getFindings().size());
+        Map<String, Object> first = findingOfRule(result, "任意文件写入检测");
+        Map<String, Object> second = findingOfRule(result, "脚本引擎注入检测");
+        assertEquals(first.get("line"), second.get("line"));
+        assertFalse(first.get("ruleId").equals(second.get("ruleId")));
+        assertFalse(first.get("findingKey").equals(second.get("findingKey")));
+    }
+
+    @Test
+    void keepsPlatformRuleIdAsResultKey() throws Exception {
+        // 平台下发的规则带数字 id：结果键就是该 id（后端按 sast:<id> 回查规则），不受去重影响
+        Path source = tempDir.resolve("Demo.java");
+        Files.write(source, Arrays.asList(
+                "class Demo {",
+                "  void run(javax.servlet.http.HttpServletRequest request) throws Exception {",
+                "    Runtime.getRuntime().exec(request.getParameter(\"cmd\"));",
+                "  }",
+                "}"), StandardCharsets.UTF_8);
+
+        AnalysisResult result = analyzeWith(source, "platform-ids", rulePackOptions(Arrays.asList(
+                rule("sast:1001", "命令注入检测", "Runtime\\.getRuntime\\(\\)\\.exec"),
+                rule("sast:1002", "自定义命令规则", "exec\\("))));
+
+        assertEquals(2, result.getLegacyRuleResults().size());
+        assertEquals(1, result.getLegacyRuleResults().get(1001L).size());
+        assertEquals(1, result.getLegacyRuleResults().get(1002L).size());
+        assertEquals(1001L, findingOfRule(result, "命令注入检测").get("ruleId"));
+        assertEquals(1002L, findingOfRule(result, "自定义命令规则").get("ruleId"));
+    }
+
+    private Map<String, Object> findingOfRule(AnalysisResult result, String ruleName) {
+        for (Object raw : result.getFindings()) {
+            Map<?, ?> finding = (Map<?, ?>) raw;
+            if (ruleName.equals(finding.get("ruleName"))) {
+                @SuppressWarnings("unchecked")
+                Map<String, Object> typed = (Map<String, Object>) finding;
+                return typed;
+            }
+        }
+        throw new AssertionError("结果里没有规则的发现: " + ruleName);
+    }
+
+    private Map<String, Object> rule(String ruleCode, String name, String sinkPattern) {
+        Map<String, Object> rule = new HashMap<String, Object>();
+        rule.put("ruleCode", ruleCode);
+        rule.put("name", name);
+        rule.put("severity", "HIGH");
+        rule.put("type", "test");
+        rule.put("kind", "SINK_TAINT");
+        rule.put("sinkPatterns", Collections.singletonList(sinkPattern));
+        return rule;
+    }
+
+    private AnalysisResult analyzeWith(Path source, String runSuffix, Map<String, Object> analyzerOptions)
+            throws Exception {
         AnalysisRequest request = new AnalysisRequest();
         request.setAnalysisRunId("test:JAVA_DEEP:" + runSuffix);
         request.setEngine("JAVA_DEEP");
         request.setProfile("DEEP");
         request.setArtifactPath(source.toString());
-        request.setAnalyzerOptions(rulePackOptions());
+        request.setAnalyzerOptions(analyzerOptions);
         return new JavaDeepAnalyzer(new RulePackParser(), new ArtifactTextExtractor()).analyze(request);
+    }
+
+    private AnalysisResult analyze(Path source, String runSuffix) throws Exception {
+        return analyzeWith(source, runSuffix, rulePackOptions());
     }
 
     private AnalysisResult analyzeJava(String fileName,
@@ -2820,6 +2927,17 @@ class JavaDeepAnalyzerTest {
         rulePack.put("schemaVersion", "java-deep-rule-pack/v1");
         rulePack.put("version", "test-pack");
         rulePack.put("rules", Collections.singletonList(rule));
+
+        Map<String, Object> options = new HashMap<String, Object>();
+        options.put("rulePack", rulePack);
+        return options;
+    }
+
+    private Map<String, Object> rulePackOptions(List<Map<String, Object>> rules) {
+        Map<String, Object> rulePack = new HashMap<String, Object>();
+        rulePack.put("schemaVersion", "java-deep-rule-pack/v1");
+        rulePack.put("version", "test-pack");
+        rulePack.put("rules", rules);
 
         Map<String, Object> options = new HashMap<String, Object>();
         options.put("rulePack", rulePack);

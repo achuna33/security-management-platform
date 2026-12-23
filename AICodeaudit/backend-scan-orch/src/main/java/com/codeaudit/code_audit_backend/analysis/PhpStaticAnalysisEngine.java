@@ -82,12 +82,41 @@ public class PhpStaticAnalysisEngine implements StaticAnalysisEngine {
     private boolean persistCallGraph = true;
 
     /**
-     * T-01 条件升档部署开关（默认关）：Phase B 触帽丢弃前沿非空时 Worker 加深 +4 重跑。
-     * 与 php-deep overlay 的 env {@code ANALYSIS_PHP_WORKER_DEPTH_ESCALATION} 对应；
-     * 请求已显式设置时以请求为准。
+     * T-01 / M-defect7 条件升档三态开关。
+     * <ul>
+     *   <li>未配置（默认）= auto：Phase B 触帽丢弃前沿非空、且首遍耗时不足时间预算一半时，Worker 加深 +4
+     *       重跑一次——默认深度帽 8 下的深链漏检由此收掉，时间预算保护大项目不被拖垮；</li>
+     *   <li>{@code true}：固定开启（T-01 行为，触帽即升档，可多跳）；</li>
+     *   <li>{@code false}：显式关闭，永不升档（旧默认语义）。</li>
+     * </ul>
+     * 与 php-deep overlay 的 env {@code ANALYSIS_PHP_WORKER_DEPTH_ESCALATION} 对应；请求已显式设置时以请求为准。
+     * 此前是布尔量、默认 false 且总是写进请求，Worker 侧收到的永远是"显式关闭"，自适应升档无从生效。
      */
-    @Value("${analysis.php.worker.depth-escalation:false}")
-    private boolean depthEscalation = false;
+    @Value("${analysis.php.worker.depth-escalation:#{null}}")
+    private String depthEscalation;
+
+    /**
+     * 升档开关配置解析：true / 1 / on → 开启；false / 0 / off / 空 → 关闭；未配置或其它值 → null（auto）。
+     * 认不出的值按未配置处理并告警——不把拼写错误静默当成"关闭"或"开启"。
+     */
+    static Boolean resolveConfiguredDepthEscalation(String configured) {
+        if (configured == null) {
+            return null;
+        }
+        String normalized = configured.trim();
+        if (normalized.isEmpty()) {
+            return Boolean.FALSE;
+        }
+        if ("true".equalsIgnoreCase(normalized) || "1".equals(normalized) || "on".equalsIgnoreCase(normalized)) {
+            return Boolean.TRUE;
+        }
+        if ("false".equalsIgnoreCase(normalized) || "0".equals(normalized) || "off".equalsIgnoreCase(normalized)) {
+            return Boolean.FALSE;
+        }
+        log.warn("[PHP_SAST] analysis.php.worker.depth-escalation 取值无法识别，按未配置（auto）处理: {}",
+                configured);
+        return null;
+    }
 
     /**
      * M-G3 图候选白名单开关（2026-10-08 起默认关）：图候选是性能优化，但候选口径
@@ -122,6 +151,9 @@ public class PhpStaticAnalysisEngine implements StaticAnalysisEngine {
         boolean worker = workerClient.localAvailable() || workerClient.remoteAvailable();
         return AnalysisCapabilities.builder()
                 .languages(new HashSet<String>(Arrays.asList(LanguageCodes.PHP)))
+                // GO-003：Worker 是 php-parser AST 上的规则 + 污点传播，无类型推断 / SSA / 指针分析；
+                // 此前 PHP 是唯一不声明 analysisLevel 的 worker 引擎（读出为 null）
+                .analysisLevel("AST_HEURISTIC")
                 .sourceAnalysis(true)
                 .bytecodeAnalysis(false)
                 .mixedArtifactAnalysis(false)
@@ -222,9 +254,12 @@ public class PhpStaticAnalysisEngine implements StaticAnalysisEngine {
                 request.setMaxCallDepth(Integer.valueOf(
                         resolveRequestedMaxCallDepth(candidateSinkMethods.size())));
             }
-            // T-01 条件升档：部署开关（默认关，php-deep overlay env 可开）或请求显式开启
+            // T-01 / M-defect7 条件升档：部署开关三态或请求显式设置；未配置时保持 null（Worker 侧 auto）
             if (request.getDepthEscalation() == null) {
-                request.setDepthEscalation(Boolean.valueOf(depthEscalation));
+                Boolean configuredEscalation = resolveConfiguredDepthEscalation(depthEscalation);
+                if (configuredEscalation != null) {
+                    request.setDepthEscalation(configuredEscalation);
+                }
             }
 
             // M-R2c：httpFailedFallbackToCli=true 时禁止再打 HTTP，强制 CLI。

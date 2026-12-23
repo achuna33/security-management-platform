@@ -102,7 +102,12 @@ class LanguageSpecComposerTest {
                 langSkill("lang-go-rules", 100, "## Go 专项审计增强规则\n- Sink: os/exec", "go"));
         String spec = composer.compose("php语言");
         assertTrue(spec.startsWith("## 语言签名规范（php）"));
-        assertTrue(spec.contains("php:app/Http/Controllers/UserController.php#show#18"));
+        // 示例与 PHP worker 的 logicalId 主产出格式一致（php:相对路径#符号名 / 文件内同名时 #类名::方法名）；
+        // 不再教带行号的旧形态
+        assertTrue(spec.contains("php:app/Http/Controllers/UserController.php#show`"));
+        assertTrue(spec.contains("php:app/Http/Controllers/UserController.php#UserController::show"));
+        assertFalse(spec.contains("#show#18"));
+        assertTrue(spec.contains("php:相对路径#file-scope"));
         assertTrue(spec.contains("## PHP 专项审计增强规则"));
         assertTrue(spec.contains("- Sink: DB::select"));
         // go 技能不进 php 段(维度隔离)

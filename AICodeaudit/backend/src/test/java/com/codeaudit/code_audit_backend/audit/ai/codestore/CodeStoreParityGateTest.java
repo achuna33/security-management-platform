@@ -138,8 +138,11 @@ class CodeStoreParityGateTest {
                 if (row.getId() == null) {
                     row.setId(idSeq.getAndIncrement());
                 }
+                // 键尾带行 id：同一条目里多个声明可以共享同一个 (kind, hash)——C# 重载的裸名变体、
+                // PHP / Python 一个文件里两个类的同名方法——内存表不能让后一行覆盖前一行
+                //（生产表 method_block 上没有这样的唯一约束，多行并存，查询侧据此判歧义）
                 blockTable.put(row.getProjectId() + "|" + row.getFileUuid() + "|" + row.getEntryPath()
-                        + "|" + row.getSignatureKind() + "|" + row.getSignatureHash(), row);
+                        + "|" + row.getSignatureKind() + "|" + row.getSignatureHash() + "|" + row.getId(), row);
                 saved.add(row);
             }
             return saved;
@@ -224,6 +227,39 @@ class CodeStoreParityGateTest {
                     + "\treturn \"b\", nil\n}\n").getBytes(StandardCharsets.UTF_8));
             put(zos, "config/app.xml",
                     "<mapper><select id=\"pick\">SELECT 1</select></mapper>\n".getBytes(StandardCharsets.UTF_8));
+            // PHP / Python 样本:一个文件里两个类的同名方法 + 顶层函数(脚本语言键族对拍)
+            put(zos, "app/Services/Orders.php", (
+                    "<?php\n"                                  // 1
+                    + "namespace App\\Services;\n"             // 2
+                    + "\n"                                     // 3
+                    + "class OrderService {\n"                // 4
+                    + "    /** 订单合计 */\n"                   // 5
+                    + "    public function total($id)\n"      // 6
+                    + "    {\n"                                // 7
+                    + "        return (int) $id;\n"           // 8
+                    + "    }\n"                                // 9
+                    + "}\n"                                    // 10
+                    + "class CartService {\n"                 // 11
+                    + "    public function total($items)\n"   // 12
+                    + "    {\n"                                // 13
+                    + "        return count($items);\n"      // 14
+                    + "    }\n"                                // 15
+                    + "}\n"                                    // 16
+                    + "function get_user_by_id($id) { return $id; }\n").getBytes(StandardCharsets.UTF_8)); // 17
+            put(zos, "users/views.py", (
+                    "import os\n"                              // 1
+                    + "\n"                                     // 2
+                    + "\n"                                     // 3
+                    + "class UserService:\n"                   // 4
+                    + "    def query(self, uid):\n"            // 5
+                    + "        return uid\n"                   // 6
+                    + "\n"                                     // 7
+                    + "class OrderService:\n"                 // 8
+                    + "    def query(self, oid):\n"            // 9
+                    + "        return oid\n"                   // 10
+                    + "\n"                                     // 11
+                    + "def load_user(uid):\n"                 // 12
+                    + "    return uid\n").getBytes(StandardCharsets.UTF_8)); // 13
         }
     }
 
@@ -231,6 +267,63 @@ class CodeStoreParityGateTest {
         zos.putNextEntry(new ZipEntry(name));
         zos.write(bytes);
         zos.closeEntry();
+    }
+
+    /** 脚本语言键族(PHP / Python)对拍:内容库命中与归档兜底逐签名等价,且 store 侧确实在命中(不是全落归档)。 */
+    @Test
+    void scriptLanguageSignatures_resolveIdentically_storeVsArchive() throws Exception {
+        writeFixture();
+        assertEquals(CodeStoreImportState.STATUS_READY, importer.importProject(1L, "parity.zip").getStatus());
+        try (ProjectArchiveSession session = ProjectArchiveSession.open(tempDir.toString(), "parity.zip", null)) {
+            // 唯一声明:store 命中(计数 +1),正文与归档同源
+            long hitsBefore = router.counters().hits;
+            String function = "php:app/Services/Orders.php#get_user_by_id";
+            String expectedFunction = extractor.loadFullMethodBlock(session, function);
+            assertTrue(expectedFunction.contains("function get_user_by_id($id)"));
+            assertEquals(expectedFunction, router.loadMethodBlock(1L, session, function));
+            assertEquals(hitsBefore + 1, router.counters().hits, "PHP 函数应由内容库命中");
+
+            // worker 的类限定量态:两个类的同名方法,store 精确命中点名的那个类
+            hitsBefore = router.counters().hits;
+            String qualified = "php:app/Services/Orders.php#CartService::total";
+            String expectedQualified = extractor.loadFullMethodBlock(session, qualified);
+            assertTrue(expectedQualified.contains("count($items)"));
+            assertEquals(expectedQualified, router.loadMethodBlock(1L, session, qualified));
+            assertEquals(hitsBefore + 1, router.counters().hits);
+
+            // 行号段 / @L 行号:两侧同一口径(归档此前不认 PHP 的 @L,整串当方法名只能退整文件)
+            assertEquals(extractor.loadFullMethodBlock(session, "php:app/Services/Orders.php#total#12"),
+                    router.loadMethodBlock(1L, session, "php:app/Services/Orders.php#total#12"));
+            assertEquals(extractor.loadFullMethodBlock(session, "php:app/Services/Orders.php#total@L13"),
+                    router.loadMethodBlock(1L, session, "php:app/Services/Orders.php#total@L13"));
+
+            // 无类限定、无行号的同名方法:store 判歧义 → 归档兜底,不在 store 侧随便挑一个类的方法
+            hitsBefore = router.counters().hits;
+            String ambiguous = "php:app/Services/Orders.php#total";
+            assertEquals(extractor.loadFullMethodBlock(session, ambiguous),
+                    router.loadMethodBlock(1L, session, ambiguous));
+            assertEquals(hitsBefore, router.counters().hits, "歧义不得记为命中");
+
+            // Python:限定名精确命中(两个类各有 query);末段名歧义 → 归档;模块级函数命中
+            hitsBefore = router.counters().hits;
+            String pyQualified = "python:users/views.py#OrderService.query";
+            String expectedPy = extractor.loadFullMethodBlock(session, pyQualified);
+            assertTrue(expectedPy.contains("return oid"));
+            assertEquals(expectedPy, router.loadMethodBlock(1L, session, pyQualified));
+            assertEquals(hitsBefore + 1, router.counters().hits);
+            assertEquals(extractor.loadFullMethodBlock(session, "python:users/views.py#query"),
+                    router.loadMethodBlock(1L, session, "python:users/views.py#query"));
+            assertEquals(extractor.loadFullMethodBlock(session, "python:users/views.py#load_user"),
+                    router.loadMethodBlock(1L, session, "python:users/views.py#load_user"));
+
+            // 无前缀路径形态、未命中签名:双路一致
+            assertEquals(expectedFunction,
+                    router.loadMethodBlock(1L, session, "app/Services/Orders.php#get_user_by_id"));
+            assertEquals(extractor.loadFullMethodBlock(session, "php:app/Services/Orders.php#missing"),
+                    router.loadMethodBlock(1L, session, "php:app/Services/Orders.php#missing"));
+            assertEquals(extractor.loadFullMethodBlock(session, "python:users/views.py#nope"),
+                    router.loadMethodBlock(1L, session, "python:users/views.py#nope"));
+        }
     }
 
     @Test

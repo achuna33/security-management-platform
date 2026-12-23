@@ -276,6 +276,96 @@ class ArtifactContentImporterTest {
     }
 
     @Test
+    void importProject_phpAndPythonEntriesProduceMethodBlocksAlignedWithWorkerLogicalId() throws Exception {
+        // PHP / Python 条目此前同样只走 other 文件级：帧签名在内容库里查不到任何方法块
+        Path artifact = tempDir.resolve("scripts.zip");
+        try (ZipOutputStream zos = new ZipOutputStream(Files.newOutputStream(artifact))) {
+            put(zos, "app/Services/OrderService.php", ("<?php\n"                                   // 1
+                    + "namespace App\\Services;\n"                                                 // 2
+                    + "\n"                                                                          // 3
+                    + "class OrderService {\n"                                                     // 4
+                    + "    /** 订单合计 */\n"                                                        // 5
+                    + "    public function total($id)\n"                                           // 6
+                    + "    {\n"                                                                     // 7
+                    + "        return $id;\n"                                                      // 8
+                    + "    }\n"                                                                     // 9
+                    + "}\n"                                                                         // 10
+                    + "function get_user_by_id($id) { return $id; }\n").getBytes(StandardCharsets.UTF_8)); // 11
+            put(zos, "users/views.py", ("import os\n"                                               // 1
+                    + "\n"                                                                          // 2
+                    + "\n"                                                                          // 3
+                    + "class UserService:\n"                                                       // 4
+                    + "    def query(self, uid):\n"                                                // 5
+                    + "        return uid\n"                                                       // 6
+                    + "\n"                                                                          // 7
+                    + "def load_user(uid):\n"                                                      // 8
+                    + "    return uid\n").getBytes(StandardCharsets.UTF_8));                       // 9
+        }
+
+        ArtifactContentImporter.ImportResult result = importer.importProject(9L, "scripts.zip");
+        assertEquals(CodeStoreImportState.STATUS_READY, result.getStatus());
+        assertTrue(result.getBlockCount() > 0, "PHP / Python 条目应产出方法块");
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<CodeStoreMethodBlock>> blocksCaptor =
+                ArgumentCaptor.forClass((Class) List.class);
+        verify(methodBlockRepository, org.mockito.Mockito.atLeastOnce()).saveAll(blocksCaptor.capture());
+        List<CodeStoreMethodBlock> allBlocks = new ArrayList<>();
+        blocksCaptor.getAllValues().forEach(allBlocks::addAll);
+
+        // PHP：canonical 与 worker logicalId 一致；块自上方文档注释起（声明行在块范围内）
+        CodeStoreMethodBlock total = bySignature(allBlocks, "php:app/Services/OrderService.php#total");
+        assertNotNull(total, "PHP 方法 canonical 键应落库");
+        assertEquals("php", total.getLanguage());
+        assertEquals(CodeStoreMethodBlock.KIND_CANONICAL, total.getSignatureKind());
+        assertEquals("OrderService", total.getOwnerName());
+        assertEquals(Integer.valueOf(5), total.getStartLine());
+        assertEquals(Integer.valueOf(9), total.getEndLine());
+        // 类限定量态（worker 的另一种 logicalId 形态）与行号量态共享同一正文
+        CodeStoreMethodBlock qualified = bySignature(allBlocks,
+                "php:app/Services/OrderService.php#OrderService::total");
+        assertEquals(total.getContentKey(), qualified.getContentKey());
+        assertEquals(CodeStoreMethodBlock.KIND_VARIANT, qualified.getSignatureKind());
+        assertEquals(total.getContentKey(),
+                bySignature(allBlocks, "php:app/Services/OrderService.php#total#6").getContentKey());
+        CodeStoreMethodBlock function = bySignature(allBlocks, "php:app/Services/OrderService.php#get_user_by_id");
+        assertNotNull(function, "顶层函数 canonical 键应落库");
+        org.junit.jupiter.api.Assertions.assertNull(function.getOwnerName());
+        assertEquals(Integer.valueOf(11), function.getStartLine());
+
+        // Python：canonical 与 worker logicalId（python:相对路径#Class.method）一致，末段名为 variant
+        CodeStoreMethodBlock query = bySignature(allBlocks, "python:users/views.py#UserService.query");
+        assertNotNull(query, "Python 方法 canonical 键应落库");
+        assertEquals("python", query.getLanguage());
+        assertEquals(CodeStoreMethodBlock.KIND_CANONICAL, query.getSignatureKind());
+        assertEquals("UserService", query.getOwnerName());
+        assertEquals(Integer.valueOf(5), query.getStartLine());
+        assertEquals(Integer.valueOf(6), query.getEndLine());
+        assertEquals(query.getContentKey(),
+                bySignature(allBlocks, "python:users/views.py#query").getContentKey());
+        CodeStoreMethodBlock loadUser = bySignature(allBlocks, "python:users/views.py#load_user");
+        assertNotNull(loadUser, "模块级函数 canonical 键应落库");
+        assertEquals(Integer.valueOf(8), loadUser.getStartLine());
+
+        // 源文件行以各自语言码落库
+        verify(sourceFileRepository, org.mockito.Mockito.atLeastOnce())
+                .save(org.mockito.ArgumentMatchers.argThat(f ->
+                        "php".equals(f.getLanguage()) && f.getPath().endsWith("OrderService.php")));
+        verify(sourceFileRepository, org.mockito.Mockito.atLeastOnce())
+                .save(org.mockito.ArgumentMatchers.argThat(f ->
+                        "python".equals(f.getLanguage()) && f.getPath().endsWith("views.py")));
+    }
+
+    private static CodeStoreMethodBlock bySignature(List<CodeStoreMethodBlock> blocks, String signature) {
+        for (CodeStoreMethodBlock block : blocks) {
+            if (signature.equals(block.getSignature())) {
+                return block;
+            }
+        }
+        return null;
+    }
+
+    @Test
     void importProject_failsWhenArtifactMissing() {
         ArtifactContentImporter.ImportResult result = importer.importProject(1L, "no-such-file.zip");
         assertEquals(CodeStoreImportState.STATUS_FAILED, result.getStatus());
