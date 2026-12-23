@@ -370,6 +370,7 @@ go_vuln_scan_target/
 /AICodeaudit/frontend/gui-test-screenshots/
 /code-audit-report-system/docs/漏洞管理平台权限功能真实账号测试记录.md
 
-# Python 字节码缓存
+# 字节码与测试结果缓存（此前被误提交的 78 个已于 2026-12-23 取消跟踪，本地保留）
 __pycache__/
 *.pyc
+.phpunit.result.cache
